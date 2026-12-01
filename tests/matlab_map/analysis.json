@@ -1,0 +1,684 @@
+{
+ "folder": "analysis",
+ "classes": {
+  "ChromaticShiftCorrectionTest": {
+   "file": "tests/analysis/ChromaticShiftCorrectionTest.m",
+   "pins": "chromatic shift correction (demo_useful_tools.m) with integer voxel offsets. Both channels image the same synthetic scene; channel c voxel i shows scene voxel i + offset(c, :), so after correction the channels must be identical where they overlap.",
+   "category": "data",
+   "owner": "B03",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "fullModeContainsBothChannels": {
+     "pins": "'full' mode used to size the output from the bounding box starts and flip the offsets",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeZarrFilesAreCroppedInBatches": {
+     "pins": "largeFile only sized the jobs (with a batch's memory), and the files were cropped in memory; large zarr files are cropped in batches (XR_crop_zarr) into zarr results, equal to the crops of the regular path",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "memAllocateIsInGigabytes": {
+     "pins": "979fa55 regression: memAllocate (GB) was computed in bytes, so every Slurm job requested the maximum number of CPUs",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "modeIsOneOfThreeInAnyCase": {
+     "pins": "another mode cropped each channel's box shifted against its offset (without error), and the switch took the case into account: 'Valid' is 'valid'",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "offsetsEstimatedFromPSFs": {
+     "pins": "without chromaticOffset, offsets are measured from bead images (one per channel) of the same beads",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "offsetsHaveARowPerChannel": {
+     "pins": "without offsets (or PSFs) the boxes failed on a size mismatch, with a row too few on an index, and a row too many changed the overlap",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "psfBoundsAreInYXZ": {
+     "pins": "the bounds (cropLength +- maxOffset, in y, x, z) were turned into x, y, z for normxcorr3_max_shift, which takes y, x, z: y was bounded by the x values and x by the y values. A bead 5 voxels off in y and 1 in x is found within bounds of 6 in y and 2 in x as within 6 in all axes",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "sameModeKeepsImageSize": {
+     "pins": "'same' mode used to error (neworigin undefined), flip the offsets and shift the output by half the image by default",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "validModeAlignsChannels": {
+     "pins": "valid mode aligns channels",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "zarrDataWithOffsetsFromPSFs": {
+     "pins": "the offsets measured from (tiff) PSFs set zarrFile false for them, and it stayed false for the crops of the zarr data, which failed",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "zarrOutput": {
+     "pins": "zarr output",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   },
+   "reopened": [
+    "largeZarrFilesAreCroppedInBatches",
+    "modeIsOneOfThreeInAnyCase",
+    "offsetsHaveARowPerChannel",
+    "psfBoundsAreInYXZ",
+    "zarrDataWithOffsetsFromPSFs"
+   ]
+  },
+  "FFTSpectrumTest": {
+   "file": "tests/analysis/FFTSpectrumTest.m",
+   "pins": "XR_fftSpectrumComputingWrapper (\"FFT analysis\" in demo_useful_tools.m). A cosine along x with an integer number of periods has a power spectrum with exactly three nonzero peaks, so the outputs can be checked analytically.",
+   "category": "data",
+   "owner": "B04",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "evenSizeThatNeedsCropOrPadErrors": {
+     "pins": "the center of an even outSize was never defined: cropping or padding the resized image to it errors",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "matchesWholeSpectrumComputation": {
+     "pins": "only the region of the resized image that is kept is resized, and the MIPs and central slices come from the unshifted |FFT| with the normalization and gamma applied to them: the same values as from the whole resized image and shifted spectrum",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "spectrumCase=crop",
+      "spectrumCase=padY",
+      "spectrumCase=padAll",
+      "spectrumCase=stack",
+      "spectrumCase=background",
+      "spectrumCase=cubic",
+      "spectrumCase=evenEqual"
+     ],
+     "fate": []
+    },
+    "resamplesAnisotropicVoxels": {
+     "pins": "input with dz = 2 * xyPixelSize is resampled to isotropic voxels of outPixelSize before the FFT, so the output size is outSize regardless of the input size",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "save3DStackWritesLogSpectrum": {
+     "pins": "save3 dstack writes log spectrum",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "spectrumOfCosineHasExpectedPeaks": {
+     "pins": "spectrum of cosine has expected peaks",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "FSCAnalysisTest": {
+   "file": "tests/analysis/FSCAnalysisTest.m",
+   "pins": "XR_FSC_analysis_wrapper (\"FSC analysis\" in demo_useful_tools.m), which runs Fourier shell correlation on decon iterations (Iter_*.tif) to pick the number of iterations. The single-image FSC correlates interleaved sub-lattices of the image, so it measures the noise-limited resolution: the same structure with more noise (as with too many decon iterations) must get a worse (larger) resolution value.",
+   "category": "data",
+   "owner": "B05",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "existingResultsAreNotRecomputed": {
+     "pins": "existing results are not recomputed",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "imagesWithoutSignalHaveNoFSC": {
+     "pins": "all-zero images failed with an index error (xi(end) = [] of an empty xi)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "noisierIterationHasWorseResolution": {
+     "pins": "noisier iteration has worse resolution",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "oddNumberOfSectorsIsRefused": {
+     "pins": "with an odd number of sectors (pi / dtheta = 5) no sector is at pi/2 (x): the full circle had 2n values for 2n + 1 angles, with two MATLAB:colon:nonIntegerIndex warnings",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "oneImageMatchesResizingTheWholeImage": {
+     "pins": "only the region kept after the isotropic resize is resized (from the input region it depends on); the FSC must equal that of resizing the whole image and cropping it",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "fscCase=zUp",
+      "fscCase=xyUp",
+      "fscCase=padZ",
+      "fscCase=padAll",
+      "fscCase=isotropic",
+      "fscCase=evenHalfSize",
+      "fscCase=yzBbox",
+      "fscCase=xyClip"
+     ],
+     "fate": []
+    },
+    "regionsAreCentredOnEachFile": {
+     "pins": "the region centres came from cs(1), cs(2) and cs(3) of the files' centres (the first files' y centres when there are several files), and with one region per image the wrapper failed when it read the results (MATLAB:cellRefFromNonCell): each file's regions are around its own centre, here one region each",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "resultIsMovedIntoPlace": {
+     "pins": "the job framework counts a task as done once its result exists, and the wrapper loads each result right after it returns; a result saved in place could be read half written",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "sectorsInsideTheConesAreNaN": {
+     "pins": "with dtheta = pi/24 the sectors at 0 and pi/2 lie inside the cones that are skipped: XR_FSC gives the 22 others, which took their places in the full circle (45 values for 49 angles). Each angle phi takes the sector at phi + pi/2 (0 is x, pi/2 z), and the missing sectors are NaN",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "shellCacheFollowsParameters": {
+     "pins": "XR_FSC keeps the window and the frequency shells between calls: the same call twice and calls with another dr, dtheta, skipConeRegion or halfSize must give the results of fresh calls",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "twoImageAnalysisRuns": {
+     "pins": "XR_two_image_FSC_analysis passed 'N' to XR_FSC, which has no such parameter (its halfSize), so it always failed; its crop kept the second half of an image larger than 2 * N. Two copies of one image correlate fully (the FSC never falls below a fixed 0.2: the resolution is that of the largest frequency, sqrt(2) of the Nyquist frequency), two images of independent noise much less",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   },
+   "reopened": [
+    "imagesWithoutSignalHaveNoFSC",
+    "oddNumberOfSectorsIsRefused",
+    "regionsAreCentredOnEachFile",
+    "sectorsInsideTheConesAreNaN",
+    "twoImageAnalysisRuns"
+   ]
+  },
+  "FlatfieldBackgroundEstimationTest": {
+   "file": "tests/analysis/FlatfieldBackgroundEstimationTest.m",
+   "pins": "XR_flatfield_background_wrapper: estimates the camera background from dark (sample free) stacks. Slices noisier than the median slice and slices with bright structures are excluded, so the estimate is the dark level even with some sample content in the stack.",
+   "category": "data",
+   "owner": "B07",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "acceptsMccModeFalse": {
+     "pins": "mccMode used to be validated with @ischar",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "brightSlicesAreExcluded": {
+     "pins": "a bright object in some slices must not raise the estimate",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "estimateOfAFileInTheCurrentFolderStaysThere": {
+     "pins": "XR_flatfield_background_estimation of a result file name without a folder wrote it and its MIP to the root (fileparts gives no folder); they are in the current folder, the same as for a full path (the MIPs folder is the caller's, as in the wrapper)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "estimatesDarkLevelPerCamera": {
+     "pins": "estimates dark level per camera",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "ImarisConversionTest": {
+   "file": "tests/analysis/ImarisConversionTest.m",
+   "pins": "XR_imaris_conversion_data_wrapper (\"Imaris converter\" in demo_useful_tools.m). It shells out to the bundled Parallel_Imaris_Writer executable for this platform (via system()), so this also checks that the executable and its libraries run.",
+   "category": "data",
+   "owner": "B01",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "bboxCropsTheBoxOfTheDefinition": {
+     "pins": "inputBbox is 1-based and inclusive, the converter's -B 0-based and end-exclusive: the crop started one row, column and slice late. The first voxel of the box holds the maximum of the crop; the voxels just before and just past the box hold larger values.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "bboxOfTiffInputIsRefused": {
+     "pins": "the bundled converter crops the output of tiff input but not the tiff it reads, which scrambled the image; it is now refused before any output",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "converterArgumentsHaveNoSpaces": {
+     "pins": "c9f2f9c regression: num2str pads numbers of different widths with spaces ([8, 8, 16] became '8, 8,16,'), which split the converter's -b/-v arguments. The command is captured with a framework spy instead of running the converter.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "convertsChannelsAndTimePoints": {
+     "pins": "two channels (8c93f1b regression: with several channel patterns no file was selected) and two time points",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "filesOfDifferentSizesAreRejected": {
+     "pins": "the converter takes the size of the first file for every time point and channel: a time point of another size is an error (before any output), unless inputBbox crops all to one size",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "imageSizeIsNotPaddedToBlocks": {
+     "pins": "KNOWN ISSUE: Parallel_Imaris_Writer records the image size padded to multiples of blockSize (48 x 32 x 24 for a 40 x 32 x 20 image with blockSize 16), and its histograms count the padding, so Imaris shows zero borders and a histogram minimum of 0. The ImageSize attributes should be the true size.",
+     "tags": [
+      "Integration",
+      "KnownIssue"
+     ],
+     "cases": null,
+     "fate": [],
+     "known_issue": true
+    },
+    "masterComputeIsPassedToTheFramework": {
+     "pins": "the wrapper took masterCompute but didn't pass it on, so with false the master still converted (and a master job sized for waiting ran out of memory)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "voxelSizesAreWritten": {
+     "pins": "voxel sizes are written",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "zarrInput": {
+     "pins": "zarr input",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "PSFAnalysisTest": {
+   "file": "tests/analysis/PSFAnalysisTest.m",
+   "pins": "XR_psf_analysis_wrapper (\"PSF analysis\" in demo_useful_tools.m): deskew the PSF, then plot it and its OTF against a Richards & Wolf widefield PSF. Even for a 64 x 64 x 101 PSF this needs ~22 GB of RAM (the plots are simulated on a 1001^3 double grid) and ~80 s, so it is skipped on machines with less than 32 GB (e.g., GitHub runners).",
+   "category": "data",
+   "owner": "B06",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "analysisWritesFiguresAndInfo": {
+     "pins": "analysis writes figures and info",
+     "tags": [
+      "Integration",
+      "Slow"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "detectionInfoIsMovedIntoPlace": {
+     "pins": "XR_psf_detection_and_analysis_wrapper's tasks count as done once their info file exists, so it must not be saved in place",
+     "tags": [
+      "Integration",
+      "Slow"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "plotDataMatchWholeGrid": {
+     "pins": "the PSF and OTF on the 1001^3 simulation grid are kept as their data regions (the grid is zero elsewhere); the slices must equal those of the whole grid (the reference needs it)",
+     "tags": [
+      "Integration",
+      "Slow"
+     ],
+     "cases": [
+      "psfCase=centered",
+      "psfCase=paddedZ",
+      "psfCase=largerThanGrid",
+      "psfCase=maxOutsideGrid"
+     ],
+     "fate": []
+    }
+   }
+  },
+  "PunctaRemovalTest": {
+   "file": "tests/analysis/PunctaRemovalTest.m",
+   "pins": "XR_ExM_PunctaRemoval_zarr (expansion microscopy puncta removal): a large stained structure and a few small, very bright puncta on a dark background. The puncta must be removed, the structure kept, and the output must keep the input size.",
+   "category": "data",
+   "owner": "B08",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "emptyBackgroundMaskTakesTheBaseThreshold": {
+     "pins": "with BaseThreshold, the threshold also takes the mode of the MIP's background mask; for an empty mask (here a MIP too small for its opening and erosion by a disk of 5) the mode of single or double data is NaN, which became Inf (or MaxThreshold) and removed the whole batch. The base threshold stands in for it, as it already did for integer data (whose mode of nothing is 0)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "interpolatedBackgroundOneValueDeepInZ": {
+     "pins": "a background estimated in batches as deep as the volume is one value deep in z, which MATLAB's arrays drop: imresize3 of a batch's background failed (MATLAB:badsubscript). The plane's interpolation is the background at every z, the same as for the plane twice in z",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "parametersFileHoldsTheParameters": {
+     "pins": "parameters.json was written with its text as fprintf's format: a % in a value (here in the folder name) cut the file off there",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "punctumAtACornerIsFilledFromTheNearestPixels": {
+     "pins": "the linear fill (fillmissing2) left the removed pixels of a punctum at a corner of the image NaN, outside the convex hull of the known pixels, and a later pass on that volume failed in imregionalmax (MATLAB:imregionalmax:expectedNonNaN); they take the value of the nearest pixel, so the fills stay within the values of the pixels that are kept",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "removesPunctaWithDefaultThresholds": {
+     "pins": "the task string used to be invalid with the default (empty) thresholds, and the block function couldn't handle them",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "removesPunctaWithScalarThresholds": {
+     "pins": "the task string used to pass parameters the block function doesn't take, and the block called a misspelled function",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   },
+   "reopened": [
+    "interpolatedBackgroundOneValueDeepInZ",
+    "punctumAtACornerIsFilledFromTheNearestPixels",
+    "emptyBackgroundMaskTakesTheBaseThreshold"
+   ]
+  },
+  "UnmixChannelsTest": {
+   "file": "tests/analysis/UnmixChannelsTest.m",
+   "pins": "channel unmixing (demo_useful_tools.m, \"Channel Unmixing\" sections): out = max(0, sum_c factor(c) * (ch_c - constBackground(c))) + constOffset, computed by unmix_channels_sum (unmix_channels_sum_mex in one pass, or the MATLAB code where the mex is missing)",
+   "category": "data",
+   "owner": "B02",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "flatFieldCorrectionBeforeUnmixing": {
+     "pins": "1f40f4c added flat-field correction to unmixing; 824f476 fixed flat-field/background images that are not single (as read from uint16 tiffs), which made the mex reject them and fall back to the slow MATLAB path",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "frameMatchesTheOriginalCode": {
+     "pins": "the frame function computes the sum in unmix_channels_sum, at once (channels as read that take with the result at most 8 bytes per voxel) or one channel at a time: the same values as the per-channel code it replaced, with flat field correction, gaussian filtering, a channel with factor 0 (not read), backgrounds, offsets, and single channels",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "gaussianUnmixingBlursTheOtherChannel": {
+     "pins": "'gaussian' mode filters each channel with its sigma (one row per channel, [sy, sx, sz]) before the weighted sum",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "gaussianUnmixingThroughDataWrapper": {
+     "pins": "the wrapper used to format the sigma matrix (one row per channel) as a row vector",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "imagesWithoutAllChannelsAreLeftOut": {
+     "pins": "time points without all channels failed the grouping by channels; their images are left out with a warning, as the wrapper says (and the second folder was grouped with the channels of the first one's files)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeFileResultsAreTheZarrFilesOfTheTasks": {
+     "pins": "with largeFile the tasks (XR_unmix_channels_zarr) write zarr, also without saveZarr, but the wrapper gave the job framework .tif results: it waited for files no task writes and ran each task three times (about 6 minutes even in local mode)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeFileTasksRunOnce": {
+     "pins": "(as above) the job framework finds the result of a large-file task after its first run",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "linearUnmixingAsInDemo": {
+     "pins": "linear unmixing as in demo",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "memAllocateIsInGigabytes": {
+     "pins": "979fa55 regression: memAllocate (GB) was computed in bytes, so every Slurm job requested the maximum number of CPUs",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "mexMatchesTheMatlabCode": {
+     "pins": "uint8, uint16, single and double channels (single and double with NaN, Inf, -0, huge values and values that round at .5), mixed, with backgrounds and offsets (also 0, NaN and single), factors and backgrounds that single can't represent, 0 and Inf; 3D, 2D, a vector, sizes around the mex's blocks of 8192, more blocks than threads, and empty",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "outClass=uint8",
+      "outClass=uint16",
+      "outClass=single",
+      "outClass=double"
+     ],
+     "fate": []
+    },
+    "mexRejectsInvalidInput": {
+     "pins": "mex rejects invalid input",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "otherClassesUseTheMatlabCode": {
+     "pins": "other channel and result classes are computed in MATLAB, without a mex fallback",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "partialSumsGiveTheSameResult": {
+     "pins": "channels added one at a time to a partial sum (dtype empty), then clipped, offset and cast (no channels and the sum), give the result of one call, bit for bit: uint8, uint16, double and single channels (single ones are added in place by MATLAB), with the mex and with the MATLAB code",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "sumRoundsAsMatlab": {
+     "pins": "products with a double factor and a double offset are rounded to single once (not computed in single), sums in single, cast rounds half away from zero (0.49999997 is 0, uint16() gives 1) and saturates, NaN and negative sums are 0",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "unmixSecondChannelAsSingle": {
+     "pins": "unmix second channel as single",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "zarrBlocksMatchTheOriginalCode": {
+     "pins": "the linear and gaussian zarr block functions with batches that don't divide the image, as the per-channel code they replaced: uint16 channels summed at once, filtered and single channels one at a time",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "zarrFunctionKeepsResultOfAnotherRun": {
+     "pins": "a copy from another run (its own uuid) that finds the result published replaced it with its own, incomplete result",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "zarrFunctionMatchesFrameFunction": {
+     "pins": "XR_unmix_channels_zarr (\"Channel Unmixing for Zarr Files\") processes in batches; small batches must give the same result",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "zarrInputAndOutput": {
+     "pins": "zarr input and output",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   },
+   "reopened": [
+    "largeFileResultsAreTheZarrFilesOfTheTasks",
+    "largeFileTasksRunOnce"
+   ]
+  }
+ }
+}

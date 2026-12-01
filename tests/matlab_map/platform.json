@@ -1,0 +1,489 @@
+{
+ "folder": "platform",
+ "classes": {
+  "MexFallbackTest": {
+   "file": "tests/platform/MexFallbackTest.m",
+   "pins": "mex_fallback, which records where the MATLAB code runs instead of a mex (warning once per mex, error and session if the mex exists), and the check of pktest.TestCase that fails a test in which that happened unless the test expects it (expectMexFallback), a known platform gap or a rejection by design. crop3d is the example: a bbox column makes crop3d_mex fail ('Input range for bbox is not 6', as...",
+   "category": "matlab_only",
+   "owner": "E04",
+   "phase": 1,
+   "finished": true,
+   "fate": [
+    "na:mex_fallback records where MATLAB code ran instead of a mex; the port has one implementation per function, without a fall-back path"
+   ],
+   "methods": {
+    "designedRejectionIsRecordedWithoutWarning": {
+     "pins": "designed rejection is recorded without warning",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "eachErrorOfAMexWarnsOnce": {
+     "pins": "a failure that doesn't matter (e.g., a missing file) doesn't hide a later failure of the same mex with another error",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "eachMexWarnsOnce": {
+     "pins": "each mex warns once",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "failedMexWarnsOnceAndIsRecorded": {
+     "pins": "failed mex warns once and is recorded",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "fallbackInAClassSetupFailsTheFirstTest": {
+     "pins": "fallback in aclass setup fails the first test",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "functionsInPackagesAreFound": {
+     "pins": "(e.g., MATLAB's built-in resize mex of imresize3_fast)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "missingMexIsRecordedWithoutWarning": {
+     "pins": "e.g. a mex not built for the platform: calling it errors",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "pluginSummarizesTheFallbacksOfARun": {
+     "pins": "plugin summarizes the fallbacks of arun",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "recordsAreCountedPerMexKindAndIdentifier": {
+     "pins": "records are counted per mex kind and identifier",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "resetClearsTheRecordsAndWarnings": {
+     "pins": "reset clears the records and warnings",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "testsFailWithAnUnexpectedFallback": {
+     "pins": "a test class of pktest.TestCase with fallbacks, run here",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "unexpectedFallbacksAreThoseOfExistingAndUntrackedMissingMex": {
+     "pins": "unexpected fallbacks are those of existing and untracked missing mex",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "unusedMexWithoutAnErrorWarns": {
+     "pins": "code that checks that a mex exists and runs the MATLAB code anyway (e.g., a wrong check) calls it without an error",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "warningIsOneLineWithTheMexItsErrorAndTheCaller": {
+     "pins": "warning is one line with the mex its error and the caller",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "warningsTurnedOffDoNotUseUpTheWarning": {
+     "pins": "callers may turn warnings off (getImageSize hides tiff tag warnings), the next fallback with warnings on still warns",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "MexInputCheckTest": {
+   "file": "tests/platform/MexInputCheckTest.m",
+   "pins": "the input checks of the PetaKit5D mex functions: inputs they used to read or write out of bounds with (more dimensions than they copy into fixed arrays, sparse arrays, whose memory has only the nonzero values, bounding boxes that aren't double, start before 1 or end past the output, NaN coordinates, zero or negative steps, empty inputs, too few outputs) raise an error with the mex's identifier,...",
+   "category": "data",
+   "owner": "E04",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "crop3dChecksItsInputs": {
+     "pins": "crop3d checks its inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K01"
+    },
+    "crop4dChecksItsInputs": {
+     "pins": "crop4d checks its inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K01"
+    },
+    "deskewRotateWarpChecksItsInputs": {
+     "pins": "deskew rotate warp checks its inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K03"
+    },
+    "flatFieldCorrectionChecksItsInputs": {
+     "pins": "flat field correction checks its inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K07"
+    },
+    "indexing3dChecksItsInputs": {
+     "pins": "indexing3d checks its inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K01"
+    },
+    "indexing4dChecksItsInputs": {
+     "pins": "indexing4d checks its inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K01"
+    },
+    "mipMexCheckTheirInputs": {
+     "pins": "mip mex check their inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K02"
+    },
+    "omwBackProjectorWindowNeedsBothOutputs": {
+     "pins": "omw back projector window needs both outputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K05"
+    },
+    "pointDetectionMexCheckTheirInputs": {
+     "pins": "point detection mex check their inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "C02"
+    },
+    "replaceNanMatlabCodeMatchesTheMex": {
+     "pins": "replace_nan_with_value.m, which runs where the mex isn't built (macOS), gives the results and errors of the mex (it runs here as a copy under another name, beside the mex where it is built)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "replaceNanTakesADoubleValueForSingleInput": {
+     "pins": "replace_nan_with_value read the value's first bytes as an element of the input's class, so a double value for single input gave the single of its low 4 bytes (0 for 5), and a single value for double input was rejected (where the mex isn't built, its MATLAB code runs)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "singleVolumeGetsTheValueXRLocmax3dPasses": {
+     "pins": "XR_locmax3d calls replace_nan_with_value(img, -1e8), so that NaNs are no local maxima; in a single volume they became 0",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "skewedSpaceInterpChecksItsInputs": {
+     "pins": "skewed space interp checks its inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K03"
+    },
+    "skewedSpaceInterpWarpChecksItsInputs": {
+     "pins": "skewed space interp warp checks its inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K03"
+    },
+    "stitchMexCheckTheirInputs": {
+     "pins": "stitch mex check their inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "K04"
+    }
+   }
+  },
+  "MexInventoryTest": {
+   "file": "tests/platform/MexInventoryTest.m",
+   "pins": "every mex function built for Linux must also be built for Windows and ARM macOS, except the known gaps (pktest.mexPlatformGaps, which also tells pktest.TestCase which missing mex functions are expected). This catches a mex function that is added or rebuilt for one platform but not committed for the others. Linux binaries are the reference set.",
+   "category": "matlab_only",
+   "owner": "E04",
+   "phase": 1,
+   "finished": true,
+   "fate": [
+    "na:inventory of the prebuilt MATLAB mex binaries per platform; the port builds its extension modules on every platform in CI"
+   ],
+   "methods": {
+    "everyLinuxMexIsBuiltForThisPlatform": {
+     "pins": "every linux mex is built for this platform",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "MexLockTest": {
+   "file": "tests/platform/MexLockTest.m",
+   "pins": "on macOS, MATLAB crashed on exit (segmentation fault, exit status 137) after a session had called a mex file built with GCC's OpenMP: its runtime leaves thread exit handlers in the mex file, which MATLAB unloads at exit before the threads end. A mex file that uses OpenMP keeps itself loaded (mexLock, on macOS) from its first call; omw_backprojector_mex, min_bbox_3d_mex, replace_nan_with_value a...",
+   "category": "matlab_only",
+   "owner": "E04",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "macOSMexFilesStayLoadedAfterTheirFirstCall": {
+     "pins": "the binaries of those sources are locked after a call. A call without inputs is enough: the lock comes before the input checks, whose error the test ignores.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "openMPMexSourcesLockThemselves": {
+     "pins": "(reads the sources, so it runs on any OS)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "MexPackagingTest": {
+   "file": "tests/platform/MexPackagingTest.m",
+   "pins": "the ARM macOS binaries must only load libraries that every Mac has or that ship next to them, the Linux cpp-tiff/cpp-zarr binaries must use their own codecs, and the other Linux mex files must not name folders of the machine they were built on. This reads the Mach-O load commands and ELF dynamic sections, so it runs on any OS and doesn't depend on what is installed on the runner.",
+   "category": "matlab_only",
+   "owner": "E04",
+   "phase": 1,
+   "finished": false,
+   "fate": [
+    "na:libraries the prebuilt MATLAB mex binaries load; the libraries of the port's wheels are checked by E07"
+   ],
+   "methods": {
+    "linuxMexFilesNameNoFoldersOfTheBuildMachine": {
+     "pins": "Linux mex files built with a compiler outside the system folders kept its library folder, an absolute path on the build machine, as their RPATH, and patchelf --remove-rpath left that path in their dynamic string table. They need neither: they use the runtime libraries that MATLAB or the system loads. Their RPATH and RUNPATH may only name folders relative to the file ($ORIGIN), and no string of...",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "linuxTiffZarrBinariesUseTheirOwnCodecs": {
+     "pins": "on Linux, once Tiff or imread had loaded MATLAB's libtiff, the cpp-tiff mex files called it instead of their own (before cpp-tiff/cpp-zarr v1.7.3), so readtiff couldn't read zstd tiffs in that session. Their libraries must bind their own symbols first (-Bsymbolic), and the mex files must not call a codec themselves (that call would go to MATLAB's).",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "macArmBinariesOnlyLoadBundledOrSystemLibraries": {
+     "pins": "the PetaKit5D .mexmaca64 files used to load Homebrew's libgomp by absolute path, so on a Mac without Homebrew gcc@13 they only loaded if cpp-tiff/cpp-zarr had loaded the bundled libgomp first. They now load the libgomp bundled with cpp-tiff (@rpath); cpp-tiff/cpp-zarr load theirs from next to them (@loader_path).",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "macArmMexFilesShareTheBundledOpenMPRuntime": {
+     "pins": "each PetaKit5D .mexmaca64 file had an OpenMP runtime of its own (libgomp linked statically) or Homebrew's, besides the one cpp-tiff and cpp-zarr load, and searched Homebrew folders (LC_RPATH). They must load the libgomp bundled with cpp-tiff through @rpath, from io/cpp-tiff/macArm relative to their folder, and search only folders relative to themselves. The vendored binaries are left out.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "NoSlurmFixtureTest": {
+   "file": "tests/platform/NoSlurmFixtureTest.m",
+   "pins": "pktest.NoSlurmFixture, which all tests share: besides hiding the Slurm commands, it hides the Slurm job the tests run in, so the code under test acts as outside a job wherever the tests run. A master in a Slurm job computes only the tasks that fit the job's memory, so in a job of 16 GB TaskMetricsTest/masterComputedTasksAreRecordedAsMaster failed, while it passed in larger jobs and outside Slurm.",
+   "category": "framework_design",
+   "owner": "J01",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "slurmJobOfTheTestsIsHiddenAndRestored": {
+     "pins": "slurm job of the tests is hidden and restored",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "PathShadowingTest": {
+   "file": "tests/platform/PathShadowingTest.m",
+   "pins": "setup.m puts every folder of the repo on the path, so a function defined in two places silently resolves to whichever folder comes first, and a repo function with the name of a MATLAB function hides it. Both make fixes \"not take effect\" and break with path changes or new MATLAB releases.",
+   "category": "matlab_only",
+   "owner": "E04",
+   "phase": 1,
+   "finished": false,
+   "fate": [
+    "na:shadowing on the MATLAB path that setup.m builds with genpath; Python packages have namespaces"
+   ],
+   "methods": {
+    "noFunctionShadowsMatlab": {
+     "pins": "e.g., a new MATLAB release adding a function with the same name as a repo function",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "noNewDuplicateFunctionNames": {
+     "pins": "no new duplicate function names",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "pipelineUsesExpectedCopies": {
+     "pins": "pipeline uses expected copies",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "setupLeavesThePythonPackageOffThePath": {
+     "pins": "python/ holds the Python package. Its MATLAB files run MATLAB for the Python tests, which put them on the path themselves.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "WaitsOfASecondTest": {
+   "file": "tests/platform/WaitsOfASecondTest.m",
+   "pins": "pktest.waitsOfASecondProblem, the check of the wrappers' waits between their looks for results (pktest.verifyWaitsOfASecond): the wrapper tests checked that every wait was exactly a second, and failed now and then on slow CI runners (waits of 1 and 1.19 s on GitHub's macOS runner), where wait_for_files waits longer after a slow look, as it should. Whole-round waits between looks, which the wrap...",
+   "category": "matlab_only",
+   "owner": "E04",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "otherCountsAndWaitsAreWrong": {
+     "pins": "other counts and waits are wrong",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "verifyGivesTheWaits": {
+     "pins": "the wrapper tests' diagnostic names the waits",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "waitsAfterSlowLooksAreRight": {
+     "pins": "ten times a look of 0.1185 s, and the rest of a 3 s round",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "waitsOfASecondAreRight": {
+     "pins": "waits of asecond are right",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "wholeRoundWaitsAreWrong": {
+     "pins": "whole round waits are wrong",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  }
+ }
+}

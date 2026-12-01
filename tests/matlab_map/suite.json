@@ -1,0 +1,25 @@
+{
+ "oracle_commit": "45b2bb1",
+ "matlab": "24.2.0.2863752 (R2024b) Update 5",
+ "computer": "GLNXA64",
+ "n_all": 1758,
+ "n_default": 1748,
+ "folders": {
+  "analysis": 86,
+  "cluster": 11,
+  "crop": 72,
+  "decon": 399,
+  "demo_data": 4,
+  "deskew_rotate": 229,
+  "flatfield": 8,
+  "framework": 301,
+  "golden": 8,
+  "io": 90,
+  "isolation": 23,
+  "pipeline": 38,
+  "platform": 47,
+  "point_detection": 6,
+  "stitch": 211,
+  "tools": 225
+ }
+}

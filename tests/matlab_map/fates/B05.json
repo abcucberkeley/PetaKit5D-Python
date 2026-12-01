@@ -1,0 +1,67 @@
+{
+ "task": "B05",
+ "classes": {
+  "FSCAnalysisTest": {
+   "finished": true,
+   "methods": {
+    "noisierIterationHasWorseResolution": [
+     "pytest:tests/tools/test_fsc.py::test_noisier_iteration_has_worse_resolution",
+     "oracle:tests/tools/test_fsc.py::wrapper.noisier.*"
+    ],
+    "existingResultsAreNotRecomputed": [
+     "pytest:tests/tools/test_fsc.py::test_existing_results_are_not_recomputed",
+     "oracle:tests/tools/test_fsc.py::wrapper.rerun_warns"
+    ],
+    "resultIsMovedIntoPlace": [
+     "pytest:tests/tools/test_fsc.py::test_result_is_moved_into_place"
+    ],
+    "oneImageMatchesResizingTheWholeImage": [
+     "pytest:tests/tools/test_fsc.py::test_one_image_matches_resizing_the_whole_image",
+     "oracle:tests/tools/test_fsc.py::one_image.*"
+    ],
+    "shellCacheFollowsParameters": [
+     "pytest:tests/tools/test_fsc.py::test_shell_cache_follows_parameters",
+     "oracle:tests/tools/test_fsc.py::fsc.cache.*"
+    ],
+    "imagesWithoutSignalHaveNoFSC": [
+     "pytest:tests/tools/test_fsc.py::test_images_without_signal_have_no_fsc",
+     "oracle:tests/tools/test_fsc.py::fsc.err.zero"
+    ],
+    "oddNumberOfSectorsIsRefused": [
+     "pytest:tests/tools/test_fsc.py::test_odd_number_of_sectors_is_refused",
+     "oracle:tests/tools/test_fsc.py::fsc.odd_angles",
+     "oracle:tests/tools/test_fsc.py::one_image.zUp_odd_angles"
+    ],
+    "regionsAreCentredOnEachFile": [
+     "pytest:tests/tools/test_fsc.py::test_regions_are_centred_on_each_file",
+     "oracle:tests/tools/test_fsc.py::wrapper.regions.interval.*",
+     "oracle:tests/tools/test_fsc.py::wrapper.regions.single_region.*"
+    ],
+    "sectorsInsideTheConesAreNaN": [
+     "pytest:tests/tools/test_fsc.py::test_sectors_inside_the_cones_are_nan",
+     "oracle:tests/tools/test_fsc.py::fsc.missing_sectors.*"
+    ],
+    "twoImageAnalysisRuns": [
+     "pytest:tests/tools/test_fsc.py::test_two_image_analysis_runs",
+     "oracle:tests/tools/test_fsc.py::two_image.*"
+    ]
+   }
+  },
+  "TaskStateLeakTest": {
+   "methods": {
+    "fscAnalysisReadsAChangedFileAgain": [
+     "na:the port's FSC keeps no image between calls (MATLAB's cache of the last file's image), only windows and frequency shells keyed by their parameters",
+     "pytest:tests/tools/test_fsc.py::test_shell_cache_follows_parameters"
+    ],
+    "fscAnalysisSeesAChangedSizeAtTheSameTime": [
+     "na:the port's FSC keeps no image between calls (MATLAB's cache of the last file's image), only windows and frequency shells keyed by their parameters",
+     "pytest:tests/tools/test_fsc.py::test_shell_cache_follows_parameters"
+    ],
+    "fscFrameLeavesNoImageInTheCache": [
+     "na:the port's FSC keeps no image between calls (MATLAB's cache of the last file's image), only windows and frequency shells keyed by their parameters",
+     "pytest:tests/tools/test_fsc.py::test_shell_cache_follows_parameters"
+    ]
+   }
+  }
+ }
+}

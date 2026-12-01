@@ -1,0 +1,1415 @@
+{
+ "folder": "stitch",
+ "classes": {
+  "FeatherBlendingTest": {
+   "file": "tests/stitch/FeatherBlendingTest.m",
+   "pins": "feather_blending_3d, which blends the tiles of a batch of processStitchBlock by their distance maps: the whole batch, or, for a batch that isn't full, the common overlap region of the tiles, written at bbox into the block that holds the tiles. The mex takes uint16 and single tiles with single weights; the MATLAB code blends the others.",
+   "category": "data",
+   "owner": "K04",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "largeFileMapsWithZNotLast": {
+     "pins": "compute_tile_bwdist_mip_slabs of data with z not last: the map (turned back to the data's order) was written with the turned size, so it failed unless the slab is a cube",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S06"
+    },
+    "oneBoxForThePerTileMaps": {
+     "pins": "compute_tile_distance_transform with one distance box for per-tile maps (as the frame passes a 1 x 6 distBboxes when it turns singleDistMap off for tiles of other sizes): index error for the second tile. The box is the box of each tile's map.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S06"
+    },
+    "overlapIsBlendedIntoTheBlock": {
+     "pins": "the MATLAB code wrote its blend (single) into a copy of a block of another class (indexing4d_mex rejects the mix), which it dropped: the block came back with the tiles' values, so uint8 tiles in a batch that isn't full weren't blended",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "classes=uint8Tiles",
+      "classes=doubleTiles",
+      "classes=uint16TilesDoubleWeights",
+      "classes=singleTilesDoubleWeights"
+     ],
+     "fate": []
+    },
+    "overlapIsBlendedIntoTheBlockWithoutIndexingMex": {
+     "pins": "without indexing4d_mex (a stub that errors) indexing4d writes into a copy of the block, which must be kept",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "perTileMapsFollowTheDataOrder": {
+     "pins": "compute_tile_bwdist, a tile's map without the overlap regions (rows x, y, z): the regions were read as [y x z] of the tile (turned to put z last), whose axes are x, y, z then (and for 'x,y,z' data), so x and y were exchanged in the maps of data orders other than 'y,x,z'. The maps of the same tiles in each data order must be those of 'y,x,z', in that order.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "dataOrder=x_y_z",
+      "dataOrder=z_y_x",
+      "dataOrder=z_x_y"
+     ],
+     "fate": [],
+     "owner": "S06"
+    },
+    "singleMapWithoutLocationIds": {
+     "pins": "compute_tile_distance_transform with singleDistMap (its default) and no locIds (its default) failed (index of an empty cell): the tiles are of one location, as with locIds of ones",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S06"
+    }
+   },
+   "reopened": [
+    "largeFileMapsWithZNotLast",
+    "oneBoxForThePerTileMaps",
+    "perTileMapsFollowTheDataOrder",
+    "singleMapWithoutLocationIds"
+   ]
+  },
+  "ImageListGenerationTest": {
+   "file": "tests/stitch/ImageListGenerationTest.m",
+   "pins": "XR_generate_image_list_wrapper: image list csv files (stage coordinates for stitching) from tile lists, tile positions, and encoder slice lists. The tile_position cases follow demo_phase_and_2photon_stitching.m and check that the generated list stitches synthetic tiles back to the ground truth.",
+   "category": "data",
+   "owner": "S01",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "encoderListsForMultipleDatasets": {
+     "pins": "one image list per dataset folder (regression for ef90ba3: a cell of data paths was passed on as is and errored)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "encoderSliceListCoordinates": {
+     "pins": "stage coordinates come from the first MCS2 position of each tile in the SliceList csv files",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tileListCoordinates": {
+     "pins": "tile list coordinates",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tileListOfASingleTile": {
+     "pins": "the minimum tile index of a single tile was the minimum over its axes, so the tile was placed away from the origin",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tileNamesWithoutStandardChannel": {
+     "pins": "tile names that match neither LLSM pattern (no '_ch[0-9]_'): the list must still be generated (regression for 881d319, 'expression' was undefined), and the stitching channel, which is only in mappedFilename, must select the process function (regression for abff2bc, it was silently skipped)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tilePositionStepsForNonSquareTiles": {
+     "pins": "the x and y steps used to be swapped for non-square tiles",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tilePositions2DPhase": {
+     "pins": "2D tiles with standard names, objective/IO scan and overlap in pixels; the generated list stitches the tiles exactly",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tilePositions3DNonStandardNames": {
+     "pins": "2-photon style tiles (Tile_ch0_000x_000y_000z_0000t.tif) with overlap in um and flipped x and z axes ('-x,y,-z'), as in demo_phase_and_2photon_stitching.m",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tilePositionsOf2DZarrTiles": {
+     "pins": "the size of a 2D zarr tile (here made without the z axis createzarr adds by default; the list reads only its header) is [ny, nx], that of a 2D tiff [ny, nx, 1], and indexing it as [y, x, z] errored; the list must be that of the same tiles as tiff files",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tilePositionsOfASingleTile": {
+     "pins": "the mode of the sizes of a single tile (a 1 x 3 row) was a single number, and indexing it as [y, x, z] errored",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   },
+   "reopened": [
+    "tileListOfASingleTile",
+    "tilePositionsOf2DZarrTiles",
+    "tilePositionsOfASingleTile"
+   ]
+  },
+  "PhaseFlatFieldCorrectionTest": {
+   "file": "tests/stitch/PhaseFlatFieldCorrectionTest.m",
+   "pins": "XR_phase_image_flat_field_correction (the preprocessing of 2D phase tiles in demo_phase_and_2photon_stitching.m): subtract a Gaussian blurred image (sigma 100), add a constant, estimate the flat field of all tiles with BaSiC, and divide by it.",
+   "category": "data",
+   "owner": "B07",
+   "phase": 2,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "correctsTilesWithEstimatedFlatField": {
+     "pins": "corrects tiles with estimated flat field",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "RegistrationXcorrTest": {
+   "file": "tests/stitch/RegistrationXcorrTest.m",
+   "pins": "the normalized cross-correlation of the registration in the window of the max shifts (normxcorr3_max_shift -> normxcorr3_fast with a bbox -> normxcorr3_window_mex on Linux) against the computation of the whole output: the mex runs the same FFTW transforms as MATLAB's fftn and ifftn and the cumulative sums of the window sums in double, only for the window, so every value is the same bit for bit...",
+   "category": "data",
+   "owner": "K06",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "faintRegionsHaveTheirNCC": {
+     "pins": "windows of a faint region (a contrast of a few counts next to hundreds) are not flat to single precision: their NCC is that of double precision, not 0",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "fastFFTFindsTheSameShift": {
+     "pins": "fast fftfinds the same shift",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "fastFFTIsCloseInEveryWindow": {
+     "pins": "fastFFT's smaller FFTs (no wrap-around in the window) change the correlation only by rounding; the integral images stay the same",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "xcorrSize=evenOdd",
+      "xcorrSize=y64",
+      "xcorrSize=x64",
+      "xcorrSize=z64",
+      "xcorrSize=split",
+      "xcorrSize=thinTemplate",
+      "xcorrSize=singleSlice",
+      "xcorrSize=twoD",
+      "xcorrSize=equal"
+     ],
+     "fate": []
+    },
+    "flatWindowsAreZero": {
+     "pins": "windows of an exactly flat region (as the background of flat-field corrected data) have no NCC: 0, not the rounding errors of their sums divided by each other (here, with a wide range of intensities, up to about 4.5). The others are the NCC of double precision.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "linesAreGroupedAsMatlabDoes": {
+     "pins": "'fft1' transforms the columns as MATLAB's fft(X, [], 1) does: in its parallel mode, MATLAB halves the columns until a piece has at most 32, then runs each piece in groups of four from its start and the rest alone; without it (or when n * N * (bits of n) <= 98304), the whole range so. MATLAB's own fft of a piece of at most 32 columns, or of four or one, runs as one group (or alone), which gives...",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "lowContrastOnALargeOffset": {
+     "pins": "data with a large offset (16-bit data shifted by 2^15) and a contrast of a few counts: in single precision the correlation and the window sums of the NCC kept the offset, whose rounding was larger than the NCC itself (|NCC| up to about 10, the peak at a wrong shift). The NCC is now that of double precision.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "maxShiftEqualsTheWholeOutputsMax": {
+     "pins": "normxcorr3_max_shift finds the shift of a moved texture and gives the same shift, maximum and window as the whole output did",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "maxShiftOf2DImages": {
+     "pins": "2D images errored: the window's upper bound was capped with size(C), which has 2 elements for a 2D output",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "mexPartsEqualMatlabs": {
+     "pins": "the mex's correlation and window sums equal those of the MATLAB code (fftn/ifftn, cumulative sums in double) in the window",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "xcorrSize=evenOdd",
+      "xcorrSize=y64",
+      "xcorrSize=x64",
+      "xcorrSize=z64",
+      "xcorrSize=split",
+      "xcorrSize=thinTemplate",
+      "xcorrSize=singleSlice",
+      "xcorrSize=twoD",
+      "xcorrSize=equal"
+     ],
+     "fate": []
+    },
+    "mexRejectsInvalidInputs": {
+     "pins": "mex rejects invalid inputs",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "mipSlabRegistrationTakesTheAxesOfTheDataOrder": {
+     "pins": "cross_correlation_registration_3d_mip_slabs (large files) named the slab of the data's dimension i by the axis of index i (right only for y,x,z), and divided the max offsets (xyz, as cross_correlation_registration_3d reads them) by the pooling of the dimension of their index: in the slabs of y and x of y,x,z data, x and y got each other's bounds (halved here). The same pair in each data order m...",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "nccDoesNotDependOnTheThreadCount": {
+     "pins": "the means, the sum and the variances of the template and the image (89000 or more elements each) were MATLAB's, which change in the last bits with the number of threads, and with them the NCC of double data in most values (of single data rarely: at windows at the flatness threshold). Now the NCC is the same at 2, 4 and 24 threads as at 1: the MATLAB code (double) and the mex (single, on Linux).",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "pairRegistrationTakesTheAxesOfTheDataOrder": {
+     "pins": "cross_correlation_registration_3d took the dimensions of x, y and z as data_order_mat == 1, 2, 3 (the inverse permutation), and MaxOffset (xyz, as the shift assignment takes it) by them too: with z not last, x got z's max offset, and in 3-cycle data orders (e.g., 'z,x,y') other axes' downsampling. The same pair of tiles in each data order must give the shift of 'y,x,z' data. Tile 2 is 6 voxels...",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "resultsDoNotDependOnTheThreadCount": {
+     "pins": "as MATLAB's FFTs: the groups of lines don't depend on the threads",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "unsupportedCallsRunTheMatlabCode": {
+     "pins": "double data runs the MATLAB code (by design, without a fallback record of the mex)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "validAndSameShapes": {
+     "pins": "'valid' started along x at the template's size along y, which gave a wrong part (and size) for templates of different sizes along y and x",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "windowEqualsTheWholeOutput": {
+     "pins": "the window of normxcorr3_fast (whole output, corners, single elements, random parts) equals the part of the whole output",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "xcorrSize=evenOdd",
+      "xcorrSize=y64",
+      "xcorrSize=x64",
+      "xcorrSize=z64",
+      "xcorrSize=split",
+      "xcorrSize=thinTemplate",
+      "xcorrSize=singleSlice",
+      "xcorrSize=twoD",
+      "xcorrSize=equal"
+     ],
+     "fate": []
+    },
+    "withoutTheMexTheMatlabCodeRuns": {
+     "pins": "where the mex is missing (or not used), the whole output is computed and cropped",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "StitchBlockTest": {
+   "file": "tests/stitch/StitchBlockTest.m",
+   "pins": "processStitchBlock, which blends the tiles of each stitching batch (block), on batches made here: feather blending of large files (distance maps pooled in z, poolSize [1 1 2]), where the minor tiles (weights far below the major tile's) are read only where the major tile has no data or doesn't reach; the blend method's name; and blocks with a border (BorderSize) through XR_stitching_frame_zarr_d...",
+   "category": "data",
+   "owner": "S07",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "blocksWithABorderGiveTheSameVolume": {
+     "pins": "with BorderSize, the blocks of a tile reached past its ends (where its end or start lies in a neighbor's border) and readzarr refused, and the last (smaller) batch was cropped to the batch size; a border changes no voxel of the stitched volume. Two by two tiles, 4 x 4 x 2 batches.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "borderBlend=feather",
+      "borderBlend=none"
+     ],
+     "fate": []
+    },
+    "featherBlendMethodInAnyCase": {
+     "pins": "the feather steps compared the method with strcmpi and the merge with strcmp, so 'Feather' computed the weights, then failed in tile_blending_3d ('Unsupported blending method')",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeFileHoleOfTheMajorTileGetsTheMinorTiles": {
+     "pins": "the box of the voxels without data in the major tile is in the coordinates of the tiles' overlap region, but was used as the batch's: the minor tile was read at another place (where the major tile has data) and the hole stayed 0. Tiles cut from a volume; the major tile has a hole that a minor tile fills.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeFileMinorTileOutsideTheMajorTileIsRead": {
+     "pins": "the minor tiles the major tile doesn't cover were never read (~any(major_cover(~minor_inds)) is always false): their parts outside it stayed 0. Where they are inside, the major tile wins; here the minor tile's values are 1000 above.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "StitchGeometryTest": {
+   "file": "tests/stitch/StitchGeometryTest.m",
+   "pins": "geometry helpers of the stitching: overlaps of tile cuboids (check_cuboids_overlaps), the region of a minor tile that the major tiles leave uncovered (check_major_tile_cover), and the axis order check of XR_stitching_frame_zarr_dev_v1",
+   "category": "data",
+   "owner": "S03",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "axisOrderMustBeAPermutationOfXYZ": {
+     "pins": "the check never raised (~regexpi(...) is false for no match too), so the stitching sorted any order into some permutation; 'z,x,y' was missing from it. It comes before the tiles are read, so the tiles here don't exist: valid orders end in another error later (the tiles' sizes, which the MATLAB code also tries after the mex).",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "cuboidsThatOnlyTouchDoNotOverlap": {
+     "pins": "cuboids that share only a face, an edge or a corner don't overlap, also for a caller that asks for one output: the stitching's recheck after the registration's shifts did, and so kept such pairs, with half-overlap regions computed from a zero overlap",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "majorTileCoverBoxHoldsEveryUncoveredPiece": {
+     "pins": "a major tile covers the middle of a minor tile: the box of the minor tile's region that large-file feather blending reads must hold the uncovered pieces on both sides (it ended at the smallest end of the pieces, so the second was left out)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "StitchHelperMexTest": {
+   "file": "tests/stitch/StitchHelperMexTest.m",
+   "pins": "stitching helpers that run a mex with MATLAB code as the fallback and that the stitching tests don't reach: the crop of a long registration region to its brightest part (crop_subregion_by_intensity, crop3d_mex; the same at any number of threads) and the check that the major tiles of a batch have data at every voxel (check_major_tile_valid, any_4th_dim_mex); the edge erosion of tiles (erodeVolum...",
+   "category": "data",
+   "owner": "S04",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "boundsOfVoxelsWithoutDataWithManyThreads": {
+     "pins": "a block without data that all threads find and single voxels at the bounds that one thread each finds: the mex updated the bounds from all threads without synchronization and lost some of them (wrong in most calls with 8 threads); the threads keep their own now, combined at the end, as one thread would find them",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "cropDoesNotDependOnTheThreadCount": {
+     "pins": "the threshold of the crop, the mean plus 3 std of the region (89000 or more voxels), was MATLAB's, which changes with the number of threads: in a region of large values (single, around 6e7 in steps of 4), whose single sums MATLAB rounds otherwise at each thread count, with slices of bright voxels of one value each, increasing along z (the first slice above the threshold has the most), the crop...",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "edgeErosionWithoutTheMexMatches": {
+     "pins": "erodeVolumeBy2DProjection zeroes esize slices at both ends of y with indexing3d_mex; the MATLAB code that runs where the mex fails zeroed one more at the end",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "integralImageMexErrorsHaveIdentifiers": {
+     "pins": "the mex's error identifiers had spaces, which MATLAB rejects (MATLAB:mexapi:invalidErrorIdentifier, without the message)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "integralImageMexRejectsMoreThan3D": {
+     "pins": "the mex copied the dimensions into an array of 3 (a 4-D input wrote past it)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "longRegionIsCroppedAroundItsBrightestPart": {
+     "pins": "long region is cropped around its brightest part",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "majorTilesWithDataEverywhereAreValid": {
+     "pins": "tile 1 and 3 are major; tile 2 has no data (0) and tile 4 only some, which doesn't matter",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "tileClass=uint16",
+      "tileClass=single",
+      "tileClass=uint8",
+      "tileClass=double"
+     ],
+     "fate": []
+    },
+    "voxelWithoutDataInTheMajorTilesIsFound": {
+     "pins": "one voxel (many threads: boundsOfVoxelsWithoutDataWithManyThreads)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "tileClass=uint16",
+      "tileClass=single",
+      "tileClass=uint8",
+      "tileClass=double"
+     ],
+     "fate": []
+    }
+   }
+  },
+  "StitchJobResourcesTest": {
+   "file": "tests/stitch/StitchJobResourcesTest.m",
+   "pins": "a stitching job of the cluster is sized for what it holds (see XR_matlab_stitching_wrapper), so the stitching function decides with its job's memory: it stitches a small volume in its own process only if its blocks and distance maps fit the job (stitch_in_process), and it measures the volume for its MIPs against at least the largest job of the config (stitch_mip_memory), as its jobs used to hav...",
+   "category": "data",
+   "owner": "S09",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "mipMemoryOfAClusterJobIsAtLeastTheLargestJob": {
+     "pins": "mip memory of acluster job is at least the largest job",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "smallVolumesAreStitchedInTheirJobIfTheyFitIt": {
+     "pins": "small volumes are stitched in their job if they fit it",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "StitchMergeBlockMipsTest": {
+   "file": "tests/stitch/StitchMergeBlockMipsTest.m",
+   "pins": "stitch_merge_block_mips, which merges the z MIPs the blending tasks save in their flag files into the z MIP of the stitched image",
+   "category": "data",
+   "owner": "S07",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "flagWithoutMIPsGivesNoMIP": {
+     "pins": "e.g., flags of a run whose tasks didn't save MIPs: the caller then reads the image",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "mergedMIPEqualsMIPOfTheImage": {
+     "pins": "merged mipequals mipof the image",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "singleKeepsNegativesAndNaN": {
+     "pins": "max ignores NaN, so a column of NaN stays NaN",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "StitchShiftAssignmentTest": {
+   "file": "tests/stitch/StitchShiftAssignmentTest.m",
+   "pins": "stitch_global_grid_assignment (shiftMethod 'grid', the default): the tile shifts from the pairwise registration shifts, by constrained least squares (stitch_assignment_lsqlin). Above 400 tiles it uses sparse matrices. Also stitch_global_assignment ('global'), stitch_global_group_assignment ('group'), stitch_local_assignment ('local') and stitch_shift_assignment on registration results written t...",
+   "category": "data",
+   "owner": "S05",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "activeBoundsGiveTheExactOptimum": {
+     "pins": "with a bound active, the shifts are the exact optimum: lsqlin's solution refined on its active set (lsqlin alone stops about 1e-8 away). Three tiles in a row, the first pair measured 10 voxels apart with a bound of u: the optimum along x is [-2 u, u, u] / 3, here 1e-8 above a half integer.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "allPairsBelowTheThresholdKeepTheStagePositions": {
+     "pins": "lsqlin errored without rows in its objective",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "boundsHoldForTheirOwnPairs": {
+     "pins": "the bounds come in the order of max_xcorr_mat (the pairs by first, then second tile); they bounded the pairs of find(overlap_matrix)'s order instead, so a pair whose overlap allows only 4 voxels got another pair's bounds",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "boundsOfAFreeTileHoldItsNeighbors": {
+     "pins": "a free tile that overlaps two tiles within 1 voxel each limits how far apart they are: the least squares alone (10 voxels apart) can't place it, so the bounded solve gives them 2 voxels apart and the free tile in between",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "freeTileHeldByItsBounds": {
+     "pins": "a free tile whose stage position relative to its neighbor is outside its bounds goes to the nearest bound: three tiles in a row, the last free, its pair bounded to 2 .. 8 voxels in x",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "freeTilesKeepTheirStagePositionsRelativeToTheirNeighbors": {
+     "pins": "tiles whose pairs are all below the threshold are free in the objective: they were where lsqlin's iterations stopped. They keep their stage positions relative to their neighbors: each free tile (no two are neighbors) gets the mean of its neighbors' shifts, also with asymmetric bounds (here -20 .. 8 voxels), the other tiles are at the optimum, all at mean zero.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "groupFileWithoutDataFoldersGroupsEveryTile": {
+     "pins": "a group file of 4 columns (x, y, z, g) put its tiles in data folder 0, so every tile was 1 away from its group's entry and the method warned that tiles are not in the groups (offsets whose differences are within the z bounds of 5 voxels)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "groupLabelsOutOfTileOrderGiveTheSameShifts": {
+     "pins": "step 2 of the group method took only the pairs whose first tile is in the group of the lower label, so with the labels swapped the pair between the groups was dropped and the groups kept their stage positions. Four tiles in a row, groups of two.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "groupsOfOneTileOnTheClusterPath": {
+     "pins": "the group method's cluster path (more than 100 tiles and more than one group) errored for a group of one tile, which has no task (an empty function string); here as the local path. 102 tiles in a row, the last in a group of its own.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "groupsWithoutPairsAboveTheThresholdKeepTheirStagePositions": {
+     "pins": "the group method (shiftMethod 'group') errored for a group without a pair above the threshold to another group (it has no nodes in step 2), or in lsqlin if no group had one. Six tiles in a row in three groups of two: pairs (1, 2), (3, 4) and (5, 6) within the groups, (2, 3) and (4, 5) between them.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "integerShiftsRoundAlike": {
+     "pins": "2 x 2 tiles with integer pairwise shifts, one tile 2 voxels off in x: at mean zero the exact shifts lie on half integers (0.5 and -1.5) and round alike, so that the tile stays 2 voxels off relative to the others (they rounded away from zero, 1 and -2)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeGridMatchesDenseSolver": {
+     "pins": "the sparse solution is moved to mean zero, as the dense solver leaves it, so the rounded shifts agree except rarely by 1",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "localAssignmentPlacesEachTreeOfTheForest": {
+     "pins": "the local method placed only tile 1's tree (DFS from tile 1): the tiles of the other trees stayed at their stage positions. Each tree's first tile keeps its position, as tile 1 does.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "onePairOfTiles": {
+     "pins": "one pair (one row in the objective and in each half of the bounds): the second tile moves by the pair's shift (even, so that the tiles at mean zero, at -shift / 2 and shift / 2, round exactly)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "registrationMemoryUsesTheTileSizeAlongXYZ": {
+     "pins": "the registration jobs' memory took the size of the overlap plus the max offset along x, y, z, at most the tile's [ny nx nz]: two tiles of 8192 x 1024 x 1000 (y, x, z) side by side along x need 112 x 8192 x 1000 voxels (4 GB, single), 128 GB with the factor of 32; they got 112 x 1024 x 1000 (1 GB, 32 GB)",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "separateGroupsOfALargeGridHaveMeanZeroEach": {
+     "pins": "above 400 tiles (sparse form) the solution of two groups of overlapping tiles was moved to one mean, with each group's constant arbitrary: each group is at mean zero, its shifts (relative to its first tile) those of the group alone",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "shiftsRoundTheExactOptimumAtAnyThreadCount": {
+     "pins": "the shifts are the exact optimum of the group (at mean zero) rounded, at 1, 2, 4 and 24 threads: lsqlin's solution is inexact and drifted along the group's constant by rounding noise that depended on the thread count. Here the exact optimum lies 1e-7 above or below half integers.",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "testMethodAssignsThePairShifts": {
+     "pins": "the 'test' method took the pairs' values at their index in the list of all pairs (an index error for three tiles in a row), the tile numbers as x and y shifts, and its bounds as if every second tile followed the first; it gives the registration's shifts, and the grid method's with its weights (10, 1, 0.1 for y, x, z) where no bound holds them",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   },
+   "reopened": [
+    "groupFileWithoutDataFoldersGroupsEveryTile",
+    "groupLabelsOutOfTileOrderGiveTheSameShifts",
+    "groupsOfOneTileOnTheClusterPath",
+    "localAssignmentPlacesEachTreeOfTheForest",
+    "registrationMemoryUsesTheTileSizeAlongXYZ",
+    "testMethodAssignsThePairShifts"
+   ]
+  },
+  "StitchingTest": {
+   "file": "tests/stitch/StitchingTest.m",
+   "pins": "XR_matlab_stitching_wrapper on tiles cut from synthetic ground truth volumes at known positions. With exact positions (xcorrShift false) the stitched volume must reproduce the ground truth voxel by voxel.",
+   "category": "data",
+   "owner": "S09",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "blendingSplitsTheOverlapInQuarters": {
+     "pins": "'max', 'mean' and 'median' blend the middle half of an overlap and take one tile in each outer quarter (overlap type 'half'; 'none' takes half from each tile). The split axis is z for these tiles (see noneBlendTakesHalfOverlapFromEachTile). Tile 2 is offset by 5000, so each voxel shows which tiles it came from.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "blendingWithoutTheMexGivesTheSameResult": {
+     "pins": "tile_blending_3d_mex blends the batches of 'none', 'max', 'mean' and 'median' in one pass; without it (a stub that errors) the MATLAB code must give the same volume and MIP. The tiles differ in the overlaps (tile k is offset by 1000 * k) and have zero regions, and the batches hold 1 to 4 tiles.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "tileBlendMethod=none",
+      "tileBlendMethod=max",
+      "tileBlendMethod=mean",
+      "tileBlendMethod=median"
+     ],
+     "fate": []
+    },
+    "blockRetriesAskForMoreMemory": {
+     "pins": "the stitching function retries blocks that failed with twice the CPUs and time, but passed neither the memory nor the local workers: its jobs got the memory of their CPUs, less than the first try's when that asked for more. The job framework is a stand-in that runs the tasks here and leaves out the first call's blocks",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "clusterJobsAskForWhatTheyHold": {
+     "pins": "the stitching job of a volume asked for the memory of all its tiles (8 B per voxel) on at least cpusPerTask (8) CPUs, which it held while it waited for its block jobs (80 such jobs held 840 CPUs, and none of their 624 block jobs could start). Now it asks for what it holds, on one CPU, or with masterCompute (here the config's) for a block's job (2 CPUs), unless it stitches the volume itself (few...",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "clusterModeEndsSoonAfterTheLastResult": {
+     "pins": "the wrapper looked for its jobs' results in rounds 5 s apart, so it ended up to 5 s after the last one; it now looks for the results still to come each second and goes on once they are all there. The job runs; its result comes during the second second.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "clusterModeGivesUpTilesWithoutARecentMarker": {
+     "pins": "without a pipeline that keeps its marker recent (none, or a marker left from one that ended), missing processed tiles count as tries, as before",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "markerAge=none",
+      "markerAge=old"
+     ],
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "clusterModeLooksForThePrimaryStitchInfoEachSecond": {
+     "pins": "a secondary channel waits for the stitch info of the primary channel, which the wrapper looked for in rounds 5 s apart; in cluster mode it now looks for it each second, so that the secondary channel is submitted soon after it comes, also while another volume waits for tiles that jobs still make. Time point 0: the primary channel is done, its stitch info comes at the second wait, and the job of...",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "clusterModeSeesResultsOtherNodesJustMade": {
+     "pins": "on NFS, exist() can miss a result another node just made for 30 s or more, so the wrapper saw finished volumes (and secondary channels the primary's stitch info) a round late; it now checks them with batch_file_exist, which sees them at once. The stub reports the result made, so no job is submitted.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "clusterModeWaitsForTheLastTry": {
+     "pins": "after submitting the last try, the wrapper returned without waiting for its job; it now checks the job until it ends, without submitting again",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "clusterModeWaitsForTilesJobsStillMake": {
+     "pins": "in cluster mode the wrapper gave up a volume whose processed tiles were missing after maxTrialNum checks 5 s apart, also while the pipeline's deskew jobs were still making them (the pipeline then needed another stitching job for it, or lost it). While the pipeline's marker in their folder is recent, it now waits for them without counting tries. The tiles come at the third wait; the master stitc...",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "exactPositionsReproduceGroundTruth": {
+     "pins": "2 x 2 tiles in DSR space, as in demo_zarr_stitching.m",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "blendMethod=none",
+      "blendMethod=feather",
+      "blendMethod=max",
+      "blendMethod=mean",
+      "blendMethod=median"
+     ],
+     "fate": []
+    },
+    "featherBlendingOfUint8Tiles": {
+     "pins": "the feather blending mex takes uint16 and single tiles; uint8 tiles (kept as uint8 without save16bit) are blended by the MATLAB code, and its NaNs replaced in replace_nan_with_value (the MATLAB code where it isn't built)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "featherBlendingOfUint8TilesInABatchThatIsNotFull": {
+     "pins": "two tiles with a narrow overlap: a batch that isn't full, whose overlap is blended into the block of the tiles. uint8 tiles kept the second tile's values there; they must blend as the same tiles in uint16 (the mex, which may round a voxel the other way where the compiler fuses its multiply-adds). Tile 2 is offset by 100, so blended voxels have values of neither tile.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "featherBlendingWithThinTiles": {
+     "pins": "the feather z window used to give the first slice weight 0 for 10-29 slices and index 0 (error) for fewer than 10",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "thinTileDepth=nz8",
+      "thinTileDepth=nz20"
+     ],
+     "fate": []
+    },
+    "flippedTilesStayWithTheirTilesWhenSorted": {
+     "pins": "the stitching sorts the tiles by their indices (zigzag listings), but the flags of flipped tiles (flippedTile, from the settings files) stayed in the listed order and so went to other tiles: the stitched volume depended on the order of the list. The frame is called directly, as the wrapper takes the flags only from settings files; each run has tiles of its own.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "flipDSR=DSR",
+      "flipDSR=skewedSpace"
+     ],
+     "fate": []
+    },
+    "ioScanUsesStagePositionsAsIs": {
+     "pins": "objective/IO scan tiles in x and z (z offsets in units of dz), as for the 3D 2-photon data in demo_phase_and_2photon_stitching.m",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeDatasetsUseLocalWorkers": {
+     "pins": "without localWorkerNum, the volumes of datasets with 32 or more tiles per volume to register are stitched with local workers, smaller ones one task at a time in this MATLAB",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeFileRegistrationRecoversPerturbedTilePosition": {
+     "pins": "large-file registration built the task of each tile pair with the tile and box at the pair's index instead of its first tile, so beyond two tiles it registered the wrong tiles. The third tile is listed 2 voxels off in x.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "largeFileStitching": {
+     "pins": "large-file stitching used to fail making the MIP slabs (bim undefined in XR_MIP_zarr) and registering them (three slips in cross_correlation_registration_3d_mip_slabs from a86c36d)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "largeFileWithoutRegistration": {
+     "pins": "the distance maps use MIP slabs, which used to be made only by the registration (xcorrShift)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "largeVolumeMIPsAreMadeBeforePublishing": {
+     "pins": "volumes over half the memory get their MIPs from XR_MIP_zarr, which names them after its input: the temporary result must be named after the final one",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "lastTryWaitsForATaskRunnerThatHasTheTask": {
+     "pins": "(task runners) the second volume's job makes its result and then runs the third volume's task (a task runner; the first volume, the first of its kind, runs as before), so the third volume's own job ends at once: the wrapper counts it as running while the second volume's job runs, instead of as finished, and does not submit it again",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "localShiftMethod": {
+     "pins": "'local' used to read the shift table in its layout before 812679e",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "localWorkersGiveTheSameResult": {
+     "pins": "with local workers, the tiles are registered and blended (in several tasks) on a local process pool; the result is that of one task at a time in this MATLAB",
+     "tags": [
+      "Integration",
+      "Slow"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "masterDoesNotStitchAVolumeWhoseJobRuns": {
+     "pins": "with masterCompute, the master stitches the last unfinished volume itself. Once that one was done, the last unfinished volume could be one whose job already ran, which the master then stitched a second time with the same temporary files (a corrupt stitch info file in a real run); it now waits for the job. The stitching function is a spy that makes the result of the second volume, so each call i...",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "masterInAJobStitchesNoVolumeThatDoesNotFitIt": {
+     "pins": "with masterCompute the master stitches the last unfinished volume itself, also in a Slurm job without the memory for it (the pipeline's stitching job, sized for one tile); now it submits it then. The stitching function is a spy, so each call is one the master made.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "masterWaitsForTheLastTryOfAJob": {
+     "pins": "with masterCompute, once the last try of every unfinished volume was submitted, the wrapper errored while waiting for those jobs (no last volume for the master to take over)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "category": "framework_fake_slurm"
+    },
+    "mipIsMadeBeforePublishing": {
+     "pins": "the stitching wrapper and the pipeline count a volume as stitched once its result exists; the stitched MIP was written after the result was moved into place",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "mipIsMergedFromBlendingTasks": {
+     "pins": "the blending tasks save the z MIPs of their batches, so the result isn't read again for its MIP. With mean blending of tiles that differ by 1 the overlap ends in .5, which the uint16 result rounds as the MIP must. Small batches, so that a task merges the MIPs of batches at the same y and x.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "multiLocVolumesGetTheirOwnJobs": {
+     "pins": "with tiles in several folders (multiLoc), the loop over a volume's tiles took the volume's number f as its index, so in cluster mode every volume's job got the task of the tile count (and the master's last-volume rule looked at that number): the job of the first volume was a task another volume's job had. The fake jobs of the two volumes (tasks 1 and 2) make their results; the stitching functio...",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "noneBlendTakesHalfOverlapFromEachTile": {
+     "pins": "'none' blending used to take the whole overlap from the lower index tile (regressions from d9a099b and 4a78ade). The split axis is the first in halfOrder (default [3, 2, 1], xyz) with more than one voxel of overlap, z for these tiles, so this checks only that half of the overlap comes from each tile.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "onlineStitchWithoutStreamingRemovesResultsOfFewerTiles": {
+     "pins": "onlineStitch names results by their tile count and removes those of fewer tiles. The names' pattern assumed the z layer text of streaming, so without streaming (as the pipeline's local stitching runs) such results were never found and stayed.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "outBboxOfThreeRowsIsItsSixValues": {
+     "pins": "outBbox may be 3 x 2 ([min, max] per axis, as the stitching function takes it), but num2str made two-dimensional text of it in the function string. The stitching function is a spy that makes the result.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "primaryChannelRegistrationAppliesToOtherChannels": {
+     "pins": "xcorrMode 'primaryFirst': the shift found in the primary channel (CamA) is used for CamB, whose overlap is featureless so it could not be registered on its own",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "primaryModeSkipsTheChannelsOfATimePointWithoutItsPrimary": {
+     "pins": "xcorrMode 'primary' skips the other channels of a time point whose primary channel is missing: it marked those of the first time point instead, and the secondary of the time point failed reading the primary's tiles (index exceeds the number of rows).",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "processFunctionFileHasANameOfItsOwn": {
+     "pins": "with EdgeArtifacts, a stitching run saves its tile processing function to tmp/. The file was named by the minute and the hundredths of a second ('yyyyMMddHHmmSS'), so jobs of other volumes starting in the same minute could write the same file; it now gets a uuid of its own.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "processFunctionIsAppliedToTiles": {
+     "pins": "user process function saved in a .mat file, as the flat field correction in demo_phase_and_2photon_stitching.m. With a flat flat-field image, background 100 and offset 1, x -> x - 99.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "processFunctionRowHasOnePathPerChannel": {
+     "pins": "processFunPath has one path per channel pattern; its rows are chosen by channel, so a row (as one makes with processFunPath{i} = fn, e.g., in demo_skewed_space_stitching.m) worked only for the first channel: index error for the others. One path in a cell is for every channel, as one path as text. (Each case in a folder of its own: the processed tiles stay.)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "processedTilesOtherNodesJustMadeAreSeen": {
+     "pins": "on NFS, exist() can miss tiles another node just made for 30 s or more, so the wrapper ran out of tries for a time point whose deskewed tiles were done and left it to a second stitching job (the pipeline demo then took 110-140 s instead of 65 s); it now checks them with batch_file_exist. The stub reports the tiles missing although they are on disk, so the wrapper must wait for them instead of s...",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "processedZarrTiles": {
+     "pins": "DSR tiles saved as zarr in a subfolder with the image list refering to the raw tif names (ProcessedDirStr='DSR', zarrFile=true), as in demo_zarr_stitching.m",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "registration2DTiles": {
+     "pins": "2D registration with xcorrMode 'primary' (all time points of the primary channel), as for the phase data in demo_phase_and_2photon_stitching.m",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "resampleFactorIsInTheTilesAxisOrder": {
+     "pins": "resampleFactor is in yxz order, the order in which tiles are resampled (and DSR tiles were deskewed with it); the stitching took it as x, y, z for the voxel sizes, so tiles whose y and x factors differ were placed with the x and y voxel sizes swapped. DSR tiles with y voxels of 2 px, as a factor of [2, 1, 1] makes them.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "resampleFactorOfOneOrTwoValues": {
+     "pins": "resampleFactor may have 1 value (all axes) or 2 (xy, z), but the stitching function took 3 (index error): they are completed",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "resultOfAnotherRunIsKept": {
+     "pins": "a run that lost the race to another run of the same volume (a rerun while the earlier jobs still run) wrote the MIP of its own unfinished result over the published one",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "secondaryChannelUsesTheTaskSizeOfThePrimary": {
+     "pins": "the secondary channel reads the per-task block info of the primary channel, whose task size depends on the local workers it was stitched with. The stub leaves no memory for the workers, so all tasks run in this MATLAB.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "secondaryOfAnotherStitchedSizeGetsItsOwnBlockInfo": {
+     "pins": "a secondary stitched later with another outBbox than the primary's (so of another stitched size) used the primary's per-block info, made for the primary's volume. Now it makes its own: its result is its box of the volume",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "secondaryOfThePrimarySizesUsesItsBlockInfo": {
+     "pins": "a secondary whose tiles and stitched size are the primary's still stitches with the primary's per-block info (none of its own), as before: the same data, the same result",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "secondaryWithAShortTileStitchesWhatItHas": {
+     "pins": "a secondary (here time point 1) whose tile 4 is shorter in z than the primary's (its acquisition stopped early) used the primary's per-block info, made for the primary's tile sizes, so its blocks read past the end of that tile (readzarr: \"Upper bound is invalid\"). Now it makes its own, with the primary's tile positions (its own tile 2 is one voxel off them) and shifts: its result is that of its...",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "separateBlendWritesEachTileOnTheCanvas": {
+     "pins": "blendMethod 'separate' writes each tile, padded to the stitched canvas, as its own result (cropped with XR_crop_zarr, with MIPs)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "singleTileCanvasIsTheTilePlusTwoVoxels": {
+     "pins": "the canvas of a single tile took the tile's largest extent for every axis (max of a one-row matrix without a dimension), so a 64 x 72 x 32 tile made a 74 x 74 x 74 volume",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "skewedSpacePlacement": {
+     "pins": "stitching in skewed space (demo_skewed_space_stitching.m): a stage x step of n * dz is n raw frames in z; stage y is y. With '-x,y,z' the stage x direction is flipped.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "axisOrder=x",
+      "axisOrder=minusX"
+     ],
+     "fate": []
+    },
+    "skewedSpaceRegistration": {
+     "pins": "registration in skewed space with the demo settings ('-x,y,z', feather): the y = 1 tiles are listed 4 voxels off in y",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "stitchingFunctionGetsTheJobLogFolder": {
+     "pins": "the stitching function didn't get the wrapper's jobLogDir, so its tile and block jobs logged to its default folder. The stitching function is a spy that makes the result.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "stitchingFunctionMakesItsResultFolder": {
+     "pins": "called directly (not by the wrapper, which makes it), the stitching function failed making its pixel size file in the result folder (MATLAB:FileIO:InvalidFid)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "stitchingFunctionTakesOneProcessFunctionPath": {
+     "pins": "processFunPath may be one path (char), but only cells worked (cellfun of a char: MATLAB:cellfun:NotACell)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "streamingSeesTilesOtherMachinesJustMade": {
+     "pins": "in streaming mode the tiles were checked with exist(), which on NFS can miss files another machine just made for 30 s or more; they are now checked with batch_file_exist. The stub reports all files made (the result too, so nothing is stitched), while there are no raw tiles on disk: the wrapper must not wait for them.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tiles2D": {
+     "pins": "single page tiles, as for the 2D phase data in demo_phase_and_2photon_stitching.m",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tilesOfDifferentSizesGetTheirOwnDistanceMaps": {
+     "pins": "tiles of one location with different sizes get a distance map each. Their overlap regions were cropped with a 3 x 2 bounding box, which crop3d_mex rejected (the error was printed and a MATLAB copy used instead).",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tilesThatOnlyTouchAfterTheShiftsDoNotOverlap": {
+     "pins": "the recheck of the overlaps after the registration's shifts kept a pair whose tiles then only touch (a shared plane of voxel centers), with half-overlap regions computed from a zero overlap: check_cuboids_overlaps dropped such pairs only when asked for the overlap regions. The shifts are given in the registration's result file; the tiles overlap by 36 voxels before them.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "tilesWithOtherMsecFieldsAreStitched": {
+     "pins": "the msec fields of a volume's tiles can differ (real data): the volume's names got all of them (sprintf of a vector), with a char(0) from the fpga time, so its .tmp marker could not be made (MATLAB:FileIO:InvalidFid). They take the first tile's, as the fpga time, also for the primary's stitch info that the secondary channel reads.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "xcorrModeName=primaryFirst",
+      "xcorrModeName=primary",
+      "xcorrModeName=all"
+     ],
+     "fate": []
+    },
+    "twoValueMaxOffsetIsXAndY": {
+     "pins": "the wrapper takes one or two xyMaxOffset values, but two garbled the stitching function's string, which made five max offsets of them. They are x and y (MaxOffset is in x, y, z): the second tile, listed 6 voxels off in x, is found within 10 in x and 2 in y",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "volumeSizeEstimateMatchesTheStitchedVolume": {
+     "pins": "the stitching wrapper sizes a volume's job by the size of the volume (stitch_volume_size_estimate, which mirrors the stitching function's geometry): it is the size of the stitched volume (exact tiles: no registration shifts)",
+     "tags": [
+      "Integration"
+     ],
+     "cases": [
+      "sizeSetup=grid",
+      "sizeSetup=gridPadded",
+      "sizeSetup=gridOutBbox",
+      "sizeSetup=tiles2D",
+      "sizeSetup=ioScan",
+      "sizeSetup=skewedSpace",
+      "sizeSetup=singleTile",
+      "sizeSetup=resampledDSR"
+     ],
+     "fate": []
+    },
+    "xcorrRecoversPerturbedTilePosition": {
+     "pins": "the second tile is listed 4 voxels off in x; registration must recover the true position. Even shifts avoid the +/-1 rounding of the global position solver for two tiles.",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": [],
+     "owner": "S04"
+    },
+    "zxyTilesOfOneXPlaneAreNot2D": {
+     "pins": "the first 2D check read the size at z's place in the data order (imSize(data_order_mat == 3)) instead of z's dimension, which differ for 'y,z,x' and 'z,x,y': 3D tiles in 'z,x,y' order with one x plane passed for 2D tiles, and only their first z plane was stitched",
+     "tags": [
+      "Integration"
+     ],
+     "cases": null,
+     "fate": []
+    }
+   }
+  },
+  "TileBlendingTest": {
+   "file": "tests/stitch/TileBlendingTest.m",
+   "pins": "tile_blending_3d, which blends the tiles of a stitching batch for the blend methods 'none', 'max', 'mean' and 'median' in processStitchBlock: tile_blending_3d_mex in one pass, or the MATLAB code where the mex is missing. A voxel gets the blend of the tiles outside their regions (overlaps other tiles fill), or where that is 0, of all tiles.",
+   "category": "data",
+   "owner": "K04",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "mexMatchesTheMatlabCode": {
+     "pins": "tiles covering parts of the batch with zeros, regions (also overlapping and empty ones), for single negative values, NaN, Inf and -0; 3D, 2D and a singleton dimension",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "blendMethod=none,dtype=uint8",
+      "blendMethod=none,dtype=uint16",
+      "blendMethod=none,dtype=single",
+      "blendMethod=max,dtype=uint8",
+      "blendMethod=max,dtype=uint16",
+      "blendMethod=max,dtype=single",
+      "blendMethod=mean,dtype=uint8",
+      "blendMethod=mean,dtype=uint16",
+      "blendMethod=mean,dtype=single",
+      "blendMethod=median,dtype=uint8",
+      "blendMethod=median,dtype=uint16",
+      "blendMethod=median,dtype=single"
+     ],
+     "fate": []
+    },
+    "mexRejectsInvalidInput": {
+     "pins": "mex rejects invalid input",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "otherClassesUseTheMatlabCode": {
+     "pins": "double tiles are blended in single by the MATLAB code",
+     "tags": [
+      "Unit"
+     ],
+     "cases": null,
+     "fate": []
+    },
+    "voxelsBlendTheTilesOutsideTheirRegions": {
+     "pins": "3 tiles of 10, 21 and 40 with zeros, tile 2 counts as 0 in columns 1-2 and tile 3 in column 1, rows 1-2",
+     "tags": [
+      "Unit"
+     ],
+     "cases": [
+      "blendMethod=none",
+      "blendMethod=max",
+      "blendMethod=mean",
+      "blendMethod=median"
+     ],
+     "fate": []
+    }
+   }
+  }
+ }
+}

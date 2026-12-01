@@ -1,0 +1,33 @@
+{
+ "folder": "golden",
+ "classes": {
+  "GoldenOutputTest": {
+   "file": "tests/golden/GoldenOutputTest.m",
+   "pins": "compare outputs of the main algorithms on fixed synthetic inputs with reference outputs saved in tests/golden/data. This catches unintended numerical changes that the property tests may not (e.g., different interpolation weights, iteration updates or blending weights).",
+   "category": "data",
+   "owner": "F06",
+   "phase": 1,
+   "finished": false,
+   "fate": [],
+   "methods": {
+    "outputMatchesReference": {
+     "pins": "output matches reference",
+     "tags": [
+      "Golden"
+     ],
+     "cases": [
+      "scenario=deskew_rotate_sample_scan",
+      "scenario=deskew_rotate_skewed_interp",
+      "scenario=deskew_rotate_resampled",
+      "scenario=decon_rl_simplified",
+      "scenario=decon_omw",
+      "scenario=psf_gen_masked",
+      "scenario=stitch_feather_xcorr",
+      "scenario=point_detection"
+     ],
+     "fate": []
+    }
+   }
+  }
+ }
+}
