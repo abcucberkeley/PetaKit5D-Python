@@ -264,7 +264,8 @@ tiff_bytes=False, zarr_chunks='note', text_format=True, masks=[(regex, replaceme
 - **zarr**: decoded voxels and the metadata files (`.zarray`, `.zattrs`, ...) by their JSON (a
   text that differs only in format is a note); different
   chunk-file sets with equal data are a note (`zarr_chunks='strict'`: a problem), since the
-  Python writer skips all-zero chunks. A native zarr of the port (order C, shape and chunks
+  Python writer skipped all-zero chunks with cpp-zarr 1.7.3 (with 1.8 it writes them as MATLAB
+  does, unless `sparse_data` asks otherwise). A native zarr of the port (order C, shape and chunks
   `(z, y, x)`) against MATLAB's (order F, `(y, x, z)`) is compared after the mapping: the
   `.zarray` modulo the permutation of shape and chunks and the order flag (every other field
   exact; `zarray_to_matlab` gives what MATLAB writes), the chunk files by their grid indices

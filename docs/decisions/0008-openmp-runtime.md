@@ -53,7 +53,9 @@ one of the modules, the others get the same runtime.
 - **Wheels.** Built in any manylinux image with cpp-zarr in the build environment, the wheel
   carries `petakit5d/_ext/libgomp-e985bcbb.so.1.0.0`, and auditwheel leaves it there: it is
   inside the wheel. Tested with auditwheel 6.7.0 in the image of the cpp-zarr wheels, installed
-  next to the 1.7.3 wheels: one runtime in either import order.
+  next to the 1.7.3 wheels: one runtime in either import order. The 1.8.0 wheels (published
+  2026-12-01) bundle the same file, byte for byte, in both packages and for every Python, and a
+  build against them links and carries it (the tests below pass).
 - **Tests:** `tests/test_openmp_runtime.py`. It maps the runtimes in a fresh process, with our
   modules first and with the I/O packages first, each calling a region of 2 threads. It fails
   when two runtimes are mapped, and skips where the wheels aren't installed.

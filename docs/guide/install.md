@@ -32,9 +32,10 @@ pool of threads ([decisions/0008](../decisions/0008-openmp-runtime.md)). The bui
 toolchains of each system are in [platforms.md](../platforms.md) and
 [decisions/0001](../decisions/0001-build.md).
 
-**Known problem on macOS:** the 1.7.3 wheels of cpp-zarr and cpp-tiff crash when both are used
-in one process (the second one imported, on its first write). Linux and Windows are not
-affected. The fix belongs to those packages ([platforms.md](../platforms.md), "Known problems").
+On macOS the package needs the cpp-zarr and cpp-tiff releases it requires (1.8 and newer): their
+1.7.3 wheels crash when both are used in one process (the second one imported, on its first
+write), and `pip install` replaces them ([platforms.md](../platforms.md), "macOS: cpp-tiff and
+cpp-zarr 1.7.3 and 1.8").
 
 ## Windows: long paths
 

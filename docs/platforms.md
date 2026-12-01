@@ -273,6 +273,7 @@ b.npz` measure the difference.
 | Linux x86-64: the cluster (Xeon Gold 6146, AVX-512, glibc 2.28, GCC 13.2), Python 3.12 | 65 | the pins (made there) |
 | Linux x86-64: runner-like container (Ubuntu 24.04, glibc 2.39, GCC 13.3, AVX2), Python 3.12 and 3.14 | 65 | the same bits |
 | macOS ARM (M2 Pro, macOS 13.7, Apple Clang 14, libomp 23), Python 3.12 and 3.14 | 45 | the same bits (before the filters' and the deskew kernels' NaN fix the 2 `specials.*_infinities` cases differed in NaN signs only); `specials.conv_overlap`, `specials.warp_cubic` since its sums are MATLAB's, point detection's cases (`detection.*`, `neighbors.rangesearch`, `signal.*`), `interp.*`, `correlation.*` and `elementary.power_subnormal`, not measured yet |
+| macOS ARM (GitHub's macos-15, 3 CPUs, Apple Clang), the cpp-tiff and cpp-zarr 1.8.0 wheels, Python 3.12 and 3.14 | 68 | 64 the same bits; `detection.conv3fast`, `detection.fit_mex.fits`, `detection.locmax3d` and `detection.prefit_stats` differ (the CI of 2026-12-01; the cause is under study: see "macOS: cpp-tiff and cpp-zarr 1.7.3 and 1.8") |
 | Windows x86-64 (GitHub's windows-2025, MSVC), Python 3.12 and 3.14 | 45 | the same bits (the CI, measured 2026-11-19: see "How Windows is tested"); `specials.conv_overlap`, `specials.warp_cubic` since its sums are MATLAB's, point detection's cases (`detection.*`, `neighbors.rangesearch`, `signal.*`), `interp.*`, `correlation.*` and `elementary.power_subnormal`, not measured yet |
 | Windows x86-64 (GitHub's windows-2025), MinGW-w64's GCC 12.2 and MSVC, Python 3.12 and 3.14 | 65 | the same bits with both toolchains (the CI of 2026-11-21: all 77 tests of test_kernel_hashes.py passed in each job) |
 | Windows x86-64 (GitHub's windows-2025, AMD EPYC), MinGW-w64's GCC 12.2 with the UCRT's `erf`, `erfc` and `log` in the Anderson-Darling statistics, and MSVC, Python 3.12 and 3.14 | 68 | the same bits with both toolchains; of the 9 recorded cases, 6 give Linux's bits with MinGW-w64 (5 with Python 3.14: `lsq.lsqlin`, NumPy's LAPACK), 2 with MSVC (1); the two Anderson-Darling cases give the same bits with both toolchains (measured 2026-11-21) |
@@ -340,18 +341,20 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   permissive backend against MATLAB (`docs/decisions/0006-fft-backends.md`); the measured
   differences above are far inside it.
 
-## macOS: cpp-tiff and cpp-zarr 1.7.3 and 1.8.0
+## macOS: cpp-tiff and cpp-zarr 1.7.3 and 1.8
 
-- **With the 1.7.3 wheels** (the published ones), whichever of cpp-tiff and cpp-zarr is imported
-  second crashes (segmentation fault) on its first write: both wheels export the same weak C++
-  template code, and macOS merges such symbols across loaded modules (Linux loads modules with
-  RTLD_LOCAL; Windows does not merge). CI's macOS jobs therefore run the tests in pytest-xdist
-  workers (`-n 3 --max-worker-restart=2000`), so that a crash ends only its worker: about 1,100
-  tests crash, each restart costs about 8.5 s, and the step takes from 30 minutes to more than
-  its 110-minute limit, so its results are incomplete and vary from run to run. Those jobs
-  report without gating.
-- **With the 1.8.0 builds** (built 2026-11-18 and 19, not yet published: the libraries export
-  only their module init and hide their C++ runtime), the crash is gone: both import orders
+- **With the 1.7.3 wheels** (the port's requirement until 2026-12-01), whichever of cpp-tiff and
+  cpp-zarr is imported second crashes (segmentation fault) on its first write: both wheels export
+  the same weak C++ template code, and macOS merges such symbols across loaded modules (Linux
+  loads modules with RTLD_LOCAL; Windows does not merge). CI's macOS jobs therefore run the
+  tests in pytest-xdist workers (`-n 3 --max-worker-restart=2000`), so that a crash ends only its
+  worker: with 1.7.3 about 1,100 tests crashed, each restart cost about 8.5 s, and the step took
+  from 30 minutes to more than its 110-minute limit, so its results were incomplete and varied
+  from run to run. Those jobs report without gating.
+- **With pre-release builds of 1.8.0** (2026-11-18 and 19; the releases are later commits,
+  cpp-tiff's of 11-29 and cpp-zarr's of 12-01, which adds the output mappings and the fork
+  change; the libraries export only their module init and hide their C++ runtime), the crash
+  is gone: both import orders
   write and read back in fresh processes, and the whole CPU suite runs in one process, without
   workers, in about 13 minutes on an M2 Pro (Python 3.12 and 3.14). Its results on test's head
   of 2026-11-19 (25,363 passed, 1,225 failed, 4,988 skipped):
@@ -363,14 +366,21 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
     their decoded content, output tiffs are compared by voxels and tags and the binding tests
     follow the installed version, all but 8 of them pass with the 1.8.0 wheels on Linux. The 8
     are cases whose MATLAB functions report the input files' sizes in bytes, which 1.8.0 changes
-    by a few bytes; their inputs need a writer independent of the library before the port moves
-    to 1.8.0.
+    by a few bytes; their inputs became uncompressed tiffs that the tests write byte for byte, and
+    the whole suite passes with the published 1.8.0 wheels on Linux (2026-12-01).
   - 4 failed on macOS only, and pass or skip now: the NaN signs of the stitching distance maps
     and the registration (3 cases; their table rows above), and tests/jobs/test_single.py's
     `test_call_ends_its_pools_and_folders`, which expects a task runner's folder (Linux only)
     and skips elsewhere.
-- **Once 1.8.0 is published and the port requires it,** the macOS jobs run the tests like the
-  others (no workers) and can gate.
+- **With the published 1.8.0 wheels** (the port's requirement since 2026-12-01; the CI's
+  macos-15 runners, 3 CPUs, still in workers): no worker crashed, and 4 tests failed in every
+  job, Python 3.12 and 3.14: test_kernel_hashes.py's pinned bits of `detection.conv3fast`,
+  `detection.fit_mex.fits`, `detection.locmax3d` and `detection.prefit_stats`, cases added on
+  2026-11-20 that had not run on macOS before (the M2 Pro's results above are older). Their
+  cause is under study (an ARM difference, or one of the thread count: the runners have 3 CPUs,
+  every x86 machine that passes them 4 or more).
+- **Once those cases pass or are recorded,** the macOS jobs run the tests like the others (one
+  process, no workers) and gate.
 
 ## How Windows is tested
 
@@ -422,8 +432,16 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
 
 ## Known problems
 
-- **macOS: cpp-zarr and cpp-tiff 1.7.3 in one process** crash on the first write of the second
-  one imported (above). The fix is in the packages (1.8.0), not in the port.
+- **macOS: 4 point-detection kernel cases** give other bits than Linux on the CI's runners with
+  the 1.8.0 wheels (above, "macOS: cpp-tiff and cpp-zarr 1.7.3 and 1.8"); the macOS jobs don't
+  gate until they are resolved.
+- **Forked children: the port's OpenMP kernels hang** in a process made by `fork()` (Linux's
+  default start method of `multiprocessing` before Python 3.14, PyTorch's DataLoader workers)
+  once the parent ran a parallel region of more than one thread, its own or cpp-zarr's: GNU
+  libgomp keeps the forking thread's team, whose threads the child does not have. cpp-zarr's own
+  reads and writes work there (since 1.8.0 it runs its regions on a new thread in such a child);
+  the port's kernels of more than one thread do not yet. Use the `spawn` or `forkserver` start
+  method for pools that run the package.
 - **x86-64: where NaNs of other bits meet, the filters' one-value plain sums and the deskew
   kernels' AVX2 build** give the compiler's choice of operand, not MATLAB's (the counts above):
   the filters along x on imfilter's sparse path (13 of 159 NaNs measured), and every deskew

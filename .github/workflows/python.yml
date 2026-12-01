@@ -23,13 +23,16 @@ jobs:
     name: Python ${{ matrix.python }} on ${{ matrix.os }}${{ matrix.toolchain && format(' ({0})', matrix.toolchain) || '' }}
     runs-on: ${{ matrix.os }}
     # Linux and Windows are the gate (Windows since its first two fully green runs). macOS reports
-    # without failing the workflow until a cpp-zarr wheel whose write_zarr doesn't crash on macOS arm64
+    # without failing the workflow: with the cpp-zarr and cpp-tiff 1.8 wheels it no longer
+    # crashes, but 4 of test_kernel_hashes.py's point-detection cases (detection.conv3fast,
+    # fit_mex.fits, locmax3d, prefit_stats) give other bits there than on Linux, under study
     continue-on-error: ${{ matrix.os == 'macos-15' }}
     # macOS: the known crash restarts a worker for each of ~1,100 tests, so its suite takes from
     # 30 minutes to more than 120 (both Pythons ran out of 120 on 2026-11-18); a job out of time
     # is cancelled, and the run with it, so its test step has a limit of its own below (a step out
-    # of time fails, which macOS may)
-    timeout-minutes: ${{ matrix.os == 'macos-15' && 120 || 45 }}
+    # of time fails, which macOS may). Windows: its jobs took up to 44.9 minutes (2026-11-22 to
+    # 12-01), so 60 leaves a margin
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 120 || matrix.os == 'windows-2025' && 60 || 45 }}
     # the figures that tests show go through pyplot: Agg, as on Linux without a display, not
     # the runners' GUI backends (Tk on Windows, macosx)
     env:
