@@ -1,9 +1,7 @@
 # The toolchain of a source build on Windows (docs/platforms.md, "Windows: the toolchain of a source
 # build"; docs/decisions/0011-windows-toolchain.md): MinGW-builds' GCC 12.2.0 with the UCRT, the
 # toolchain of the release wheels and of the cpp-zarr and cpp-tiff wheels, where it is found, else
-# MSVC. CMakeLists.txt calls pk5d_windows_toolchain() before project(), on Windows. The exact
-# add-on, whose source tree stands alone, has a copy (cpp/fft/exact/cmake/Pk5dToolchain.cmake),
-# which tests/release/test_windows_toolchain.py keeps the same.
+# MSVC. CMakeLists.txt calls pk5d_windows_toolchain() before project(), on Windows.
 #
 # pyproject.toml's overrides set PK5D_WINDOWS_TOOLCHAIN for pip's builds on Windows when the
 # environment names no toolchain (CC, CXX, CMAKE_GENERATOR, CMAKE_ARGS, CMAKE_TOOLCHAIN_FILE):

@@ -1,8 +1,8 @@
 // The CPU FFT backends behind MATLAB's fft driver, each a table of FFTW's guru64 entry points (rank-1 plans
 // of several lines, new-array execute) for single and double precision:
 //   permissive  pocketfft (BSD-3), built in: cpp/fft/pocketfft_api.cpp
-//   exact       FFTW 3.3.8 with MATLAB R2024b's codelet sets, an optional GPL add-on of two shared libraries
-//               (cpp/fft/exact) loaded at run time; with it the driver gives MATLAB's bits
+//   exact       FFTW 3.3.8 with MATLAB R2024b's codelet sets (GPL), two shared libraries built elsewhere and
+//               loaded at run time; with them the driver gives MATLAB's bits
 // No file of the default build includes fftw3.h: the exact backend is reached only through this table.
 #pragma once
 

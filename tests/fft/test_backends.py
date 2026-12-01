@@ -14,7 +14,7 @@ from petakit5d.matlabcompat import fft as F
 BACKENDS = P.available()
 EXACT = "exact" in BACKENDS
 needs_exact = pytest.mark.skipif(
-    not EXACT, reason="the exact FFT backend (the FFTW add-on) is not installed"
+    not EXACT, reason="the exact FFT backend's FFTW libraries are not there (PETAKIT5D_FFTW)"
 )
 
 
@@ -37,7 +37,7 @@ def test_the_default_build_contains_no_fftw():
             assert not fftw, fftw
 
 
-def test_only_the_exact_component_includes_fftw3_h():
+def test_no_file_includes_fftw3_h():
     # the exact backend is reached only through the backend table (cpp/fft/backend.h)
     cpp = Path(__file__).resolve().parents[2] / "cpp"
     if not cpp.is_dir():
@@ -46,8 +46,6 @@ def test_only_the_exact_component_includes_fftw3_h():
     found = []
     for p in cpp.rglob("*"):
         if p.suffix not in (".c", ".cc", ".cpp", ".h", ".hpp", ".cu", ".cuh", ".inl"):
-            continue
-        if p.relative_to(cpp).parts[:2] == ("fft", "exact"):
             continue
         for k, line in enumerate(p.read_text(encoding="utf-8", errors="replace").splitlines(), 1):
             if include.search(line):
@@ -68,9 +66,67 @@ def test_unknown_or_missing_backends_raise():
     with pytest.raises(ValueError):
         P.set_backend("fftw")
     if not EXACT:
-        with pytest.raises(RuntimeError):
+        with pytest.raises(RuntimeError, match="set PETAKIT5D_FFTW") as e:
             P.set_backend("exact")
+        assert "petakit5d-fftw" not in str(e.value) and "cpp/fft" not in str(e.value)
         assert P.available() == ("permissive",)
+
+
+def _stand_ins(folder, names):
+    folder.mkdir(exist_ok=True)
+    for n in names:
+        (folder / n).write_bytes(b"")
+    return tuple(str(folder / n) for n in names)
+
+
+def test_the_lookup_of_the_exact_libraries(tmp_path, monkeypatch):
+    # the five cases of exact_libraries(), on empty stand-in files (nothing is loaded)
+    monkeypatch.delenv("PETAKIT5D_FFTW", raising=False)
+    monkeypatch.delenv("PETAKIT5D_TEST_FFTW", raising=False)
+    assert P.exact_libraries() is None
+    paths = _stand_ins(tmp_path / "lib", P._library_names())
+    monkeypatch.setenv("PETAKIT5D_FFTW", str(tmp_path / "lib"))
+    assert P.exact_libraries() == paths
+    monkeypatch.setenv("PETAKIT5D_FFTW", os.pathsep.join(paths))
+    assert P.exact_libraries() == paths
+    (tmp_path / "empty").mkdir()
+    monkeypatch.setenv("PETAKIT5D_FFTW", str(tmp_path / "empty"))
+    with pytest.raises(FileNotFoundError, match="no FFTW libraries there"):
+        P.exact_libraries()
+    monkeypatch.setenv("PETAKIT5D_FFTW", str(tmp_path / "missing"))
+    with pytest.raises(FileNotFoundError, match=r"PETAKIT5D_FFTW=.*missing: no such folder"):
+        P.exact_libraries()
+    # MATLAB's own libraries, when PETAKIT5D_FFTW is not set
+    monkeypatch.delenv("PETAKIT5D_FFTW")
+    matlab = _stand_ins(tmp_path / "glnxa64", ("libmwfftw3f.so.3", "libmwfftw3.so.3"))
+    monkeypatch.setenv("PETAKIT5D_TEST_FFTW", str(tmp_path / "glnxa64"))
+    assert P.exact_libraries() == matlab
+
+
+def test_a_failed_lookup_is_not_remembered(monkeypatch):
+    # setting PETAKIT5D_FFTW after the exact backend was not found takes effect in the same process
+    loaded = []
+
+    class Ext:
+        def load_exact(self, f, d):
+            loaded.append((f, d))
+
+    found = [None]
+    monkeypatch.setitem(P._state, "exact", None)
+    monkeypatch.setattr(P, "_ext", lambda: Ext())
+    monkeypatch.setattr(P, "exact_libraries", lambda: found[0])
+    assert P.available() == ("permissive",) and not loaded
+    found[0] = ("single", "double")
+    assert P.available() == P.BACKENDS and loaded == [("single", "double")]
+    assert P.available() == P.BACKENDS and len(loaded) == 1
+
+
+def test_the_fftw_addon_is_not_in_the_tree():
+    # the add-on (FFTW, GPL) left the repository on 2026-12-01; a merge must not bring it back
+    cpp = Path(__file__).resolve().parents[2] / "cpp"
+    if not cpp.is_dir():
+        pytest.skip("the C++ sources are not here")
+    assert not (cpp / "fft" / "exact").exists()
 
 
 def test_using_restores_the_default():

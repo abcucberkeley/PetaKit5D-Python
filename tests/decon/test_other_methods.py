@@ -14,8 +14,8 @@ Oracle cases (inputs made in MATLAB's form; the roles give the Python calls the 
   array) and an interrupted run resumed from it.
 - rldecon.*: RLdecon with RLMethod 'original' in memory.
 - otf.*: MATLAB's psf2otf (deconvlucy's OTF): real for a symmetric PSF, and where it turns complex.
-- Each case runs on both FFT backends: ``.exact`` (FFTW with MATLAB's driver; skipped without the
-  add-on or where FFTW's plans differ from the reference platform's) and ``.permissive``
+- Each case runs on both FFT backends: ``.exact`` (FFTW with MATLAB's driver; skipped without FFTW's
+  libraries or where FFTW's plans differ from the reference platform's) and ``.permissive``
   (decision record 0006's tolerances). On the exact backend single, integer and logical results
   are compared bit for bit; double results within ``DOUBLE_TOL`` (MATLAB's acceleration factor
   comes from BLAS dot products, whose order is the CPU's: see ``decon.other_methods``).

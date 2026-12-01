@@ -34,7 +34,7 @@ Every function these three demos call is in the mapping table
   paper's order (demo_useful_tools' zarr unmixing and resaving read them; the same copy for
   both sides, counted as inputs). The examples ran the same way
   (`examples/phase2/run_all_demos_for_the_paper.py` with the three demos, on 24 CPUs), with the
-  `figures` and `basic` extras, once with the exact FFT add-on and on the default backend.
+  `figures` and `basic` extras, once with the exact FFT backend and on the default backend.
 - **The comparison** (`examples/phase2/compare_phase2_trees.py`, on
   `petakit5d.testing.compare`): every output of a Phase 2 step, by name; tiff files by voxels
   and tags, `.mat` files by value (`t`, `t1` and the inputParser object `ip` left out), figures
@@ -49,10 +49,10 @@ Every function these three demos call is in the mapping table
 
 ## Results
 
-With the exact FFT add-on every output of every ported Phase 2 step is MATLAB's bit for bit,
+With the exact FFT backend every output of every ported Phase 2 step is MATLAB's bit for bit,
 apart from the phase flat field (row 1, BaSiCPy in place of MATLAB's BaSiC):
 
-| Demo: step | MATLAB outputs | Compared | Identical (exact add-on) | Figures, by name | Not compared |
+| Demo: step | MATLAB outputs | Compared | Identical (exact backend) | Figures, by name | Not compared |
 |---|---|---|---|---|---|
 | useful_tools: FFT analysis | 57 | 57 | 57 | | |
 | useful_tools: PSF analysis | 8 | 8 | 4 | 4 (2 `.png`, 2 `.pdf`) | |
@@ -64,16 +64,16 @@ apart from the phase flat field (row 1, BaSiCPy in place of MATLAB's BaSiC):
 | the phase 1 steps' figures (the decon wrappers' back projectors) | 4 | 4 | | 4 `.png` | |
 
 On the default FFT backend: the PSF analysis within P10, the chromatic shift correction
-identical, the phase flat field as with the add-on (row 1); the FFT spectra and the FSC curves
+identical, the phase flat field as with FFTW's libraries (row 1); the FFT spectra and the FSC curves
 within their own rows on MATLAB's inputs and within row 2 end to end; the FSC resolutions
 within N3 (row 3).
 
 The phase 1 steps of these runs (`examples/phase1/compare_demo_trees.py`, as in
-[demos.md](demos.md)): with the exact add-on all of their outputs are MATLAB's except the process-function file of the 2-photon stitching
+[demos.md](demos.md)): with the exact backend all of their outputs are MATLAB's except the process-function file of the 2-photon stitching
 (`usrFun` as char, parity row F5); on the default backend the decon outputs differ as
 [demos.md](demos.md) rows 1 and 8 say. The per-pair registration results
 (`xcorr/<volume>/xcorr_tile_*.mat`, demos.md row 4), compared now that the port registers the
-tiles: the 7 of the 2-photon stitching (3D) identical with the add-on and differing only in
+tiles: the 7 of the 2-photon stitching (3D) identical with FFTW's libraries and differing only in
 their correlation peaks on the default backend (at most 1.8e-7, parity row P7); the 38 of the
 phase stitching (2D, `normxcorr2`) differing only in their peaks, by at most 2.5e-13 on both
 backends (parity row P13); every shift identical.

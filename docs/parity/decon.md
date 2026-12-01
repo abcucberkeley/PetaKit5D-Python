@@ -60,5 +60,5 @@ projector (pocketfft's and SciPy's double transforms agree on it within 3.5e-13)
   3,182 voxels off by more at 20 iterations, at 2.1 to 3.8 times the time per iteration) or
   pocketfft behind MATLAB's FFT driver (4,073, the largest by 1,429; 2.2 times): an accurate
   computation lands near exact arithmetic, and so as far from MATLAB's CPU result as that result
-  is from exact arithmetic. The exact add-on gives MATLAB's bits, at 3.0 times the default
+  is from exact arithmetic. The exact backend gives MATLAB's bits, at 3.0 times the default
   backend's time per iteration (24 threads).

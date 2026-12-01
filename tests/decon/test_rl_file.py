@@ -20,7 +20,7 @@ MATLAB-name layer, so the registry's conversions are part of each case):
 - error.*: MATLAB's errors ('cudagen', a method name RLdecon doesn't have, the deskew and
   rotation of data in memory without an output file, ...).
 
-Each case runs on both CPU FFT backends: ``.exact`` (MATLAB's bits; skipped without the add-on)
+Each case runs on both CPU FFT backends: ``.exact`` (MATLAB's bits; skipped without FFTW)
 and ``.permissive`` (decision record 0006: uint16 voxels at most 1 count off in at most 0.1% of
 them; single outputs relative L2 <= 1e-4; R02's tolerance for back projector files).
 

@@ -1,4 +1,4 @@
-// The two backends: pocketfft built in, FFTW (the exact add-on) loaded at run time by path; this module's own
+// The two backends: pocketfft built in, FFTW (the exact backend) loaded at run time by path; this module's own
 // state, and the state the functions of backend.h use (another module's, once attached).
 #include "backend.h"
 
@@ -117,7 +117,7 @@ const Backend& own::backend(int id) {
     const Backend& b = slot(id);
     if (!b.ready) {
         throw std::runtime_error(
-            "the exact FFT backend is not loaded (FFTW 3.3.8 with MATLAB's codelets, the optional add-on)");
+            "the exact FFT backend is not loaded (FFTW 3.3.8 with MATLAB's codelets, external libraries)");
     }
     return b;
 }

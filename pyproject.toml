@@ -97,7 +97,8 @@ wheel.exclude = ["**/__pycache__/**"]
 # one abi3 wheel for CPython 3.12 and newer (nanobind's stable ABI), and one for 3.11; the modules
 # use no Python API outside the limited API
 wheel.py-api = "cp312"
-# the exact FFT add-on (FFTW, GPL) is a package of its own (cpp/fft/exact): not in this one
+# the exact FFT add-on (FFTW, GPL) left the repository on 2026-12-01: a leftover copy of its folder
+# never goes into the sdist (tools/check_wheel.py fails on one too)
 sdist.exclude = ["build/", "dist/", ".venv/", "**/__pycache__/**", "cpp/fft/exact/", ".github/"]
 metadata.version.provider = "scikit_build_core.metadata.regex"
 metadata.version.input = "src/petakit5d/_version.py"
@@ -147,8 +148,7 @@ cmake.args = ["-GNinja"]
 cmake.define.PK5D_WINDOWS_TOOLCHAIN = "mingw"
 
 # The release wheels (docs/release.md): Linux x86-64 (manylinux_2_28), macOS arm64 and Windows
-# x86-64, for CPython 3.11 and 3.12 (abi3: 3.12 and newer). The exact FFT add-on (cpp/fft/exact)
-# is a package and a wheel of its own, under the GPL.
+# x86-64, for CPython 3.11 and 3.12 (abi3: 3.12 and newer).
 [tool.cibuildwheel]
 # cp314: the abi3 wheel tested again on the newest CPython (cibuildwheel reuses a compatible
 # wheel instead of building one)

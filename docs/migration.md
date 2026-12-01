@@ -13,7 +13,7 @@ work moves over without changes. This page lists what to change and what is diff
 | PetaKit5D-GUI | replace the GUI's `run_mccMaster.sh` with the port's shim (`pk5d mcc-shim`) |
 | PyPetaKit5D | the same shim; or call `petakit5d.matlab` with the same keyword arguments |
 | data processed by MATLAB | read as before; zarr and N5 written by the port have another axis order (below) |
-| results | MATLAB's bits with the exact FFT add-on, apart from the listed exceptions ([parity/index.md](parity/index.md)) |
+| results | MATLAB's bits with the exact FFT backend (FFTW libraries built elsewhere), apart from the listed exceptions ([parity/index.md](parity/index.md)) |
 
 ## Functions and parameters
 
@@ -170,8 +170,10 @@ it (a stitch information file), not in general.
 
 ## Results
 
-The port reproduces MATLAB's arithmetic, including its rounding, its sums' order and its quirks,
-so outputs are MATLAB's bit for bit on Linux x86-64 with the exact FFT add-on. Without the add-on
-(the default, so that the package stays BSD-licensed) FFT-based results (deconvolution,
-registration peaks, spectra, FSC curves) differ in the last bits within the approved tolerances.
-Every known difference, with its size and status, is in [parity/index.md](parity/index.md).
+The port reproduces MATLAB's arithmetic, including its rounding, its sums' order and its quirks, so
+outputs are MATLAB's bit for bit on Linux x86-64 with the exact FFT backend, which loads FFTW
+libraries built elsewhere (GPL; the project doesn't ship them,
+[guide/install.md](guide/install.md)). With the default and supported backend, pocketfft (so that
+the package stays BSD-licensed), FFT-based results (deconvolution, registration peaks, spectra, FSC
+curves) differ in the last bits within the approved tolerances. Every known difference, with its
+size and status, is in [parity/index.md](parity/index.md).

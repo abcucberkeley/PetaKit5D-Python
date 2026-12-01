@@ -10,7 +10,7 @@ and text; figures (.png, .pdf) by name only, their pixels being matplotlib's. Th
 steps' outputs are left to ``examples/phase1/compare_demo_trees.py``.
 
 ``--backend`` is the FFT backend of the Python run and picks the tolerances of
-``docs/parity/index.md``: with ``exact`` (the FFTW add-on) every output must be MATLAB's except
+``docs/parity/index.md``: with ``exact`` (FFTW's libraries) every output must be MATLAB's except
 where a row holds for both backends (N3: the FSC resolutions; N8: the phase flat field of
 BaSiCPy); ``default`` adds P10 (PSF analysis) and, for the FFT spectra and the FSC curves, which
 are made from the decon results of the same run, P14 (P2's relative L2 of what is made from decon

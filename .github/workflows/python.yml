@@ -201,39 +201,6 @@ jobs:
           python -m pip install pytest-xdist
           python -m pytest -v --timeout=900 -n 3 --max-worker-restart=2000
 
-  # The exact add-on's source build on Windows (cpp/fft/exact), both of its paths, as petakit5d's:
-  # MSVC where only the runners' own MinGW-w64 is (left out), then MinGW-builds' GCC 12.2.0 once
-  # tools/get_mingw.sh has put it in its folder; each build's two libraries load and are FFTW 3.3.8
-  addon-windows:
-    name: The exact add-on's source build (Python 3.12 on windows-2025)
-    runs-on: windows-2025
-    timeout-minutes: 45
-    steps:
-      - uses: actions/checkout@v7
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-
-      - name: Both toolchains' builds
-        run: |
-          check() {
-            took=$(grep -E 'petakit5d-fftw: the Windows toolchain:' "$1" | tr -d '\r')
-            echo "$took"
-            if [ "$(printf '%s\n' "$took" | wc -l)" != 1 ] || [[ "$took" != *"$2" ]]; then
-              echo "::error::the add-on's build took another toolchain than: $2"
-              exit 1
-            fi
-            python -c "import ctypes, petakit5d_fftw as m; v = [(ctypes.c_char * 64).in_dll(ctypes.CDLL(p), n).value for p, n in zip(m.library_paths(), ('fftwf_version', 'fftw_version'))]; print(v); assert all(x.startswith(b'fftw-3.3.8') for x in v), v"
-          }
-          python -m pip install --upgrade pip
-          python -m pip install -v ./cpp/fft/exact > "$RUNNER_TEMP/addon-msvc.log" 2>&1 || { tail -n 60 "$RUNNER_TEMP/addon-msvc.log"; exit 1; }
-          grep -E 'petakit5d: no MinGW-builds' "$RUNNER_TEMP/addon-msvc.log" || true
-          check "$RUNNER_TEMP/addon-msvc.log" "the fallback: the attempt with MinGW-w64 failed (its log is above)"
-          bash tools/get_mingw.sh
-          python -m pip install -v --force-reinstall --no-deps ./cpp/fft/exact > "$RUNNER_TEMP/addon-mingw.log" 2>&1 || { tail -n 60 "$RUNNER_TEMP/addon-mingw.log"; exit 1; }
-          check "$RUNNER_TEMP/addon-mingw.log" "in tools/get_mingw.sh's folder: the default of source builds"
-
   lint:
     name: ruff
     runs-on: ubuntu-24.04

@@ -4,7 +4,7 @@ normxcorr3_window_mex, normxcorr3_fast and normxcorr3_max_shift of the oracle tr
 Oracle cases (inputs in MATLAB's form; the roles give the Python calls (z, y, x) arrays and Python
 boxes and map the results back). Each case runs on both CPU FFT backends:
 
-- exact (the FFTW add-on): bit for bit (test_matlab_exact; skipped without the add-on, and where
+- exact (FFTW's libraries): bit for bit (test_matlab_exact; skipped without FFTW, and where
   its plans can't be MATLAB's), and again with 1 and 24 threads (test_thread_counts);
 - permissive (pocketfft, the default): within the FFT tolerances of decision record 0006
   (test_matlab_permissive): the correlation to 1e-5 of its Cauchy-Schwarz bound, the window sums
@@ -571,7 +571,7 @@ CASES = mex_cases() + fast_cases() + shift_cases() + stats_cases() + thread_case
 
 
 def exact_skip_reason() -> str:
-    """'' where the exact backend gives MATLAB's bits, else why not (no add-on, or other plans or
+    """'' where the exact backend gives MATLAB's bits, else why not (no FFTW, or other plans or
     twiddle factors than where the references were made)"""
     return digests_hold_here()
 
@@ -646,7 +646,7 @@ def test_thread_counts(case, threads, tmp_path):
 @pytest.fixture(params=["permissive", "exact"])
 def be(request):
     if request.param not in pfft.available():
-        pytest.skip("the exact FFT backend (the FFTW add-on) is not installed")
+        pytest.skip("the exact FFT backend's FFTW libraries are not there")
     return request.param
 
 

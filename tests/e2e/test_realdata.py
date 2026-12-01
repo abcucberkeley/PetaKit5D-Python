@@ -813,7 +813,7 @@ def _inputs(dataset: str) -> list[str]:
 @pytest.mark.slow
 def test_local_workflow_matches_matlab(dataset, tmp_path):
     """the workflow in local mode on the CPU gives MATLAB's run's outputs (bit for bit with
-    the exact FFT add-on, else within the listed exceptions)"""
+    the exact FFT backend, else within the listed exceptions)"""
     from petakit5d import fft
 
     mdata = _matlab_run()

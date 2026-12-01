@@ -22,8 +22,8 @@ Oracle cases (inputs made in MATLAB's form; the roles give the Python calls the 
 - probe.*: MATLAB's arithmetic of the steps on dense values (abs of complex single, the Wiener
   division and its product with the window, the window function, the fold of the thirds).
 
-Cases with FFTs run on both FFT backends: ``.exact`` (MATLAB's bits; skipped without the
-add-on or where the C library gives FFTW other twiddle factors) and ``.permissive``
+Cases with FFTs run on both FFT backends: ``.exact`` (MATLAB's bits; skipped without FFTW's
+libraries or where the C library gives FFTW other twiddle factors) and ``.permissive``
 (decision record 0006). test_thread_counts runs cases again at 1, 3 and 24 threads.
 """
 

@@ -109,15 +109,17 @@ first) and puts a copy next to the modules. `-DPK5D_OPENMP_SHARE=OFF` (with pip:
 The CPU FFTs (`petakit5d.matlabcompat.fft`, `petakit5d.fft`) run MATLAB's FFT driver on one of
 two backends:
 
-- `permissive`, the default: pocketfft (BSD-3), built in. Results differ from MATLAB's in the
-  last bits (single precision: relative differences up to about 5e-7); the measurements and
-  tolerances are in `docs/decisions/0006-fft-backends.md`.
-- `exact`: FFTW 3.3.8 built as MATLAB builds it, an optional add-on of two shared libraries
-  (GPL-2.0-or-later, so not part of this package). With it the FFTs give MATLAB's bits on Linux
-  x86-64. Build and install it with `pip install ./python/cpp/fft/exact`, then choose it with
-  `PETAKIT5D_FFT=exact` (or `auto`: exact when installed) or `petakit5d.fft.set_backend("exact")`;
-  `PETAKIT5D_FFTW` can point at its libraries instead (a folder, or the two paths). Every call
-  may also name its backend (`backend="exact"`), so both can be used in one process.
+- `permissive`, the default and the supported one: pocketfft (BSD-3), built in. Results differ
+  from MATLAB's in the last bits (single precision: relative differences up to about 5e-7),
+  within the approved tolerances; the measurements and tolerances are in
+  `docs/decisions/0006-fft-backends.md`.
+- `exact`: a loader for FFTW 3.3.8 built as MATLAB builds it, two shared libraries
+  (GPL-2.0-or-later) that this project doesn't build or ship. With such libraries, built
+  elsewhere as the decision records describe, the FFTs give MATLAB's bits on Linux x86-64: point
+  `PETAKIT5D_FFTW` at them (a folder, or the two paths), then choose the backend with
+  `PETAKIT5D_FFT=exact` (or `auto`: exact when the libraries are there) or
+  `petakit5d.fft.set_backend("exact")`. Every call may also name its backend
+  (`backend="exact"`), so both can be used in one process.
 
 On Windows, MSVC compiles pocketfft without its vector code: the results are the same, the FFTs
 take 1.2 to 1.3 times as long (`docs/decisions/0006-fft-backends.md`). clang-cl (Visual Studio's
@@ -190,8 +192,7 @@ day; no release was made under it.) The notices of the third-party work the pack
 bundles are in `THIRD_PARTY_NOTICES.md` (included with the package).
 
 The CPU FFTs use pocketfft (BSD 3-Clause, `cpp/fft/third_party/pocketfft/LICENSE.md`, included
-with the package). The package contains no GPL code. FFTW, which gives MATLAB's exact FFT bits,
-is GPL-2.0-or-later and comes only as the separate, optional add-on `petakit5d-fftw`
-(`cpp/fft/exact`, a package of its own, left out of this package's source distribution). A
-program that is distributed together with the add-on is covered by the GPL. The GPU path uses
-NVIDIA's cuFFT, which is not GPL.
+with the package). The repository and the package contain no GPL code. FFTW, which gives
+MATLAB's exact FFT bits, is GPL-2.0-or-later; the project doesn't ship it, and the `exact` backend
+only loads FFTW libraries that are built elsewhere. A program that is distributed together with
+such libraries is covered by the GPL. The GPU path uses NVIDIA's cuFFT, which is not GPL.

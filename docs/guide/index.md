@@ -5,7 +5,7 @@ conversions and tools, the microscope pipeline and the cluster job framework, wi
 results and MATLAB's files on disk. This guide covers:
 
 - [install.md](install.md): the base package, the optional extras (`figures`, `n5`, `formats`,
-  `basic`), the GPU packages, and the exact FFT add-on with its GPL note;
+  `basic`), the GPU packages, and the CPU FFT backends with FFTW's GPL note;
 - [examples.md](examples.md): the Python versions of the MATLAB demos, and how to run them on
   the demo datasets;
 - [cluster.md](cluster.md): running on a Slurm cluster with a cluster configuration file;
@@ -81,11 +81,12 @@ the port holds MATLAB's values, as MATLAB writes them. Details: [conventions.md]
 
 ## Results
 
-The port's outputs are MATLAB's bit for bit on Linux x86-64 with the exact FFT add-on, apart from
-the exceptions listed in [parity/index.md](../parity/index.md). With the default (permissive)
-FFT backend, results of FFT-based steps differ in the last bits, within the tolerances of
-record 0006. The same code gives the same bits on Linux, macOS and Windows wherever the port
-computes them itself ([platforms.md](../platforms.md)).
+The port's outputs are MATLAB's bit for bit on Linux x86-64 with the exact FFT backend (FFTW
+libraries built elsewhere, [install.md](install.md)), apart from the exceptions listed in
+[parity/index.md](../parity/index.md). With the default and supported (permissive) FFT backend,
+results of FFT-based steps differ in the last bits, within the tolerances of record 0006. The same
+code gives the same bits on Linux, macOS and Windows wherever the port computes them itself
+([platforms.md](../platforms.md)).
 
 Some functions take two parameters MATLAB doesn't have (marked Python-only in `pk5d doc`):
 `num_threads`, the threads of the call, and `out`, an array to reuse for the result where a

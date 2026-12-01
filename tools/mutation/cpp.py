@@ -123,8 +123,8 @@ def _sources(root: Path) -> list[str]:
     out = []
     for p in sorted((root / "cpp").rglob("*")):
         rel = p.relative_to(root).as_posix()
-        # (not the vendored libraries, the GPL add-on or the headers every group shares)
-        skip = "third_party" in p.parts or "/exact/" in rel or p.parts[-2:-1] == ("common",)
+        # (not the vendored libraries or the headers every group shares)
+        skip = "third_party" in p.parts or p.parts[-2:-1] == ("common",)
         if p.suffix in EXTENSIONS and not skip and "/common/" not in rel:
             out.append(rel)
     return out

@@ -1,7 +1,7 @@
 # Differences from MATLAB: the index
 
 The port aims at MATLAB's results bit for bit. On the reference platform (MATLAB R2024b, Linux
-x86-64) with the exact FFT add-on it gets there for every output not listed below. This page
+x86-64) with the exact FFT backend it gets there for every output not listed below. This page
 lists every known exception in one place: deliberate file-format choices, the tolerances of the
 default (permissive) FFT backend, the few tolerances that remain with the exact backend, and
 outputs that are not produced yet. Each row names the page or record with the measurements.
@@ -12,7 +12,7 @@ outputs that are not produced yet. Each row names the page or record with the me
   on the date given;
 - **proposed**: measured and documented, waiting for the user's decision;
 - **documented**: a property of the default backend, kept as it is and described with
-  its measurements instead of a tolerance (the exact add-on is MATLAB's bits), on the
+  its measurements instead of a tolerance (the exact backend is MATLAB's bits), on the
   date given;
 - **temporary**: an output not produced, or a behaviour not matched, until a planned piece of
   work lands.
@@ -42,7 +42,7 @@ read files across the two implementations.
 
 ## 2. The default FFT backend (pocketfft) against MATLAB's FFTW
 
-With the exact add-on none of these apply: the results are MATLAB's bits.
+With the exact backend none of these apply: the results are MATLAB's bits.
 
 | # | Output | Tolerance | Measured | Status | Source |
 |---|---|---|---|---|---|

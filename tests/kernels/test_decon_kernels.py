@@ -8,7 +8,7 @@ in MATLAB's form; the roles give the Python calls the port's form and map the re
   and single data, backgrounds with fractions, 0 (rfft.omw0.*) to 50 OMW iterations, OMW from an
   estimate, ten RL steps in a row, MATLAB's two FFT modes (grain 32 and 0), MATLAB's own fft for
   'fft1', the mex's argument errors. Each case runs twice on the Python side: ``.exact`` on the
-  exact FFT backend in MATLAB's layout (bit for bit; skipped without the add-on, or where the C
+  exact FFT backend in MATLAB's layout (bit for bit; skipped without FFTW, or where the C
   library gives FFTW other twiddle factors than the reference platform), ``.permissive`` on the
   default backend
   with the native half spectra (decision record 0006's tolerance: relative L2 <= 1e-4; the counts
@@ -63,7 +63,7 @@ def test_the_kernels_use_the_processs_fft_state():
 
 
 def exact_skip_reason() -> str:
-    """'' where the exact backend gives MATLAB's bits here, else why not (the add-on, x86-64 with
+    """'' where the exact backend gives MATLAB's bits here, else why not (FFTW, x86-64 with
     AVX, the reference platform's twiddle factors: petakit5d.testing.fft_reference)"""
     return digests_hold_here()
 

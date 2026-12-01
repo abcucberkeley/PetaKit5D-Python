@@ -19,7 +19,7 @@ the correlation of two volumes' Fourier transforms over shells of radius and sec
   first radius of an angle is missing; ``fsc['r']`` the radii in units of the Nyquist frequency,
   ``fsc['thetas']`` the angles, ``fsc['npoints']`` the points per cell.
 
-With the exact FFT backend (the FFTW add-on) the curves are MATLAB's bit for bit; with the
+With the exact FFT backend (FFTW's libraries) the curves are MATLAB's bit for bit; with the
 permissive one (pocketfft, the default) within decision record 0006's double tolerance.
 
 ``fsc_resolution(fsc)`` (``XR_FSC_resolution``): per angle the first radius on a grid of 1e-4

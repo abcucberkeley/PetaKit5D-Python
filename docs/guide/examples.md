@@ -99,7 +99,7 @@ Other variables:
 |---|---|
 | `PETAKIT5D_DEMO_TIMINGS` | a file the time of every step is appended to (one JSON object per line) |
 | `PETAKIT5D_DEMO_SAVE_DIR` | a folder the in-memory results are written to: as tiff files (phase 1), as MAT-files (Phase 3: the condition, the PSF sigmas, the lifetime results) |
-| `PETAKIT5D_FFT` | `exact` for MATLAB's bits with the FFTW add-on ([install.md](install.md)) |
+| `PETAKIT5D_FFT` | `exact` for MATLAB's bits with FFTW libraries built elsewhere (`PETAKIT5D_FFTW`, [install.md](install.md)) |
 
 The generic-framework example writes an example cluster configuration with placeholder values
 to the current folder; it runs locally unless you edit it for your cluster
@@ -123,11 +123,11 @@ numbers of its figure, not the figure ([parity/phase3.md](../parity/phase3.md)).
 ## How close they are to MATLAB
 
 The examples and the MATLAB demos were run in local mode on the same data and their output
-trees compared file by file (`compare_demo_trees.py`): with the exact FFT add-on every output of
+trees compared file by file (`compare_demo_trees.py`): with the exact FFT backend every output of
 every ported step is MATLAB's bit for bit, apart from a few listed file differences. With the
 default FFT backend the deconvolved outputs differ by 1 count in a few thousandths of a percent
 of their voxels. The numbers and every difference are in [parity/demos.md](../parity/demos.md).
-The Phase 2 steps were compared step by step (`compare_phase2_trees.py`): with the exact add-on
+The Phase 2 steps were compared step by step (`compare_phase2_trees.py`): with the exact backend
 every output is MATLAB's bit for bit apart from the phase flat field (BaSiCPy in place of
 MATLAB's BaSiC, within its parity row N8). On the default backend the FFT spectra and FSC
 curves, made from that backend's decon results, are within an approved row (P14), the other

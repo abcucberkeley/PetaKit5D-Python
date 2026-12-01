@@ -12,7 +12,7 @@ visited in the C array's memory order; the real-to-complex and complex-to-real s
 Hermitian fill of ``fftn`` (and of ``ifftn`` with ``symmetric``); MATLAB's exact test for
 conjugate-symmetric input of ``ifft`` and ``ifftn``; the division by the length after every inverse
 stage; a complex result whose imaginary parts are all zero returned as real. On the exact backend
-(``petakit5d.fft``, FFTW 3.3.8 with MATLAB's codelets, the optional GPL add-on) the results are
+(``petakit5d.fft``, FFTW 3.3.8 with MATLAB's codelets, external GPL libraries) the results are
 MATLAB's bit for bit; on the permissive one (pocketfft, the default) they differ in the last bits.
 
 MATLAB itself has two FFT modes, fixed at a session's first FFT: with several computational threads

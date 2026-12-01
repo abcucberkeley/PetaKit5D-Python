@@ -4,7 +4,7 @@ Oracle cases (inputs in MATLAB's form; the roles give the Python calls the port'
 odd and even sizes padded to larger sizes and to their own, images (with an image and a volume as
 the output size), single, double, uint16 and logical classes, a delta, all-zero and empty PSFs,
 and the errors of output sizes smaller than the PSF. Each case runs on both FFT backends:
-``.exact`` (MATLAB's bits; skipped without the add-on or where the C library gives FFTW other
+``.exact`` (MATLAB's bits; skipped without FFTW or where the C library gives FFTW other
 twiddle factors) and ``.permissive`` (decision record 0006's tolerances).
 
 Tests without MATLAB: DeconFunctionTest's decon_psf2otf tests in intent, the placement against

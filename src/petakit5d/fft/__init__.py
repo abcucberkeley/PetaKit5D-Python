@@ -5,16 +5,16 @@ Two backends run MATLAB's fft driver (``petakit5d.matlabcompat.fft``) and the ha
 - ``"permissive"`` (the default): pocketfft (BSD-3), built in. Results differ from MATLAB's in the
   last bits (decision record 0006: tolerances and measurements); they do not depend on the thread
   count, the SIMD width or the platform's vector unit.
-- ``"exact"``: FFTW 3.3.8 with MATLAB R2024b's codelet sets (GPL-2.0-or-later), an optional add-on
-  of two shared libraries (the ``petakit5d-fftw`` package, ``python/cpp/fft/exact``). With it the
-  results are MATLAB's bit for bit on Linux x86-64. petakit5d contains no GPL code; the add-on is
-  found through ``PETAKIT5D_FFTW`` (its folder, or the single and double precision libraries
-  separated by ``os.pathsep``), the installed ``petakit5d_fftw`` package, or ``PETAKIT5D_TEST_FFTW``
-  (MATLAB's ``bin/glnxa64`` folder, whose libmwfftw3f / libmwfftw3 are the same library).
+- ``"exact"``: FFTW 3.3.8 with MATLAB R2024b's codelet sets (GPL-2.0-or-later), two shared
+  libraries built elsewhere and loaded at run time; the project doesn't ship them. With them the
+  results are MATLAB's bit for bit on Linux x86-64. petakit5d contains no GPL code; the libraries
+  are found through ``PETAKIT5D_FFTW`` (their folder, or the single and double precision libraries
+  separated by ``os.pathsep``) or ``PETAKIT5D_TEST_FFTW`` (MATLAB's ``bin/glnxa64`` folder, whose
+  libmwfftw3f / libmwfftw3 are the same library).
 
 ``backend()`` gives the default backend of the calls that name none, ``set_backend(name)`` sets it;
-``PETAKIT5D_FFT`` (``permissive``, ``exact`` or ``auto``: exact when the add-on is there) sets it at
-import. Both backends can be used in one process: every call may name its own.
+``PETAKIT5D_FFT`` (``permissive``, ``exact`` or ``auto``: exact when FFTW's libraries are there)
+sets it at import. Both backends can be used in one process: every call may name its own.
 """
 
 from __future__ import annotations
@@ -50,11 +50,13 @@ def _ext():
     return _state["ext"]
 
 
-def _pair(spec: str, names: tuple[str, str]) -> tuple[str, str] | None:
+def _pair(var: str, spec: str, names: tuple[str, str]) -> tuple[str, str] | None:
     if os.path.isdir(spec):
         paths = tuple(os.path.join(spec, n) for n in names)
         return paths if all(os.path.exists(p) for p in paths) else None
     parts = spec.split(os.pathsep)
+    if len(parts) == 1:
+        raise FileNotFoundError(f"{var}={spec}: no such folder")
     if len(parts) != 2:
         raise ValueError(
             f"an FFTW location must be a folder or two library paths separated by {os.pathsep!r}"
@@ -62,7 +64,7 @@ def _pair(spec: str, names: tuple[str, str]) -> tuple[str, str] | None:
     return parts[0], parts[1]
 
 
-def _addon_names() -> tuple[str, str]:
+def _library_names() -> tuple[str, str]:
     if sys.platform == "win32":
         return ("pk5d_fftw3f.dll", "pk5d_fftw3.dll")
     if sys.platform == "darwin":
@@ -72,24 +74,16 @@ def _addon_names() -> tuple[str, str]:
 
 def exact_libraries() -> tuple[str, str] | None:
     """The exact backend's single and double precision libraries, or None: ``PETAKIT5D_FFTW``,
-    the ``petakit5d_fftw`` package, ``PETAKIT5D_TEST_FFTW`` (MATLAB's own libraries)."""
+    else ``PETAKIT5D_TEST_FFTW`` (MATLAB's own libraries)."""
     spec = os.environ.get("PETAKIT5D_FFTW", "")
     if spec:
-        found = _pair(spec, _addon_names())
+        found = _pair("PETAKIT5D_FFTW", spec, _library_names())
         if found is None:
             raise FileNotFoundError(f"PETAKIT5D_FFTW={spec}: no FFTW libraries there")
         return found
-    try:
-        import petakit5d_fftw
-
-        paths = petakit5d_fftw.library_paths()
-        if all(os.path.exists(p) for p in paths):
-            return paths
-    except ImportError:
-        pass
     spec = os.environ.get("PETAKIT5D_TEST_FFTW", "")
     if spec:
-        found = _pair(spec, _MATLAB_LIBS)
+        found = _pair("PETAKIT5D_TEST_FFTW", spec, _MATLAB_LIBS)
         if found is None:
             raise FileNotFoundError(f"PETAKIT5D_TEST_FFTW={spec}: no FFTW libraries there")
         return found
@@ -97,19 +91,19 @@ def exact_libraries() -> tuple[str, str] | None:
 
 
 def _load_exact() -> bool:
-    """Loads the exact backend once; whether it is there."""
-    if _state["exact"] is None:
+    """Loads the exact backend once; whether it is there. A lookup that finds no libraries is not
+    remembered, so that setting ``PETAKIT5D_FFTW`` later in the process takes effect."""
+    if not _state["exact"]:
         paths = exact_libraries()
         if paths is None:
-            _state["exact"] = False
-        else:
-            _ext().load_exact(*paths)
-            _state["exact"] = True
-    return bool(_state["exact"])
+            return False
+        _ext().load_exact(*paths)
+        _state["exact"] = True
+    return True
 
 
 def available() -> tuple[str, ...]:
-    """The backends this installation has: ``("permissive",)``, or both with the add-on."""
+    """The backends this installation has: ``("permissive",)``, or both with FFTW's libraries."""
     return BACKENDS if _load_exact() else BACKENDS[:1]
 
 
@@ -152,9 +146,11 @@ def _backend_id(name: str | None) -> int:
         return int(_ext().PERMISSIVE)
     if name == "exact":
         if not _load_exact():
+            a, b = _library_names()
             raise RuntimeError(
-                "the exact FFT backend is not installed: install the petakit5d-fftw add-on "
-                "(python/cpp/fft/exact, GPL) or set PETAKIT5D_FFTW to its libraries"
+                "the exact FFT backend needs FFTW 3.3.8's libraries built with MATLAB's codelets "
+                f"(GPL; not part of petakit5d): set PETAKIT5D_FFTW to their folder ({a} and {b}) "
+                f"or to the two paths separated by {os.pathsep!r}"
             )
         return int(_ext().EXACT)
     raise ValueError(f"unknown FFT backend {name!r}: use one of {BACKENDS}")

@@ -21,9 +21,7 @@ import pytest
 PY = Path(__file__).resolve().parents[2]
 MODULE = PY / "cmake" / "Pk5dToolchain.cmake"
 GET_MINGW = PY / "tools" / "get_mingw.sh"
-# petakit5d and the exact add-on, whose source tree stands alone with a copy of the module
-ADDON = PY / "cpp" / "fft" / "exact"
-PROJECTS = {"petakit5d": PY, "petakit5d-fftw": ADDON}
+PROJECTS = {"petakit5d": PY}
 
 # the banners of `gcc --version`: tools/get_mingw.sh's toolchain, the GitHub windows-2025 image's
 # own (MinGW-builds' 15.2.0, also UCRT, in C:\mingw64\bin on PATH) and MSYS2's
@@ -103,25 +101,6 @@ def test_the_switch(monkeypatch, project):
         for value in ("msvc", "MinGW", "auto", "xmingw"):
             env = {"PETAKIT5D_WINDOWS_TOOLCHAIN": value}
             assert _settings(monkeypatch, project, "win32", env, retry)[:3] == ([], {}, False)
-
-
-def test_the_addon_takes_the_same_overrides_and_module():
-    # its own copy of the module (its source tree stands alone), the same bytes, and the same
-    # overrides but for the failure's message
-    assert (ADDON / "cmake" / "Pk5dToolchain.cmake").read_bytes() == MODULE.read_bytes()
-
-    def overrides(project):
-        t = tomllib.loads((project / "pyproject.toml").read_text(encoding="utf-8"))
-        rows = t["tool"]["scikit-build"]["overrides"]
-        for r in rows:
-            r.get("messages", {}).pop("after-failure", None)
-        return rows
-
-    assert overrides(ADDON) == overrides(PY)
-    text = (ADDON / "CMakeLists.txt").read_text(encoding="utf-8")
-    call = text.index("pk5d_windows_toolchain()")
-    assert text.index("include(${CMAKE_CURRENT_SOURCE_DIR}/cmake/Pk5dToolchain.cmake)") < call
-    assert call < text.index("project(petakit5d_fftw LANGUAGES C)")
 
 
 # --- cmake/Pk5dToolchain.cmake in script mode, with stand-in compilers ---

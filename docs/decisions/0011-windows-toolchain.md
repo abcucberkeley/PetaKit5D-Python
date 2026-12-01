@@ -5,6 +5,12 @@ MinGW-w64's GCC builds the release Windows wheels and is the toolchain of source
 Windows where it is found, with MSVC as the fallback; both are built and tested. Decision 0001
 chose MSVC for Windows; this record puts MinGW-w64 first and keeps MSVC.
 
+Update 2026-12-01 (the user's decision): the exact FFT add-on (FFTW, GPL) left the repository
+(`cpp/fft/exact`, its wheels and CI jobs, and its copy of the toolchain module); the history keeps
+the folder. The project ships no FFTW, in the repository or on PyPI, so no add-on wheel is built
+or released. The exact backend's loader stays (decisions 0002 and 0006). The add-on's parts below
+are the record of 2026-11-21; the current releases, builds and places are as amended here.
+
 ## Context
 
 - **The user, 2026-11-20:** "I think I would prefer MinGW instead especially if it can be faster".
@@ -27,14 +33,14 @@ Studio and no MinGW-w64; and **"Sure"** to the Anderson-Darling statistics takin
 
 - **Released:** the wheel workflow's MinGW-w64 builds, MinGW-builds' GCC 12.2.0 with the UCRT
   (`tools/get_mingw.sh` fetches it by URL and SHA-256): petakit5d's abi3 and cp311 wheels
-  (artifact `petakit5d-Windows-X64`) and the exact add-on's (`petakit5d-fftw-Windows-X64`).
-- **Built and tested, not released:** MSVC's wheels and add-on, the check of a source build with
+  (artifact `petakit5d-Windows-X64`). (Until 2026-12-01 also the exact add-on's.)
+- **Built and tested, not released:** MSVC's wheels, the check of a source build with
   Visual Studio (`...-Windows-X64-msvc`: the same test commands and release checks); the Python
   workflow's source builds, both of whose paths run the whole suite on windows-2025: one that
   finds MinGW-builds' GCC 12.2.0 and takes it (Python 3.12 in `tools/get_mingw.sh`'s folder with
   no MinGW-w64 on `PATH`, 3.14 on `PATH`), and one that finds only the runners' own MinGW-w64
-  (GCC 15.2.0), leaves it out and builds with MSVC; and the add-on's source build on both paths,
-  its libraries loaded.
+  (GCC 15.2.0), leaves it out and builds with MSVC. (Until 2026-12-01 also the add-on's MSVC
+  wheel and its source build on both paths.)
 - **Source builds** ([platforms](../platforms.md), "Windows: the toolchain of a source build"):
   `pip install` on Windows takes MinGW-builds' GCC 12.2.0 with the UCRT where it is the first
   `gcc` on `PATH` or is in `tools/get_mingw.sh`'s folder, checked by its version (its banner) and
@@ -45,8 +51,8 @@ Studio and no MinGW-w64; and **"Sure"** to the Anderson-Darling statistics takin
   and cpp-tiff wheels bring, and a process loads one DLL of that name. A toolchain the
   environment or CMake's command line names wins, and so does `PETAKIT5D_WINDOWS_TOOLCHAIN`
   (`mingw`: that toolchain or an error, as the release wheels are built; `msvc`). The build log
-  says which toolchain was taken and why. The exact add-on's source build follows the same rules
-  (its own overrides and a copy of the module, `cpp/fft/exact/cmake/`).
+  says which toolchain was taken and why. (Until 2026-12-01 the exact add-on's source build
+  followed the same rules with a copy of the module.)
 - **Why this way:** scikit-build-core picks the generator, and with it MSVC or not, before CMake
   runs, and its overrides can test the environment but not a compiler's version; a configure
   that fails without the right toolchain, and the second attempt that scikit-build-core offers
@@ -74,9 +80,9 @@ CMake build trees alike: chosen as above, or named (`CC=gcc CXX=g++ CMAKE_GENERA
   name once per process, so the three share one runtime whichever is imported first
   (`tests/test_openmp_runtime.py`). The three files are byte for byte those of the cpp-tiff wheels
   (1.7.3 and 1.8.0; cpp-zarr's `libgomp-1.dll` differs only in the import delvewheel renamed in it).
-- **The exact add-on** (FFTW) builds with it too: DLLs named as MSVC names them, FFTW's API
-  exported alone, FFTW's own aligned allocator (`WITH_OUR_MALLOC`, FFTW's advice for MinGW), libgcc
-  linked in; the DLLs load only the system's.
+- **The exact add-on** (FFTW; left the repository on 2026-12-01) built with it too: DLLs named as
+  MSVC names them, FFTW's API exported alone, FFTW's own aligned allocator (`WITH_OUR_MALLOC`,
+  FFTW's advice for MinGW), libgcc linked in; the DLLs load only the system's.
 
 **What MinGW-w64 needed in the code** (measured on Windows 10 with GCC 12.2.0; all of it compiles to
 nothing elsewhere, and the Linux, macOS and MSVC builds compile the code they compiled before):
@@ -275,7 +281,7 @@ The trial of 2026-11-21 (the wheel and Python workflows on GitHub's runners, bot
   as on Linux (`tests/platform/test_nan_rules.py` runs them).
 - The Windows wheels carry GCC's and MinGW-w64's runtime libraries, and the toolchain's notices
   of them as it ships them: the build copies them from the toolchain's `licenses/` folder into
-  `petakit5d/_ext/licenses/` (the add-on's: `petakit5d_fftw/licenses/`), checking their SHA-256
+  `petakit5d/_ext/licenses/`, checking their SHA-256
   where the toolchain is MinGW-builds' GCC 12.2.0, and the release checks require them in a wheel
   whose binaries GNU ld linked, at those exact paths, which they leave out of their search for
   folders and site names (THIRD_PARTY_NOTICES.md).
@@ -289,6 +295,6 @@ The trial of 2026-11-21 (the wheel and Python workflows on GitHub's runners, bot
   modf, fmod, fabs, copysign, sqrt), needs adding there, or taking from the UCRT as the
   Anderson-Darling statistics take theirs (`cpp/detection/ad_libm.hpp`).
 - The pinned toolchain changes in three places together: `tools/get_mingw.sh` (its URL and
-  SHA-256), `cmake/Pk5dToolchain.cmake` (the banner it checks, and its copy in the add-on) and
-  the notices' SHA-256 (`cmake/Pk5dExtension.cmake`, the add-on's CMakeLists.txt);
+  SHA-256), `cmake/Pk5dToolchain.cmake` (the banner it checks) and the notices' SHA-256
+  (`cmake/Pk5dExtension.cmake`);
   tests/release/test_windows_toolchain.py checks that the first two agree.

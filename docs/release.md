@@ -9,9 +9,6 @@ package moved into this repository. What waits for a decision of the user is mar
 - **Scheme:** PEP 440. The release candidates of Phase 1 are `0.1.0rc1`, `0.1.0rc2`, ...; the
   release is `0.1.0`. The version lives in `src/petakit5d/_version.py` alone (`pyproject.toml`
   reads it), so a release changes that one line.
-- **The exact FFT add-on** `petakit5d-fftw` has a version of its own, FFTW's version and a
-  packaging number (`3.3.8.0`), in `cpp/fft/exact/pyproject.toml`. It changes only when FFTW or its
-  build changes, not with every petakit5d release.
 - **Metadata** (`pyproject.toml`): license `BSD-3-Clause` with `LICENSE`,
   `THIRD_PARTY_NOTICES.md` and pocketfft's license in the wheel's `licenses/`; Python 3.11 and
   newer; the classifiers of the tested platforms and Pythons; `[project.urls]`: the repository
@@ -88,13 +85,13 @@ sources in `petakit5d/_ext/cuda/`, so the wheels carry no GPU binaries, and with
 every CPU path works. The cuFFT pin can conflict with other packages that pin their own cuFFT
 (PyTorch's CUDA wheels): an environment with both needs one of them installed with `--no-deps`.
 
-### The exact FFT add-on (GPL)
+### FFTW (GPL): not in the repository, not on PyPI
 
-`cpp/fft/exact` is the separate package `petakit5d-fftw` (FFTW 3.3.8, GPL-2.0-or-later). Its
-wheel holds two C libraries and no Python extension, so one `py3-none-<platform>` wheel per
-platform serves every Python. It is built, published and installed apart from petakit5d. Nothing
-of it is in petakit5d's wheels or source distribution: the checks below find no FFTW symbol in the
-modules.
+The exact FFT add-on (FFTW 3.3.8, GPL-2.0-or-later) left the repository on 2026-12-01 (the
+user's decision): the project builds, packages and publishes no FFTW, and CI tests none; the
+release's exact run (step 3) uses libraries built outside the repository. petakit5d keeps the
+exact backend's loader, which uses such libraries (`PETAKIT5D_FFTW`,
+[guide/install.md](guide/install.md)). The checks below find no FFTW symbol in the modules.
 
 ### Checks of every wheel before it is published
 
@@ -108,7 +105,7 @@ python tools/check_wheel.py [--forbid REGEX]... [--forbid-file FILE] [-q] <wheel
 
 It prints each wheel's inventory (its bundled libraries, and the libraries and search paths of
 its modules), then every finding, and exits with 0 if all are clean, 1 on a finding and 2 for an
-archive it can't read. The distribution comes from the file name: petakit5d or petakit5d_fftw.
+archive it can't read. The distribution comes from the file name: petakit5d.
 
 - **The tags:** the WHEEL file has the file name's tags; every binary is of the platform's format
   and architecture; the modules are built for the tags (abi3: `<group>.abi3.so`, or a `.pyd` that
@@ -119,7 +116,7 @@ archive it can't read. The distribution comes from the file name: petakit5d or p
   `libomp140.x86_64.dll` (next to the modules, or delvewheel's copy in `petakit5d.libs/`) and
   delvewheel's copies of `msvcp140*.dll`, or, with modules that load MinGW-w64's
   `libgomp-1.dll`, that file, `libwinpthread-1.dll` and `libgcc_s_seh-1.dll` next to the modules
-  under their own names; the add-on, its two FFTW libraries. Every library a
+  under their own names. Every library a
   binary loads is in the wheel (found through its search path, or on Windows next to it or in
   `petakit5d.libs/`) or the system's: the C library, macOS's `/usr/lib` and `/System`, Windows'
   system DLLs, API sets and the Python DLL and C runtime every CPython ships. All modules load
@@ -135,20 +132,18 @@ archive it can't read. The distribution comes from the file name: petakit5d or p
   (delvewheel's copies of `libomp140` and `msvcp140*`, by name) name the folders of Microsoft's
   own builds (`D:\a\_work\1\s\...`): when Microsoft's Authenticode certificate is on them, they
   get the `--forbid` patterns only. No compiled Python file is carried.
-- **MinGW-w64's notices:** a Windows wheel whose binaries GNU ld linked (the linker version in
-  their PE header: GNU ld writes its own, 2.x, MSVC's linker 14.x) carries the toolchain's notices
-  that the build copies in, as text: GCC's `COPYING3` and `COPYING.RUNTIME`, MinGW-w64's runtime
-  notice and winpthreads' `COPYING` in `petakit5d/_ext/licenses/` (the add-on: the first three in
-  `petakit5d_fftw/licenses/`). Those exact paths, and only they, are left out of the search
-  above: the texts are third-party ones, kept as the toolchain ships them (the runtime notice
-  cites a mailing-list URL that a site's node-name pattern can match); every other member is
-  searched, a binary put at one of those paths too.
+- **MinGW-w64's notices:** a Windows wheel whose binaries GNU ld linked (the linker version in their
+  PE header: GNU ld writes its own, 2.x, MSVC's linker 14.x) carries the toolchain's notices that
+  the build copies in, as text: GCC's `COPYING3` and `COPYING.RUNTIME`, MinGW-w64's runtime notice
+  and winpthreads' `COPYING` in `petakit5d/_ext/licenses/`. Those exact paths, and only they, are
+  left out of the search above: the texts are third-party ones, kept as the toolchain ships them
+  (the runtime notice cites a mailing-list URL that a site's node-name pattern can match); every
+  other member is searched, a binary put at one of those paths too.
 - **No FFTW** (GPL) in petakit5d's binaries: no symbol `fftw*_` defined, no FFTW version string.
-- **The license:** METADATA's `License-Expression` (`BSD-3-Clause`; the add-on's
-  `GPL-2.0-or-later`), and every `License-File`, the project's three among them (the add-on's
-  `COPYING`), in `.dist-info/licenses/`.
+- **The license:** METADATA's `License-Expression` (`BSD-3-Clause`), and every `License-File`,
+  the project's three among them, in `.dist-info/licenses/`.
 
-For the source distribution: no `cpp/fft/exact/`, no build folders, compiled files or binaries,
+For the source distribution: no build folders, compiled files or binaries,
 no owner names in the tar headers, the license as above, and the folder check of the member
 names and of PKG-INFO. Its other files are the repository's sources, where a build folder can be
 named for a reason (the libomp search hints of `cmake/Pk5dOpenMP.cmake`, the check's own patterns
@@ -165,16 +160,16 @@ a push to the branch `wheels-trial` (trial runs) and by hand (`workflow_dispatch
 |---|---|---|
 | `wheels` | ubuntu-24.04, macos-15, windows-2025 twice (MinGW-w64, the release's; MSVC) | cibuildwheel 4.3.5, run from the repository's root with `[tool.cibuildwheel]`: per Python the build, the repair, the audit of the abi3 wheel (`abi3audit --strict`) and the test command in a fresh environment; then the checks |
 | `sdist` | ubuntu-24.04 | `python -m build --sdist`; a wheel built from the sdist alone (`pip wheel`, isolated), installed in a fresh environment and tested by the sdist's own smoke and OpenMP tests; the checks of both |
-| `addon` | the same four | cibuildwheel from `python/cpp/fft/exact`: one `py3-none` wheel per platform, built once (CPython 3.12; on Linux in petakit5d's image), its test (both libraries load and are `fftw-3.3.8`) and the checks |
 
-The artifacts are `petakit5d-<system>-<architecture>`, `sdist` and
-`petakit5d-fftw-<system>-<architecture>`, the release's wheels; MSVC's Windows wheels are
-`petakit5d-Windows-X64-msvc` and `petakit5d-fftw-Windows-X64-msvc`, which are not published. To
+The artifacts are `petakit5d-<system>-<architecture>` and `sdist`, the release's wheels; MSVC's
+Windows wheels are `petakit5d-Windows-X64-msvc`, which are not published. To
 check wheels anywhere else, run
 `python tools/check_wheel.py <folder>` from the repository's root; with the site's own names
 (`--forbid-file`, a file outside the repository) on the lab's machines.
 
 ### First results (2026-11-19)
+
+(The add-on's results below are from before it left the repository on 2026-12-01.)
 
 - **Linux x86-64, on the cluster** (Apptainer, the pinned image, the recipe of the cpp-zarr and
   cpp-tiff wheels, the runner-like Ubuntu 24.04 for the sdist): the `cp311` and `cp312-abi3`
@@ -267,7 +262,6 @@ redistributable terms (the Visual Studio that builds them: 2026 on the windows-2
 | `formats` | nd2, czifile, imagecodecs | BSD-3-Clause |
 | `basic` | basicpy (with `--no-deps`), torch, torch-dct, hyperactive, pooch, pydantic, dask, tqdm | MIT; BSD-3-Clause; MIT; MIT; BSD-3-Clause; MIT; BSD-3-Clause; MPL-2.0 and MIT |
 | `test`, `dev` | pytest, pytest-timeout, ruff | MIT |
-| (add-on) | petakit5d-fftw | **GPL-2.0-or-later**: a package of its own, never a dependency or an extra of petakit5d |
 
 The table is checked at each release from the installed packages' metadata (`License-Expression`,
 the license classifiers) and their bundled libraries (`*.libs/`, `.dylibs/`).
@@ -314,7 +308,7 @@ git filter-repo --preserve-commit-hashes --path python/ --path .github/workflows
 | the golden store (the full MATLAB outputs, `PETAKIT5D_GOLDEN_DIR`) | not in git; CI does not need it. kept local; the user's decision of 2026-11-19 (published as a versioned archive keyed by the oracle commit only if another site needs it) |
 | the demo data (`PETAKIT5D_DEMO_DATA`) | not in git, as before |
 | docs, examples, benchmarks, the lock files, the MATLAB test map | with the history |
-| the exact FFT add-on (`cpp/fft/exact`) | in `python/`, as a package with its own license. it stays a folder of the new repository (the user, 2026-11-19) |
+| the exact FFT add-on (FFTW, GPL) | moved with `python/` (the user, 2026-11-19), then left the repository on 2026-12-01 (the user's decision; its folder stays in the history). The exact backend's loader stays |
 
 ### What stayed in PetaKit5D
 
@@ -333,29 +327,31 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    runtime tests pass against them, and the macOS crash of the 1.7.3 wheels is gone. Their 1.8.1
    (zstd 1.6.0, a security release) comes before this release: raise the floors to 1.8.1 and
    regenerate the lock file the same way.
-2. **The version:** `src/petakit5d/_version.py` to `0.1.0rcN` (then `0.1.0`); the add-on's only
-   if FFTW or its build changed.
-3. **The suites, green:** the full CPU suite with and without the golden store, the exact add-on's
-   suite, the GPU tests on a Volta, an A100-class and a Blackwell GPU, and the CI on Linux, macOS
-   and Windows, all on the release commit.
+2. **The version:** `src/petakit5d/_version.py` to `0.1.0rcN` (then `0.1.0`).
+3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
+   exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the
+   libraries are not part of the project), the GPU tests on a Volta, an A100-class and a Blackwell
+   GPU, and the CI on Linux, macOS and Windows, all on the release commit.
 4. **The wheels:** the wheel workflow's run for the release tag (or a `wheels-trial` run of the
-   release commit) is green: every wheel of the matrix and of the add-on passes its test command
+   release commit) is green: every wheel of the matrix passes its test command
    and the checks; one Linux wheel installed into a fresh environment on another machine passes
    the full CPU suite; the wheels that are published are that run's artifacts.
    - **The Windows toolchain:** MinGW-w64's (the user, 2026-11-21:
      [decisions/0011](decisions/0011-windows-toolchain.md)): the artifacts `...-Windows-X64`. MSVC's
      wheels (`...-Windows-X64-msvc`) are the check of a source build with Visual Studio: they
      pass the same tests and checks, and are not published.
-5. **The source distribution:** the same run's `sdist` job: no `cpp/fft/exact/`, no build
-   folders, and a wheel built from it alone passes the smoke tests.
+5. **The source distribution:** the same run's `sdist` job: no build folders, and a wheel built from
+   it alone passes the smoke tests.
 6. **The licenses:** the tables above against the installed packages' metadata; new bundled
    libraries go into `THIRD_PARTY_NOTICES.md`.
 7. **The new repository:** done on 2026-12-01 (above): the move with the history, the
    workflows' layout, `[project.urls]`. The CI's first runs there passed (Linux and Windows gate;
    macOS reports, see `platforms.md`), and so did the wheel workflow.
-8. **Publishing:** PyPI (petakit5d, and petakit5d-fftw apart from it), from CI with trusted
-   publishing, first to TestPyPI, after the libraries (agreed with the user, 2026-11-19); the
-   history's authors and their e-mail addresses stay as they are, and so does `[project] authors`; the tag `v0.1.0rcN` on the release commit.
+8. **Publishing:** petakit5d alone (no FFTW package), uploaded with twine from a maintainer's
+   machine with the project's API tokens, to TestPyPI first, then to PyPI, after the libraries
+   and PIW (Parallel_Imaris_Writer) (the user's decision of 2026-12-01; trusted publishing from
+   CI can replace it later). The history's authors and their e-mail addresses stay as they are,
+   and so does `[project] authors`. The tag `v0.1.0rcN` on the release commit.
 9. **The switch (user):** PetaKit5D-GUI and PyPetaKit5D move to `pk5d mcc-shim` / `pk5d-master`
    ([migration.md](migration.md)); the compiled MATLAB package is retired after the first release.
 10. **The MATLAB PetaKit5D repository (user):** no pointer in its README for now; whether PetaKit5D

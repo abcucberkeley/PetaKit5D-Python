@@ -22,7 +22,7 @@ so both sides read the same files:
 - err.*: a tile of one slice (MATLAB's two-value size), an unknown extension, a constant 2D
   template (normxcorr2's error), a 2D tile whose z is not its third axis.
 
-3D cases run on both CPU FFT backends: exact (the FFTW add-on): bit for bit (shifts and peaks);
+3D cases run on both CPU FFT backends: exact (FFTW's libraries): bit for bit (shifts and peaks);
 permissive (the default): the same shifts, the peaks within decision record 0006's 5e-3. 2D cases
 compare the shifts exactly and the peaks within the approved normxcorr2 tolerance
 (docs/parity/stitch.md, parity row P13).
@@ -1083,7 +1083,7 @@ def test_matlab_permissive(case, tmp_path):
 @pytest.fixture(params=["permissive", "exact"])
 def be(request):
     if request.param not in pfft.available():
-        pytest.skip("the exact FFT backend (the FFTW add-on) is not installed")
+        pytest.skip("the exact FFT backend's FFTW libraries are not there")
     return request.param
 
 

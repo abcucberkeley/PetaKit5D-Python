@@ -197,6 +197,4 @@ ships them, copied from it by the build (the texts cpp-zarr's repository ships f
 `petakit5d/_ext/licenses/winpthreads/COPYING`. Built with MinGW-builds' GCC 12.2.0 (the toolchain
 of `tools/get_mingw.sh`), the build checks the four files' SHA-256 against that toolchain's
 (`cmake/Pk5dExtension.cmake`), and the release checks find them in the wheels
-(`tools/check_wheel.py`). The exact add-on built with MinGW-w64 (`petakit5d_fftw`, libgcc and the
-runtime linked in) carries the GCC and runtime notices in `petakit5d_fftw/licenses/`. MinGW-w64's
-sources are at https://www.mingw-w64.org.
+(`tools/check_wheel.py`). MinGW-w64's sources are at https://www.mingw-w64.org.

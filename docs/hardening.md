@@ -106,8 +106,8 @@ python tools/mutation/campaign.py report --plan plan.jsonl --results results_*.j
 
 ### The C++ extension modules
 
-`tools/mutation/cpp.py` does the same for `cpp/<group>/` (not the vendored libraries, the
-GPL add-on or the shared headers of `cpp/common`): sites by tokens (comments, strings and
+`tools/mutation/cpp.py` does the same for `cpp/<group>/` (not the vendored libraries or the
+shared headers of `cpp/common`): sites by tokens (comments, strings and
 preprocessor lines left alone; binary operators only with blanks around them, so templates
 are not touched), the tests of a group from the coverage of the Python modules that load it,
 and per job one copy of the repository's tree and one CMake build on local disk, then per mutant an
@@ -155,7 +155,7 @@ Line coverage of the full suite in the golden-store mode, test `069f3cb` (2026-1
 | jobs | 6970 | 92.2% | tools | 6050 | 87.6% |
 
 Most of what is not covered is code the CPU suite cannot run (GPU paths, the exact FFT
-add-on's loader, BaSiCPy and the figures extra) or developer command lines (the oracle's `run`,
+backend's loader, BaSiCPy and the figures extra) or developer command lines (the oracle's `run`,
 `status` and `clean`, the benchmark runner).
 
 ## Isolation of every task function

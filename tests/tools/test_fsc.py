@@ -22,7 +22,7 @@ Oracle cases against MATLAB:
 - XR_FSC_analysis_wrapper on decon-like iterations (the MATLAB test's), a rerun, the multi-region
   modes (one region per image too), and XR_two_image_FSC_analysis.
 
-Each FFT case runs on both FFT backends: ``.exact`` (the FFTW add-on; skipped without it or
+Each FFT case runs on both FFT backends: ``.exact`` (FFTW's libraries; skipped without them or
 where MATLAB's FFT bits don't hold) gives MATLAB's FSC curves bit for bit, ``.permissive``
 within decision record 0006's double tolerance. The resolutions come from the published
 smoothing spline with csaps's documented default, not MathWorks's code (the module): every

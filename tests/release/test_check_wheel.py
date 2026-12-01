@@ -239,11 +239,10 @@ def write_wheel(folder: Path, name: str, files: dict[str, bytes], metadata=None,
     if tags is None:
         tags = [f"{p}-{a}-{q}" for p in pys.split(".") for a in abis.split(".")
                 for q in plats.split(".")]  # fmt: skip
-    expr = "GPL-2.0-or-later" if dist == "petakit5d_fftw" else "BSD-3-Clause"
     members = dict(files)
     wheel = "Wheel-Version: 1.0\nRoot-Is-Purelib: false\n" + "".join(f"Tag: {t}\n" for t in tags)
     members[f"{di}/WHEEL"] = wheel.encode()
-    members[f"{di}/METADATA"] = metadata or _metadata(dist, version, expr, licenses)
+    members[f"{di}/METADATA"] = metadata or _metadata(dist, version, "BSD-3-Clause", licenses)
     members.update({f"{di}/licenses/{f}": b"license text\n" for f in licenses})
     members[f"{di}/RECORD"] = "".join(f"{m},,\n" for m in members).encode()
     path = folder / name
@@ -790,69 +789,6 @@ def test_forbidden_patterns(tmp_path, capsys):
     assert run(capsys, "--forbid", "(", path)[0] == 2
 
 
-ADDON = {
-    "linux": ("manylinux_2_28_x86_64", "libpk5d_fftw3{}.so"),
-    "macos": ("macosx_11_0_arm64", "libpk5d_fftw3{}.dylib"),
-    "windows": ("win_amd64", "pk5d_fftw3{}.dll"),
-}
-
-
-def addon_files(system: str) -> dict[str, bytes]:
-    def lib(symbol):
-        if system == "linux":
-            return elf(needed=["libm.so.6", "libc.so.6"], symbols=[symbol], extra=b"fftw-3.3.8\0")
-        if system == "macos":
-            return macho(
-                dylibs=["/usr/lib/libSystem.B.dylib"], symbols=["_" + symbol], minos=(11, 0, 0)
-            )
-        return pe(imports=["KERNEL32.dll", "VCRUNTIME140.dll"], exports=[symbol])
-
-    name = "petakit5d_fftw/" + ADDON[system][1]
-    return {
-        "petakit5d_fftw/__init__.py": b"",
-        "petakit5d_fftw/FFTW-COPYING": b"GPL\n",
-        name.format("f"): lib("fftwf_execute"),
-        name.format(""): lib("fftw_execute"),
-    }
-
-
-@pytest.mark.parametrize("system", ["linux", "macos", "windows"])
-def test_the_addon(tmp_path, capsys, system):
-    name = f"petakit5d_fftw-3.3.8.0-py3-none-{ADDON[system][0]}.whl"
-    rc, out = run(capsys, write_wheel(tmp_path, name, addon_files(system), licenses=("COPYING",)))
-    assert rc == 0, out
-    files = addon_files(system)
-    files["petakit5d_fftw/extra.so"] = elf(needed=["libc.so.6"])
-    files["petakit5d_fftw/m.abi3.so"] = elf()
-    rc, out = run(capsys, write_wheel(tmp_path, name, files, licenses=()))
-    assert rc == 1
-    assert "petakit5d_fftw/extra.so: a library the wheel should not carry" in out
-    assert "extension modules in a library wheel: petakit5d_fftw/m.abi3.so" in out
-    assert "the license file COPYING is not declared" in out
-
-
-def test_the_addon_built_with_mingw(tmp_path, capsys):
-    # libraries that GNU ld linked (libgcc and MinGW-w64's runtime linked in) carry the
-    # toolchain's notices of those, under petakit5d_fftw/licenses/
-    name = "petakit5d_fftw-3.3.8.0-py3-none-win_amd64.whl"
-    files = addon_files("windows")
-    for v in ("f", ""):
-        files[f"petakit5d_fftw/pk5d_fftw3{v}.dll"] = pe(
-            imports=["KERNEL32.dll", "api-ms-win-crt-math-l1-1-0.dll"],
-            exports=[f"fftw{v}_execute"],
-            linker=GNU_LD,
-        )
-    rc, out = run(capsys, write_wheel(tmp_path, name, files, licenses=("COPYING",)))
-    assert rc == 1
-    for n in ("gcc/COPYING3", "gcc/COPYING.RUNTIME", "mingw-w64/COPYING.MinGW-w64-runtime.txt"):
-        assert f"petakit5d_fftw/licenses/{n}: missing" in out
-        files[f"petakit5d_fftw/licenses/{n}"] = b"rack07\n"
-    assert "winpthreads" not in out
-    path = write_wheel(tmp_path, name, files, licenses=("COPYING",))
-    rc, out = run(capsys, "--forbid", r"rack[0-9]{2}", path)
-    assert rc == 0, out
-
-
 def write_sdist(folder: Path, files: dict[str, bytes], owner: str = "") -> Path:
     path = folder / "petakit5d-0.1.0.tar.gz"
     members = {
@@ -879,6 +815,9 @@ def test_the_sdist(tmp_path, capsys):
     assert rc == 1 and "cmake/omp.cmake: find_path(OMP" in out and "[--forbid 1]" in out
     bad = {
         "cpp/fft/exact/CMakeLists.txt": b"",
+        "src/petakit5d_fftw/__init__.py": b"",
+        "third_party/include/fftw3.h": b"",
+        "fftw-3.3.8.tar.gz": b"",
         "build/cp312/x.txt": b"",
         "src/petakit5d/__pycache__/x.cpython-312.pyc": b"",
         "src/petakit5d/_ext/core.abi3.so": elf(),
@@ -888,7 +827,10 @@ def test_the_sdist(tmp_path, capsys):
     rc, out = run(capsys, write_sdist(tmp_path, bad, owner="builder"))
     assert rc == 1
     for text in (
-        "cpp/fft/exact/CMakeLists.txt: the exact FFT add-on",
+        "cpp/fft/exact/CMakeLists.txt: FFTW (GPL)",
+        "src/petakit5d_fftw/__init__.py: FFTW (GPL)",
+        "third_party/include/fftw3.h: FFTW (GPL)",
+        "fftw-3.3.8.tar.gz: FFTW (GPL)",
         "build/cp312/x.txt: a build folder",
         "x.cpython-312.pyc: compiled Python",
         "core.abi3.so: a binary",

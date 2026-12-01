@@ -8,7 +8,7 @@ microscopy, with MATLAB PetaKit5D's results and files.
 - [guide/index.md](guide/index.md): the user guide, and the three ways to call a function
   (Python API, MATLAB names, command line);
   - [guide/install.md](guide/install.md): the base package, the extras (`figures`, `n5`,
-    `formats`, `basic`), the GPU packages, the exact FFT add-on and its GPL note;
+    `formats`, `basic`), the GPU packages, the CPU FFT backends and FFTW's GPL note;
   - [guide/examples.md](guide/examples.md): the MATLAB demos in Python, on the demo datasets;
   - [guide/cluster.md](guide/cluster.md): Slurm jobs and cluster configuration files.
 - [migration.md](migration.md): moving from MATLAB PetaKit5D, PetaKit5D-GUI or PyPetaKit5D:
@@ -47,7 +47,7 @@ microscopy, with MATLAB PetaKit5D's results and files.
 | [0003](decisions/0003-gpu.md) | GPU support: CuPy, run-time compiled kernels, cuFFT plans, device choice |
 | [0004](decisions/0004-io-bindings.md) | tiff and zarr through cpp-tiff and cpp-zarr; native zarr |
 | [0005](decisions/0005-sums-and-math-library.md) | MATLAB's sums, statistics and elementary functions, exactly |
-| [0006](decisions/0006-fft-backends.md) | two CPU FFT backends: pocketfft by default, FFTW as an optional add-on; their tolerances |
+| [0006](decisions/0006-fft-backends.md) | two CPU FFT backends: pocketfft by default, FFTW as an optional add-on (left the repository 2026-12-01; the loader stays); their tolerances |
 | [0007](decisions/0007-openmp-spin.md) | OpenMP's spin after a parallel region |
 | [0008](decisions/0008-openmp-runtime.md) | one OpenMP runtime with cpp-zarr and cpp-tiff |
 | [0009](decisions/0009-n5-layout.md) | standard N5 |

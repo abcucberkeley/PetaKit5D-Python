@@ -2,7 +2,7 @@
 arrays.
 
 Every test runs on the backends this build has (petakit5d.fft): the permissive one (pocketfft, the
-default) always, the exact one (FFTW 3.3.8 with MATLAB's codelets, the optional GPL add-on) when it
+default) always, the exact one (FFTW 3.3.8 with MATLAB's codelets, external GPL libraries) when it
 is installed. With the exact backend the oracle packs (MATLAB's own fft, ifft, fftn and ifftn: 1D
 lengths 2 to 1024, MATLAB's rules; the 3D sizes of the demos, the tests and real data run on the
 cluster) are checked bit for bit against digests of MATLAB's outputs, where our plans are MATLAB's
@@ -42,7 +42,7 @@ from petakit5d.testing.fft_reference import (
 BACKENDS = P.available()
 EXACT = "exact" in BACKENDS
 needs_exact = pytest.mark.skipif(
-    not EXACT, reason="the exact FFT backend (the FFTW add-on) is not installed"
+    not EXACT, reason="the exact FFT backend's FFTW libraries are not there"
 )
 each_backend = pytest.mark.parametrize("be", BACKENDS)
 

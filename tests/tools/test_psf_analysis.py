@@ -18,8 +18,8 @@ MATLAB's tests (tests/analysis/PSFAnalysisTest.m) and where they went:
 - detectionInfoIsMovedIntoPlace: the oracle case ``detect.two_beads`` (the test's image) and
   ``test_detection_info_is_moved_into_place`` (the info file renamed into place).
 
-Each analysis case runs on both FFT backends: ``.exact`` (bit for bit; skipped without the
-add-on or where FFTW's twiddle factors differ from the reference platform's) and
+Each analysis case runs on both FFT backends: ``.exact`` (bit for bit; skipped without FFTW's
+libraries or where FFTW's twiddle factors differ from the reference platform's) and
 ``.permissive`` (the PSF slices bit for bit, the OTF's within ``OTF_TOL``,
 ``docs/parity/tools.md``). Detection uses no FFT; its Radon transform is not MATLAB's in the
 last bits (``docs/parity/tools.md``), so its cases compare what it decides: the peaks and the

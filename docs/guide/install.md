@@ -120,37 +120,41 @@ CUDA 12.9's NVRTC compiles for every GPU from Volta to Blackwell. The reasons an
 are in [decisions/0003](../decisions/0003-gpu.md); `python -m petakit5d.gpu.selftest` checks a
 GPU environment.
 
-## The exact FFT add-on (FFTW, GPL)
+## The CPU FFT backends
 
 The CPU FFTs run MATLAB's FFT driver on one of two backends:
 
-- **`permissive`, the default:** pocketfft (BSD-3), built in. Results differ from MATLAB's in the
-  last bits: single-precision transforms by up to about 5e-7 relative, deconvolved uint16 volumes
-  by 1 count in a few thousandths of a percent of the voxels. The tolerances are record 0006
+- **`permissive`, the default and the supported one:** pocketfft (BSD-3), built in. Results
+  differ from MATLAB's in the last bits, within the approved tolerances: single-precision
+  transforms by up to about 5e-7 relative, deconvolved uint16 volumes by 1 count in a few
+  thousandths of a percent of the voxels. The tolerances are record 0006
   ([decisions/0006](../decisions/0006-fft-backends.md)); the exceptions that follow from them are
   listed in [parity/index.md](../parity/index.md). One of them: many OMW iterations on data where
   they don't settle, such as the widefield demo's 20, amplify the last bits in a few bright spots,
   as they amplify the difference between MATLAB's own CPU and GPU results
   ([parity/decon.md](../parity/decon.md)).
-- **`exact`:** FFTW 3.3.8 built as MATLAB builds it, the separate package `petakit5d-fftw`. With
-  it the FFTs, and so deconvolution, registration, spectra and FSC, give MATLAB's bits on Linux
-  x86-64.
+- **`exact`:** a loader for FFTW 3.3.8 built as MATLAB builds it (records 0002 and 0006), two
+  shared libraries that the project doesn't build or ship. With such libraries the FFTs, and so
+  deconvolution, registration, spectra and FSC, give MATLAB's bits on Linux x86-64.
 
-Install and choose the add-on:
+To use FFTW libraries built elsewhere, point `PETAKIT5D_FFTW` at them and choose the backend.
+The variable names a folder with the single and double precision libraries (`libpk5d_fftw3f.so`
+and `libpk5d_fftw3.so` on Linux, `libpk5d_fftw3f.dylib` and `libpk5d_fftw3.dylib` on macOS,
+`pk5d_fftw3f.dll` and `pk5d_fftw3.dll` on Windows), or the two paths separated by `os.pathsep`:
 
 ```
-pip install ./python/cpp/fft/exact          # fetches FFTW's release by URL and checksum and builds it
-export PETAKIT5D_FFT=exact                  # or auto: exact when installed, else permissive
+export PETAKIT5D_FFTW=/opt/fftw-matlab/lib   # a placeholder: where the two libraries are
+export PETAKIT5D_FFT=exact                   # or auto: exact when the libraries are there
 ```
 
 `petakit5d.fft.set_backend("exact")` chooses it in a running process, and functions that take
-FFTs accept `backend="exact"` per call. `PETAKIT5D_FFTW` can point at the add-on's two libraries
-instead (a folder, or the two paths).
+FFTs accept `backend="exact"` per call. The loader doesn't check which FFTW it was given: for
+MATLAB's bits, `petakit5d.fft.info("exact")` must report `fftw-3.3.8-sse2-avx` for both
+libraries (another build or version, such as a distribution's FFTW, gives other last bits).
 
-**License note.** FFTW is GPL-2.0-or-later, and so is the add-on. petakit5d itself is
-BSD-3-Clause and contains no GPL code; the add-on is built and distributed as a package of its
-own and is left out of petakit5d's source distribution. Using it on your own machines puts no
-obligation on you; a program or environment that you distribute together with the add-on is
+**License note.** FFTW is GPL-2.0-or-later. petakit5d is BSD-3-Clause and contains no GPL code, and
+the project puts no FFTW in its repository or on PyPI. Using such libraries on your own machines
+puts no obligation on you; a program or environment that you distribute together with them is
 covered by the GPL. The GPU path uses NVIDIA's cuFFT, which is not GPL.
 
 ## Development installs

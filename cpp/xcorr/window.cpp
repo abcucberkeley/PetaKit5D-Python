@@ -1,7 +1,7 @@
 // normxcorr3_window_mex of PetaKit5D (MATLAB 4a3bef3) on plain arrays in MATLAB's layout: its loops are the
 // mex's, unchanged; the gateway is replaced by xcorr.h's functions, MATLAB's allocation by the C library's, its
 // errors by exceptions, and the FFTW calls go through the fft group's backend table (backend.h): the exact
-// backend (FFTW 3.3.8 with MATLAB's codelets, the optional add-on) gives MATLAB's bits, the permissive one
+// backend (FFTW 3.3.8 with MATLAB's codelets, external libraries) gives MATLAB's bits, the permissive one
 // (pocketfft) the same transforms to rounding.
 //
 //   fftn of real data: 1D real-to-complex transforms along y, complex ones along x and z (MATLAB's single

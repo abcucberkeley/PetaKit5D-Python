@@ -13,7 +13,7 @@ Oracle cases (inputs made in MATLAB's form; the roles give the Python calls the 
   or x); debug output (err_mat, the iteration count, the saved estimates) with DeconRFFTTest's
   steps, also where MATLAB's bookkeeping errors; errors.
 - Each case runs twice on the Python side: ``.exact`` on the exact FFT backend (MATLAB's bits;
-  skipped without the add-on or where the C library gives FFTW other twiddle factors than the
+  skipped without FFTW or where the C library gives FFTW other twiddle factors than the
   reference platform) and ``.permissive`` on the default backend (decision record 0006: relative
   L2 <= 1e-4; uint16 off by at most 1 in at most 0.1% of the voxels).
 - debug.*.big: err_mat of 89,000 or more voxels is MATLAB's mean at one thread (fixed_order_stat,

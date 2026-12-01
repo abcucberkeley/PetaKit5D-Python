@@ -18,7 +18,7 @@ Oracle cases (inputs made in MATLAB's form; the roles give the Python calls the 
   psf_gen_new on the demo PSFs; read.*: decon_readtiff_cached; rotate.*: XR_rotate_PSF's files.
 
 Cases whose PSF is resampled (z step ratio above 1) run on both FFT backends: ``.exact`` (MATLAB's
-bits; skipped without the add-on or where the C library gives FFTW other twiddle factors) and
+bits; skipped without FFTW or where the C library gives FFTW other twiddle factors) and
 ``.permissive`` (decision record 0006's single-precision tolerance: the spectrum is single).
 Everything else has no FFT and is compared bit for bit.
 

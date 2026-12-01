@@ -4,6 +4,14 @@ Status: accepted (2026-11-12): pocketfft is the default CPU FFT backend, FFTW an
 add-on; the tolerances below were approved the same day. Measured on Linux x86-64 (24-core
 nodes, Xeon Gold 6146, glibc 2.28, GCC 13.2) against MATLAB R2024b Update 5.
 
+Update 2026-12-01 (the user's decision): the add-on left the repository (`cpp/fft/exact`, its
+wheels and CI jobs, and the in-tree build option `PK5D_FFT_EXACT`); the history keeps the folder.
+The project ships no FFTW, in the repository or on PyPI. The exact backend's loader stays: it
+loads FFTW 3.3.8 libraries built as this record and 0002 describe, which the project doesn't
+ship (`PETAKIT5D_FFTW`, else `PETAKIT5D_TEST_FFTW`; it no longer looks for an installed
+`petakit5d_fftw` package). The default CPU FFT, pocketfft (BSD-3), is the supported one, within
+the approved tolerances below. The paths below are as they were when the record was written.
+
 ## Context
 
 The CPU FFTs ran only on FFTW 3.3.8 (0002), which gives MATLAB's bits but is GPL-2.0-or-later,

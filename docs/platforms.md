@@ -80,9 +80,6 @@ with the UCRT where it finds it, and MSVC otherwise:
   with how to get it (the release wheels are built so); `msvc` takes MSVC. A MinGW-w64 named so
   that is not MinGW-builds' 12.2.0 with the UCRT builds, with a warning. In a CMake build tree,
   `-G Ninja -DPK5D_WINDOWS_TOOLCHAIN=mingw` finds and checks the toolchain the same way.
-- **The exact add-on** (`pip install python/cpp/fft/exact`) takes its toolchain by the same rules:
-  its own overrides, and a copy of the module in its source tree (`cpp/fft/exact/cmake/`), which
-  stands alone (`petakit5d-fftw: the Windows toolchain: ...` in its log).
 
 ## What differs by system, and what the port does about it
 
@@ -326,7 +323,7 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   `long double` (80 bits on x86-64, 64 on ARM and with MSVC). Single-precision transforms round
   those factors to float, so their last-bit differences almost never show; double-precision ones
   keep them. glibc 2.28 and 2.39 gave the same factors for these lengths; Apple's libm did not.
-  FFTW (the exact add-on) takes its factors from the C library as well
+  FFTW (the exact backend's libraries) takes its factors from the C library as well
   (`testing.fft_reference`: glibc 2.28 and 2.35 differ from 2.39 at 944 arguments up to 2048).
   The decon outputs, single precision throughout, have the same bits on the systems measured.
 - **Why lsqlin differs:** the exact optimum of `matlabcompat.lsq` (with equality rows, or when
@@ -394,8 +391,7 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   15.2.0) is left out and the second attempt builds with MSVC. A step checks which toolchain each build took and why. The
   MinGW-w64 jobs run 11 tests that MSVC's skip: the instruction-set dispatch's (filters, resize,
   unmix), the NaN rules of the filters' fused chains, and the one libgomp-1.dll with the I/O
-  packages. The exact add-on's source build runs both paths too, in a job of its own. No local
-  Windows machine runs the port's tests routinely.
+  packages. No local Windows machine runs the port's tests routinely.
 - **Windows 10** (one run of the suite on a Windows 10 22H2 machine, 2026-11-19, with the
   libraries' 1.8.0 wheels): the results of the runners but for two differences of that machine,
   its C runtime's `ldexp` (above; with MSVC the detection fits' correctly rounded exp still

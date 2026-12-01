@@ -4,8 +4,8 @@
 
 A folder means its *.whl and *.tar.gz files. The wheels' binaries (ELF, Mach-O, PE) are read
 with the standard library alone, so the checks are the same on every platform and a wheel of any
-platform can be checked on any machine. The distribution is taken from the file name: petakit5d,
-or petakit5d_fftw (the exact FFT add-on, GPL). For each wheel:
+platform can be checked on any machine. The distribution is taken from the file name: petakit5d.
+For each wheel:
 
 - the tags: the WHEEL file has the file name's tags; every binary is of the platform's format
   and architecture; the extension modules are built for the tags (abi3: `<group>.abi3.so`, or a
@@ -14,9 +14,8 @@ or petakit5d_fftw (the exact FFT add-on, GPL). For each wheel:
 - the bundled libraries: the libraries besides the modules are the expected ones (petakit5d's
   OpenMP runtime: on Linux the libgomp it shares with cpp-zarr, next to the modules; on macOS
   libomp in .dylibs; on Windows libomp140, and the C++ runtime, that delvewheel adds, or, built
-  with MinGW-w64, libgomp-1.dll and the DLLs it loads, next to the modules under their own names;
-  the add-on's two FFTW libraries), and every library a binary loads is in the wheel or the
-  system's;
+  with MinGW-w64, libgomp-1.dll and the DLLs it loads, next to the modules under their own
+  names), and every library a binary loads is in the wheel or the system's;
 - the search paths: RUNPATH (Linux) only $ORIGIN; LC_RPATH (macOS) only @loader_path; no install
   name outside the wheel and the system's folders;
 - no folder of the build machine named in any member (cpp-tiff's check_wheel_paths.py approach:
@@ -31,10 +30,11 @@ or petakit5d_fftw (the exact FFT add-on, GPL). For each wheel:
 - the license: METADATA's License-Expression, and every License-File (the project's own among
   them) in .dist-info/licenses.
 
-For the source distribution: no cpp/fft/exact/ (the add-on), no build folders, compiled files or
-binaries, no tar owner names, the license, and the folder check of the member names and PKG-INFO
-(the other files are the repository's sources, where a build folder's name can be legitimate:
-their contents get the --forbid patterns only).
+For the source distribution: no FFTW (the old add-on's folder or package, FFTW's headers or
+archives), no build folders, compiled files or binaries, no tar owner names,
+the license, and the folder check of the member names and PKG-INFO (the other files are the
+repository's sources, where a build folder's name can be legitimate: their contents get the
+--forbid patterns only).
 
 Exit status: 0 if every archive is clean, 1 on any finding, 2 on bad arguments or an archive that
 can't be read.
@@ -65,8 +65,6 @@ class Profile:
     license_files: tuple[str, ...]
     # per system, the libraries besides the modules: (pattern of the path, required)
     libraries: dict[str, tuple[tuple[str, bool], ...]]
-    modules: bool
-    fftw: bool
     # per system, the vendors' redistributable libraries (pattern of the path) whose own build
     # folders are not searched for when their vendor's signature is on them (the --forbid
     # patterns still are)
@@ -114,8 +112,6 @@ PROFILES = {
                 (r"petakit5d/_ext/libgcc_s_seh-1\.dll", False),
             ),
         },
-        modules=True,
-        fftw=False,
         # Microsoft's DLLs name the folders of Microsoft's own builds (D:\a\_work\1\s\...)
         redistributables={
             "windows": r"petakit5d/_ext/libomp140\.x86_64\.dll"
@@ -125,28 +121,6 @@ PROFILES = {
         mingw_notices=tuple(
             f"petakit5d/_ext/licenses/{n}" for n in (*_MINGW_NOTICES, "winpthreads/COPYING")
         ),
-    ),
-    "petakit5d_fftw": Profile(
-        license="GPL-2.0-or-later",
-        license_files=("COPYING",),
-        libraries={
-            "linux": (
-                (r"petakit5d_fftw/libpk5d_fftw3f\.so", True),
-                (r"petakit5d_fftw/libpk5d_fftw3\.so", True),
-            ),
-            "macos": (
-                (r"petakit5d_fftw/libpk5d_fftw3f\.dylib", True),
-                (r"petakit5d_fftw/libpk5d_fftw3\.dylib", True),
-            ),
-            "windows": (
-                (r"petakit5d_fftw/pk5d_fftw3f\.dll", True),
-                (r"petakit5d_fftw/pk5d_fftw3\.dll", True),
-            ),
-        },
-        modules=False,
-        fftw=True,
-        # GCC's libgcc and MinGW-w64's runtime, linked into the libraries (cpp/fft/exact)
-        mingw_notices=tuple(f"petakit5d_fftw/licenses/{n}" for n in _MINGW_NOTICES),
     ),
 }
 
@@ -715,20 +689,17 @@ def check_wheel(path: str, patterns, profile_name: str | None, quiet: bool, forb
                         r.fail(f"{m}: loads {n}, not {want}")
                 elif not (low in PE_SYSTEM or low.startswith(PE_SYSTEM_PREFIXES) or low in near):
                     r.fail(f"{m}: loads {n}, which is neither in the wheel nor the system's")
-        if not profile.fftw:
-            fftw = sorted(s for s in b.defined if FFTW_SYMBOL.match(s))
-            if fftw:
-                more = " ..." if len(fftw) > 5 else ""
-                r.fail(f"{m}: defines FFTW symbols ({', '.join(fftw[:5])}{more})")
-            hits = {x.decode() for x in FFTW_STRING.findall(data[m])}
-            if hits:
-                r.fail(f"{m}: has FFTW's version string ({', '.join(sorted(hits))})")
+        fftw = sorted(s for s in b.defined if FFTW_SYMBOL.match(s))
+        if fftw:
+            more = " ..." if len(fftw) > 5 else ""
+            r.fail(f"{m}: defines FFTW symbols ({', '.join(fftw[:5])}{more})")
+        hits = {x.decode() for x in FFTW_STRING.findall(data[m])}
+        if hits:
+            r.fail(f"{m}: has FFTW's version string ({', '.join(sorted(hits))})")
 
     # the modules' names
-    if profile.modules and not modules:
+    if not modules:
         r.fail("no extension modules")
-    if not profile.modules and modules:
-        r.fail(f"extension modules in a library wheel: {', '.join(modules)}")
     for m in modules:
         base = PurePosixPath(m).name
         if "abi3" in abis:
@@ -824,7 +795,15 @@ def check_wheel(path: str, patterns, profile_name: str | None, quiet: bool, forb
 # --- the source distribution ---
 
 SDIST_FORBIDDEN = [
-    ("the exact FFT add-on (GPL), a package of its own", re.compile(r"cpp/fft/exact(?:/|$)")),
+    # FFTW (GPL), which the project doesn't ship: the exact FFT add-on's folder and package (they
+    # left the repository on 2026-12-01), FFTW's headers and release archives
+    (
+        "FFTW (GPL), which the project doesn't ship",
+        re.compile(
+            r"cpp/fft/exact(?:/|$)|(?:.*/)?petakit5d_fftw(?:/|$)"
+            r"|(?:.*/)?fftw3[^/]*\.h$|(?:.*/)?fftw-[^/]*\.tar(?:\.[^/]+)?$"
+        ),
+    ),
     ("a build folder", re.compile(r"(?:build|dist|_skbuild|\.venv|[^/]+\.egg-info)(?:/|$)")),
     ("compiled Python", re.compile(r"(?:.*/)?(?:__pycache__/.*|[^/]+\.py[co])$")),
     (

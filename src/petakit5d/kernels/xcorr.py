@@ -22,7 +22,7 @@ lines and cumulative sums are defined: the inputs are moved there at entry and t
 exit.
 
 FFTs run on the CPU FFT backends of ``petakit5d.fft`` (``backend=``: ``"permissive"``, pocketfft,
-the default; ``"exact"``, the FFTW add-on), in the process's one FFT state: with ``"exact"`` the
+the default; ``"exact"``, FFTW's libraries), in the process's one FFT state: with ``"exact"`` the
 results are MATLAB's bit for bit (MATLAB's FFT mode with several threads;
 ``matlab_parallel=False`` for a MATLAB that started on one thread), with ``"permissive"`` they
 differ from MATLAB's by the transforms' rounding (``docs/decisions/0006-fft-backends.md``). The

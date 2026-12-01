@@ -144,7 +144,7 @@ def digests_hold_here() -> str:
     """``""`` where MATLAB's recorded FFT bits apply, else why not (no exact backend, or FFTW's
     plans or twiddle factors differ from MATLAB's)."""
     if not _exact():
-        return "the exact FFT backend (the FFTW add-on) is not installed"
+        return "the exact FFT backend's FFTW libraries are not there"
     if not matlab_platform():
         return "FFTW's plans differ from MATLAB's here (not x86-64 with AVX)"
     fp = twiddle_fingerprint()

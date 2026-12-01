@@ -10,9 +10,7 @@ name: Wheels
 #     and cpp-tiff wheels (the user's decision of 2026-11-21, docs/decisions/0011); MSVC's
 #     are built, tested and checked too, as the check of a source build with Visual Studio
 #     (artifacts ...-Windows-X64-msvc), and not released;
-#   - the source distribution (no cpp/fft/exact/), and a wheel built from it alone and tested;
-#   - the exact FFT add-on (cpp/fft/exact, GPL): one py3 wheel per platform, tested and
-#     checked the same way, Windows' with MinGW-w64 too, and with MSVC (-msvc).
+#   - the source distribution, and a wheel built from it alone and tested.
 # Runs for release tags, trial branches and by hand; pushes to main and dev don't run it.
 on:
   push:
@@ -170,75 +168,4 @@ jobs:
         with:
           name: sdist
           path: dist/*.tar.gz
-          if-no-files-found: warn
-
-  addon:
-    name: petakit5d-fftw on ${{ matrix.os }}${{ matrix.toolchain && format(' ({0})', matrix.toolchain) || '' }}
-    runs-on: ${{ matrix.os }}
-    timeout-minutes: 45
-    strategy:
-      fail-fast: false
-      matrix:
-        include:
-          - os: ubuntu-24.04
-          - os: macos-15
-          # the release wheel: MinGW-builds' GCC 12.2.0 (UCRT), as petakit5d's
-          - {os: windows-2025, toolchain: mingw}
-          - {os: windows-2025, toolchain: msvc}
-    # (a job's defaults replace the workflow's: the shell too)
-    defaults:
-      run:
-        shell: bash
-        working-directory: cpp/fft/exact
-    env:
-      # the toolchain of the Windows build, as petakit5d's (empty elsewhere: ignored)
-      PETAKIT5D_WINDOWS_TOOLCHAIN: ${{ matrix.toolchain }}
-      # one py3-none wheel per platform serves every Python: built and tested once
-      CIBW_BUILD: cp312-*
-      CIBW_SKIP: '*-musllinux_*'
-      CIBW_ARCHS_LINUX: x86_64
-      CIBW_ARCHS_MACOS: arm64
-      CIBW_ARCHS_WINDOWS: AMD64
-      # the image of petakit5d's wheels (pyproject.toml), so that both are built alike
-      CIBW_MANYLINUX_X86_64_IMAGE: quay.io/pypa/manylinux_2_28_x86_64:2026.06.04-1
-      # the two libraries need nothing outside the system (delvewheel checks that) and no record
-      # of the build machine's folders; vcruntime140.dll comes with every CPython, which a py3
-      # wheel's delvewheel doesn't assume
-      CIBW_REPAIR_WHEEL_COMMAND_WINDOWS: delvewheel repair --analyze-existing --exclude vcruntime140.dll --no-diagnostic -w {dest_dir} {wheel}
-      # both libraries load and are FFTW 3.3.8
-      CIBW_TEST_COMMAND: >-
-        python -c "import ctypes, petakit5d_fftw as m;
-        v = [(ctypes.c_char * 64).in_dll(ctypes.CDLL(p), n).value for p, n in
-        zip(m.library_paths(), ('fftwf_version', 'fftw_version'))];
-        print(v); assert all(x.startswith(b'fftw-3.3.8') for x in v), v"
-    steps:
-      - uses: actions/checkout@v7
-        with:
-          persist-credentials: false
-
-      - uses: actions/setup-python@v6
-        with:
-          python-version: '3.12'
-
-      - name: Install cibuildwheel
-        run: python -m pip install "$CIBUILDWHEEL"
-
-      # first on PATH, where the add-on's build takes it (PETAKIT5D_WINDOWS_TOOLCHAIN=mingw, as petakit5d's)
-      - name: MinGW-w64's GCC (Windows, MinGW)
-        if: matrix.toolchain == 'mingw'
-        run: |
-          bash ../../../tools/get_mingw.sh "$RUNNER_TEMP/mingw" | tee "$RUNNER_TEMP/mingw.txt"
-          tail -n 1 "$RUNNER_TEMP/mingw.txt" >> "$GITHUB_PATH"
-
-      - name: Build, repair and test
-        run: python -m cibuildwheel --output-dir wheelhouse .
-
-      - name: Release checks
-        run: python ../../../tools/check_wheel.py wheelhouse
-
-      - uses: actions/upload-artifact@v7
-        if: ${{ !cancelled() }}
-        with:
-          name: petakit5d-fftw-${{ runner.os }}-${{ runner.arch }}${{ matrix.toolchain == 'msvc' && '-msvc' || '' }}
-          path: cpp/fft/exact/wheelhouse/*.whl
           if-no-files-found: warn

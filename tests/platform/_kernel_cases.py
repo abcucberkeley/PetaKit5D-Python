@@ -2107,7 +2107,7 @@ def _():
     from petakit5d import fft as PF
 
     out = []
-    # MATLAB's half spectra too where the FFTW add-on is installed (its digest is then another)
+    # MATLAB's half spectra too where FFTW's libraries are loaded (its digest is then another)
     backends = ["permissive"] + (["exact"] if "exact" in PF.available() else [])
     for be in backends:
         for dt, f in ((np.float32, single), (np.float64, double)):
@@ -2212,10 +2212,10 @@ EXEMPT_BINDINGS = {
     "resize.best_isa": "the CPU's instruction set",
     "unmix.best_isa": "the CPU's instruction set",
     "fft.backend_info": "build information",
-    "fft.exact_loaded": "the FFTW add-on's state",
-    "fft.load_exact": "loads the FFTW add-on",
-    "fft.unload_exact": "unloads the FFTW add-on",
-    "fft.plan_string": "the FFTW add-on's plans",
+    "fft.exact_loaded": "the exact backend's state",
+    "fft.load_exact": "loads FFTW's libraries",
+    "fft.unload_exact": "unloads FFTW's libraries",
+    "fft.plan_string": "the exact backend's plans",
     "fft.line_alone": "MATLAB's grouping of lines (tests/fft)",
 }
 for _g in ("decon", "fft", "xcorr"):
@@ -2230,7 +2230,7 @@ EXEMPT_FUNCTIONS = {
 
 
 def exact_only_bindings() -> list[str]:
-    """the bindings that only the exact FFT backend (the FFTW add-on) calls, where it is not
+    """the bindings that only the exact FFT backend (FFTW's libraries) calls, where it is not
     installed: MATLAB's half spectra"""
     from petakit5d import fft
 
