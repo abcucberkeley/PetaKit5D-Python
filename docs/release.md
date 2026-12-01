@@ -14,8 +14,8 @@ package moved into this repository. What waits for a decision of the user is mar
   newer; the classifiers of the tested platforms and Pythons; `[project.urls]`: the repository
   (home page and source), its `docs/` on `main`, its issues and its releases (the changelog).
 - **Dependencies:** NumPy, SciPy, scikit-image, h5py, cpp-zarr and cpp-tiff. The floors of
-  cpp-zarr and cpp-tiff are 1.8.0 since 2026-12-01, and move to 1.8.1 (their zstd 1.6.0 security
-  release) once it is published, in both `[project] dependencies` and `[build-system] requires`
+  cpp-zarr and cpp-tiff are 1.8.1 since 2026-12-01 (their zstd 1.6.0 security release), in both
+  `[project] dependencies` and `[build-system] requires`
   (the Linux build links cpp-zarr's OpenMP runtime, below).
 
 ## Wheels
@@ -325,8 +325,8 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    the pinned image, and the floors moved to them (dependencies, build requirements and the lock
    file): their Linux wheels still bundle `libgomp-e985bcbb.so.1.0.0`, the same file, the OpenMP
    runtime tests pass against them, and the macOS crash of the 1.7.3 wheels is gone. Their 1.8.1
-   (zstd 1.6.0, a security release) comes before this release: raise the floors to 1.8.1 and
-   regenerate the lock file the same way.
+   (zstd 1.6.0, a security release) followed the same day, and the floors and the lock file moved
+   to it the same way.
 2. **The version:** `src/petakit5d/_version.py` to `0.1.0rcN` (then `0.1.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the
