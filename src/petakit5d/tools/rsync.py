@@ -22,12 +22,14 @@ import shutil
 import subprocess
 import sys
 import time
+import warnings
 from collections.abc import Sequence
 
 from petakit5d.params import Param, register
 
 __all__ = [
     "BATCH_SCRIPT",
+    "RsyncWarning",
     "batch_file_exist_cluster",
     "batch_size_for",
     "shell_quote",
@@ -50,6 +52,15 @@ while [ $# -ge 2 ]; do
     echo $i / $n
     shift 2
 done"""
+
+
+class RsyncWarning(UserWarning):
+    """A warning MATLAB gives here; ``identifier`` is MATLAB's warning id."""
+
+    def __init__(self, message: str, identifier: str) -> None:
+        super().__init__(message)
+        self.identifier = identifier
+
 
 # file lists of this many files or more are checked by jobs (batch_file_exist_cluster)
 CLUSTER_CHECK_FILES = 100000
@@ -128,11 +139,12 @@ def batch_file_exist_cluster(
 
     Each job runs ``batch_file_exist`` and saves its result to
     ``<tmp_dir>/file_exist_flags/file_exist_<s>_<t>.mat``; ``parse_cluster`` and ``config_file`` go
-    to the framework. MATLAB returns a cell of empties when a job fails (its caller then
-    fails); this one raises.
+    to the framework. The batches whose check gave no result (after the framework's tries)
+    are checked in this process, with MATLAB's warning ``batch_file_exist_cluster:checkFailed``.
     """
     from petakit5d.core.paths import mkdir_recursive
     from petakit5d.io import matfile
+    from petakit5d.jobs.files import batch_file_exist
     from petakit5d.jobs.framework import run_tasks
     from petakit5d.jobs.tasks import Task
 
@@ -177,11 +189,22 @@ def batch_file_exist_cluster(
         config_file=config_file,
     )
     if not all(done):
-        raise RuntimeError("batch_file_exist_cluster: not every check job finished")
+        warnings.warn(
+            RsyncWarning(
+                f"The file checks of {sum(not d for d in done)} of {num_batch} batches failed in "
+                f"their jobs (no result in {flag_dir}); checking them here.",
+                "batch_file_exist_cluster:checkFailed",
+            ),
+            stacklevel=2,
+        )
     out: list[bool] = []
-    for flag in flag_paths:
-        v = matfile.read_mat(flag, "file_exist_mat")["file_exist_mat"]
-        out.extend(bool(x) for x in _flat(v))
+    for i, flag in enumerate(flag_paths):
+        if done[i]:
+            v = matfile.read_mat(flag, "file_exist_mat")["file_exist_mat"]
+            out.extend(bool(x) for x in _flat(v))
+        else:
+            s = i * CLUSTER_CHECK_BATCH
+            out.extend(batch_file_exist(paths[s : s + CLUSTER_CHECK_BATCH], None, True))
     return out
 
 

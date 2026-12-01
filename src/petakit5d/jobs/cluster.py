@@ -23,15 +23,21 @@ What differs from MATLAB, on purpose:
 - A Slurm query that fails or times out is "unknown": the jobs keep their last known states
   (MATLAB read it as "all jobs gone" and submitted them again after the grace period).
 - A submission without an answer (a timeout, or a lost connection to the controller, after
-  which Slurm may have made the job) is "unknown": the batch is left alone until a query finds
-  its job (by its ``--comment``, which every job of a call gets) or finds that there is none.
+  which Slurm may have made the job) is "unknown": the batch is left alone, and counts against
+  maxJobNum, until a query finds its job (by its ``--comment``, which every job of a call gets)
+  or a query 30 s or more after the submission still lists none (Slurm may make a job after
+  sbatch gave up on its answer); MATLAB's window since its fix. A query that fails decides
+  nothing. At the end the jobs listed with the comment of such a batch are cancelled too, also
+  one Slurm listed only after the window (MATLAB left it in the queue).
 - A refused submission is tried again in the next round, not at once with the tasks saved to a
   file (the wrap no longer holds the tasks, which was why MATLAB retried that way).
 - The call's jobs are cancelled also when the loop ends with an exception, and on SIGTERM
   (the master then exits with status 143); MATLAB left them in the queue.
 - In-job slots give GPU slot k the k-th device of the job's CUDA_VISIBLE_DEVICES, and a job
   that lists fewer devices than slots runs fewer slots, as MATLAB since its fix (before it,
-  MATLAB used device k - 1, another job's GPU where Slurm doesn't renumber them).
+  MATLAB used device k - 1, another job's GPU where Slurm doesn't renumber them). The master's
+  own slots do the same with its CUDA_VISIBLE_DEVICES (without a list: GPUs 0 to n - 1 of
+  those it can use), as MATLAB's slot_gpus.
 - Timing only: a pause ends once the outputs of all tasks not done exist (MATLAB saw them at
   its next query, up to two query intervals later); and while only jobs of last tries are left,
   the loop pauses until its next query (MATLAB looped without a pause).
@@ -88,6 +94,9 @@ GRACE_MASTER_COMPUTE = 15.0
 MASTER_WAIT_MIN = 30.0
 MASTER_WAIT_MAX = 180.0
 MASTER_WAIT_FACTOR = 0.5
+# s after a submission without an answer that its job is looked for before the batch is
+# submitted again (Slurm may list a job late)
+LOST_SUBMISSION_WINDOW = 30.0
 # the shortest pause of a round (s), and MATLAB's pause margin
 PAUSE_MIN = 0.001
 PAUSE_MARGIN = 0.001
@@ -341,6 +350,10 @@ class _ClusterLoop:
         self.n = call.n
         self.job_ids: list[int] = []
         self.unknown: dict[int, str] = {}  # batch -> marker of a submission without answer
+        self.unknown_since: dict[int, float] = {}  # batch -> time of that submission
+        # batch -> marker of every batch that had a submission without answer: their jobs that
+        # Slurm lists only after the window are looked for and cancelled at the end
+        self.lost: dict[int, str] = {}
         self.cancelled = False
 
     # -- set-up ----------------------------------------------------------------------------
@@ -673,10 +686,13 @@ class _ClusterLoop:
                 continue
             f = fs[-1]
             names = [fsnames[x] for x in fs]
+            # (never a batch whose submission got no answer: its job may exist; MATLAB skips
+            # such batches before the master's step)
             master_batch = (
                 self.master_compute
                 and b == lastp
                 and not (self.extra_tasks and self.nb > 1 and b == 1)
+                and b not in self.unknown
             )
 
             skip_submission = active is not None and active.count >= self.max_job
@@ -833,6 +849,8 @@ class _ClusterLoop:
                 file=sys.stderr,
             )
             self.unknown[b] = self._marker(b)
+            self.unknown_since[b] = _clock()
+            self.lost[b] = self._marker(b)
         else:
             print("Unable to submit the job; it is tried again in the next round.")
 
@@ -844,31 +862,43 @@ class _ClusterLoop:
         self.places.submitted(job_id, b % ARRAY_ID_MODULUS, trial, b)
 
     def _find_unknown(self) -> None:
-        """looks for the jobs of submissions without answer by their comments"""
-        found = self._lookup()
-        if found is None:
+        """looks for the jobs of submissions without answer by their comments; a batch whose
+        job isn't listed stays unknown until LOST_SUBMISSION_WINDOW s after its submission"""
+        listed = self._lookup()
+        if listed is None:
             return
+        now = _clock()
+        by_comment: dict[str, list[tuple[int, int]]] = {}
+        for c, j, st in listed:
+            by_comment.setdefault(c, []).append((j, st))
         for b in sorted(self.unknown):
             fs = self._batch(b)
-            hit = found.get(self.unknown[b])
-            del self.unknown[b]
+            # (not the batch's job before the lost submission, which squeue may still list, e.g.
+            # completing; the newest other job of the batch's comment: != and not >, since
+            # Slurm's ids wrap around)
+            prev = self.job_ids[fs[-1]]
+            hits = [h for h in by_comment.get(self.unknown[b], []) if h[0] != prev]
+            hit = max(hits) if hits else None
+            if hit is None and now - self.unknown_since[b] < LOST_SUBMISSION_WINDOW:
+                continue
+            del self.unknown[b], self.unknown_since[b]
             if hit is not None:
                 print(f"Batch {b}: its job {hit[0]} was submitted.")
                 self._submitted(b, fs, hit[0], hit[1], self.trials[fs[-1]])
 
-    def _lookup(self) -> dict[str, tuple[int, int]] | None:
-        # squeue --me -h -r -o '%i|%t|%k': {comment: (job id, state)} of this user's jobs
+    def _lookup(self) -> list[tuple[str, int, int]] | None:
+        # squeue --me -h -r -o '%i|%t|%k': (comment, job id, state) of this user's jobs
         r = self.slurm.run(["squeue", "--me", "-h", "-r", "-o", "%i|%t|%k"])
         if not r.ok:
             return None
-        found: dict[str, tuple[int, int]] = {}
+        listed: list[tuple[str, int, int]] = []
         for line in r.stdout.splitlines():
             parts = line.strip().split("|", 2)
             if len(parts) != 3 or not parts[0].split("_")[0].isdigit():
                 continue
             st = RUNNING if parts[1].strip() == "R" else PENDING
-            found[parts[2].strip()] = (int(parts[0].split("_")[0]), st)
-        return found
+            listed.append((parts[2].strip(), int(parts[0].split("_")[0]), st))
+        return listed
 
     def _scancel(self, keys: Sequence[str]) -> None:
         r = self.slurm.cancel(keys)
@@ -889,16 +919,21 @@ class _ClusterLoop:
             print(f"\nProcess task batch {b} ... ")
             print(f"\nProcess {', '.join(names)} with function {text}... ")
             para, factor = self.shape.para_job_num, self.s.get("master_para_factor", 1)
+            gpus: list[str] = []
             if not self.shape.parallel:
                 n_slots, tries = 1, 1
             elif self.gpu:
                 n_slots, tries = max(1, min(para, _round(para * factor))), 2
+                # a GPU per slot, the k-th of this process's, and no more slots than GPUs
+                gpus = _slot_gpus(n_slots)
+                if gpus:
+                    n_slots = len(gpus)
             else:
                 trial = self.trials[fs[-1]]
                 n_slots = max(1, min(para - 1, _round(para * factor / (trial + 1))))
                 tries = 2
             t0 = time.perf_counter()
-            slots.run_batch(self.folder, b, n_slots, tries=tries, gpu=False)
+            slots.run_batch(self.folder, b, n_slots, tries=tries, gpu=bool(gpus))
             self.t1 = time.perf_counter() - t0
         else:
             self.t1 = framework.run_batch_in_process(
@@ -932,24 +967,50 @@ class _ClusterLoop:
                 )
 
     def _cancel_all(self) -> None:
-        """scancel of every job of the call (MATLAB: at a normal end only)"""
+        """scancel of every job of the call (MATLAB: at a normal end only), with the jobs that
+        squeue lists of batches that had a submission without answer (also those it listed
+        only after the window, which the call doesn't know; MATLAB left them)"""
         self.cancelled = True
-        if self.unknown:
-            found = self._lookup()
-            for b, marker in sorted(self.unknown.items()):
-                hit = None if found is None else found.get(marker)
-                if hit is not None:
-                    for x in self._batch(b):
-                        self.job_ids[x] = hit[0]
-                elif found is None:
+        self.unknown.clear()
+        self.unknown_since.clear()
+        # (the known jobs first: an interrupt during the lookup must not leave them)
+        ids = sorted({j for j in self.job_ids if j > 0})
+        if ids:
+            self._scancel([str(j) for j in ids])
+        if self.lost:
+            lost, self.lost = self.lost, {}
+            listed = self._lookup()
+            if listed is None:
+                for b, marker in sorted(lost.items()):
                     print(
                         f"Warning: a job of batch {b} may be left in the queue (comment {marker}).",
                         file=sys.stderr,
                     )
-            self.unknown.clear()
-        ids = sorted({j for j in self.job_ids if j > 0})
-        if ids:
-            self._scancel([str(j) for j in ids])
+            else:
+                markers = set(lost.values())
+                extra = sorted({j for c, j, _ in listed if c in markers} - set(ids))
+                if extra:
+                    self._scancel([str(j) for j in extra])
+
+
+def _slot_gpus(n: int) -> list[str]:
+    """MATLAB's slot_gpus: the GPUs of up to n slots of this process, one each, as
+    CUDA_VISIBLE_DEVICES values: the first n of its own CUDA_VISIBLE_DEVICES, else GPUs 0 to
+    n - 1 of those it can use; fewer if there are fewer, none if none is found (the slots then
+    get no GPU of their own)"""
+    from petakit5d.jobs import slots
+
+    devices = slots.gpu_devices(os.environ.get("CUDA_VISIBLE_DEVICES"))
+    if devices:
+        return devices[:n]
+    return [str(k) for k in range(min(n, _usable_gpu_num()))] if n >= 1 else []
+
+
+def _usable_gpu_num() -> int:
+    """MATLAB's usable_gpu_num (gpu.device); tests replace it"""
+    from petakit5d.gpu.device import usable_gpu_count
+
+    return usable_gpu_count()[0]
 
 
 class _ActiveJobs:
@@ -966,7 +1027,7 @@ class _ActiveJobs:
     def _active(self, b: int) -> bool:
         lp = self.loop
         first = (b - 1) * lp.bs
-        return (lp.cur[first] >= 0 and not lp._batch_done(b)) or b in lp.unknown
+        return (lp.cur[first] >= 0 or b in lp.unknown) and not lp._batch_done(b)
 
     def refresh(self, b: int) -> None:
         now = self._active(b)

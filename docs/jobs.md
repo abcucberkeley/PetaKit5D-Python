@@ -144,6 +144,16 @@ call folder in `tmp_dir` or the job log folder, and then goes round by round, in
   `sbatch --array=<b mod 5000> -o <logs>/job_%A_%a.out -e <logs>/job_%A_%a.err
   --cpus-per-task=N <SlurmParam> <SlurmConstraint> -t H:MM:00 --comment=<call>:<b> --wrap=...`
   per batch. CPU jobs get CPUs x (try + 1) on a retry, GPU jobs keep theirs;
+- a submission without an answer (a timeout, a lost connection to the controller) is looked for
+  by its `--comment` (`squeue --me`; not the batch's job before it, which may still be listed
+  while it completes) and counts against `max_job_num` while its tasks aren't done; the
+  master doesn't take its batch. It is submitted again only when a query 30 s or more after it
+  still lists no job (MATLAB's window: Slurm may list a job late). As in MATLAB, the window
+  counts from the submission also while the lookups fail, and a submission without an answer
+  is not a try, so a batch whose submissions keep getting no answer is submitted about every
+  30 s. At the end the call also cancels the jobs `squeue --me` lists with the comment of a
+  batch that had such a submission, including one Slurm listed only after the window (which
+  ran the batch a second time; MATLAB left it in the queue);
 - the master runs its batch with `run_batch_in_process(..., mode="master")` (or in slots in
   slot mode), after `min(max(30, t1 / 2), 180)` s when no job pends;
 - a pause of `query_interval` minus the round's time (doubled when all jobs pend and the
@@ -165,7 +175,10 @@ twice, tasks whose output (or the final output) exists skipped, `PARALLEL_JOBSLO
 `PARALLEL_SEQ` set, and in GPU jobs a GPU per slot (`CUDA_VISIBLE_DEVICES`). Tries 1 and 2 of a
 CPU job keep its CPUs with P and then round(P / 2) slots, try 3 runs one task at a time; GPU
 jobs keep P slots and get CPUs x (try + 1). The master runs its batch with P - 1 slots
-(`master_para_factor`).
+(`master_para_factor`), in GPU jobs with P slots and a GPU each: the k-th of its own
+`CUDA_VISIBLE_DEVICES` (without a list, GPUs 0 to n - 1 for the n GPUs it can use, as MATLAB's
+slot_gpus: by number, so a GPU the count leaves out, such as GPU 0, can still be given), and no
+more slots than GPUs.
 
 ## Jobs on more than one place (SlurmAlternatives)
 
@@ -365,7 +378,8 @@ trailing separators ignored, `~` expanded). On Linux each parent folder is opene
 made are seen at once on NFS; elsewhere the paths are checked one by one. A relative path is
 relative to the current folder (MATLAB also finds names on its path). With a list of lists
 the first path of each is checked. `out_fullpath` saves the result as a .mat file; MATLAB's
-known issue is kept: a call with an existing result file fails.
+known issue is kept: a call of more than one path with an existing result file fails. With one
+path the check is made and an existing result file is left as it is.
 
 `files.wait_for_files(groups, wait_time) -> bool` waits up to `wait_time` seconds until all
 files of one group exist, looking after each second (less often when a look takes more than

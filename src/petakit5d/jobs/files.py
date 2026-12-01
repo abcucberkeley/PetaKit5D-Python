@@ -70,9 +70,10 @@ def batch_file_exist(
 
     file_fullpaths : paths; for several tasks with several inputs each (lists), the first
                      path of each is checked, as in MATLAB.
-    out_fullpath   : with more than one path, a .mat file the result is saved to
-                     (``file_exist_mat`` and ``fileFullpaths``). MATLAB's known issue is
-                     kept: if that file exists already, the call fails.
+    out_fullpath   : a .mat file the result is saved to (``file_exist_mat`` and
+                     ``fileFullpaths``). MATLAB's known issue is kept: with more than one
+                     path, the call fails if that file exists already; with one path the
+                     check is made and an existing file is left as it is.
     use_parpool, use_java : accepted for MATLAB's signature; they change how MATLAB checks,
                      not the result.
     """
@@ -85,7 +86,12 @@ def batch_file_exist(
             # MATLAB's unique() fails on a cell in a cell here
             raise TypeError("batch_file_exist: one entry must be a path, not a list of paths")
         paths = [os.fspath(paths[0])]
-        return _folder_file_exist(paths) if _IS_LINUX else [exist(paths[0])]
+        flags = _folder_file_exist(paths) if _IS_LINUX else [exist(paths[0])]
+        # saved for one path too (the last batch of a cluster check can have one path), but
+        # never over an existing result file
+        if out_fullpath and not exist(out_fullpath):
+            _save_exist_mat(out_fullpath, flags, paths)
+        return flags
 
     if out_fullpath and exist(out_fullpath):
         # KNOWN ISSUE of MATLAB (BatchFileExistTest/existingOutputFileReturnsCachedResult):

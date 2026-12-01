@@ -22,8 +22,8 @@
      "pytest:tests/jobs/test_slots.py::test_gpu_for_slot"
     ],
     "masterGpuSlotsUseTheJobsGPUs": [
-     "pytest:tests/jobs/test_slots.py::test_gpu_slots_get_one_gpu_each",
-     "pytest:tests/jobs/test_slots.py::test_gpu_for_slot"
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_master_gpu_slots_use_the_jobs_gpus",
+     "na:MATLAB's test runs the master's GNU parallel slots in a local run (parseCluster false); the port's local mode runs its tasks one by one in the calling process (run_local) and has no master slots, so the rule (the k-th GPU of the list, fewer slots for a shorter list, GPUs 0 to n - 1 of the usable ones without a list) is tested on the cluster master's batch"
     ],
     "outdatedBuildStopsBeforeSubmitting": [
      "na:a compiled master built from older task interfaces; the port has no build: tasks run the installed package (pk5d-master rejects an unknown option at once, MATLAB:InputParser:UnmatchedParameter, exit 249: tests/cli/test_master.py)"

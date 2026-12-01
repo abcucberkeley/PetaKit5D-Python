@@ -169,6 +169,10 @@
     ],
     "resubmittedMarkComesBeforeTheRelease": [
      "pytest:tests/jobs/test_runner.py::test_resubmitted_mark_comes_before_the_release"
+    ],
+    "masterGpuSlotsUseTheJobsGPUs": [
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_master_gpu_slots_use_the_jobs_gpus",
+     "na:the local run's pass of runner slots and the master's extra task batches have no counterpart: the port's local mode runs its tasks one by one in the calling process (run_local), and its master runs no extra task batches while all jobs run (J03; jobs take unstarted tasks of other batches instead)"
     ]
    }
   }

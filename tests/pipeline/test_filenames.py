@@ -866,7 +866,9 @@ def test_image_without_a_setting_file_keeps_flip_zstack(tmp_path):
         assert r.fnames == [SETTINGS_IMAGE.format(t) for t in range(2)]
         return r.flip_zstack.tolist()
 
-    with pytest.warns(UserWarning, match=re.escape(SETTINGS_IMAGE.format(1))):
+    with pytest.warns(
+        UserWarning, match=re.escape(SETTINGS_IMAGE.format(1) + ", its setting values are NaN.")
+    ):
         assert flips("mix") == [False, True]
     # with all setting files: as they say
     assert flips("neg") == [False, True]

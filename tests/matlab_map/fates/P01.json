@@ -38,6 +38,10 @@
      "oracle:tests/pipeline/test_settings.py::wrapper_no_setting_file",
      "oracle:tests/pipeline/test_filenames.py::grammar_mixed"
     ],
+    "imageWithoutASettingFileKeepsFlipZstack": [
+     "pytest:tests/pipeline/test_filenames.py::test_image_without_a_setting_file_keeps_flip_zstack",
+     "oracle:tests/pipeline/test_filenames.py::dataset_setting_files_*_flip"
+    ],
     "imagesWithAndWithoutACameraInTheirNames": [
      "oracle:tests/pipeline/test_settings.py::wrapper_mixed_folders",
      "oracle:tests/pipeline/test_filenames.py::grammar_mixed"

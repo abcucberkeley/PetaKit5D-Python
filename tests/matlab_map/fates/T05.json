@@ -37,6 +37,13 @@
     ],
     "largeCopiesPassTheirSettingsToTheClusterCheck": [
      "pytest:tests/tools/test_small_tools.py::test_large_copies_pass_their_settings_to_the_cluster_check"
+    ],
+    "clusterFileCheckOfABatchOfOnePath": [
+     "pytest:tests/tools/test_small_tools.py::test_cluster_file_check_of_a_batch_of_one_path"
+    ],
+    "failedClusterFileChecksAreCheckedHere": [
+     "pytest:tests/tools/test_small_tools.py::test_failed_cluster_file_checks_are_checked_here",
+     "pytest:tests/tools/test_small_tools.py::test_failed_cluster_file_checks_keep_the_order_of_the_batches"
     ]
    }
   },

@@ -11,10 +11,16 @@ from petakit5d.tools import fft_spectrum as FS
 from petakit5d.tools import fsc, psf_analysis, puncta_removal, rsync, unmix
 
 
-def test_file_checks_on_the_cluster_raise_when_a_check_job_failed(tmp_path, monkeypatch):
+def test_file_checks_of_a_failed_check_job_are_made_here(tmp_path, monkeypatch):
+    # (as MATLAB since its fix: ParallelRsyncWrapperTest/failedClusterFileChecksAreCheckedHere)
     monkeypatch.setattr(framework, "run_tasks", lambda i, o, t, **kw: [False] * len(o))
-    with pytest.raises(RuntimeError, match="not every check job finished"):
-        rsync.batch_file_exist_cluster([str(tmp_path / "a")], str(tmp_path), parse_cluster=False)
+    (tmp_path / "b").touch()
+    paths = [str(tmp_path / "a"), str(tmp_path / "b")]
+    with pytest.warns(rsync.RsyncWarning, match="checking them here"):
+        assert rsync.batch_file_exist_cluster(paths, str(tmp_path), parse_cluster=False) == [
+            False,
+            True,
+        ]
 
 
 def test_numpy_values_keep_their_form_through_the_text_rounding():

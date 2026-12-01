@@ -79,6 +79,10 @@
     ],
     "parforBashWorkersUseTheJobsGPUs": [
      "pytest:tests/jobs/test_local_pool.py::test_parfor_gpu_job_has_a_worker_per_usable_gpu"
+    ],
+    "clusterModeLostSubmissionWithoutJobIsSubmittedAgain": [
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_a_lost_submission_without_a_job_is_submitted_again_after_30_s",
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_a_lost_submission_whose_job_slurm_lists_late_is_not_submitted_again"
     ]
    }
   },
@@ -129,6 +133,9 @@
     ],
     "savesResultToOutputFile": [
      "pytest:tests/jobs/test_files.py::test_saves_result_to_output_file"
+    ],
+    "singlePathSavesResultToOutputFile": [
+     "pytest:tests/jobs/test_files.py::test_single_path_saves_result_to_output_file"
     ],
     "unreadableFolder": [
      "pytest:tests/jobs/test_files.py::test_unreadable_folder"

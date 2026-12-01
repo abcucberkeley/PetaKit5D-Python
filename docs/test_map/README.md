@@ -120,11 +120,11 @@ By fate (all):
 | na | 94 |
 | na+oracle | 3 |
 | na+oracle+pytest | 3 |
-| na+pytest | 9 |
+| na+pytest | 11 |
 | oracle | 222 |
-| oracle+pytest | 822 |
-| pending | 15 |
-| pytest | 590 |
+| oracle+pytest | 823 |
+| pending | 9 |
+| pytest | 593 |
 
 ## Classes
 
@@ -161,17 +161,17 @@ By fate (all):
 | deskew_rotate/DeskewRotateMemoryTest | data | D03 | 11 | 46 | no | oracle+pytest 9, pytest 37 |
 | deskew_rotate/XRDeskewRotateFrameTest | data | D03 | 21 | 21 | yes | oracle 2, oracle+pytest 18, pytest 1 |
 | flatfield/FlatFieldCorrectionTest | data | D01 | 8 | 8 | yes | oracle+pytest 8 |
-| framework/BatchFileExistTest | framework_fake_slurm | J02 | 17 | 17 | no | pending 1, pytest 16 |
+| framework/BatchFileExistTest | framework_fake_slurm | J02 | 17 | 17 | yes | pytest 17 |
 | framework/CheckBatchSlurmJobsStatusTest | framework_fake_slurm | J03 | 5 | 5 | yes | pytest 5 |
 | framework/CoordinatorNiceTest | framework_fake_slurm | J08 | 4 | 4 | no | oracle+pytest 1, pytest 3 |
 | framework/FunctionStringParsingTest | matlab_only | J12 | 6 | 12 | yes | na 12 |
 | framework/GenericComputingFrameworkDemoTest | framework_design | J02 | 2 | 2 | yes | pytest 2 |
-| framework/GenericComputingFrameworkTest | framework_fake_slurm | J02 | 30 | 30 | no | na 1, na+pytest 1, pending 1, pytest 27 |
+| framework/GenericComputingFrameworkTest | framework_fake_slurm | J02 | 30 | 30 | yes | na 1, na+pytest 1, pytest 28 |
 | framework/LocalPoolFrameworkTest | framework_design | J04 | 8 | 8 | yes | pytest 8 |
 | framework/MasterComputeFitTest | framework_fake_slurm | J08 | 11 | 11 | yes | oracle+pytest 4, pytest 7 |
 | framework/McCParserConsistencyTest | matlab_only | J12 | 6 | 6 | yes | na 6 |
 | framework/MccBuildCheckTest | matlab_only | J12 | 4 | 4 | yes | na 4 |
-| framework/MccClusterWrapperTest | framework_design | J12 | 15 | 15 | yes | na 3, pytest 12 |
+| framework/MccClusterWrapperTest | framework_design | J12 | 15 | 15 | yes | na 3, na+pytest 1, pytest 11 |
 | framework/PublishResultTest | framework_fake_slurm | J05 | 4 | 4 | yes | pytest 4 |
 | framework/ResultWritersTest | framework_fake_slurm | J05 | 12 | 12 | yes | pytest 12 |
 | framework/SingleJobRunnerTest | framework_design | J07 | 30 | 30 | yes | pytest 30 |
@@ -179,7 +179,7 @@ By fate (all):
 | framework/SlurmAlternativesNiceTest | framework_fake_slurm | J09 | 2 | 2 | yes | oracle+pytest 2 |
 | framework/SlurmAlternativesTest | framework_fake_slurm | J09 | 35 | 35 | yes | oracle+pytest 5, pytest 30 |
 | framework/TaskMetricsTest | framework_design | J10 | 27 | 27 | yes | na 7, oracle+pytest 2, pytest 18 |
-| framework/TaskRunnerTest | framework_design | J06 | 51 | 51 | no | na 7, pending 1, pytest 43 |
+| framework/TaskRunnerTest | framework_design | J06 | 51 | 51 | yes | na 7, na+pytest 1, pytest 43 |
 | framework/WaitForFilesTest | framework_fake_slurm | J02 | 7 | 8 | yes | pytest 8 |
 | golden/GoldenOutputTest | data | F06 | 1 | 8 | yes | oracle 8 |
 | io/ImageInfoTest | data | IO2 | 8 | 14 | yes | pytest 14 |
@@ -189,7 +189,7 @@ By fate (all):
 | isolation/TaskStateLeakTest | framework_design | E06 | 7 | 15 | yes | na+pytest 3, pytest 12 |
 | pipeline/AutomaticProcessingTest | data | P02 | 26 | 26 | yes | oracle+pytest 6, pytest 20 |
 | pipeline/FilenameParsingTest | data | P01 | 6 | 6 | yes | na 1, oracle 3, oracle+pytest 2 |
-| pipeline/SettingFilesTest | data | P01 | 6 | 6 | no | oracle 2, oracle+pytest 1, pending 1, pytest 2 |
+| pipeline/SettingFilesTest | data | P01 | 6 | 6 | yes | oracle 2, oracle+pytest 2, pytest 2 |
 | platform/MexFallbackTest | matlab_only | E04 | 15 | 15 | yes | na 15 |
 | platform/MexInputCheckTest | data | E04 | 15 | 15 | yes | na+oracle 1, oracle 7, oracle+pytest 7 |
 | platform/MexInventoryTest | matlab_only | E04 | 1 | 1 | yes | na 1 |
@@ -215,7 +215,7 @@ By fate (all):
 | tools/ComputingMemoryEstimateTest | data | T05 | 3 | 3 | yes | oracle+pytest 3 |
 | tools/FixedOrderStatTest | data | N05 | 4 | 40 | yes | na+oracle+pytest 1, oracle 1, oracle+pytest 38 |
 | tools/MIPTest | data | T02 | 17 | 28 | yes | oracle+pytest 24, pytest 4 |
-| tools/ParallelRsyncWrapperTest | data | T05 | 7 | 8 | no | pending 2, pytest 6 |
+| tools/ParallelRsyncWrapperTest | data | T05 | 7 | 8 | yes | pytest 8 |
 | tools/ResampleTest | data | T04 | 17 | 95 | yes | na+oracle 1, oracle 72, oracle+pytest 20, pytest 2 |
 | tools/SystemMemoryTest | data | F02 | 4 | 4 | yes | pytest 4 |
 | tools/TiffZarrConversionTest | data | T01 | 21 | 21 | yes | oracle+pytest 12, pytest 9 |

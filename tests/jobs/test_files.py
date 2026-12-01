@@ -13,6 +13,7 @@ import random
 import sys
 from pathlib import Path
 
+import numpy as np
 import pytest
 
 from petakit5d.jobs import files
@@ -184,6 +185,32 @@ def test_saves_result_to_output_file(tmp_path):
     a = matfile.read_mat(out_fn)
     assert [bool(x) for x in list(a["file_exist_mat"])] == flags
     assert list(a["fileFullpaths"]) == queries
+
+
+def test_single_path_saves_result_to_output_file(tmp_path):
+    # BatchFileExistTest/singlePathSavesResultToOutputFile: a single path had no result file,
+    # so the task of a cluster check whose last batch has one path never finished
+    matfile = pytest.importorskip("petakit5d.io.matfile", reason="MAT-files come with F07")
+    fns = make_files(tmp_path, [1])
+    queries = [fns[0], str(tmp_path / "missing.tif")]
+    for i, q in enumerate(queries, 1):
+        out_fn = str(tmp_path / f"exist_{i}.mat")
+        assert batch_file_exist([q], out_fn) == [i == 1]
+        assert os.path.isfile(out_fn), "No result file for a single path."
+        a = matfile.read_mat(out_fn)
+        assert [bool(x) for x in np.asarray(a["file_exist_mat"]).ravel()] == [i == 1]
+        assert _texts(a["fileFullpaths"]) == [q]
+    # an existing result file is left as it is, and the path is still checked
+    before = Path(tmp_path / "exist_2.mat").read_bytes()
+    assert batch_file_exist([fns[0]], str(tmp_path / "exist_2.mat")) == [True]
+    assert Path(tmp_path / "exist_2.mat").read_bytes() == before
+
+
+def _texts(v) -> list[str]:
+    # a cell of text as read_mat gives it (a list, or one text for a cell of one)
+    if isinstance(v, str):
+        return [v]
+    return [str(x) for x in np.asarray(v, dtype=object).ravel()]
 
 
 @linux_only

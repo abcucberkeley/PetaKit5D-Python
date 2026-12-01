@@ -15,9 +15,12 @@ The data is made from integers times powers of two, exact in the class, so that 
 additions gives its own result.
 """
 
+import warnings
+
 import numpy as np
 import pytest
 
+from petakit5d.core import dtypes
 from petakit5d.core.arrays import from_matlab
 from petakit5d.matlabcompat import reduce as R
 from petakit5d.matlabcompat import stats as S
@@ -275,6 +278,44 @@ def test_signed_zeros_and_non_finite_values(cls, kernel_threads):
         assert port_stat(xi, "sum", num_threads=t) == dt(np.inf)
         assert np.isnan(port_stat(xi, "var", num_threads=t)), "var with Inf"
         assert set(kernel_threads) == {t}
+
+
+@pytest.mark.parametrize("dt", [np.float32, np.float64])
+def test_non_finite_values_give_no_warning(dt):
+    """var and std of Inf data and of values whose squares, sum of squares or mean overflow,
+    also with omitnan (NumPy's sums there), without NumPy's RuntimeWarning (MATLAB gives none)"""
+    big = dt(np.finfo(dt).max / 2)
+    # (squares that are finite, whose sum of 4 overflows)
+    a = dt(np.sqrt(np.finfo(dt).max) * 0.75)
+    x = np.array([[1, np.inf, 2], [3, 4, 5]], dt)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for f in (S.var, S.std):
+            assert np.isnan(f(x))
+            f(x, omitnan=True)
+            assert np.isnan(f(x, 0, 1))[0] and not np.isnan(f(x, 0, 1))[1]
+            assert f(np.array([big, -big, dtypes.NAN], dt), omitnan=True) == dt(np.inf)
+            assert f(np.array([big, -big], dt)) == dt(np.inf)
+            for omitnan in (False, True):
+                f(np.array([np.inf, -np.inf], dt), omitnan=omitnan)
+                assert f(np.array([a, -a, a, -a], dt), omitnan=omitnan) == dt(np.inf)
+                f(np.array([big * 1.9, big * 1.9], dt), omitnan=omitnan)
+
+
+@pytest.mark.parametrize("dt", [np.float32, np.float64])
+def test_non_finite_values_give_no_warning_in_threads(dt, kernel_threads):
+    """the same with omitnan for data that is summed in threads (more than 1,048,576 values at
+    4 threads): NumPy's error state is per thread, and the pool's threads keep the caller's"""
+    a = dt(np.sqrt(np.finfo(dt).max) * 0.75)
+    x = np.zeros(1_100_000, dt)
+    x[:2] = [np.inf, -np.inf]
+    y = np.zeros(1_100_000, dt)
+    y[:4] = [a, -a, a, -a]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        for f in (S.var, S.std):
+            f(x, omitnan=True, num_threads=4)
+            assert f(y, omitnan=True, num_threads=4) == dt(np.inf)
 
 
 def test_other_arrays_and_options():

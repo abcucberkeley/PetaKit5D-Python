@@ -16,6 +16,7 @@ import shlex
 import struct
 import subprocess
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -361,7 +362,7 @@ def test_large_copies_pass_their_settings_to_the_cluster_check(
 def test_cluster_file_check_finds_the_files(tmp_path, monkeypatch):
     # batch_file_exist_cluster: MATLAB's used undefined variables and always failed; without
     # Slurm the framework runs the checks here (default parse_cluster), as with it false
-    # (3 per job here; a job of one path writes no result file, as in MATLAB: see the report)
+    # (3 per job here)
     monkeypatch.setattr(rsync, "CLUSTER_CHECK_BATCH", 3)
     calls = []
     real = framework.run_tasks
@@ -384,6 +385,77 @@ def test_cluster_file_check_finds_the_files(tmp_path, monkeypatch):
     assert flags == ["file_exist_1_3.mat", "file_exist_4_5.mat", "parameters.mat"]
     assert [c["parse_cluster"] for c in calls] == [True, False]
     assert calls[0]["mem_allocate"] == 20 and calls[0]["master_compute"] is True
+
+
+@pytest.mark.usefixtures("no_slurm")
+def test_cluster_file_check_of_a_batch_of_one_path(tmp_path, monkeypatch):
+    # ParallelRsyncWrapperTest/clusterFileCheckOfABatchOfOnePath: the task of a batch of one
+    # path (e.g., the last batch of 50001 files) wrote no result, so its check never finished
+    (tmp_path / "cwd").mkdir()
+    monkeypatch.chdir(tmp_path / "cwd")
+    make_files(tmp_path, ["a.txt"])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", rsync.RsyncWarning)
+        assert rsync.batch_file_exist_cluster(
+            [str(tmp_path / "a.txt")], str(tmp_path / "check")
+        ) == [True]
+    assert (tmp_path / "check" / "file_exist_flags" / "file_exist_1_1.mat").is_file(), (
+        "The task wrote no result."
+    )
+    # the last batch of one path after a full one (3 per job here)
+    monkeypatch.setattr(rsync, "CLUSTER_CHECK_BATCH", 3)
+    make_files(tmp_path, ["b.txt", "c.txt"])
+    paths = [str(tmp_path / n) for n in ("a.txt", "missing.txt", "b.txt", "c.txt")]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", rsync.RsyncWarning)
+        assert rsync.batch_file_exist_cluster(paths, str(tmp_path / "check2")) == [
+            True,
+            False,
+            True,
+            True,
+        ]
+    flags = sorted(os.listdir(tmp_path / "check2" / "file_exist_flags"))
+    assert flags == ["file_exist_1_3.mat", "file_exist_4_4.mat", "parameters.mat"]
+
+
+def test_failed_cluster_file_checks_are_checked_here(tmp_path, monkeypatch):
+    # ParallelRsyncWrapperTest/failedClusterFileChecksAreCheckedHere: a batch whose check
+    # failed in its jobs (here every batch: a framework that runs nothing) is checked in this
+    # process, with MATLAB's warning; the port raised
+    names = ["a b.txt", "it's.txt", "missing.txt"]
+    make_files(tmp_path, names[:2])
+    paths = [str(tmp_path / n) for n in names]
+    monkeypatch.setattr(framework, "run_tasks", lambda ins, outs, *a, **kw: [False] * len(outs))
+    with pytest.warns(rsync.RsyncWarning, match=r"1 of 1 batches failed") as rec:
+        assert rsync.batch_file_exist_cluster(paths, str(tmp_path / "check")) == [
+            True,
+            True,
+            False,
+        ]
+    assert [w.message.identifier for w in rec] == ["batch_file_exist_cluster:checkFailed"]
+
+
+@pytest.mark.usefixtures("no_slurm")
+def test_failed_cluster_file_checks_keep_the_order_of_the_batches(tmp_path, monkeypatch):
+    # the middle batch of three (2 paths per job) failed: its flags are checked here and keep
+    # their place between those the jobs saved
+    monkeypatch.setattr(rsync, "CLUSTER_CHECK_BATCH", 2)
+    names = ["a.txt", "b.txt", "missing.txt", "c.txt", "gone.txt"]
+    make_files(tmp_path, ["a.txt", "b.txt", "c.txt"])
+    paths = [str(tmp_path / n) for n in names]
+    real = framework.run_tasks
+
+    def middle_fails(ins, outs, *a, **kw):
+        done = real(ins, outs, *a, **kw)
+        os.remove(outs[1])
+        return [d and k != 1 for k, d in enumerate(done)]
+
+    monkeypatch.setattr(framework, "run_tasks", middle_fails)
+    (tmp_path / "cwd").mkdir()
+    monkeypatch.chdir(tmp_path / "cwd")
+    with pytest.warns(rsync.RsyncWarning, match=r"1 of 3 batches failed"):
+        out = rsync.batch_file_exist_cluster(paths, str(tmp_path / "check"))
+    assert out == [True, True, False, True, False]
 
 
 @needs_bash

@@ -177,7 +177,7 @@ def parse_image_setting_files(image_filenames: Sequence[str]) -> list[dict]:
 
     missing = [f for f, s in zip(image_filenames, sfn_cell, strict=True) if s is None]
     if missing:
-        _warn(f"No setting file found for {', '.join(missing)}, skip it.")
+        _warn(f"No setting file found for {', '.join(missing)}, its setting values are NaN.")
     uniq = sorted({s for s in sfn_cell if s is not None}, key=matlab_sort_key)
     index = {s: k for k, s in enumerate(uniq)}
     uniq_info = parse_setting_files(uniq)

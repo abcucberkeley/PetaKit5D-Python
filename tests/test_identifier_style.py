@@ -126,6 +126,9 @@ MATLAB_COPIED = {
     ),
     "microscopeDataProcessing/tools/MIP/mex/min_bbox_3d_mex.cpp": ("minbbox:inputError",),
     "microscopeDataProcessing/tools/MIP/mex/range_max_3d_mex.cpp": ("range_max_3d:inputError",),
+    "microscopeDataProcessing/tools/rsync_wrapper/batch_file_exist_cluster.m": (
+        "batch_file_exist_cluster:checkFailed",
+    ),
     "microscopeDataProcessing/unmix/mex/unmix_channels_sum_mex.cpp": (
         "unmix_channels:dataTypeError",
         "unmix_channels:inputError",

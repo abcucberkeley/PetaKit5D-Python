@@ -58,19 +58,62 @@ def test_pending_reasons_are_of_the_login_user_without_user(monkeypatch):
     assert users == ["login_user", "env_user"]
 
 
-def test_cancelling_finds_the_jobs_of_lost_submissions_by_their_comment():
+def test_cancelling_finds_the_jobs_of_lost_submissions_by_their_comment(capsys):
+    # every batch that had a submission without answer: the jobs squeue lists with its comment
+    # are cancelled too (batch 2's job was found; batch 4's was listed only after the window
+    # and the batch was submitted again as job 12, so the call never knew job 43)
     loop = cluster._ClusterLoop.__new__(cluster._ClusterLoop)
-    loop.unknown = {2: "mk_b2", 3: "mk_b3"}
-    loop.job_ids = [11, 0, 0, 0]
+    loop.unknown = {3: "mk_b3"}
+    loop.unknown_since = {3: 0.0}
+    loop.lost = {2: "mk_b2", 3: "mk_b3", 4: "mk_b4"}
+    loop.job_ids = [11, 42, 0, 12]
     loop.cancelled = False
     loop._batch = lambda b: range(b - 1, b)
-    loop._lookup = lambda: {"mk_b2": (42, 1)}
+    loop._lookup = lambda: [("mk_b2", 42, 1), ("mk_b4", 12, 1), ("mk_b4", 43, 0), ("other", 7, 1)]
     cancelled = []
     loop._scancel = lambda keys: cancelled.extend(keys)
     loop._cancel_all()
-    assert loop.cancelled and loop.unknown == {}
-    assert loop.job_ids == [11, 42, 0, 0]
-    assert cancelled == ["11", "42"]
+    assert loop.cancelled and loop.unknown == {} and loop.unknown_since == {} and loop.lost == {}
+    assert cancelled == ["11", "12", "42", "43"]
+    # squeue doesn't answer: the known jobs are cancelled, with a warning per lost batch
+    loop.lost = {2: "mk_b2"}
+    loop._lookup = lambda: None
+    cancelled.clear()
+    loop._cancel_all()
+    assert cancelled == ["11", "12", "42"]
+    assert "a job of batch 2 may be left in the queue (comment mk_b2)" in capsys.readouterr().err
+
+
+def test_a_lost_submission_does_not_take_the_batchs_previous_job(monkeypatch):
+    # the batch's job before the lost submission may still be listed (e.g. completing) with the
+    # same comment: it isn't taken as the new job; the newest other job of the comment is
+    monkeypatch.setattr(cluster, "_clock", lambda: 10.0)
+    loop = cluster._ClusterLoop.__new__(cluster._ClusterLoop)
+    loop.unknown = {1: "mk_b1"}
+    loop.unknown_since = {1: 0.0}
+    loop.job_ids = [1000]
+    loop.cur = [cluster.GONE]
+    loop.trials = [1]
+    loop._batch = lambda b: range(b - 1, b)
+    loop.places = SimpleNamespace(submitted=lambda *a: None)
+    loop._lookup = lambda: [("mk_b1", 1000, cluster.PENDING), ("other", 5, cluster.RUNNING)]
+    loop._find_unknown()
+    assert loop.unknown == {1: "mk_b1"} and loop.job_ids == [1000], "The old job was taken."
+    # (999: an orphan of an earlier lost submission, older than the batch's job)
+    loop._lookup = lambda: [
+        ("mk_b1", 1000, cluster.PENDING),
+        ("mk_b1", 999, cluster.PENDING),
+        ("mk_b1", 1002, cluster.RUNNING),
+        ("mk_b1", 1001, cluster.PENDING),
+    ]
+    loop._find_unknown()
+    assert loop.unknown == {} and loop.job_ids == [1002] and loop.cur == [cluster.RUNNING]
+    assert loop.trials == [2]
+    # Slurm's ids wrapped around: the new job's id is below the batch's job's, and is taken
+    loop.unknown, loop.unknown_since = {1: "mk_b1"}, {1: 0.0}
+    loop._lookup = lambda: [("mk_b1", 1002, cluster.PENDING), ("mk_b1", 3, cluster.PENDING)]
+    loop._find_unknown()
+    assert loop.unknown == {} and loop.job_ids == [3]
 
 
 def main_task():

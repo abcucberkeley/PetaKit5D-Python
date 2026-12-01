@@ -474,8 +474,15 @@ def _parallel(fn, jobs, nt: int) -> None:
         for j in jobs:
             fn(j)
         return
+    # (NumPy's error state is per thread: each job runs under the caller's)
+    err = np.geterr()
+
+    def call(j) -> None:
+        with np.errstate(**err):
+            fn(j)
+
     with ThreadPoolExecutor(max_workers=builtins.min(nt, len(jobs))) as ex:
-        list(ex.map(fn, jobs))
+        list(ex.map(call, jobs))
 
 
 def _fortran_fill(G: np.ndarray, t0: int, t1: int, out: np.ndarray) -> None:

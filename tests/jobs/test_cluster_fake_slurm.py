@@ -368,6 +368,16 @@ def touch(path: str) -> None:
 TOUCH = f"{__name__}:touch"
 
 
+def gpu_note(path: str) -> None:
+    """a task: its output holds the CUDA_VISIBLE_DEVICES it got ('-' without)"""
+    tmp = f"{path}_{os.getpid()}"
+    Path(tmp).write_text(os.environ.get("CUDA_VISIBLE_DEVICES", "-"))
+    os.replace(tmp, path)
+
+
+GPU_NOTE = f"{__name__}:gpu_note"
+
+
 class VirtualClock:
     """the loop's clock and pause: time passes only in pauses, each a little longer than
     asked (as MATLAB's pause and the commands of a round take some time), so that a round
@@ -1243,8 +1253,9 @@ def test_a_submission_without_answer_is_looked_for_before_it_is_submitted_again(
     lookup = [i for i, x in enumerate(hist) if x.startswith("squeue --me -h -r -o %i|%t|%k")]
     polls = [i for i, x in enumerate(hist) if x.startswith("squeue") and "1000_1" in x]
     assert lookup and polls and polls[-1] > lookup[0], "The job found was not polled."
-    # its job is cancelled at the end with the others
-    assert hist[-1] == f"scancel {made['id']}"
+    # its job is cancelled at the end with the others (before the final lookup of the jobs of
+    # lost submissions, which finds no other)
+    assert hist[-2] == f"scancel {made['id']}" and hist[-1].startswith("squeue --me"), hist[-2:]
 
 
 def test_nothing_is_submitted_while_a_lost_submission_cannot_be_looked_for(
@@ -1275,7 +1286,8 @@ def test_nothing_is_submitted_while_a_lost_submission_cannot_be_looked_for(
     monkeypatch.setattr(Slurm, "run", run)
     flags = run_tasks(ins, outs, noop_tasks(outs), master_compute=False, job_log_dir=str(tmp_path))
     assert flags == [True]
-    assert made["id"] == 1000 and fake_slurm.call_count("sbatch") == 1 and lookups["n"] == 6
+    # (6 lookups in the loop, and one at the end for the jobs of lost submissions)
+    assert made["id"] == 1000 and fake_slurm.call_count("sbatch") == 1 and lookups["n"] == 7
     assert any(x.startswith("squeue") and "1000_1" in x for x in fake_slurm.history()), (
         "The job found was not polled."
     )
@@ -1296,6 +1308,321 @@ def test_a_submission_without_answer_and_without_a_job_is_submitted_again(
     lookups = [i for i, x in enumerate(hist) if x.startswith("squeue --me")]
     submits = [i for i, x in enumerate(hist) if x.startswith("sbatch")]
     assert len(submits) == 2 and lookups and submits[0] < lookups[0] < submits[1]
+
+
+def test_a_lost_submission_without_a_job_is_submitted_again_after_30_s(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # GenericComputingFrameworkTest/clusterModeLostSubmissionWithoutJobIsSubmittedAgain: a
+    # submission whose answer was lost and of which Slurm lists no job (looked for until 30 s
+    # after it) is submitted again; until then it counts against maxJobNum
+    ins, outs = make_tasks(tmp_path, 2)
+    fake_slurm.reject_submissions(1)
+    fake_slurm.set_job_states("1000_1", ["R"], outs[:1])
+    fake_slurm.set_job_states("1001_2", ["R"], outs[1:])
+    submitted = []
+    real_run = Slurm.run
+
+    def run(self, argv, timeout=None):
+        if argv[0] == "sbatch":
+            submitted.append(virtual_clock.now)
+        return real_run(self, argv, timeout)
+
+    monkeypatch.setattr(Slurm, "run", run)
+    flags = run_tasks(
+        ins,
+        outs,
+        noop_tasks(outs),
+        master_compute=False,
+        max_trial_num=1,
+        max_job_num=1,
+        query_interval=1,
+        job_log_dir=str(tmp_path),
+    )
+    assert flags == [True, True]
+    hist = fake_slurm.history()
+    assert arrays(hist) == [1, 1, 2], "\n".join(hist)
+    submits = [i for i, x in enumerate(hist) if x.startswith("sbatch")]
+    lookups = [i for i, x in enumerate(hist) if x.startswith("squeue --me")]
+    assert any(submits[0] < i < submits[1] for i in lookups), (
+        "The batch was submitted again before its job was looked for."
+    )
+    assert len([i for i in lookups if submits[0] < i < submits[1]]) > 1
+    assert 30 <= submitted[1] - submitted[0] < 30 + 3, "The batch was submitted again before 30 s."
+
+
+def test_a_lost_submission_whose_job_slurm_lists_late_is_not_submitted_again(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # sbatch times out, Slurm made the job but lists it only 20 s later: the lookups before
+    # that don't list it, and the batch waits (within the 30 s window) instead of being
+    # submitted a second time; the job found is then polled until it writes the output
+    ins, outs = make_tasks(tmp_path, 1)
+    fake_slurm.set_job_states("1000_1", ["PD", "R"], outs)
+    made = {}
+    lookups = []
+    real_run = Slurm.run
+
+    def run(self, argv, timeout=None):
+        argv = list(argv)
+        if argv[0] == "sbatch" and not made:
+            r = real_run(self, argv, timeout)
+            made["id"] = int(r.stdout.split()[-1])
+            made["comment"] = next(a for a in argv if a.startswith("--comment=")).split("=", 1)[1]
+            made["t"] = virtual_clock.now
+            return CommandResult(tuple(argv), None, "", "", timed_out=True)
+        if argv[:2] == ["squeue", "--me"]:
+            real_run(self, argv, timeout)  # (logged)
+            listed = virtual_clock.now - made["t"] >= 20
+            lookups.append(listed)
+            line = f"{made['id']}_1|PD|{made['comment']}\n" if listed else ""
+            return CommandResult(tuple(argv), 0, line, "")
+        return real_run(self, argv, timeout)
+
+    monkeypatch.setattr(Slurm, "run", run)
+    flags = run_tasks(
+        ins,
+        outs,
+        noop_tasks(outs),
+        master_compute=False,
+        query_interval=1,
+        job_log_dir=str(tmp_path),
+    )
+    assert flags == [True]
+    assert lookups.count(False) >= 10 and True in lookups, lookups
+    assert fake_slurm.call_count("sbatch") == 1, "The job listed late was submitted again."
+    hist = fake_slurm.history()
+    looked = [i for i, x in enumerate(hist) if x.startswith("squeue --me")]
+    found = looked[lookups.index(True)]
+    assert any(x.startswith("squeue") and "1000_1" in x for x in hist[found:]), (
+        "The job found was not polled."
+    )
+    assert hist[-2] == f"scancel {made['id']}" and hist[-1].startswith("squeue --me"), hist[-2:]
+
+
+def test_a_lost_submissions_job_listed_after_the_window_is_cancelled_at_the_end(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # sbatch times out at 0 s but Slurm made job 1000, which squeue --me lists only from 35 s:
+    # the batch is submitted again at 30 s (job 1001, which runs until about 42 s); the call
+    # doesn't know job 1000, but cancels it at the end with its own jobs (MATLAB left it)
+    ins, outs = make_tasks(tmp_path, 1)
+    fake_slurm.set_job_states("1001_1", ["PD", "PD", "PD", "R"], outs)
+    made = {}
+    real_run = Slurm.run
+
+    def run(self, argv, timeout=None):
+        argv = list(argv)
+        if argv[0] == "sbatch" and not made:
+            r = real_run(self, argv, timeout)
+            made["id"] = int(r.stdout.split()[-1])
+            made["comment"] = next(a for a in argv if a.startswith("--comment=")).split("=", 1)[1]
+            made["t"] = virtual_clock.now
+            return CommandResult(tuple(argv), None, "", "", timed_out=True)
+        if argv[:2] == ["squeue", "--me"]:
+            real_run(self, argv, timeout)  # (logged)
+            listed = virtual_clock.now - made["t"] >= 35
+            line = f"{made['id']}_1|PD|{made['comment']}\n" if listed else ""
+            return CommandResult(tuple(argv), 0, line, "")
+        return real_run(self, argv, timeout)
+
+    monkeypatch.setattr(Slurm, "run", run)
+    flags = run_tasks(ins, outs, noop_tasks(outs), master_compute=False, job_log_dir=str(tmp_path))
+    assert flags == [True]
+    hist = fake_slurm.history()
+    submits = [i for i, x in enumerate(hist) if x.startswith("sbatch")]
+    assert made["id"] == 1000 and len(submits) == 2
+    lookups_after = [
+        i for i, x in enumerate(hist) if x.startswith("squeue --me") and i > submits[1]
+    ]
+    assert len(lookups_after) == 1, "One lookup at the end."
+    cancels = [x for x in hist if x.startswith("scancel")]
+    assert {j for x in cancels for j in x.split()[1:]} == {"1000", "1001"}, cancels
+
+
+def test_an_interrupt_during_the_final_lookup_still_cancels_the_known_jobs(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # a lost submission (its job found), then Ctrl-C in the loop, and a second Ctrl-C during
+    # the final squeue --me of the lost submissions' jobs: the known job was cancelled before it
+    ins, outs = make_tasks(tmp_path, 1)
+    fake_slurm.set_job_states("1000_1", ["PD"] * 100, None)
+    made, polls = {}, {"n": 0}
+    real_run = Slurm.run
+
+    def run(self, argv, timeout=None):
+        argv = list(argv)
+        if argv[0] == "sbatch" and not made:
+            r = real_run(self, argv, timeout)
+            made["id"] = int(r.stdout.split()[-1])
+            made["comment"] = next(a for a in argv if a.startswith("--comment=")).split("=", 1)[1]
+            return CommandResult(tuple(argv), None, "", "", timed_out=True)
+        if argv[:2] == ["squeue", "--me"]:
+            real_run(self, argv, timeout)  # (logged)
+            if polls["n"] >= 3:
+                raise KeyboardInterrupt  # the second Ctrl-C, during the final lookup
+            return CommandResult(tuple(argv), 0, f"{made['id']}_1|PD|{made['comment']}\n", "")
+        if argv[:2] == ["squeue", "-j"]:
+            polls["n"] += 1
+            if polls["n"] == 3:
+                raise KeyboardInterrupt  # the first Ctrl-C, in the loop
+        return real_run(self, argv, timeout)
+
+    monkeypatch.setattr(Slurm, "run", run)
+    with pytest.raises(KeyboardInterrupt):
+        run_tasks(ins, outs, noop_tasks(outs), master_compute=False, job_log_dir=str(tmp_path))
+    hist = fake_slurm.history()
+    assert "scancel 1000" in hist, hist
+    assert hist[-1].startswith("squeue --me"), "The final lookup was not reached."
+
+
+def test_the_master_never_takes_a_batch_whose_submission_got_no_answer(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # the look within a round (every STATUS_CHECK_BATCHES batches; 2 here instead of 10000)
+    # can name a batch whose submission got no answer as the last waiting one: the master
+    # doesn't take it, as MATLAB skips such a batch before the master's step. Batch 5's sbatch
+    # is lost and its first 20 lookups fail
+    monkeypatch.setattr(cluster, "STATUS_CHECK_BATCHES", 2)
+
+    def ticking():
+        virtual_clock.now += 1e-3
+        return virtual_clock.now
+
+    monkeypatch.setattr(cluster, "_clock", ticking)
+    ins, outs = make_tasks(tmp_path, 6)
+    made, lookups, runs = {}, {"n": 0}, []
+    real_master_run = cluster._ClusterLoop._master_run
+
+    def master_run(self, b, fs, names):
+        runs.append((b, b in self.unknown))
+        return real_master_run(self, b, fs, names)
+
+    monkeypatch.setattr(cluster._ClusterLoop, "_master_run", master_run)
+    real_run = Slurm.run
+
+    def run(self, argv, timeout=None):
+        argv = list(argv)
+        if argv[0] == "sbatch":
+            r = real_run(self, argv, timeout)
+            jid = int(r.stdout.split()[-1])
+            arr = int(next(a for a in argv if a.startswith("--array=")).split("=")[1])
+            if arr == 5 and not made:
+                made["id"] = jid
+                made["comment"] = next(a for a in argv if a.startswith("--comment=")).split("=", 1)[
+                    1
+                ]
+                fake_slurm.set_job_states(f"{jid}_5", ["PD", "R"], outs[4:5])
+                return CommandResult(tuple(argv), None, "", "", timed_out=True)
+            fake_slurm.set_job_states(f"{jid}_{arr}", ["PD"] * 30 + ["R"], outs[arr - 1 : arr])
+            return r
+        if argv[:2] == ["squeue", "--me"]:
+            lookups["n"] += 1
+            if lookups["n"] <= 20:
+                return CommandResult(tuple(argv), 1, "", "slurm_load_jobs error: timed out")
+            real_run(self, argv, timeout)
+            return CommandResult(tuple(argv), 0, f"{made['id']}_5|PD|{made['comment']}\n", "")
+        return real_run(self, argv, timeout)
+
+    monkeypatch.setattr(Slurm, "run", run)
+    tasks = [Task(TOUCH, [o]) for o in outs]
+    flags = run_tasks(
+        ins, outs, tasks, master_compute=True, query_interval=1e-4, job_log_dir=str(tmp_path)
+    )
+    assert flags == [True] * 6
+    assert runs, "The master ran no batch."
+    assert not any(u for _, u in runs), (
+        f"The master ran a batch whose submission got no answer: {runs}"
+    )
+
+
+def test_a_lost_submission_whose_tasks_are_done_frees_its_job_slot(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # a batch whose submission got no answer counts against maxJobNum only while its tasks
+    # aren't done, as in MATLAB (unknown_b & ~job_done_flag): batch 1's output appears (another
+    # writer), so batch 2 is submitted at once, not after the 30 s window
+    ins, outs = make_tasks(tmp_path, 2)
+    fake_slurm.set_job_states("1000_2", ["R"], outs[1:])
+    times = []
+    real_run = Slurm.run
+
+    def run(self, argv, timeout=None):
+        argv = list(argv)
+        if argv[0] == "sbatch":
+            times.append(virtual_clock.now)
+            if len(times) == 1:
+                Path(outs[0]).write_text("done")
+                return CommandResult(tuple(argv), None, "", "", timed_out=True)
+        if argv[:2] == ["squeue", "--me"]:
+            real_run(self, argv, timeout)  # (logged)
+            return CommandResult(tuple(argv), 0, "", "")
+        return real_run(self, argv, timeout)
+
+    monkeypatch.setattr(Slurm, "run", run)
+    flags = run_tasks(
+        ins,
+        outs,
+        noop_tasks(outs),
+        master_compute=False,
+        max_trial_num=1,
+        max_job_num=1,
+        query_interval=1,
+        job_log_dir=str(tmp_path),
+    )
+    assert flags == [True, True]
+    # (the lost sbatch never reached the fake)
+    assert arrays(fake_slurm.history()) == [2] and len(times) == 2
+    assert times[1] - times[0] < 5, "Batch 2 waited for the window of a batch that was done."
+
+
+def test_master_gpu_slots_use_the_jobs_gpus(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # TaskRunnerTest/masterGpuSlotsUseTheJobsGPUs: the master's own slots of a GPU call with
+    # in-job slots set no GPU (all used its first one). Slot k takes the k-th GPU in its
+    # CUDA_VISIBLE_DEVICES now, without a list GPUs 0 to n - 1 of those it can use, and none
+    # if it can use none (lists of a test: no GPU is used). The master runs batch 2 while the
+    # job of batch 1 runs
+    def run(sub, **kw):
+        folder = tmp_path / sub
+        folder.mkdir()
+        ins, outs = make_tasks(folder, 4)
+        # (the job of batch 1: the fake numbers the jobs of all runs from 1000)
+        fake_slurm.set_job_states(f"{1000 + fake_slurm.call_count('sbatch')}_1", ["R"], outs[:2])
+        flags = run_tasks(
+            ins,
+            outs,
+            [Task(GPU_NOTE, [o]) for o in outs],
+            master_compute=True,
+            gpu_job=True,
+            gnu_parallel=True,
+            para_job_num=2,
+            task_batch_num=2,
+            max_trial_num=1,
+            query_interval=0.5,
+            job_log_dir=str(folder),
+            **kw,
+        )
+        assert flags == [True] * 4
+        assert arrays(fake_slurm.history())[-1] == 1, "The master's batch was submitted."
+        return sorted(Path(o).read_text() for o in outs[2:])
+
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,6")
+    monkeypatch.setattr(cluster, "_usable_gpu_num", lambda: pytest.fail("counted the GPUs"))
+    assert run("list") == ["4", "6"]
+    # the first n of a longer list, n the master's slots (masterParaFactor 0.5: one)
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "4,6,7")
+    assert run("long_list", master_para_factor=0.5) == ["4", "4"]
+    monkeypatch.setenv("CUDA_VISIBLE_DEVICES", "5")
+    assert run("short_list") == ["5", "5"], "A slot without a GPU of the list."
+    monkeypatch.delenv("CUDA_VISIBLE_DEVICES")
+    monkeypatch.setattr(cluster, "_usable_gpu_num", lambda: 3)
+    assert run("usable") == ["0", "1"]
+    monkeypatch.setattr(cluster, "_usable_gpu_num", lambda: 1)
+    assert run("one_usable") == ["0", "0"]
+    monkeypatch.setattr(cluster, "_usable_gpu_num", lambda: 0)
+    assert run("none") == ["-", "-"]
 
 
 def test_every_job_gets_the_calls_comment(fake_slurm, tmp_path, virtual_clock, no_job_variables):
