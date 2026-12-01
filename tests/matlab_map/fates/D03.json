@@ -110,6 +110,16 @@
      "oracle:tests/deskew_rotate/test_file.py::frame.combined.preresample"
     ]
    }
+  },
+  "AxisOrderMappingTest": {
+   "finished": true,
+   "methods": {
+    "storesYXZDataInTheGivenOrder": [
+     "pytest:tests/core/test_arrays.py::test_mpermute_and_axis_order_mapping_on_matlab_values",
+     "pytest:tests/core/test_axes.py::test_axis_permutation_matches_matlab_axis_order_mapping",
+     "oracle:tests/core/f02_oracle_cases.py::axis_order_mapping"
+    ]
+   }
   }
  }
 }

@@ -2,6 +2,7 @@
  "task": "J12",
  "classes": {
   "MccClusterWrapperTest": {
+   "finished": true,
    "methods": {
     "failedQueryKeepsJobStates": [
      "pytest:tests/jobs/test_cluster_fake_slurm.py::test_a_failed_query_keeps_the_job_states"
@@ -32,6 +33,12 @@
     ],
     "tasksOutsideGNUParallelUseOwnRuntimeCache": [
      "na:a MATLAB Runtime cache per compiled task; Python tasks start no MATLAB Runtime"
+    ],
+    "pausesWhileOnlyLastTriesRun": [
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_the_loop_pauses_while_only_last_tries_run[mcc]"
+    ],
+    "runExtraTasksResubmitsBatchOne": [
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_run_extra_tasks_resubmits_batch_one"
     ]
    }
   }

@@ -1,0 +1,13 @@
+{
+ "task": "J01",
+ "classes": {
+  "NoSlurmFixtureTest": {
+   "finished": true,
+   "methods": {
+    "slurmJobOfTheTestsIsHiddenAndRestored": [
+     "pytest:tests/jobs/test_slurm_fake.py::test_slurm_job_of_the_tests_is_hidden_and_restored"
+    ]
+   }
+  }
+ }
+}

@@ -1,0 +1,182 @@
+{
+ "task": "N05",
+ "classes": {
+  "FixedOrderStatTest": {
+   "finished": true,
+   "methods": {
+    "isMatlabsAtOneThread": {
+     "case_fates": {
+      "dataClass=single,statCall=sum,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.sum.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-sum-wideRange]"
+      ],
+      "dataClass=single,statCall=sum,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.sum.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-sum-offset]"
+      ],
+      "dataClass=single,statCall=sumDouble,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.sumDouble.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-sumDouble-wideRange]"
+      ],
+      "dataClass=single,statCall=sumDouble,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.sumDouble.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-sumDouble-offset]"
+      ],
+      "dataClass=single,statCall=mean,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.mean.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-mean-wideRange]"
+      ],
+      "dataClass=single,statCall=mean,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.mean.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-mean-offset]"
+      ],
+      "dataClass=single,statCall=meanDouble,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.meanDouble.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-meanDouble-wideRange]"
+      ],
+      "dataClass=single,statCall=meanDouble,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.meanDouble.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-meanDouble-offset]"
+      ],
+      "dataClass=single,statCall=var,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.var.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-var-wideRange]"
+      ],
+      "dataClass=single,statCall=var,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.var.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-var-offset]"
+      ],
+      "dataClass=single,statCall=var0,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.var0.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-var0-wideRange]"
+      ],
+      "dataClass=single,statCall=var0,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.var0.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-var0-offset]"
+      ],
+      "dataClass=single,statCall=var1,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.var1.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-var1-wideRange]"
+      ],
+      "dataClass=single,statCall=var1,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.var1.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-var1-offset]"
+      ],
+      "dataClass=single,statCall=std,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.std.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-std-wideRange]"
+      ],
+      "dataClass=single,statCall=std,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.std.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-std-offset]"
+      ],
+      "dataClass=single,statCall=std1,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.std1.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-std1-wideRange]"
+      ],
+      "dataClass=single,statCall=std1,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.single.std1.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[single-std1-offset]"
+      ],
+      "dataClass=double,statCall=sum,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.sum.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-sum-wideRange]"
+      ],
+      "dataClass=double,statCall=sum,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.sum.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-sum-offset]"
+      ],
+      "dataClass=double,statCall=sumDouble,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.sumDouble.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-sumDouble-wideRange]"
+      ],
+      "dataClass=double,statCall=sumDouble,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.sumDouble.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-sumDouble-offset]"
+      ],
+      "dataClass=double,statCall=mean,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.mean.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-mean-wideRange]"
+      ],
+      "dataClass=double,statCall=mean,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.mean.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-mean-offset]"
+      ],
+      "dataClass=double,statCall=meanDouble,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.meanDouble.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-meanDouble-wideRange]"
+      ],
+      "dataClass=double,statCall=meanDouble,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.meanDouble.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-meanDouble-offset]"
+      ],
+      "dataClass=double,statCall=var,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.var.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-var-wideRange]"
+      ],
+      "dataClass=double,statCall=var,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.var.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-var-offset]"
+      ],
+      "dataClass=double,statCall=var0,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.var0.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-var0-wideRange]"
+      ],
+      "dataClass=double,statCall=var0,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.var0.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-var0-offset]"
+      ],
+      "dataClass=double,statCall=var1,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.var1.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-var1-wideRange]"
+      ],
+      "dataClass=double,statCall=var1,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.var1.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-var1-offset]"
+      ],
+      "dataClass=double,statCall=std,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.std.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-std-wideRange]"
+      ],
+      "dataClass=double,statCall=std,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.std.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-std-offset]"
+      ],
+      "dataClass=double,statCall=std1,dataKind=wideRange": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.std1.wideRange",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-std1-wideRange]"
+      ],
+      "dataClass=double,statCall=std1,dataKind=offset": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.double.std1.offset",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_is_matlabs_at_one_thread_at_any_thread_count[double-std1-offset]"
+      ]
+     }
+    },
+    "signedZerosAndNonFiniteValues": {
+     "case_fates": {
+      "dataClass=single": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.zeros.single",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_signed_zeros_and_non_finite_values[single]"
+      ],
+      "dataClass=double": [
+       "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.zeros.double",
+       "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_signed_zeros_and_non_finite_values[double]"
+      ]
+     }
+    },
+    "otherArraysAndOptionsAreMatlabs": [
+     "oracle:tests/matlabcompat/test_fixed_order_stat.py::fos.other",
+     "pytest:tests/matlabcompat/test_fixed_order_stat.py::test_other_arrays_and_options",
+     "na:complex data, weight vectors and other function names: fixed_order_stat passes them to MATLAB's own function; the port has no such dispatcher (its callers call petakit5d.matlabcompat's sum, mean, var and std, which take real numeric and logical data and w 0 or 1 and refuse the rest, as test_other_arrays_and_options checks)"
+    ],
+    "callersAskForMatlabsExpressions": [
+     "oracle:tests/kernels/test_xcorr.py::stats.*",
+     "oracle:tests/stitch/test_xcorr.py::crop.threads*",
+     "oracle:tests/matlabcompat/test_stats.py::mean_std_region_single_one_thread",
+     "oracle:tests/decon/test_rl.py::rl.debug.big.*",
+     "oracle:tests/decon/test_rl.py::omw.debug.big.*"
+    ]
+   }
+  }
+ }
+}

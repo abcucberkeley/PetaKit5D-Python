@@ -3,9 +3,10 @@
 Ports the intent of tests/tools/UsableGPUNumTest.m (counting, reasons, no GPU found) and the GPU
 fallback parts of tests/decon/DeconFunctionTest.m (gpuRequestWithoutGPUFallsBackToCPU,
 noUsableGPUWarningGivesMATLABsReason), with the "required" use of the parked change. The
-forward compatibility tests of UsableGPUNumTest have no counterpart: GPUs newer than NVRTC
-knows run PTX compiled by the driver (test_arch_cap_gives_ptx_for_the_older_arch and the B200
-runs of the decision record).
+forward compatibility setting of UsableGPUNumTest has no counterpart: GPUs newer than NVRTC
+knows are usable and run PTX compiled by the driver (test_gpus_newer_than_nvrtc_knows_are_usable,
+test_arch_cap_gives_ptx_for_the_older_arch and the B200 runs of the decision record). The
+counting tests run on a fake CUDA runtime (no GPU is used).
 """
 
 from __future__ import annotations
@@ -192,6 +193,130 @@ def test_no_gpu_found_has_no_reason_in_the_message(monkeypatch, no_count_cache):
         r"so the computation runs on the CPU\.$",
     ):
         device.gpu_for(None)
+
+
+class _FakeRuntime:
+    """CuPy's CUDA runtime for a machine with the given GPUs (compute capabilities, and a
+    compute mode each), whose selection fails as ``select_error`` says; records its calls"""
+
+    class CUDARuntimeError(Exception):
+        def __init__(self, status: int) -> None:
+            super().__init__(f"cudaError {status}")
+            self.status = status
+
+    def __init__(self, ccs, modes=None, count_status=None, select_error=None) -> None:
+        self.ccs = list(ccs)
+        self.modes = list(modes or [0] * len(self.ccs))
+        self.count_status = count_status
+        self.select_error = select_error
+        self.calls: list[str] = []
+
+    def getDeviceCount(self) -> int:  # noqa: N802  (CuPy's names)
+        self.calls.append("count")
+        if self.count_status is not None:
+            raise self.CUDARuntimeError(self.count_status)
+        return len(self.ccs)
+
+    def getDeviceProperties(self, i: int) -> dict:  # noqa: N802
+        cc = self.ccs[i]
+        return {
+            "name": b"Fake GPU",
+            "major": cc // 10,
+            "minor": cc % 10,
+            "totalGlobalMem": 2**34,
+            "pciBusID": i + 1,
+            "computeMode": self.modes[i],
+        }
+
+    def memGetInfo(self) -> tuple[int, int]:  # noqa: N802
+        return 2**33, 2**34
+
+    def device(self, i: int):
+        rt = self
+
+        class _Device:
+            def use(self) -> None:
+                rt.calls.append(f"select {i}")
+                if rt.select_error:
+                    raise RuntimeError(rt.select_error)
+
+        return _Device()
+
+
+@pytest.fixture
+def fake_cuda(monkeypatch, no_count_cache):
+    """installs a _FakeRuntime as CuPy's (an NVRTC that knows architectures up to 9.0)"""
+
+    def install(*args, **kwargs) -> _FakeRuntime:
+        from types import SimpleNamespace
+
+        rt = _FakeRuntime(*args, **kwargs)
+        pool = SimpleNamespace(free_bytes=lambda: 0)
+        cp = SimpleNamespace(
+            cuda=SimpleNamespace(runtime=rt, Device=rt.device),
+            get_default_memory_pool=lambda: pool,
+        )
+        monkeypatch.setattr(device, "cupy_or_none", lambda: (cp, ""))
+        monkeypatch.setattr(device, "import_cupy", lambda: cp)
+        monkeypatch.setattr(kernels, "nvrtc_archs", lambda: (70, 75, 80, 86, 90))
+        monkeypatch.setattr(device, "_cupy_ptx_for_new_gpus", lambda cc: None)
+        return rt
+
+    return install
+
+
+def test_gpus_newer_than_nvrtc_knows_are_usable(fake_cuda):
+    # UsableGPUNumTest/gpusNewerThanMATLABGetForwardCompatibility: GPUs of compute capability
+    # 10.0, which MATLAB R2024b counts only with forward compatibility, are usable here (they
+    # run PTX the driver compiles), without selecting one
+    rt = fake_cuda([100, 100])
+    assert device.usable_gpu_count() == (2, "", 2)
+    assert rt.calls == ["count"]
+    assert kernels.compile_target(100, kernels.nvrtc_archs()) == (90, "ptx")
+    # (counted once per process)
+    assert device.usable_gpu_count() == (2, "", 2) and rt.calls == ["count"]
+
+
+def test_available_gpus_are_counted_as_they_are(fake_cuda):
+    # UsableGPUNumTest/availableGPUsAreCountedAsTheyAre: no GPU is selected to count them
+    rt = fake_cuda([80, 86, 90])
+    assert device.usable_gpu_count() == (3, "", 3)
+    assert [d.index for d in device.gpu_count().devices] == [0, 1, 2]
+    assert rt.calls == ["count"]
+
+
+@pytest.mark.parametrize("count_status", [None, 100], ids=["noneListed", "noDevice"])
+def test_no_gpu_found(fake_cuda, count_status):
+    # UsableGPUNumTest/noGPUFound: none usable, none found, no reason, none selected (CUDA
+    # lists none, or says there is no device)
+    rt = fake_cuda([], count_status=count_status)
+    assert device.usable_gpu_count() == (0, "", 0)
+    assert rt.calls == ["count"]
+
+
+def test_other_failures_give_their_reason(fake_cuda, no_count_cache):
+    # UsableGPUNumTest/otherFailuresLeaveForwardCompatibilityOff: a GPU that can't be used
+    # gives the reason, and the GPUs are counted once. A GPU in prohibited compute mode is not
+    # counted; one that is busy or broken is found when it is selected (the count creates no
+    # CUDA context), with the reason of the failure
+    rt = fake_cuda([80], modes=[2])
+    assert device.usable_gpu_count() == (
+        0,
+        "GPU 0 (Fake GPU, compute capability 8.0) is in prohibited compute mode.",
+        1,
+    )
+    device._count = None
+    rt = fake_cuda(
+        [80], select_error="cudaErrorDevicesUnavailable: all CUDA-capable devices are busy"
+    )
+    # (MATLAB's count gives 0 usable of 1 with the reason; the port's counts the busy GPU)
+    assert device.usable_gpu_count() == (1, "", 1)
+    with pytest.raises(device.GPUUnavailableError, match=r"^Selecting GPU 0 failed: .*busy$"):
+        device.select_device()
+    assert rt.calls == ["count", "select 0"]
+    with pytest.raises(device.GPUUnavailableError, match="busy"):
+        device.select_device()
+    assert rt.calls.count("count") == 1
 
 
 @pytest.mark.parametrize(

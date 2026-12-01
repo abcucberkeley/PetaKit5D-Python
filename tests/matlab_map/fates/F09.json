@@ -1,0 +1,32 @@
+{
+ "task": "F09",
+ "classes": {
+  "UsableGPUNumTest": {
+   "finished": true,
+   "methods": {
+    "gpusNewerThanMATLABGetForwardCompatibility": [
+     "pytest:tests/gpu/test_gpu_foundation.py::test_gpus_newer_than_nvrtc_knows_are_usable",
+     "pytest:tests/gpu/test_gpu_foundation.py::test_compile_target",
+     "pytest:tests/gpu/test_gpu_foundation.py::test_arch_cap_gives_ptx_for_the_older_arch"
+    ],
+    "forwardCompatibilityCanBeTurnedOff": [
+     "na:MATLAB's CUDA forward compatibility setting (parallel.gpu.enableCUDAForwardCompatibility, MW_CUDA_FORWARD_COMPATIBILITY), which R2024b needs for GPUs newer than its CUDA libraries; the port has no such setting: GPUs newer than NVRTC knows are usable and run PTX the driver compiles (gpu.kernels.compile_target; tests/gpu/test_gpu_foundation.py::test_gpus_newer_than_nvrtc_knows_are_usable); turning it off with the variable at 0"
+    ],
+    "forwardCompatibilityThatDoesNotHelpIsTurnedOffAgain": [
+     "na:MATLAB's CUDA forward compatibility setting (parallel.gpu.enableCUDAForwardCompatibility, MW_CUDA_FORWARD_COMPATIBILITY), which R2024b needs for GPUs newer than its CUDA libraries; the port has no such setting: GPUs newer than NVRTC knows are usable and run PTX the driver compiles (gpu.kernels.compile_target; tests/gpu/test_gpu_foundation.py::test_gpus_newer_than_nvrtc_knows_are_usable); turning it off again when it doesn't make a GPU usable"
+    ],
+    "otherFailuresLeaveForwardCompatibilityOff": [
+     "pytest:tests/gpu/test_gpu_foundation.py::test_other_failures_give_their_reason",
+     "na:the count of a busy GPU: MATLAB's usable_gpu_num gives 0 usable of 1 with the reason; the port counts GPUs without making a CUDA context (gpu.device.usable_gpu_count), so a busy GPU counts as usable and its reason comes when select_device selects it (asserted in the test)"
+    ],
+    "availableGPUsAreCountedAsTheyAre": [
+     "pytest:tests/gpu/test_gpu_foundation.py::test_available_gpus_are_counted_as_they_are"
+    ],
+    "noGPUFound": [
+     "pytest:tests/gpu/test_gpu_foundation.py::test_no_gpu_found",
+     "pytest:tests/gpu/test_gpu_foundation.py::test_no_gpu_found_with_cuda_visible_devices_empty"
+    ]
+   }
+  }
+ }
+}

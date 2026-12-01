@@ -64,7 +64,7 @@ def var(
         raise _r.MatlabError(
             "MATLAB:var:integerClass", "Invalid data type. First argument must be single or double."
         )
-    if w not in (0, 1):
+    if np.ndim(w) != 0 or w not in (0, 1):
         raise ValueError("w must be 0 or 1 (weight vectors are not supported)")
     if a.dtype.kind == "b":
         a = a.astype(np.float64)

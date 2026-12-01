@@ -512,6 +512,29 @@ def test_bash_batches_run_as_one_shell(tmp_path):
     assert Path(out_fns[1]).read_text() == "hello\n"
 
 
+def test_bash_task_with_percent_backslash_and_quotes_runs_as_given(tmp_path):
+    """GenericComputingFrameworkTest/clusterModeRefusedTasksAreSavedAsTheyAre's task text: a bash
+    task with %, \\ and quotes (a file name quoted as '\\'') runs as given, through the job entry
+    point and locally (MATLAB wrote it as fprintf's format into the file of a refused job)"""
+    if os.name == "nt":
+        pytest.skip("POSIX shell commands")
+    in_fns, out_fns, _ = make_tasks(tmp_path, 2)
+
+    def task(o):
+        return f"printf '%d\\n' 5 > '{o}'; echo 'it'\\''s' >> '{o}'"
+
+    call = Call(
+        in_fns[:1], out_fns[:1], [task_record(task(out_fns[0]), "bash")], {"language": "bash"}
+    )
+    folder = write_call(call, tmp_path / "call")
+    r = run_exec(folder, 1)
+    assert r.returncode == 0, r.stderr
+    assert Path(out_fns[0]).read_text() == "5\nit's\n"
+    flags = run_tasks(in_fns[1:], out_fns[1:], [task(out_fns[1])], **LOCAL, language="bash")
+    assert flags == [True]
+    assert Path(out_fns[1]).read_text() == "5\nit's\n"
+
+
 def test_language_matlab_means_python_tasks(tmp_path):
     in_fns, out_fns, log_fn = make_tasks(tmp_path, 1)
     flags = run_tasks(

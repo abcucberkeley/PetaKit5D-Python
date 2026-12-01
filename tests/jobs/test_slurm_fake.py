@@ -11,12 +11,14 @@ identical answers (data/fake_slurm_replay/, when present).
 
 import hashlib
 import json
+import math
 import os
 import subprocess
 from pathlib import Path
 
 import pytest
 
+from petakit5d.jobs.coordinator import master_fit
 from petakit5d.testing import slurm_fake
 from petakit5d.testing.slurm_fake import (  # noqa: F401  (fixtures)
     SLURM_JOB_VARIABLES,
@@ -445,9 +447,12 @@ def test_slurm_job_of_the_tests_is_hidden_and_restored(tmp_path):
                 for v in ("SLURM_JOB_ID", "SLURM_MEM_PER_NODE", "SLURMD_NODENAME")
             ]
             child = sh("sh", "-c", 'printf "%s" "${SLURM_JOB_ID-unset}"').stdout
+            # (the master of a job framework call acts as outside Slurm)
+            master_mem = master_fit(100, 1, 20.9).master_mem
             assert os.environ[slurm_fake.STUBS_VARIABLE] == str(tmp_path / "stubs")
         assert hidden == ["", "", ""]
         assert child == "unset"
+        assert master_mem == math.inf, "The master acts as in the Slurm job."
         names = ("SLURM_JOB_ID", "SLURM_MEM_PER_NODE", "SLURMD_NODENAME")
         assert [os.environ.get(v) for v in names] == ["123", "16384", "node12"]
         assert os.environ["PATH"] == path

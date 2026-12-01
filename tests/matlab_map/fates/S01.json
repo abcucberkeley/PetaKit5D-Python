@@ -31,6 +31,19 @@
     "tileNamesWithoutStandardChannel": [
      "pytest:tests/stitch/test_imagelist_generation.py::test_tileNamesWithoutStandardChannel",
      "oracle:tests/stitch/test_imagelist_generation.py::generate_tile_position_no_standard_channel"
+    ],
+    "tileListOfASingleTile": [
+     "pytest:tests/stitch/test_imagelist_generation.py::test_tileListOfASingleTile",
+     "oracle:tests/stitch/test_imagelist_generation.py::generate_tile_list_single"
+    ],
+    "tilePositionsOfASingleTile": [
+     "pytest:tests/stitch/test_imagelist_generation.py::test_tilePositionsOfASingleTile",
+     "oracle:tests/stitch/test_imagelist_generation.py::generate_tile_position_single"
+    ],
+    "tilePositionsOf2DZarrTiles": [
+     "pytest:tests/stitch/test_imagelist_generation.py::test_tilePositionsOf2DZarrTiles",
+     "pytest:tests/stitch/test_imagelist_generation.py::test_tile_steps_of_2d_zarr_tiles",
+     "oracle:tests/stitch/test_imagelist_generation.py::generate_tile_position_zarr_2d"
     ]
    }
   }

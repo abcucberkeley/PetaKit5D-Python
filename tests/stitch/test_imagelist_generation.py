@@ -533,6 +533,59 @@ GENERATE_CASES = [
     wrapper_case("generate_unknown_method", empty, "other", error=True),
 ]
 
+
+def zarr_tiles_2d(names, shape=(48, 64)):
+    """2D zarr tiles in MATLAB's layout without a z axis (createzarr with expand2dDim false)"""
+
+    def make(root: Path) -> None:
+        from petakit5d.testing import synth
+
+        for n in names:
+            synth.write_zarr(root / n, np.ones(shape, np.uint16), block_size=shape, layout="matlab")
+
+    return make
+
+
+# a single tile (its minimum index was taken over its axes; the mode of its size, a row, was a
+# number), and 2D zarr tiles (their size is [ny, nx])
+SINGLE_TILE = llsm_name("B", 0, 2, 3, 1)
+GRID_2X2_ZARR = [n.replace(".tif", ".zarr") for n in GRID_2X2]
+GENERATE_CASES += [
+    wrapper_case(
+        "generate_tile_list_single", empty, *tile_list_args([[0, 0, 1, 3, 2]], fns=["tile_a.tif"])
+    ),
+    wrapper_case(
+        "generate_tile_position_single",
+        tiles([SINGLE_TILE], (48, 64, 4)),
+        "tile_position",
+        "channelPatterns",
+        ["Scan"],
+        "overlapSize",
+        [8, 8, 1],
+        "overlapSizeType",
+        "pixel",
+        "IOScan",
+        True,
+        *TP,
+    ),
+    wrapper_case(
+        "generate_tile_position_zarr_2d",
+        zarr_tiles_2d(GRID_2X2_ZARR),
+        "tile_position",
+        "channelPatterns",
+        ["Scan"],
+        "overlapSize",
+        [8, 8, 1],
+        "overlapSizeType",
+        "pixel",
+        "IOScan",
+        True,
+        "zarrFile",
+        True,
+        *TP,
+    ),
+]
+
 # The fallback of stitch_generate_imagelist_from_sqlite to the image and slice tables where the
 # view can't resolve JSONsettings_MD5 (the change of 2026-09-09): oracle trees before it
 # fail on these databases, so they have no MATLAB reference yet; they join ORACLE_CASES at the
@@ -792,6 +845,77 @@ def test_tileNamesWithoutStandardChannel(tmp_path):
     tab = read_list(tmp_path / "ImageList_from_tile_positions.csv")
     np.testing.assert_allclose(np.sort(tab["StageX_um_"]), [0, 32 * XY_PIXEL_SIZE], atol=1e-9)
     assert all("_ch0_" in s for s in tab["mappedFilename"])
+
+
+def _stages(tab) -> np.ndarray:
+    return np.column_stack([tab["StageX_um_"], tab["StageY_um_"], tab["StageZ_um_"]])
+
+
+def test_tileListOfASingleTile(tmp_path):
+    # the minimum tile index of a single tile was the minimum over its axes, so the tile was
+    # placed away from the origin
+    d = str(tmp_path) + "/"
+    ig.generate_image_list(
+        d,
+        "tile_list",
+        tile_filenames=["tile_a.tif"],
+        tile_indices=np.array([[0, 0, 1, 3, 2]], dtype=np.float64),
+        tile_interval=(50, 40, 10),
+    )
+    tab = read_list(d + "ImageList_from_tile_list.csv")
+    assert list(tab["Filename"]) == ["tile_a.tif"]
+    np.testing.assert_array_equal(_stages(tab), [[0, 0, 0]])
+
+
+def test_tilePositionsOfASingleTile(tmp_path):
+    # the mode of the sizes of a single tile (a 1 x 3 row) was a single number
+    tiles([SINGLE_TILE], (48, 64, 4))(tmp_path)
+    ig.generate_image_list(
+        str(tmp_path),
+        "tile_position",
+        xy_pixel_size=XY_PIXEL_SIZE,
+        channel_patterns=("Scan",),
+        overlap_size=(1, 8, 8),
+        overlap_size_type="pixel",
+        io_scan=True,
+    )
+    tab = read_list(tmp_path / "ImageList_from_tile_positions.csv")
+    assert len(tab["Filename"]) == 1
+    np.testing.assert_array_equal(_stages(tab), [[0, 0, 0]])
+
+
+def test_tilePositionsOf2DZarrTiles(tmp_path):
+    # the size of a 2D zarr tile (without the z axis) is (ny, nx), that of a 2D tiff (1, ny, nx):
+    # the list is that of the same tiles as tiff files
+    from petakit5d.io import get_image_size
+
+    stages = []
+    for fmt, make in (("tif", tiles(GRID_2X2)), ("zarr", zarr_tiles_2d(GRID_2X2_ZARR))):
+        d = tmp_path / fmt
+        d.mkdir()
+        make(d)
+        if fmt == "zarr":
+            assert get_image_size(d / GRID_2X2_ZARR[-1]) == (48, 64), "The zarr tiles are not 2D."
+        ig.generate_image_list(
+            str(d),
+            "tile_position",
+            xy_pixel_size=XY_PIXEL_SIZE,
+            channel_patterns=("Scan",),
+            overlap_size=(1, 8, 8),
+            overlap_size_type="pixel",
+            io_scan=True,
+            zarr_file=fmt == "zarr",
+        )
+        tab = read_list(d / "ImageList_from_tile_positions.csv")
+        assert len(tab["Filename"]) == 4
+        order = np.argsort(np.asarray(tab["Filename"]))
+        stages.append(_stages(tab)[order])
+    np.testing.assert_array_equal(stages[1], stages[0])
+    np.testing.assert_allclose(
+        stages[1][:, :2].max(axis=0),
+        [(64 - 8) * XY_PIXEL_SIZE, (48 - 8) * XY_PIXEL_SIZE],
+        atol=1e-9,
+    )
 
 
 ACQ_DB = "Scan_Iter_0000_slicelist.sqlite3"

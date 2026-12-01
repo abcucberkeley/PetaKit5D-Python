@@ -520,6 +520,72 @@ def test_mode_letters():
     assert fit.mex_free("ac").tolist() == [6]  # letters of 'xyzAsrc' only, as MATLAB's mex
 
 
+def test_point_detection_kernels_check_their_inputs():
+    """MexInputCheckTest/pointDetectionMexCheckTheirInputs on the port's kernels: inputs the mex
+    functions read out of bounds with are refused, and valid ones work. replace_nan_with_value
+    (also the oracle cases nan.error.*); adtest_mex's statistic (the kernel takes a contiguous
+    double vector, nothing else); the CD-Newton fit, whose gradient and Hessian are
+    compute_gradient_hessian_mex's (each window's sizes must fit its row of values)."""
+    from petakit5d.kernels import stitch as ks
+
+    errors = (ks.StitchKernelError, ks.StitchKernelTypeError)
+    for x, value, ident in [
+        (np.array([1.0, 2.0]), None, "data:inputError"),
+        (np.array([1.0, 2.0]), np.array([]), "data:inputError"),
+        (np.array([1.0, np.nan], np.float32), "a", "data:inputError"),
+        (np.array([1.0, np.nan], np.float32), 1j, "data:inputError"),
+        (np.array([1, 2], np.uint16), 0, "data:TypeError"),
+    ]:
+        with pytest.raises(errors) as e:
+            ks.replace_nan_with_value(x, value)
+        assert e.value.identifier == ident
+    one_nan = np.array([1.0, np.nan])
+    for x, value, want in [
+        (one_nan.astype(np.float32), 0, np.array([1, 0], np.float32)),
+        (one_nan, 5, np.array([1.0, 5.0])),
+        (one_nan.astype(np.float32), np.float32(5), np.array([1, 5], np.float32)),
+        (one_nan, np.float32(5), np.array([1.0, 5.0])),
+    ]:
+        got = ks.replace_nan_with_value(x, value)
+        assert got.dtype == want.dtype and np.array_equal(got, want)
+
+    ext = fit._ext()
+    x = np.sort(_rng("adcheck").normal((1, 50))[0])
+    for bad in (x.astype(np.float32), x.view(np.int64), x[::2]):
+        with pytest.raises(TypeError):
+            ext.ad_stat(bad, 0.0, 1.0)
+    with pytest.raises(TypeError):
+        ext.ad_stat(x, 0.0)
+    assert isinstance(ext.ad_stat(x, 0.0, 1.0), float)
+
+    def fit_cd(vals, dims, p0, k_out=1):
+        out = [np.empty((k_out, n)) for n in (7, 7, 25, 6)]
+        ext.fit_cd(vals, dims, p0, *out, 10, 2.308, 1)
+        return out
+
+    vals = np.ones((1, 10))
+    dims = np.array([[2, 5, 1]], np.int64)
+    p0 = np.zeros((1, 7))
+    for args in [
+        (vals, np.array([[3, 5, 1]], np.int64), p0),  # a window larger than its row
+        (vals, np.array([[2, 5, 0]], np.int64), p0),  # an empty window
+        (np.ones((1, 0)), np.array([[1, 1, 1]], np.int64), p0),  # no values
+        (vals, np.array([[2, 5]], np.int64), p0),
+        (vals, dims, np.zeros((1, 6))),
+        (vals, dims, np.zeros((2, 7))),
+        (vals[0], dims, p0),
+    ]:
+        with pytest.raises(ValueError):
+            fit_cd(*args)
+    with pytest.raises(ValueError):
+        fit_cd(vals, dims, p0, k_out=2)  # outputs of another size
+    for args in [(vals.astype(np.float32), dims, p0), (vals, dims.astype(np.float64), p0)]:
+        with pytest.raises(TypeError):
+            fit_cd(*args)
+    prm, pstd, C, stats = fit_cd(vals, dims, p0)
+    assert prm.shape == (1, 7) and C.shape == (1, 25) and stats.shape == (1, 6)
+
+
 def test_noiseless_gaussian_is_recovered_in_window_coordinates():
     w = from_matlab(_gauss_window((7, 9, 11), (4.3, 3.6, 5.2), 80.0, 1.3, 2.4, 20.0, 0, ""))
     p, ps, C, res = fit.fitgaussian3d(w, [4.3, 3.6, 3.2, 50, 1.5, 2.0, 10], "xyzAsrc")

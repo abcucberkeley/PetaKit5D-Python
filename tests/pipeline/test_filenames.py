@@ -547,6 +547,37 @@ def make_special(root: Path) -> None:
     _tiffs(d, ["wXv_CamA_ch0_part0001.tif", "W_V_CAMA_ch0_PART0002.tif"])
 
 
+# SettingFilesTest's images and setting files (the setting file is named by the grammar's
+# fields, without the camera and channel)
+SETTINGS_IMAGE = (
+    "Scan_Iter_{:04d}_CamA_ch0_CAM1_stack0000_488nm_0000000msec_0000000000msecAbs_000x_000y_000z_"
+    "0000t.tif"
+)
+SETTINGS_FILE = "Scan_Iter_{:04d}_000x_000y_000z_0000t_Settings.txt"
+
+
+def write_stage_settings(fn: Path, interval: str) -> None:
+    """SettingFilesTest.writeStageSettings: the header, the stage line and an empty line"""
+    lines = [
+        "***** ***** *****   General   ***** ***** *****",
+        "Date :  1/1/2024 10:00:00 AM",
+        "",
+        f"X Stage Offset, Interval (um), # of Pixels for Excitation (0) :\t0\t{interval}\t101",
+        "",
+    ]
+    fn.write_bytes(("\n".join(lines) + "\n").encode())
+
+
+def make_flip_settings(root: Path) -> None:
+    # two images; 'mix': a setting file for the first only, 'neg' and 'pos': for both
+    for sub, intervals in (("mix", ["0.5"]), ("neg", ["0.5", "-0.5"]), ("pos", ["0.5", "0.25"])):
+        d = root / sub
+        d.mkdir()
+        _tiffs(d, [SETTINGS_IMAGE.format(t) for t in range(2)], shape=(8, 6, 3))
+        for t, interval in enumerate(intervals):
+            write_stage_settings(d / SETTINGS_FILE.format(t), interval)
+
+
 a3, b3 = make_groups_corpus()
 
 CASES = [
@@ -623,6 +654,19 @@ CASES = [
         "dataset_setting_files_missing_flip", ["ds1"], ["CamA_ch0"], parse=True, flip=True
     ),
     _dataset_case("dataset_setting_files_no_file", ["ds1"], ["CamC_ch0"], parse=True),
+    # SettingFilesTest/imageWithoutASettingFileKeepsFlipZstack: an image without a setting file
+    # keeps flipZstack, the others are as their setting files say
+    *(
+        _dataset_case(
+            f"dataset_setting_files_{sub}_flip",
+            [sub],
+            ["CamA"],
+            parse=True,
+            flip=True,
+            make=make_flip_settings,
+        )
+        for sub in ("mix", "neg", "pos")
+    ),
     _dataset_case("dataset_three_folders_decon", ["ds1", "ds2", "ds3"], ["CamA_ch0"], decon=True),
     _dataset_case("dataset_partial_volumes", ["part"], ["CamA_ch0", "CamB_ch0"], decon=True),
     _dataset_case("dataset_zarr", ["zarr"], ["CamA_ch0"], zarr=True, decon=True),
@@ -807,6 +851,26 @@ def test_dataset_partial_volume_groups(tmp_path):
     assert r.partialvols.tolist() == [True]
     assert r.flip_zstack.tolist() == [True]
     assert r.mask_fullpaths == [f"{tmp_path}/Masks/{base}_eroded.zarr"]
+
+
+def test_image_without_a_setting_file_keeps_flip_zstack(tmp_path):
+    """SettingFilesTest/imageWithoutASettingFileKeepsFlipZstack: each image starts at
+    flip_zstack and its setting file decides; an image without one keeps flip_zstack (it became
+    not flipped: NaN < 0), with a warning that names it"""
+    make_flip_settings(tmp_path)
+
+    def flips(sub):
+        r = parse_dataset_filenames(
+            [str(tmp_path / sub) + "/"], ["CamA"], True, True, False, [], False, 1
+        )
+        assert r.fnames == [SETTINGS_IMAGE.format(t) for t in range(2)]
+        return r.flip_zstack.tolist()
+
+    with pytest.warns(UserWarning, match=re.escape(SETTINGS_IMAGE.format(1))):
+        assert flips("mix") == [False, True]
+    # with all setting files: as they say
+    assert flips("neg") == [False, True]
+    assert flips("pos") == [False, False]
 
 
 def test_dataset_tiffs_are_written_without_the_tiff_library(tmp_path, monkeypatch):

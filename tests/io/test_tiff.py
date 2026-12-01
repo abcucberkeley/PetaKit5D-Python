@@ -9,6 +9,7 @@ import math
 import os
 import struct
 import sys
+import zlib
 from pathlib import Path
 
 import numpy as np
@@ -86,6 +87,270 @@ def _write_imagej_stack(vol, fn, single_ifd):
             f.write(desc + pixels)
 
 
+# --- a TIFF writer and reader of this module's own (no tiff library, no codec package) -----------
+
+_COMPRESSION = {"none": 1, "lzw": 5, "deflate": 8, "packbits": 32773}
+_SAMPLE_FORMAT = {"u": 1, "i": 2, "f": 3}
+
+
+def _tifffile_reads(compression) -> bool:
+    """whether tifffile is installed with the codec of the compression (an optional extra)"""
+    try:
+        import tifffile  # noqa: F401
+    except ImportError:
+        return False
+    if compression in ("none", None):
+        return True
+    try:
+        import imagecodecs  # noqa: F401
+    except ImportError:
+        return False
+    return True
+
+
+def _lzw_encode(data: bytes) -> bytes:
+    """TIFF's LZW (as libtiff writes it): codes MSB first from 9 bits, a clear code first and
+    when the table is full, a wider code from the entry that needs it on (early change)"""
+    out = bytearray()
+    acc = nacc = 0
+
+    def put(code, width):
+        nonlocal acc, nacc
+        acc = (acc << width) | code
+        nacc += width
+        while nacc >= 8:
+            nacc -= 8
+            out.append((acc >> nacc) & 0xFF)
+        acc &= (1 << nacc) - 1
+
+    def reset():
+        return {bytes([i]): i for i in range(256)}, 258, 9
+
+    table, nxt, width = reset()
+    put(256, width)
+    w = b""
+    for b in data:
+        wc = w + bytes([b])
+        if wc in table:
+            w = wc
+            continue
+        put(table[w], width)
+        table[wc] = nxt
+        nxt += 1
+        if nxt == 4094:
+            put(256, width)
+            table, nxt, width = reset()
+        elif nxt > (1 << width) - 1:
+            width += 1
+        w = bytes([b])
+    if w:
+        put(table[w], width)
+        nxt += 1
+        if nxt == 4094:
+            put(256, width)
+            width = 9
+        elif nxt > (1 << width) - 1:
+            width += 1
+    put(257, width)
+    if nacc:
+        out.append((acc << (8 - nacc)) & 0xFF)
+    return bytes(out)
+
+
+def _lzw_decode(data: bytes) -> bytes:
+    out = bytearray()
+    pos, width = 0, 9
+    table: list[bytes] = []
+    prev = None
+
+    def get(width):
+        nonlocal pos
+        if pos + width > 8 * len(data):
+            return 257
+        v = 0
+        for _ in range(width):
+            v = (v << 1) | ((data[pos >> 3] >> (7 - (pos & 7))) & 1)
+            pos += 1
+        return v
+
+    while True:
+        code = get(width)
+        if code == 257:
+            break
+        if code == 256:
+            table = [bytes([i]) for i in range(256)] + [b"", b""]
+            width, prev = 9, None
+            continue
+        if prev is None:
+            entry = table[code]
+        else:
+            entry = table[code] if code < len(table) else prev + prev[:1]
+            table.append(prev + entry[:1])
+            if len(table) >= (1 << width) - 1 and width < 12:
+                width += 1
+        out += entry
+        prev = entry
+    return bytes(out)
+
+
+def _packbits_encode(data: bytes) -> bytes:
+    out = bytearray()
+    i, n = 0, len(data)
+    while i < n:
+        j = i
+        while j + 1 < n and data[j + 1] == data[i] and j - i < 127:
+            j += 1
+        if j > i:
+            out += bytes([257 - (j - i + 1), data[i]])
+            i = j + 1
+            continue
+        j = i
+        while j < n and j - i < 128 and not (j + 1 < n and data[j + 1] == data[j]):
+            j += 1
+        j = max(j, i + 1)
+        out += bytes([j - i - 1]) + data[i:j]
+        i = j
+    return bytes(out)
+
+
+def _packbits_decode(data: bytes) -> bytes:
+    out = bytearray()
+    i = 0
+    while i < len(data):
+        h = data[i]
+        if h < 128:
+            out += data[i + 1 : i + 2 + h]
+            i += 2 + h
+        elif h > 128:
+            out += data[i + 1 : i + 2] * (257 - h)
+            i += 2
+        else:
+            i += 1
+    return bytes(out)
+
+
+def _write_pages(fn, vol, compression="none", rows_per_strip=8):
+    """a classic little-endian TIFF of the (z, y, x) volume: one IFD per page, after its strips,
+    as libtiff writes (PackBits per row, as TIFF defines it)"""
+    nz, ny, nx = vol.shape
+    a = np.ascontiguousarray(vol, dtype=vol.dtype.newbyteorder("<"))
+    row = nx * a.dtype.itemsize
+    blob = bytearray(b"II" + struct.pack("<HI", 42, 0))
+    first = 4
+    for z in range(nz):
+        offsets, counts = [], []
+        for r0 in range(0, ny, rows_per_strip):
+            raw = a[z, r0 : r0 + rows_per_strip].tobytes()
+            if compression == "lzw":
+                enc = _lzw_encode(raw)
+            elif compression == "deflate":
+                enc = zlib.compress(raw)
+            elif compression == "packbits":
+                enc = b"".join(_packbits_encode(raw[k : k + row]) for k in range(0, len(raw), row))
+            else:
+                enc = raw
+            offsets.append(len(blob))
+            counts.append(len(enc))
+            blob += enc
+            if len(blob) % 2:
+                blob += b"\0"
+        n = len(offsets)
+        entries = [
+            (256, 4, 1, nx),
+            (257, 4, 1, ny),
+            (258, 3, 1, 8 * a.dtype.itemsize),
+            (259, 3, 1, _COMPRESSION[compression]),
+            (262, 3, 1, 1),
+            (273, 4, n, offsets),
+            (277, 3, 1, 1),
+            (278, 4, 1, rows_per_strip),
+            (279, 4, n, counts),
+            (339, 3, 1, _SAMPLE_FORMAT[a.dtype.kind]),
+        ]
+        ifd = len(blob)
+        arrays = ifd + 2 + 12 * len(entries) + 4
+        body, extra = bytearray(struct.pack("<H", len(entries))), bytearray()
+        for tag, typ, cnt, val in entries:
+            if cnt > 1:
+                body += struct.pack("<HHII", tag, typ, cnt, arrays + len(extra))
+                extra += struct.pack(f"<{cnt}I", *val)
+            elif typ == 3:
+                body += struct.pack("<HHIHH", tag, typ, cnt, val, 0)
+            else:
+                body += struct.pack("<HHII", tag, typ, cnt, val)
+        body += struct.pack("<I", 0)
+        blob[first : first + 4] = struct.pack("<I", ifd)
+        first = ifd + 2 + 12 * len(entries)
+        blob += body + extra
+    with open(fn, "wb") as f:
+        f.write(blob)
+
+
+_TYPE_SIZE = {1: 1, 2: 1, 3: 2, 4: 4, 6: 1, 7: 1, 8: 2, 9: 4, 11: 4, 12: 8, 16: 8, 17: 8}
+_TYPE_CODE = {1: "B", 3: "H", 4: "I", 6: "b", 8: "h", 9: "i", 16: "Q", 17: "q"}
+
+
+def _read_pages(fn) -> np.ndarray:
+    """the (z, y, x) volume of a TIFF or BigTIFF of one-sample strips (no tiles, no predictor
+    other than horizontal differencing), decoded with this module's codecs"""
+    data = Path(fn).read_bytes()
+    e = "<" if data[:2] == b"II" else ">"
+    big = struct.unpack(e + "H", data[2:4])[0] == 43
+    if big:
+        off = struct.unpack(e + "Q", data[8:16])[0]
+    else:
+        off = struct.unpack(e + "I", data[4:8])[0]
+    pages = []
+    while off:
+        if big:
+            n = struct.unpack(e + "Q", data[off : off + 8])[0]
+            p, esz = off + 8, 20
+        else:
+            n = struct.unpack(e + "H", data[off : off + 2])[0]
+            p, esz = off + 2, 12
+        tags = {}
+        for k in range(n):
+            q = p + k * esz
+            tag, typ = struct.unpack(e + "HH", data[q : q + 4])
+            cnt = struct.unpack(e + ("Q" if big else "I"), data[q + 4 : q + (12 if big else 8)])[0]
+            vpos = q + (12 if big else 8)
+            size = _TYPE_SIZE.get(typ, 1) * cnt
+            if size > (8 if big else 4):
+                vpos = struct.unpack(
+                    e + ("Q" if big else "I"), data[vpos : vpos + (8 if big else 4)]
+                )[0]
+            if typ in _TYPE_CODE:
+                tags[tag] = struct.unpack(e + _TYPE_CODE[typ] * cnt, data[vpos : vpos + size])
+        q = p + n * esz
+        off = struct.unpack(e + ("Q" if big else "I"), data[q : q + (8 if big else 4)])[0]
+        if 322 in tags or tags.get(277, (1,))[0] != 1:
+            raise NotImplementedError("tiles or several samples")
+        nx, ny, bits = tags[256][0], tags[257][0], tags[258][0]
+        kind = {1: "u", 2: "i", 3: "f"}[tags.get(339, (1,))[0]]
+        dt = np.dtype(f"{e}{kind}{bits // 8}")
+        comp, pred = tags.get(259, (1,))[0], tags.get(317, (1,))[0]
+        raw = bytearray()
+        for so, sc in zip(tags[273], tags[279], strict=True):
+            s = data[so : so + sc]
+            if comp == 5:
+                s = _lzw_decode(s)
+            elif comp in (8, 32946):
+                s = zlib.decompress(s)
+            elif comp == 32773:
+                s = _packbits_decode(s)
+            elif comp != 1:
+                raise NotImplementedError(f"compression {comp}")
+            raw += s
+        page = np.frombuffer(bytes(raw[: nx * ny * dt.itemsize]), dt).reshape(ny, nx)
+        if pred == 2:
+            u = page.view(np.dtype(f"{e}u{bits // 8}"))
+            page = np.cumsum(u, axis=1, dtype=u.dtype).view(dt)
+        elif pred != 1:
+            raise NotImplementedError(f"predictor {pred}")
+        pages.append(page.astype(dt.newbyteorder("=")))
+    return np.stack(pages)
+
+
 def _mex_bytes(tmp_path, m, compression="lzw"):
     """the file the mex writes for MATLAB's array m ((y, x, z) Fortran): IO1 found cpp-tiff's
     transpose=True entry, given m's memory, byte-identical to parallelWriteTiff"""
@@ -134,27 +399,48 @@ def test_roundTripPreservesShape(tmp_path, name):
     ids=["parallelLzw", "parallelNone", "libtiff"],
 )
 def test_writeModesAreReadableByAllReaders(tmp_path, mode):
+    # the other readers: this module's own reader (_read_pages: the file's IFDs and strips,
+    # decoded here), and tifffile where it and its codecs are installed
     vol = _rand("uint16", (11, 37, 53))
     fn = tmp_path / "im.tif"
     write_tiff(vol, fn, **mode)
     assert ic.bits_equal(read_tiff(fn), vol)
-    tifffile = pytest.importorskip("tifffile")
-    if mode.get("compression") != "none":
-        pytest.importorskip("imagecodecs")
-    assert np.array_equal(tifffile.imread(str(fn)), vol)
+    assert ic.bits_equal(_read_pages(fn), vol)
+    if _tifffile_reads(mode.get("compression", "lzw")):
+        import tifffile
+
+        assert np.array_equal(tifffile.imread(str(fn)), vol)
 
 
 @pytest.mark.parametrize("compression", ["none", "lzw", "packbits", "deflate"])
 def test_readsTiffWrittenByMatlab(tmp_path, compression):
-    # classic multi-page TIFF of another libtiff-style writer (MATLAB's own files: oracle cases)
-    tifffile = pytest.importorskip("tifffile")
-    if compression != "none":
-        pytest.importorskip("imagecodecs")
+    # classic multi-page TIFF of another writer, as imwrite (libtiff) writes them: this module's
+    # own writer (_write_pages), one IFD per page, strips of 8 rows, the codecs written here
     vol = _rand("uint16", (11, 37, 53))
     fn = tmp_path / f"{compression}.tif"
-    tifffile.imwrite(str(fn), vol, compression=None if compression == "none" else compression)
+    _write_pages(fn, vol, compression)
+    assert _compression_tag(fn) == _COMPRESSION[compression]
+    assert ic.bits_equal(_read_pages(fn), vol)
     assert ic.bits_equal(read_tiff(fn), vol)
     assert ic.bits_equal(read_tiff(fn, range=(3, 9)), vol[3:9])
+
+
+@pytest.mark.parametrize("codec", ["lzw", "packbits"])
+def test_the_modules_codecs_decode_what_they_encode(codec):
+    # (the codecs of _write_pages and _read_pages; libtiff decodes the files they write above)
+    enc, dec = {
+        "lzw": (_lzw_encode, _lzw_decode),
+        "packbits": (_packbits_encode, _packbits_decode),
+    }[codec]
+    rng = np.random.default_rng(5)
+    for data in [
+        b"",
+        b"a",
+        bytes(1000),
+        rng.integers(0, 256, 70000, dtype=np.uint8).tobytes(),
+        rng.integers(0, 3, 70000, dtype=np.uint8).tobytes(),
+    ]:
+        assert dec(enc(data)) == data
 
 
 def test_rangeReadsInclusiveSlices(tmp_path):
@@ -278,9 +564,13 @@ def test_zstdIsReadByProcessingReaders(tmp_path):
     write_tiff(vol, fn, compression="zstd")
     assert get_image_size(fn) == (11, 37, 53)
     assert get_image_dtype(fn) == "uint16"
-    tifffile = pytest.importorskip("tifffile")
-    pytest.importorskip("imagecodecs")
-    assert np.array_equal(tifffile.imread(str(fn)), vol)
+    # a region as processing reads it (MATLAB's getIORegion([3 4 2], [30 40 9])): the range, then
+    # the crop
+    assert ic.bits_equal(read_tiff(fn, range=(1, 9))[:, 2:30, 3:40], vol[1:9, 2:30, 3:40])
+    if _tifffile_reads("zstd"):
+        import tifffile
+
+        assert np.array_equal(tifffile.imread(str(fn)), vol)
 
 
 def test_compressionOfWriteModes(tmp_path):

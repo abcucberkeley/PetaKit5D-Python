@@ -1117,6 +1117,52 @@ def test_errors_carry_matlabs_identifiers():
     assert e.value.identifier == "MATLAB:sizeDimensionsMustMatch"
 
 
+# DeconFunctionTest's back projector: pktest.deconPSF([31, 31, 31], [1.5, 2]), alpha 0.005
+def _decon_function_bp(alpha=0.005, **kw):
+    return B.generate_backprojector(decon_psf(), alpha, False, verbose=False, **kw)
+
+
+def test_back_projector_dc_gain_is_the_wiener_factor():
+    """DeconFunctionTest/backProjectorDCGainIsTheWienerFactor: the window is 1 at DC and the
+    normalized OTF is 1 there, so the back projector sums to 1 / (1 + alpha)"""
+    for alpha in (0.005, 0.05):
+        b = _decon_function_bp(alpha).b_omw
+        np.testing.assert_allclose(np.sum(b, dtype=np.float64), 1 / (1 + alpha), rtol=1e-4)
+
+
+def test_back_projector_outputs_are_consistent():
+    """DeconFunctionTest/backProjectorOutputsAreConsistent"""
+    psf = decon_psf()
+    b, otf_bp, abs_otf, mask = _decon_function_bp()
+    assert b.shape == psf.shape and otf_bp.shape == psf.shape
+    c = tuple(s // 2 for s in psf.shape)
+    # the fftshifted |OTF| peaks at 1 (DC) in the center
+    assert abs(float(abs_otf.max()) - 1) <= 1e-6 and abs(float(abs_otf[c]) - 1) <= 1e-6
+    assert mask.dtype == bool and mask[c], "The OTF mask must contain DC."
+    assert np.count_nonzero(mask) < mask.size, "The OTF mask must not cover everything."
+    # the back projector is the inverse FFT of the masked filter
+    want = np.fft.fftshift(np.real(np.fft.ifftn(otf_bp.astype(np.complex128))))
+    np.testing.assert_allclose(b, want, rtol=1e-5, atol=1e-5 * float(np.abs(want).max()))
+
+
+def test_higher_otf_threshold_gives_larger_mask():
+    """DeconFunctionTest/higherOTFThresholdGivesLargerMask"""
+    m85 = _decon_function_bp(otf_cum_thresh=0.85).otf_mask
+    m95 = _decon_function_bp(otf_cum_thresh=0.95).otf_mask
+    assert np.count_nonzero(m95) > np.count_nonzero(m85)
+
+
+def test_back_projector_rejects_invalid_psf():
+    """DeconFunctionTest/backProjectorRejectsInvalidPSF: a zero PSF, and a delta PSF, whose flat
+    OTF leaves no OTF support to segment"""
+    with pytest.raises(B.BackProjectorError):
+        B.generate_backprojector(np.zeros((31, 31, 31), np.float32), 0.005, False)
+    delta = np.zeros((31, 31, 31), np.float32)
+    delta[15, 15, 15] = 1
+    with pytest.raises(B.BackProjectorError):
+        B.generate_backprojector(delta, 0.005, False, verbose=False)
+
+
 def test_a_volume_of_one_plane_is_an_image():
     p = psf_2d()
     a = B.generate_backprojector(p, 0.005, None, verbose=False)

@@ -2,6 +2,7 @@
  "task": "J08",
  "classes": {
   "MasterComputeFitTest": {
+   "finished": true,
    "methods": {
     "masterInAJobRunsNoTaskThatDoesNotFitIt": [
      "pytest:tests/jobs/test_coordinator.py::test_master_in_a_job_runs_no_task_that_does_not_fit_it",

@@ -1878,6 +1878,50 @@ def test_merge_memory_counts_the_slab_and_the_blocks_mips():
     assert mem == pytest.approx(want, rel=1e-15)
 
 
+def _exact_merge_memory(im_size, region_size, mip_batch_size, cls):
+    """the memory (GB) merge_block_mips holds for the blocks of a grid of region_size, the
+    largest axis: the slab, its coverage count and each block's MIPs (from their boxes)"""
+    from petakit5d.core.arrays import data_type_to_byte_number
+
+    ims, reg, mbs = (np.asarray(v, dtype=np.int64) for v in (im_size, region_size, mip_batch_size))
+    grid = np.stack(
+        np.meshgrid(*[np.arange(-(-n // r)) for n, r in zip(ims, reg, strict=True)], indexing="ij"),
+        axis=-1,
+    ).reshape(-1, 3)
+    starts = grid * reg
+    ends = np.minimum(starts + reg, ims)  # end-exclusive
+    byte = data_type_to_byte_number(cls)
+    mem = 0.0
+    for a in range(3):
+        slab = ims.copy()
+        slab[a] = -(-ims[a] // mbs[a])
+        sizes = ends - starts
+        sizes[:, a] = (ends[:, a] - 1) // mbs[a] - starts[:, a] // mbs[a] + 1
+        mem = max(
+            mem, (int(np.prod(slab)) * (byte + 1) + int(sizes.prod(axis=1).sum()) * byte) / 2**30
+        )
+    return mem
+
+
+@pytest.mark.parametrize(
+    ("im_size", "region", "block", "cls"),
+    [
+        ((2048, 4096, 4096), (1024, 1024, 1024), (256, 256, 256), "uint16"),
+        ((2100, 5000, 3000), (768, 768, 768), (256, 256, 256), "uint16"),
+        ((64, 2200, 300), (64, 768, 300), (64, 128, 128), "single"),
+        ((1095, 8192, 2673), (1095, 1024, 2673), (256, 256, 256), "uint16"),
+        ((1, 100, 120), (1, 64, 64), (1, 16, 16), "uint16"),
+    ],
+)
+def test_merge_memory_covers_the_merge_of_the_blocks(im_size, region, block, cls):
+    # MasterComputeFitTest/mergeMemoryCoversTheMergeOfTheBlocks: at least what the merge holds
+    # for the blocks, and not much more: decon-like grids (also not aligned with the 2048 MIP
+    # batches) and DSR-like y batches across x and z
+    est = mip.merge_memory(im_size, region, block, cls)
+    exact = _exact_merge_memory(im_size, region, mip.mip_zarr_batch_size(im_size, block, cls), cls)
+    assert exact <= est <= exact * 1.5
+
+
 def test_mip_block_skips_done_batches_and_checks_its_folders(tmp_path, capsys):
     im = volume((6, 10, 8), "uint16", "blk")
     fn = str(tmp_path / "im.zarr")

@@ -589,6 +589,27 @@ def test_master_leaves_batches_while_slurm_does_not_answer(tmp_path, no_job):
     assert not rc.keep([1], retry=False)  # (no claims: nothing to ask)
 
 
+def test_resubmitted_mark_comes_before_the_release(tmp_path, no_job, monkeypatch):
+    # TaskRunnerTest/resubmittedMarkComesBeforeTheRelease: a batch submitted again had its
+    # claims released before its mark was written, so a runner could take its tasks in
+    # between (they then ran twice); the mark is there when the claims go
+    call = master_call(tmp_path, 2, settings={"master_compute": False})
+    rc = started(call, tmp_path, StubSlurm())
+    Claims(call.folder).claim(1, "77_1:n1:5:1")  # (its job is not in the queue)
+    marked = []
+    real = Claims.release
+
+    def release(self, indices):
+        marked.append(claims.resubmitted_set(self.names()))
+        real(self, indices)
+
+    monkeypatch.setattr(Claims, "release", release)
+    rc.waiting([], 1.0)
+    assert not rc.keep([1], retry=True)
+    assert marked == [{2}], "The claims went before the batch was marked."
+    assert Claims(call.folder).names() == {"r2"}
+
+
 def test_master_runs_the_tasks_it_can_claim(tmp_path, no_job):
     slurm = StubSlurm({"77_1": ("R", "")})
     call = master_call(tmp_path, 4, bs=4, exist=[2])

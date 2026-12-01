@@ -155,6 +155,20 @@
     ],
     "tasksWithoutInputsStayInTheirBatch": [
      "pytest:tests/jobs/test_runner.py::test_tasks_without_inputs_stay_in_their_batch"
+    ],
+    "claimsStayLiveWhileSqueueFails": [
+     "pytest:tests/jobs/test_claims.py::test_unknown_slurm_answer_gives_unknown_liveness",
+     "pytest:tests/jobs/test_runner.py::test_master_leaves_batches_while_slurm_does_not_answer"
+    ],
+    "gpuSlotsUseTheJobsGPUs": [
+     "pytest:tests/jobs/test_slots.py::test_gpu_slots_get_one_gpu_each",
+     "pytest:tests/jobs/test_slots.py::test_gpu_for_slot"
+    ],
+    "jobsWhoseRunnersTakeOtherBatchesCountAgainstMaxJobNum": [
+     "pytest:tests/jobs/test_runner.py::test_job_limit_counts_jobs_that_run_other_batches_tasks"
+    ],
+    "resubmittedMarkComesBeforeTheRelease": [
+     "pytest:tests/jobs/test_runner.py::test_resubmitted_mark_comes_before_the_release"
     ]
    }
   }

@@ -57,6 +57,28 @@
     ],
     "parforWrapperTakesNoMoreWorkersThanTheProfile": [
      "pytest:tests/jobs/test_local_pool.py::test_parfor_wrapper_takes_no_more_workers_than_the_cpus"
+    ],
+    "clusterModeFailedQueryKeepsJobStates": [
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_a_failed_query_keeps_the_job_against_max_job_num",
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_a_failed_query_keeps_the_job_states"
+    ],
+    "clusterModeFailingMasterCancelsItsJobs": [
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_jobs_are_cancelled_when_the_master_raises"
+    ],
+    "clusterModeLostSubmissionAnswerFindsTheJob": [
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_a_submission_without_answer_is_looked_for_before_it_is_submitted_again",
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_nothing_is_submitted_while_a_lost_submission_cannot_be_looked_for"
+    ],
+    "clusterModePausesWhileOnlyLastTriesRun": [
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_the_loop_pauses_while_only_last_tries_run[framework]"
+    ],
+    "clusterModeRefusedTasksAreSavedAsTheyAre": [
+     "na:the port replaced MATLAB's retry of a refused submission from a saved task file (func_strs/*.sh or *.mat, made because its --wrap held the task text) with a retry in the next round with the same --wrap, which holds no task text (jobs.cluster, 'What differs from MATLAB'); the refused submission tried again in the next round is tested",
+     "pytest:tests/jobs/test_cluster_fake_slurm.py::test_cluster_mode_finished_short_last_batch_frees_its_job_slot",
+     "pytest:tests/jobs/test_framework_local.py::test_bash_task_with_percent_backslash_and_quotes_runs_as_given"
+    ],
+    "parforBashWorkersUseTheJobsGPUs": [
+     "pytest:tests/jobs/test_local_pool.py::test_parfor_gpu_job_has_a_worker_per_usable_gpu"
     ]
    }
   },

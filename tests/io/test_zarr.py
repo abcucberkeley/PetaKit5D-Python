@@ -106,11 +106,13 @@ def test_compressorsRoundTrip(tmp_path, compressor):
 
 
 @pytest.mark.parametrize("chunks", [(5, 16, 8), (13, 8, 16)], ids=["zSmaller", "zLarger"])
-def test_chunkOrderRoundTrip(tmp_path, chunks):
-    # (native arrays are C order; MATLAB's F-order files are read in the tests below)
+@pytest.mark.parametrize("order", ["F", "C"])
+def test_chunkOrderRoundTrip(tmp_path, order, chunks):
+    # MATLAB's order flag gives the native array, C order, either way (decision 0004); MATLAB's
+    # F-order files are read in the tests below
     vol = _rand("uint16", IM, 4)
     fn = tmp_path / "im.zarr"
-    create_zarr(fn, data_size=vol.shape, block_size=chunks)
+    create_zarr(fn, data_size=vol.shape, block_size=chunks, order=order)
     write_zarr(vol, fn)
     out = read_zarr(fn)
     assert out.flags.c_contiguous and ic.bits_equal(out, vol)

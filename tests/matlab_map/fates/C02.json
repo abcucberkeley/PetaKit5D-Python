@@ -25,6 +25,14 @@
      "pytest:tests/detection/test_tracking.py::test_tracking_links_spots_across_frames"
     ]
    }
+  },
+  "MexInputCheckTest": {
+   "methods": {
+    "pointDetectionMexCheckTheirInputs": [
+     "pytest:tests/detection/test_fit.py::test_point_detection_kernels_check_their_inputs",
+     "oracle:tests/kernels/test_stitch_kernels.py::nan.error.*"
+    ]
+   }
   }
  }
 }

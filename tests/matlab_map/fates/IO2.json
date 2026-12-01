@@ -10,8 +10,139 @@
     "readBoundingBoxMustBeFinite": [
      "pytest:tests/io/test_zarr.py::test_read_bounding_box_must_be_finite",
      "oracle:tests/io/test_zarr.py::zarr_uint16_nan_end"
+    ],
+    "roundTripPreservesTypeAndValues": {
+     "case_fates": {
+      "dtype=uint8,blockSize=nonDivisible": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[uint8-nonDivisible]",
+       "oracle:tests/io/test_zarr.py::zarr*_uint8_box0"
+      ],
+      "dtype=uint8,blockSize=singleChunk": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[uint8-singleChunk]"
+      ],
+      "dtype=uint8,blockSize=larger": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[uint8-larger]"
+      ],
+      "dtype=uint16,blockSize=nonDivisible": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[uint16-nonDivisible]",
+       "oracle:tests/io/test_zarr.py::zarr*_uint16_box0"
+      ],
+      "dtype=uint16,blockSize=singleChunk": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[uint16-singleChunk]"
+      ],
+      "dtype=uint16,blockSize=larger": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[uint16-larger]"
+      ],
+      "dtype=single,blockSize=nonDivisible": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[float32-nonDivisible]",
+       "oracle:tests/io/test_zarr.py::zarr*_float32_box0"
+      ],
+      "dtype=single,blockSize=singleChunk": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[float32-singleChunk]"
+      ],
+      "dtype=single,blockSize=larger": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[float32-larger]"
+      ],
+      "dtype=double,blockSize=nonDivisible": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[float64-nonDivisible]",
+       "oracle:tests/io/test_zarr.py::zarr*_float64_box0"
+      ],
+      "dtype=double,blockSize=singleChunk": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[float64-singleChunk]"
+      ],
+      "dtype=double,blockSize=larger": [
+       "pytest:tests/io/test_zarr.py::test_roundTripPreservesTypeAndValues[float64-larger]"
+      ]
+     }
+    },
+    "compressorsRoundTrip": {
+     "case_fates": {
+      "compressor=zstd": [
+       "pytest:tests/io/test_zarr.py::test_compressorsRoundTrip[zstd]"
+      ],
+      "compressor=lz4": [
+       "pytest:tests/io/test_zarr.py::test_compressorsRoundTrip[lz4]"
+      ],
+      "compressor=lz4hc": [
+       "pytest:tests/io/test_zarr.py::test_compressorsRoundTrip[lz4hc]"
+      ],
+      "compressor=blosclz": [
+       "pytest:tests/io/test_zarr.py::test_compressorsRoundTrip[blosclz]"
+      ],
+      "compressor=zlib": [
+       "pytest:tests/io/test_zarr.py::test_compressorsRoundTrip[zlib]"
+      ],
+      "compressor=gzip": [
+       "pytest:tests/io/test_zarr.py::test_compressorsRoundTrip[gzip]"
+      ]
+     }
+    },
+    "chunkOrderRoundTrip": {
+     "case_fates": {
+      "order=F,chunkShape=zSmaller": [
+       "pytest:tests/io/test_zarr.py::test_chunkOrderRoundTrip[F-zSmaller]",
+       "na:the order flag 'F' of the .zarray: the port writes native (z, y, x) arrays in C order whatever the order asked for (decision 0004, createzarr's registered difference), which the test asserts; MATLAB's F-order arrays are read (test_readsMatlabLayoutAsFromMatlab)"
+      ],
+      "order=F,chunkShape=zLarger": [
+       "pytest:tests/io/test_zarr.py::test_chunkOrderRoundTrip[F-zLarger]",
+       "na:the order flag 'F' of the .zarray: the port writes native (z, y, x) arrays in C order whatever the order asked for (decision 0004, createzarr's registered difference), which the test asserts; MATLAB's F-order arrays are read (test_readsMatlabLayoutAsFromMatlab)"
+      ],
+      "order=C,chunkShape=zSmaller": [
+       "pytest:tests/io/test_zarr.py::test_chunkOrderRoundTrip[C-zSmaller]"
+      ],
+      "order=C,chunkShape=zLarger": [
+       "pytest:tests/io/test_zarr.py::test_chunkOrderRoundTrip[C-zLarger]"
+      ]
+     }
+    },
+    "defaultMetadata": [
+     "pytest:tests/io/test_zarr.py::test_defaultMetadata"
+    ],
+    "blockSizeIsCappedAtImageSize": [
+     "pytest:tests/io/test_zarr.py::test_blockSizeIsCappedAtImageSize"
+    ],
+    "nestedDimensionSeparator": [
+     "pytest:tests/io/test_zarr.py::test_nestedDimensionSeparator"
+    ],
+    "shardedRoundTrip": [
+     "pytest:tests/io/test_zarr.py::test_shardedRoundTrip"
+    ],
+    "image2dIsStoredWithSingletonZ": [
+     "pytest:tests/io/test_zarr.py::test_image2dIsStoredWithSingletonZ",
+     "oracle:tests/io/test_zarr.py::zarr_image2d"
+    ],
+    "readBoundingBox": [
+     "pytest:tests/io/test_zarr.py::test_readBoundingBox",
+     "oracle:tests/io/test_zarr.py::zarr_*_box1",
+     "oracle:tests/io/test_zarr.py::zarr_*_box2",
+     "oracle:tests/io/test_zarr.py::zarr_*_box3",
+     "oracle:tests/io/test_zarr.py::zarr_*_box4",
+     "oracle:tests/io/test_zarr.py::zarr_*_box5"
+    ],
+    "readBoundingBoxPastTheEndErrors": [
+     "pytest:tests/io/test_zarr.py::test_readBoundingBoxPastTheEndErrors"
+    ],
+    "readMissingFileErrors": [
+     "pytest:tests/io/test_zarr.py::test_readMissingFileErrors"
+    ],
+    "partialWritesUpdateOnlyTheRegion": [
+     "pytest:tests/io/test_zarr.py::test_partialWritesUpdateOnlyTheRegion",
+     "oracle:tests/io/test_zarr.py::zarr_convert_*"
+    ],
+    "overwriteReplacesExistingArray": [
+     "pytest:tests/io/test_zarr.py::test_overwriteReplacesExistingArray"
+    ],
+    "sparseWriteSkipsEmptyChunks": [
+     "pytest:tests/io/test_zarr.py::test_sparseWriteSkipsEmptyChunks"
+    ],
+    "createzarrRejectsUnsupportedType": [
+     "pytest:tests/io/test_zarr.py::test_createzarrRejectsUnsupportedType[int16]"
+    ],
+    "uuidFalseWritesChunksInPlace": [
+     "pytest:tests/io/test_zarr.py::test_uuidFalseWritesChunksInPlace"
     ]
-   }
+   },
+   "finished": true
   },
   "TiffIOTest": {
    "methods": {
@@ -20,6 +151,213 @@
     ],
     "rangeWithAnInfEndIsRefused": [
      "pytest:tests/io/test_tiff.py::test_rangeWithANonFiniteValueIsRefused"
+    ],
+    "roundTripPreservesTypeAndValues": {
+     "case_fates": {
+      "dtype=uint8": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[uint8]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint8_s3d_lzw"
+      ],
+      "dtype=int8": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[int8]",
+       "oracle:tests/io/test_tiff.py::tiff*_int8_s3d_lzw"
+      ],
+      "dtype=uint16": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[uint16]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint16_s3d_lzw"
+      ],
+      "dtype=int16": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[int16]",
+       "oracle:tests/io/test_tiff.py::tiff*_int16_s3d_lzw"
+      ],
+      "dtype=uint32": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[uint32]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint32_s3d_lzw"
+      ],
+      "dtype=int32": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[int32]",
+       "oracle:tests/io/test_tiff.py::tiff*_int32_s3d_lzw"
+      ],
+      "dtype=single": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[float32]",
+       "oracle:tests/io/test_tiff.py::tiff*_float32_s3d_lzw"
+      ],
+      "dtype=double": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[float64]",
+       "oracle:tests/io/test_tiff.py::tiff*_float64_s3d_lzw"
+      ],
+      "dtype=uint64": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[uint64]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint64_s3d_lzw"
+      ],
+      "dtype=int64": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesTypeAndValues[int64]",
+       "oracle:tests/io/test_tiff.py::tiff*_int64_s3d_lzw"
+      ]
+     }
+    },
+    "roundTripPreservesShape": {
+     "case_fates": {
+      "imSize=image2d": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesShape[image2d]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint16_s2d_lzw"
+      ],
+      "imSize=stack": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesShape[stack]"
+      ],
+      "imSize=singleRow": [
+       "pytest:tests/io/test_tiff.py::test_roundTripPreservesShape[singleRow]"
+      ]
+     }
+    },
+    "writeModesAreReadableByAllReaders": {
+     "case_fates": {
+      "writeMode=parallelLzw": [
+       "pytest:tests/io/test_tiff.py::test_writeModesAreReadableByAllReaders[parallelLzw]"
+      ],
+      "writeMode=parallelNone": [
+       "pytest:tests/io/test_tiff.py::test_writeModesAreReadableByAllReaders[parallelNone]"
+      ],
+      "writeMode=libtiff": [
+       "pytest:tests/io/test_tiff.py::test_writeModesAreReadableByAllReaders[libtiff]"
+      ]
+     }
+    },
+    "readsTiffWrittenByMatlab": [
+     "pytest:tests/io/test_tiff.py::test_readsTiffWrittenByMatlab"
+    ],
+    "rangeReadsInclusiveSlices": [
+     "pytest:tests/io/test_tiff.py::test_rangeReadsInclusiveSlices",
+     "oracle:tests/io/test_tiff.py::tiff_*_s3d_*"
+    ],
+    "moreThan65535Pages": [
+     "pytest:tests/io/test_tiff.py::test_moreThan65535Pages"
+    ],
+    "overwritesExistingFile": [
+     "pytest:tests/io/test_tiff.py::test_overwritesExistingFile"
+    ],
+    "createsMissingOutputFolders": [
+     "pytest:tests/io/test_tiff.py::test_createsMissingOutputFolders"
+    ],
+    "readsImageJStack": [
+     "pytest:tests/io/test_tiff.py::test_readsImageJStack[readsImageJStack]"
+    ],
+    "readsSingleIfdImageJStack": [
+     "pytest:tests/io/test_tiff.py::test_readsImageJStack[readsSingleIfdImageJStack]"
+    ],
+    "rangeReadOfImageJStack": [
+     "pytest:tests/io/test_tiff.py::test_readsImageJStack[readsSingleIfdImageJStack]"
+    ],
+    "unsupportedInputIsNotSilentlyDropped": [
+     "pytest:tests/io/test_tiff.py::test_unsupportedInputIsNotSilentlyDropped[4-D]",
+     "pytest:tests/io/test_tiff.py::test_unsupportedInputIsNotSilentlyDropped[empty]"
+    ],
+    "zstdRoundTrip": {
+     "case_fates": {
+      "dtype=uint8": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[uint8]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint8_s3d_zstd"
+      ],
+      "dtype=int8": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[int8]",
+       "oracle:tests/io/test_tiff.py::tiff*_int8_s3d_zstd"
+      ],
+      "dtype=uint16": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[uint16]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint16_s3d_zstd"
+      ],
+      "dtype=int16": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[int16]",
+       "oracle:tests/io/test_tiff.py::tiff*_int16_s3d_zstd"
+      ],
+      "dtype=uint32": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[uint32]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint32_s3d_zstd"
+      ],
+      "dtype=int32": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[int32]",
+       "oracle:tests/io/test_tiff.py::tiff*_int32_s3d_zstd"
+      ],
+      "dtype=single": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[float32]",
+       "oracle:tests/io/test_tiff.py::tiff*_float32_s3d_zstd"
+      ],
+      "dtype=double": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[float64]",
+       "oracle:tests/io/test_tiff.py::tiff*_float64_s3d_zstd"
+      ],
+      "dtype=uint64": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[uint64]",
+       "oracle:tests/io/test_tiff.py::tiff*_uint64_s3d_zstd"
+      ],
+      "dtype=int64": [
+       "pytest:tests/io/test_tiff.py::test_zstdRoundTrip[int64]",
+       "oracle:tests/io/test_tiff.py::tiff*_int64_s3d_zstd"
+      ]
+     }
+    },
+    "zstdIsReadByProcessingReaders": [
+     "pytest:tests/io/test_tiff.py::test_zstdIsReadByProcessingReaders",
+     "pytest:tests/io/test_tiff.py::test_zstdRoundTrip"
+    ],
+    "compressionOfWriteModes": [
+     "pytest:tests/io/test_tiff.py::test_compressionOfWriteModes"
+    ]
+   },
+   "finished": true
+  },
+  "ImageInfoTest": {
+   "finished": true,
+   "methods": {
+    "tiffSizeAndType": {
+     "case_fates": {
+      "dtype=uint8": [
+       "pytest:tests/io/test_imagesize.py::test_tiffSizeAndType[uint8]"
+      ],
+      "dtype=uint16": [
+       "pytest:tests/io/test_imagesize.py::test_tiffSizeAndType[uint16]"
+      ],
+      "dtype=single": [
+       "pytest:tests/io/test_imagesize.py::test_tiffSizeAndType[single]"
+      ],
+      "dtype=double": [
+       "pytest:tests/io/test_imagesize.py::test_tiffSizeAndType[double]"
+      ]
+     }
+    },
+    "zarrSizeAndType": {
+     "case_fates": {
+      "dtype=uint8": [
+       "pytest:tests/io/test_imagesize.py::test_zarrSizeAndType[uint8]"
+      ],
+      "dtype=uint16": [
+       "pytest:tests/io/test_imagesize.py::test_zarrSizeAndType[uint16]"
+      ],
+      "dtype=single": [
+       "pytest:tests/io/test_imagesize.py::test_zarrSizeAndType[single]"
+      ],
+      "dtype=double": [
+       "pytest:tests/io/test_imagesize.py::test_zarrSizeAndType[double]"
+      ]
+     }
+    },
+    "zarrFolderWithoutExtension": [
+     "pytest:tests/io/test_imagesize.py::test_zarrFolderWithoutExtension"
+    ],
+    "batchSizesOfMixedFiles": [
+     "pytest:tests/io/test_imagesize.py::test_batchSizesOfMixedFiles"
+    ],
+    "batchSizesOfManyTiffs": [
+     "pytest:tests/io/test_imagesize.py::test_batchSizesOfManyTiffs"
+    ],
+    "getZarrInfoOfMissingFileErrors": [
+     "pytest:tests/io/test_imagesize.py::test_getZarrInfoOfMissingFileErrors"
+    ],
+    "unknownFormatErrors": [
+     "pytest:tests/io/test_imagesize.py::test_unknownFormatErrors"
+    ],
+    "queryingMetadataKeepsWarningState": [
+     "pytest:tests/io/test_imagesize.py::test_queryingMetadataKeepsWarningState"
     ]
    }
   }

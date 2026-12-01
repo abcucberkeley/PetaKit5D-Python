@@ -631,17 +631,32 @@ def test_results_do_not_depend_on_the_thread_count(be, layout, method):
         assert o.tobytes() == outs[0].tobytes()
 
 
-def test_debug_error_does_not_depend_on_the_thread_count(tmp_path):
-    """DeconAccelTest/debugErrorDoesNotDependOnTheThreadCount: err_mat of 89,000 or more voxels"""
+def test_debug_error_does_not_depend_on_the_thread_count(tmp_path, monkeypatch):
+    """DeconAccelTest/debugErrorDoesNotDependOnTheThreadCount: err_mat of 89,000 or more voxels,
+    at thread counts beyond the job's CPUs too (the port limits a count to the CPUs it may use);
+    the error metric's sum runs with the count asked for"""
+    from petakit5d.core import threads
+
+    monkeypatch.setattr(threads, "_AVAILABLE", 24)
+    seen = []
+    mse = rl._mse
+
+    def spy(j, i, matlab_layout, threads):
+        seen.append(threads)
+        return mse(j, i, matlab_layout, threads)
+
+    monkeypatch.setattr(rl, "_mse", spy)
     im, psf, psfb = py_data([64, 50, 40], 4), py_psf([64, 50, 40]), py_psf([64, 50, 40], "b")
     ref = None
     for t in (1, 2, 5, 24):
+        seen.clear()
         kw = {"background": 100.0, "debug": True, "threads": t}
         a = rl.lucy(im, psf, 4, debug_folder=str(tmp_path / f"rl{t}"), **kw).err_mat
         b = rl.lucy_omw(im, psf, psfb, 4, debug_folder=str(tmp_path / f"omw{t}"), **kw).err_mat
         c = rl.lucy_omw(
             im, psf, psfb, 4, debug_folder=str(tmp_path / f"loop{t}"), use_mex=False, **kw
         ).err_mat
+        assert seen and set(seen) == {t}
         if ref is None:
             ref = (a, b, c)
         for x, y in zip((a, b, c), ref, strict=True):

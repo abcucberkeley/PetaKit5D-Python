@@ -65,6 +65,8 @@ def test_each_job_gets_its_own_state_in_any_order(fake_slurm):  # noqa: F811
     fake_slurm.set_job_states("100_1", ["R"])
     fake_slurm.set_job_states("102_1", ["done"])
     assert Slurm().batch_status([101, 100, 102], [1, 1, 1]) == [PENDING, RUNNING, GONE]
+    # with tasks sharing a job, as before
+    assert Slurm().batch_status([101, 100, 101], [1, 1, 1]) == [PENDING, RUNNING, PENDING]
 
 
 @posix_only

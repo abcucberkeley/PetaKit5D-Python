@@ -309,11 +309,15 @@ def test_parfor_wrapper_runs_every_task(tmp_path, pooltasks):
     assert read_texts(out_fns) == read_texts(in_fns)
 
 
-@pytest.mark.parametrize("visible", [None, "4,6"])
+@pytest.mark.parametrize(
+    ("visible", "gpus"), [(None, ["0", "1"]), ("4,6", ["4", "6"]), ("5", ["5"])]
+)
 def test_parfor_gpu_job_has_a_worker_per_usable_gpu(
-    tmp_path, pooltasks, monkeypatch, visible, capfd
+    tmp_path, pooltasks, monkeypatch, visible, gpus, capfd
 ):
-    # usable_gpu_num is a stub (2 GPUs); each worker gets one of the GPUs this process sees
+    # usable_gpu_num is a stub (2 GPUs); worker k gets the k-th GPU this process sees (its
+    # CUDA_VISIBLE_DEVICES), never more workers than it lists (GenericComputingFrameworkTest/
+    # parforBashWorkersUseTheJobsGPUs)
     monkeypatch.setattr(local, "_usable_gpu_num", lambda: 2)
     if visible is None:
         monkeypatch.delenv("CUDA_VISIBLE_DEVICES", raising=False)
@@ -324,10 +328,9 @@ def test_parfor_gpu_job_has_a_worker_per_usable_gpu(
     flags = run_tasks(in_fns, out_fns, t, cluster_type="parfor", gpu_job=True)
     assert flags == [True] * 6
     out = capfd.readouterr().out
-    assert out.count(" uses GPU ") == 2, out
+    assert out.count(" uses GPU ") == len(gpus), out
     recs = [json.loads(Path(o).read_text()) for o in out_fns]
-    gpus = ["0", "1"] if visible is None else ["4", "6"]
-    assert {r["worker"] for r in recs} == {1, 2}
+    assert {r["worker"] for r in recs} == set(range(1, len(gpus) + 1))
     for r in recs:
         assert r["gpu"] == gpus[r["worker"] - 1]
 

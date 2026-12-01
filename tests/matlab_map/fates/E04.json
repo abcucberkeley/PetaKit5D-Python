@@ -15,7 +15,8 @@
         "singleVolumeGetsTheValueXRLocmax3dPasses": [
           "oracle:tests/kernels/test_stitch_kernels.py::nan.single_minus_1e8"
         ]
-      }
+      },
+      "finished": true
     },
     "MexLockTest": {
       "finished": true,

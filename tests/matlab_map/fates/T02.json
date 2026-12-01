@@ -125,6 +125,14 @@
      "oracle:tests/tools/test_mip.py::mip_zarr.uint16.existing_slabs"
     ]
    }
+  },
+  "MasterComputeFitTest": {
+   "methods": {
+    "mergeMemoryCoversTheMergeOfTheBlocks": [
+     "pytest:tests/tools/test_mip.py::test_merge_memory_covers_the_merge_of_the_blocks",
+     "oracle:tests/tools/test_mip.py::merge_memory.*"
+    ]
+   }
   }
  }
 }

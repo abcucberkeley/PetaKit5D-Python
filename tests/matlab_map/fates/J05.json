@@ -23,7 +23,8 @@
     "failingSqueueDoesNotMakeOrphans": ["pytest:tests/jobs/test_writers.py::test_failing_squeue_does_not_make_orphans"],
     "squeueAnswersAreKeptForAMinute": ["pytest:tests/jobs/test_writers.py::test_squeue_answers_are_kept_for_a_minute"],
     "failedSqueueIsKeptAsRunning": ["pytest:tests/jobs/test_writers.py::test_failed_squeue_is_kept_as_running"],
-    "noWaitWithoutAnotherWriter": ["pytest:tests/jobs/test_writers.py::test_no_wait_without_another_writer"]
+    "noWaitWithoutAnotherWriter": ["pytest:tests/jobs/test_writers.py::test_no_wait_without_another_writer"],
+    "ownerJobsAreLiveWhileSqueueFails": ["pytest:tests/jobs/test_writers.py::test_a_failed_squeue_keeps_the_wait_going", "pytest:tests/jobs/test_writers.py::test_failed_squeue_is_kept_as_running"]
    }
   }
  }

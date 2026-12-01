@@ -35,7 +35,7 @@
    "phase": 1,
    "finished": true,
    "fate": [
-    "na:static checks of the MATLAB mex C++ sources for crashes; the port's kernels are its own (python/cpp) and their tests run them"
+    "na:static checks of the MATLAB mex C++ sources for crashes; the port's kernels are its own (cpp/) and their tests run them"
    ],
    "methods": {
     "simdLoopsStayInsideTheRow": {

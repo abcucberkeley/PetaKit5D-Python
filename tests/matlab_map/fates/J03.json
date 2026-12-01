@@ -9,6 +9,19 @@
     ],
     "tasksSharingAJobGetItsStatus": [
      "pytest:tests/jobs/test_slurm.py::test_tasks_sharing_a_job_get_its_status"
+    ],
+    "failedQueryLeavesStatesUnknown": [
+     "pytest:tests/jobs/test_slurm.py::test_a_failed_query_is_unknown_not_gone",
+     "pytest:tests/jobs/test_slurm.py::test_an_invalid_job_id_means_the_job_is_gone"
+    ],
+    "jobsInAnyOrderGetTheirOwnStatus": [
+     "pytest:tests/jobs/test_slurm.py::test_each_job_gets_its_own_state_in_any_order"
+    ],
+    "singleJobOfAFailedQueryMayStillRun": [
+     "pytest:tests/jobs/test_slurm.py::test_a_failed_query_is_unknown_not_gone",
+     "pytest:tests/jobs/test_slurm.py::test_an_invalid_job_id_means_the_job_is_gone",
+     "pytest:tests/jobs/test_slurm.py::test_single_job_status",
+     "pytest:tests/jobs/test_single.py::test_failed_query_leaves_the_job"
     ]
    }
   },

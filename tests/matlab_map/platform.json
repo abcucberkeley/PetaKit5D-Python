@@ -425,7 +425,7 @@
      "fate": []
     },
     "setupLeavesThePythonPackageOffThePath": {
-     "pins": "python/ holds the Python package. Its MATLAB files run MATLAB for the Python tests, which put them on the path themselves.",
+     "pins": "the MATLAB repository's folder of the Python package holds MATLAB files that run MATLAB for the Python tests, which put them on the path themselves.",
      "tags": [
       "Unit"
      ],

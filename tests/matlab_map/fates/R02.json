@@ -107,6 +107,19 @@
         ],
         "wienerButterworthBackProjectorWorksWithOMWDecon": [
           "na:the Wiener-Butterworth back projector (BackProjector of third_parties/WBDeconvolution, Guo et al. 2020) is not ported: the port neither reads nor ports that folder (its license is not the port's), and drops it with the decon demo's comparison; the port's back projector is OMW's (decon.backprojector)"
+        ],
+        "backProjectorDCGainIsTheWienerFactor": [
+          "pytest:tests/decon/test_backprojector.py::test_back_projector_dc_gain_is_the_wiener_factor"
+        ],
+        "backProjectorOutputsAreConsistent": [
+          "pytest:tests/decon/test_backprojector.py::test_back_projector_outputs_are_consistent"
+        ],
+        "higherOTFThresholdGivesLargerMask": [
+          "pytest:tests/decon/test_backprojector.py::test_higher_otf_threshold_gives_larger_mask"
+        ],
+        "backProjectorRejectsInvalidPSF": [
+          "pytest:tests/decon/test_backprojector.py::test_back_projector_rejects_invalid_psf",
+          "oracle:tests/decon/test_backprojector.py::bp.err.zero"
         ]
       }
     }
