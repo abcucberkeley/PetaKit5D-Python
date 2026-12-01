@@ -42,6 +42,7 @@ the boundary are ``(z, y, x)``.
 from __future__ import annotations
 
 import math
+import os
 import threading
 from collections.abc import Sequence
 from typing import Any
@@ -81,6 +82,19 @@ class SimWarning(UserWarning):
     def __init__(self, message: str, identifier: str = ""):
         super().__init__(message)
         self.identifier = identifier
+
+
+def warn_every_time(w: Warning, stacklevel: int = 2) -> None:
+    """``warnings.warn`` without Python's once-per-text-and-place rule (the filters still
+    apply): a failure reported for a stage or a file shows each time it happens"""
+    import sys
+    import warnings
+
+    f = sys._getframe(stacklevel)
+    warnings.warn_explicit(
+        w, type(w), f.f_code.co_filename, f.f_lineno, module=f.f_globals.get("__name__"),
+        registry=None, module_globals=f.f_globals,
+    )  # fmt: skip
 
 
 # ---------------------------------------------------------------------------------------------
@@ -160,6 +174,19 @@ def _is_single(dtype) -> bool:
 
 _POOLS: dict[int, Any] = {}
 _POOL_LOCK = threading.Lock()
+
+
+def _forget_pools() -> None:
+    """after a fork, in the child: the parent's pools (their threads are not copied; a kept
+    executor would take work that no thread runs) and lock are dropped, new ones made on use
+    (the C++ kernels' OpenMP pools are left to the package-wide fork handling)"""
+    global _POOL_LOCK
+    _POOLS.clear()
+    _POOL_LOCK = threading.Lock()
+
+
+if hasattr(os, "register_at_fork"):  # (POSIX)
+    os.register_at_fork(after_in_child=_forget_pools)
 
 
 def _pool(nt: int):
@@ -717,12 +744,15 @@ def _subtract_background(data: np.ndarray, background: float) -> np.ndarray:
     from petakit5d.core import dtypes
 
     if data.dtype.kind in "iu" and float(background) == math.floor(float(background)):
-        # (a whole background: the difference is exact, then saturated at the class's limits)
+        # (a whole background: the difference is exact, then saturated at the class's limits and
+        # at 0)
         info = np.iinfo(data.dtype)
         d = data.astype(np.int64) - int(background)
-        return np.clip(d, info.min, info.max).astype(data.dtype)
+        return np.clip(d, max(info.min, 0), info.max).astype(data.dtype)
     if data.dtype.kind in "iub":
-        return np.asarray(dtypes.minus(data, float(background)))
+        d = np.array(dtypes.minus(data, float(background)))
+        d[d < 0] = 0
+        return d
     d = _round_to(data.astype(np.float64) - float(background), data.dtype)
     d[d < 0] = 0
     return d

@@ -403,7 +403,7 @@ Third-party MATLAB code: an outside-author folder (llsmtools). Its validators ar
 
 ### `deskewPhases_data_wrapper` -> `petakit5d.sim.dataset.deskew_phases_dataset`
 
-Deskew every ``*<pattern>*.tif`` of the datasets phase by phase (``deskew_phases_file``) into ``<path>/DS/`` (``DSR`` with ``rotate``; ``deskewPhases_data_wrapper``); returns the done flags of the last pattern's tasks.
+Deskew every ``*<pattern>*.tif`` of the datasets phase by phase (``deskew_phases_file``) into ``<path>/DS/`` (``DSR`` with ``rotate``; ``deskewPhases_data_wrapper``); returns the done flags of the last pattern's tasks. The parameters it does not pass on are refused off their defaults (module docstring).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -415,31 +415,31 @@ Deskew every ``*<pattern>*.tif`` of the datasets phase by phase (``deskew_phases
 | `nphases` | `nphases` | par |  | `5` | `5` | `@isnumeric` | Phases. |
 | `ChannelPatterns` | `channel_patterns` | par |  | `{'CamA','CamB'}` | `('CamA', 'CamB')` | `@iscell` | Channel identifiers of the files. |
 | `Rotate` | `rotate` | par |  | `false` | `False` | `@islogical` | Rotate after the deskew (DSR). |
-| `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Not passed to the tasks (MATLAB's). |
-| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Not used. |
-| `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Not used. |
-| `Crop` | `crop` | par |  | `[]` | `None` | `@isnumeric` | Not used. |
-| `zFlip` | `z_flip` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `GenMaxZproj` | `gen_max_zproj` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Not used. |
-| `ResizeImages` | `resize_images` | par |  | `[]` | `None` | `@isnumeric` | Not used. |
-| `EdgeErosion` | `edge_erosion` | par |  | `0` | `0` | `@isnumeric` | Not used. |
-| `ErodeMaskfile` | `erode_maskfile` | par |  | `''` | `''` | `@ischar` | Not used. |
-| `SaveMaskfile` | `save_maskfile` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `ChunkSize` | `chunk_size` | par | size_yxz | `[250,250,250]` | `(250, 250, 250)` | `@isvector` | Not used. |
-| `Overlap` | `overlap` | par | same | `10` | `10` | `@isnumeric` | Not used. |
-| `maxSubVolume` | `max_sub_volume` | par |  | `300000000` | `300000000` | `@isnumeric` | Not used. |
-| `CPUMaxMem` | `cpu_max_mem` | par |  | `500` | `500` | `@isnumeric` | Not used. |
-| `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Not passed to the tasks (MATLAB's): refused off its default. |
+| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Not used: refused off its default. |
+| `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Not used: refused off its default. |
+| `Crop` | `crop` | par |  | `[]` | `None` | `@isnumeric` | Not used: refused off its default. |
+| `zFlip` | `z_flip` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `GenMaxZproj` | `gen_max_zproj` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Not used: refused off its default. |
+| `ResizeImages` | `resize_images` | par |  | `[]` | `None` | `@isnumeric` | Not used: refused off its default. |
+| `EdgeErosion` | `edge_erosion` | par |  | `0` | `0` | `@isnumeric` | Not used: refused off its default. |
+| `ErodeMaskfile` | `erode_maskfile` | par |  | `''` | `''` | `@ischar` | Not used: refused off its default. |
+| `SaveMaskfile` | `save_maskfile` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `ChunkSize` | `chunk_size` | par | size_yxz | `[250,250,250]` | `(250, 250, 250)` | `@isvector` | Not used (changes nothing). |
+| `Overlap` | `overlap` | par | same | `10` | `10` | `@isnumeric` | Not used (changes nothing). |
+| `maxSubVolume` | `max_sub_volume` | par |  | `300000000` | `300000000` | `@isnumeric` | Not used (changes nothing). |
+| `CPUMaxMem` | `cpu_max_mem` | par |  | `500` | `500` | `@isnumeric` | Not used (a job setting). |
+| `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the tasks as Slurm jobs. |
 | `masterCompute` | `master_compute` | par |  | `false` | `False` | `@islogical` | This process computes tasks too. |
-| `masterCPU` | `master_cpu` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Job log folder (<path>/job_logs if it does not exist). |
-| `cpusPerTask` | `cpus_per_task` | par |  | `5` | `5` | `@isnumeric` | Not used (24: MATLAB's). |
-| `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used. |
-| `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used. |
-| `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used. |
+| `masterCPU` | `master_cpu` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
+| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Made if missing (<path>/job_logs), not passed to the framework; warned off its default. |
+| `cpusPerTask` | `cpus_per_task` | par |  | `5` | `5` | `@isnumeric` | Not used (24: MATLAB's); warned off its default. |
+| `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used (a job setting). |
+| `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used (a job setting). |
+| `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used (a job setting). |
 
 ### `deskewPhasesFrame` -> `petakit5d.sim.file.deskew_phases_file`
 
@@ -1043,7 +1043,7 @@ Deconvolve a large zarr file in blocks, each written into the result (RLdecon_la
 
 ### `Rotate3D_data_wrapper` -> `petakit5d.sim.dataset.rotate_3d_dataset`
 
-Rotate every ``*<pattern>*.tif`` of the datasets (``rotate_file``, MATLAB's ``XR_RotateFrame3D``) into ``<path>/Rotated/`` (``Rotate3D_data_wrapper``); returns the done flags of the last pattern's tasks.
+Rotate every ``*<pattern>*.tif`` of the datasets (``rotate_file``, MATLAB's ``XR_RotateFrame3D``) into ``<path>/Rotated/`` (``Rotate3D_data_wrapper``); returns the done flags of the last pattern's tasks. The parameters it does not pass on are refused off their defaults (module docstring).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1054,24 +1054,24 @@ Rotate every ``*<pattern>*.tif`` of the datasets (``rotate_file``, MATLAB's ``XR
 | `Reverse` | `reverse` | opt |  | `true` | `True` | `@islogical` | Reverse scan direction. |
 | `ChannelPatterns` | `channel_patterns` | par |  | `{'CamA','CamB'}` | `('CamA', 'CamB')` | `@iscell` | Channel identifiers of the files. |
 | `ObjectiveScan` | `objective_scan` | par |  | `false` | `False` | `@islogical` | Objective scan. |
-| `sCMOSCameraFlip` | `s_cmos_camera_flip` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `sCMOSCameraFlip` | `s_cmos_camera_flip` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
 | `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Save as uint16. |
-| `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Not used. |
-| `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Not used. |
-| `Crop` | `crop` | par |  | `[]` | `None` | `@isnumeric` | Not used. |
-| `maxSubVolume` | `max_sub_volume` | par |  | `300000000` | `300000000` | `@isnumeric` | Not used. |
-| `CPUMaxMem` | `cpu_max_mem` | par |  | `500` | `500` | `@isnumeric` | Not used. |
-| `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Not used: refused off its default. |
+| `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Not used: refused off its default. |
+| `Crop` | `crop` | par |  | `[]` | `None` | `@isnumeric` | Not used: refused off its default. |
+| `maxSubVolume` | `max_sub_volume` | par |  | `300000000` | `300000000` | `@isnumeric` | Not used (changes nothing). |
+| `CPUMaxMem` | `cpu_max_mem` | par |  | `500` | `500` | `@isnumeric` | Not used (a job setting). |
+| `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the tasks as Slurm jobs. |
 | `masterCompute` | `master_compute` | par |  | `false` | `False` | `@islogical` | This process computes tasks too. |
-| `masterCPU` | `master_cpu` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Job log folder (<path>/job_logs if it does not exist). |
-| `cpusPerTask` | `cpus_per_task` | par |  | `5` | `5` | `@isnumeric` | Not used (24: MATLAB's). |
-| `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used. |
-| `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used. |
-| `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used. |
+| `masterCPU` | `master_cpu` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
+| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Made if missing (<path>/job_logs), not passed to the framework; warned off its default. |
+| `cpusPerTask` | `cpus_per_task` | par |  | `5` | `5` | `@isnumeric` | Not used (24: MATLAB's); warned off its default. |
+| `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used (a job setting). |
+| `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used (a job setting). |
+| `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used (a job setting). |
 
 ### `rotateFrame3D` -> `petakit5d.deskew_rotate.volume.rotate_volume`
 
@@ -1243,62 +1243,62 @@ A super-resolved SIM volume from the raw phases of a deskewed volume and the OTF
 
 ### `simRecon_data_wrapper` -> `petakit5d.sim.dataset.sim_recon_dataset`
 
-SIM reconstructions (``sim_recon_file``) of every ``*<pattern>*.tif`` of the datasets with the pattern's PSF, into ``<path>/sim_recon/`` (``simRecon_data_wrapper``); returns the done flags of the last pattern's tasks.
+SIM reconstructions (``sim_recon_file``) of every ``*<pattern>*.tif`` of the datasets with the pattern's PSF, into ``<path>/sim_recon/`` (``simRecon_data_wrapper``); returns the done flags of the last pattern's tasks. The parameters it does not pass on are refused off their defaults (module docstring).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
 | `dataPaths` | `data_paths` | req |  |  |  | `@(x) ischar(x) \|\| iscell(x)` | Dataset folders. |
 | `PSFs` | `psfs` | req |  |  |  |  | One PSF tiff file per channel pattern. (renamed) |
 | `ChannelPatterns` | `channel_patterns` | par |  | `{'CamA','CamB'}` | `('CamA', 'CamB')` | `@iscell` | Channel identifiers of the files. |
-| `islattice` | `islattice` | par |  | `true` | `True` | `@islogical` | Not passed to the tasks (MATLAB's). |
-| `NA_det` | `na_det` | par |  | `1` | `1.0` | `@isnumeric` | Not passed to the tasks. |
-| `NA_ext` | `na_ext` | par |  | `0.55` | `0.55` | `@isnumeric` | Not passed to the tasks. |
-| `nimm` | `nimm` | par |  | `1.33` | `1.33` | `@isnumeric` | Not passed to the tasks. |
-| `wvl_em` | `wvl_em` | par |  | `0.605` | `0.605` | `@isnumeric` | Not passed to the tasks. |
-| `wvl_ext` | `wvl_ext` | par |  | `0.56` | `0.56` | `@isnumeric` | Not passed to the tasks. |
-| `w` | `w` | par |  | `0.005` | `0.005` | `@isnumeric` | Not passed to the tasks. |
-| `apodize` | `apodize` | par |  | `true` | `True` | `@islogical` | Not passed to the tasks. |
+| `islattice` | `islattice` | par |  | `true` | `True` | `@islogical` | Not passed to the tasks (MATLAB's): refused off its default. |
+| `NA_det` | `na_det` | par |  | `1` | `1.0` | `@isnumeric` | Not passed to the tasks: refused off its default. |
+| `NA_ext` | `na_ext` | par |  | `0.55` | `0.55` | `@isnumeric` | Not passed to the tasks: refused off its default. |
+| `nimm` | `nimm` | par |  | `1.33` | `1.33` | `@isnumeric` | Not passed to the tasks: refused off its default. |
+| `wvl_em` | `wvl_em` | par |  | `0.605` | `0.605` | `@isnumeric` | Not passed to the tasks: refused off its default. |
+| `wvl_ext` | `wvl_ext` | par |  | `0.56` | `0.56` | `@isnumeric` | Not passed to the tasks: refused off its default. |
+| `w` | `w` | par |  | `0.005` | `0.005` | `@isnumeric` | Not passed to the tasks: refused off its default. |
+| `apodize` | `apodize` | par |  | `true` | `True` | `@islogical` | Not passed to the tasks: refused off its default. |
 | `DS` | `ds` | par |  | `false` | `False` | `@islogical` | The data are deskewed. |
 | `nphases` | `nphases` | par |  | `5` | `5` | `@isnumeric` | Phases. |
 | `norders` | `norders` | par |  | `5` | `5` | `@isnumeric` | Information orders. |
-| `norientations` | `norientations` | par |  | `1` | `1` | `@isnumeric` | Not passed to the tasks. |
+| `norientations` | `norientations` | par |  | `1` | `1` | `@isnumeric` | Not passed to the tasks: refused off its default. |
 | `lattice_period` | `lattice_period` | par |  | `1.2021` | `1.2021` | `@isnumeric` | Lattice period in um. |
-| `lattice_angle` | `lattice_angle` | par |  | `1.5707963267948966` | `1.5707963267948966` | `@isnumeric` | Not passed to the tasks. |
+| `lattice_angle` | `lattice_angle` | par |  | `1.5707963267948966` | `1.5707963267948966` | `@isnumeric` | Not passed to the tasks: refused off its default. |
 | `phase_step` | `phase_step` | par |  | `0.232` | `0.232` | `@isnumeric` | Phase step in um. |
-| `pxl_dim_data` | `pxl_dim_data` | par | size_yxz | `[0.11,0.11,0.16074803849369898]` | `(0.16074803849369898, 0.11, 0.11)` | `@isnumeric` | Not passed to the tasks (z, y, x). |
-| `pxl_dim_PSF` | `pxl_dim_psf` | par | size_yxz | `[0.11,0.11,0.10716535899579933]` | `(0.10716535899579933, 0.11, 0.11)` | `@isnumeric` | Not passed to the tasks (z, y, x). |
+| `pxl_dim_data` | `pxl_dim_data` | par | size_yxz | `[0.11,0.11,0.16074803849369898]` | `(0.16074803849369898, 0.11, 0.11)` | `@isnumeric` | Not passed to the tasks (z, y, x): refused off its default. |
+| `pxl_dim_PSF` | `pxl_dim_psf` | par | size_yxz | `[0.11,0.11,0.10716535899579933]` | `(0.10716535899579933, 0.11, 0.11)` | `@isnumeric` | Not passed to the tasks (z, y, x): refused off its default. |
 | `Background` | `background` | par | same | `105` | `105` | `@isnumeric` | Background. |
-| `normalize_orientations` | `normalize_orientations` | par |  | `false` | `False` | `@islogical` | Not passed to the tasks. |
+| `normalize_orientations` | `normalize_orientations` | par |  | `false` | `False` | `@islogical` | Not passed to the tasks: refused off its default. |
 | `perdecomp` | `perdecomp` | par |  | `false` | `False` | `@islogical` | Periodic-plus-smooth decomposition. |
 | `edgeTaper` | `edge_taper` | par |  | `false` | `False` | `@islogical` | Tukey edge taper. |
 | `edgeTaperVal` | `edge_taper_val` | par |  | `0.1` | `0.1` | `@isnumeric` | Roll-off of the taper. |
 | `useGPU` | `use_gpu` | par |  | `true` | `True` | `@islogical` | Run the tasks on GPUs. |
-| `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Not used. |
-| `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Not used. |
-| `Crop` | `crop` | par |  | `[]` | `None` | `@isnumeric` | Not used. |
-| `zFlip` | `z_flip` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `GenMaxZproj` | `gen_max_zproj` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Not used. |
-| `ResizeImages` | `resize_images` | par |  | `[]` | `None` | `@isnumeric` | Not used. |
-| `EdgeErosion` | `edge_erosion` | par |  | `0` | `0` | `@isnumeric` | Not used. |
-| `ErodeMaskfile` | `erode_maskfile` | par |  | `''` | `''` | `@ischar` | Not used. |
-| `SaveMaskfile` | `save_maskfile` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Not used: refused off its default. |
+| `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Not used: refused off its default. |
+| `Crop` | `crop` | par |  | `[]` | `None` | `@isnumeric` | Not used: refused off its default. |
+| `zFlip` | `z_flip` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `GenMaxZproj` | `gen_max_zproj` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Not used: refused off its default. |
+| `ResizeImages` | `resize_images` | par |  | `[]` | `None` | `@isnumeric` | Not used: refused off its default. |
+| `EdgeErosion` | `edge_erosion` | par |  | `0` | `0` | `@isnumeric` | Not used: refused off its default. |
+| `ErodeMaskfile` | `erode_maskfile` | par |  | `''` | `''` | `@ischar` | Not used: refused off its default. |
+| `SaveMaskfile` | `save_maskfile` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
 | `ChunkSize` | `chunk_size` | par | size_yxz | `[250,250,250]` | `(250, 250, 250)` | `@isvector` | Chunk size (z, y, x) of the tasks. |
 | `Overlap` | `overlap` | par | same | `10` | `10` | `@isnumeric` | Chunk overlap. |
-| `maxSubVolume` | `max_sub_volume` | par |  | `300000000` | `300000000` | `@isnumeric` | Not used. |
-| `CPUMaxMem` | `cpu_max_mem` | par |  | `500` | `500` | `@isnumeric` | Not used. |
-| `splitJobsByChannelPattern` | `split_jobs_by_channel_pattern` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `maxSubVolume` | `max_sub_volume` | par |  | `300000000` | `300000000` | `@isnumeric` | Not used: refused off its default. |
+| `CPUMaxMem` | `cpu_max_mem` | par |  | `500` | `500` | `@isnumeric` | Not used (a job setting). |
+| `splitJobsByChannelPattern` | `split_jobs_by_channel_pattern` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
+| `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the tasks as Slurm jobs. |
 | `masterCompute` | `master_compute` | par |  | `false` | `False` | `@islogical` | This process computes tasks too. |
-| `masterCPU` | `master_cpu` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Job log folder (<path>/job_logs if it does not exist). |
-| `cpusPerTask` | `cpus_per_task` | par |  | `5` | `5` | `@isnumeric` | Not used (5 for GPU tasks, 24 otherwise: MATLAB's). |
-| `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used. |
-| `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used. |
-| `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used. |
+| `masterCPU` | `master_cpu` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
+| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Made if missing (<path>/job_logs), not passed to the framework; warned off its default. |
+| `cpusPerTask` | `cpus_per_task` | par |  | `5` | `5` | `@isnumeric` | Not used (5 for GPU tasks, 24 otherwise: MATLAB's); warned off its default. |
+| `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used (a job setting). |
+| `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used (a job setting). |
+| `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used (a job setting). |
 
 ### `simReconAutomaticProcessing` -> `petakit5d.sim.automatic.sim_recon_automatic_processing`
 
@@ -1343,16 +1343,16 @@ Deskew and reconstruct the SIM datasets (``simReconAutomaticProcessing``): the s
 | `edgeTaper` | `edge_taper` | par |  | `false` | `False` | `@islogical` | Tukey edge taper. |
 | `edgeTaperVal` | `edge_taper_val` | par |  | `0.1` | `0.1` | `@isnumeric` | Roll-off of the taper. |
 | `useGPU` | `use_gpu` | par |  | `true` | `True` | `@islogical` | Reconstruct on GPUs. |
-| `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
 | `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Save as uint16. |
 | `gpuPrecision` | `gpu_precision` | par |  | `'single'` | `'single'` | `@ischar` | Precision of GPU arrays and phase ramps. |
-| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Not used. |
-| `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Not used. |
-| `Crop` | `crop` | par |  | `[]` | `None` | `@isnumeric` | Not used. |
-| `zFlip` | `z_flip` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `GenMaxZproj` | `gen_max_zproj` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Not used. |
-| `ResizeImages` | `resize_images` | par |  | `[]` | `None` | `@isnumeric` | Not used. |
+| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Not used: refused off its default. |
+| `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Not used: refused off its default. |
+| `Crop` | `crop` | par |  | `[]` | `None` | `@isnumeric` | Not used: refused off its default. |
+| `zFlip` | `z_flip` | par |  | `false` | `False` | `@islogical` | Not used: refused off its default. |
+| `GenMaxZproj` | `gen_max_zproj` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Not used: refused off its default. |
+| `ResizeImages` | `resize_images` | par |  | `[]` | `None` | `@isnumeric` | Not used: refused off its default. |
 | `EdgeErosion` | `edge_erosion` | par |  | `0` | `0` | `@isnumeric` | Radius of the erosion of the data's mask (0: none). |
 | `ErodeBefore` | `erode_before` | par |  | `false` | `False` | `@islogical` | Apply the eroded mask to the raw data. |
 | `ErodeAfter` | `erode_after` | par |  | `true` | `True` | `@islogical` | Apply the eroded mask to the result. |
@@ -1360,21 +1360,21 @@ Deskew and reconstruct the SIM datasets (``simReconAutomaticProcessing``): the s
 | `SaveMaskfile` | `save_maskfile` | par |  | `false` | `False` | `@islogical` | Save the eroded masks. |
 | `ChunkSize` | `chunk_size` | par | size_yxz | `[250,250,250]` | `(250, 250, 250)` | `@isvector` | Chunk size (z, y, x) of one phase. |
 | `Overlap` | `overlap` | par | same | `10` | `10` | `@isnumeric` | Chunk overlap. |
-| `maxSubVolume` | `max_sub_volume` | par |  | `300000000` | `300000000` | `@isnumeric` | Not used. |
-| `CPUMaxMem` | `cpu_max_mem` | par |  | `500` | `500` | `@isnumeric` | Not used. |
-| `splitJobsByChannelPattern` | `split_jobs_by_channel_pattern` | par |  | `false` | `False` | `@islogical` | Not used. |
-| `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `maxSubVolume` | `max_sub_volume` | par |  | `300000000` | `300000000` | `@isnumeric` | Not used: refused off its default. |
+| `CPUMaxMem` | `cpu_max_mem` | par |  | `500` | `500` | `@isnumeric` | Not used (a job setting). |
+| `splitJobsByChannelPattern` | `split_jobs_by_channel_pattern` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
+| `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the tasks as Slurm jobs. |
 | `masterCompute` | `master_compute` | par |  | `false` | `False` | `@islogical` | This process computes tasks too. |
-| `masterCPU` | `master_cpu` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `masterCPU` | `master_cpu` | par |  | `false` | `False` | `@islogical` | Not used (a job setting). |
 | `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Job log folder (<path>/job_logs if it does not exist). |
 | `cpusPerTask` | `cpus_per_task` | par |  | `5` | `5` | `@isnumeric` | CPUs per task (5 for GPU reconstructions). |
-| `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used. |
+| `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used (a job setting). |
 | `maxModifyTime` | `max_modify_time` | par |  | `10` | `10` | `@isnumeric` | Streaming ends after this many minutes without changes. |
 | `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Passed to the reconstructions (not used there). |
 | `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Minutes a new file must be old to be processed. |
 | `MatlabLaunchStr` | `matlab_launch_str` | par |  | `'module load matlab/r2022a; matlab -nodisplay -nosplash -nodesktop -nojvm -r'` | `'module load matlab/r2022a; matlab -nodisplay -nosplash -nodesktop -nojvm -r'` | `@ischar` | MATLAB-only: accepted and not used. |
-| `SlurmParam` | `slurm_param` | par |  | `''` | `''` | `@ischar` | Not used (the stages' jobs take the cluster configuration's). (default differs from MATLAB: site-specific MATLAB default (from the cluster config)) |
+| `SlurmParam` | `slurm_param` | par |  | `''` | `''` | `@ischar` | Not used (the stages' jobs take the cluster configuration's): warned off its default. (default differs from MATLAB: site-specific MATLAB default (from the cluster config)) |
 | `intThresh` | `int_thresh` | par |  | `1` | `1` | `@isnumeric` | A chunk is reconstructed if its sum is above this. |
 | `occThresh` | `occ_thresh` | par |  | `0.8` | `0.8` | `@isnumeric` | ... and its nonzero fraction at least this. |
 
@@ -3024,7 +3024,7 @@ Third-party MATLAB code: its header names an outside author (cmeAnalysis), with 
 
 ### `XR_runDetTrack3d` -> `petakit5d.detection.wrapper.run_detection_tracking`
 
-Deskew, channel offsets, detection, tracking, track processing and track rotation of a condition (MATLAB's ``XR_runDetTrack3d``; module docstring). ``matlab_quirks``: MATLAB's output for its two slips (W2, W3) and for the rotation of reversed scans (W20) instead of the fixed ones.
+Deskew, channel offsets, detection, tracking, track processing and track rotation of a condition (MATLAB's ``XR_runDetTrack3d``; module docstring). ``matlab_quirks``: MATLAB's output for its two slips (W2, W3) and for the rotation of reversed scans (W20) instead of the fixed ones. ``num_threads``: the threads of the deskew and of each frame's detection (None: the CPUs available).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -3062,10 +3062,11 @@ Deskew, channel offsets, detection, tracking, track processing and track rotatio
 | `BackgroundCh4` | `background_ch_4` | par |  | `''` | `''` | `@isstr` | Background image of channel 4. |
 | `XZoffsetCorrection` | `x_zoffset_correction` | par |  | `false` | `False` | `@islogical` | Correct the channels' x and z offsets. |
 | `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's two slips: reversed scans deskewed as forward ones (W2), the tracking stages given the folders of all movies (W3); and its rotation of reversed scans' tracks by the forward angle (W20). (Python only) |
+| `numThreads` | `num_threads` | par |  | `[]` | `None` |  | Threads of the deskew and of each frame's detection (None: the CPUs available). (Python only) |
 
 ### `XR_runTracking3D` -> `petakit5d.detection.tracking.run.run_tracking`
 
-``XR_runTracking3D``: track each movie's detections into ``<results>/<file_name>``. ``data``: the condition (``condition.Condition``, as detection takes it), or MATLAB's struct array as the port holds it (``condition.struct_array``: one movie's dict, a ``StructArray``) or a sequence of the movies' structs.
+``XR_runTracking3D``: track each movie's detections into ``<results>/<file_name>``. ``data``: the condition (``condition.Condition``, as detection takes it), or MATLAB's struct array as the port holds it (``condition.struct_array``: one movie's dict, a ``StructArray``) or a sequence of the movies' structs. ``settings``: ``track_settings``'s; of its fields the tracker reads the search radii, the Brownian search's multipliers and scaling, the time window and windows, ``lenForClassify`` and ``mergeSplit`` 0 or 1, and refuses other values than ``track_settings``'s in the rest (``tracks.check_settings``: ``TrackSettingsNotPortedError``) before anything is written.
 
 Third-party MATLAB code: its header names an outside author (cmeAnalysis), with lab edits. Its validators are not shown.
 

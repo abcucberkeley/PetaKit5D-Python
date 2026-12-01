@@ -12,9 +12,11 @@ settings file.
 """
 
 import importlib.util
+import os
 from pathlib import Path
 
 import numpy as np
+import pytest
 
 from petakit5d.core.arrays import from_matlab, to_matlab
 from petakit5d.core.dtypes import NAN
@@ -22,7 +24,7 @@ from petakit5d.detection import detect, fit
 from petakit5d.matlabcompat import neighbors, signal
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, In, InPath, Tree, Value
-from petakit5d.testing.compare import EXACT, tol
+from petakit5d.testing.compare import EXACT, ignore, tol
 from petakit5d.testing.compare import tree as tree_spec
 
 _spec = importlib.util.spec_from_file_location(
@@ -578,7 +580,92 @@ def _rt_cases():
     return cs
 
 
-CASES = _cases() + _rt_cases()
+def _nan_first_code(call: str) -> str:
+    """a constant volume detected first in a session (no finite df: a NaN t threshold), then a
+    frame, then the frame in a new session: [the first call's error, the counts of detections,
+    whether the frame's two results are the same]"""
+    return (
+        REF.CLEAR_CODE
+        + "v0 = in{1}; v = in{2}; b = XR_estimate_overall_background_information(v, "
+        + "'randseed', 1); e0 = ''; n0 = -1; try, [p0, m0] = "
+        + call.format(vol="v0")
+        + "; n0 = numel(p0.x); catch err, e0 = err.identifier; end; [p1, m1] = "
+        + call.format(vol="v")
+        + "; "
+        + REF.CLEAR_CODE
+        + "[p2, m2] = "
+        + call.format(vol="v")
+        + "; out = {e0, n0, numel(p1.x), numel(p2.x), isequaln(p1, p2) && isequal(m1, m2)};"
+    )
+
+
+def _py_nan_first(detector):
+    def run(v0_m, v_m, sigma):
+        v0, v = from_matlab(v0_m), from_matlab(v_m)
+        b = detect.estimate_background(v, 1)
+        detect.clear_threshold_cache()
+        detect.clear_speedup_cache()
+        e0, n0 = "", -1.0
+        try:
+            p0, _ = detector(v0, sigma, b)
+            n0 = float(np.size(p0["x"]))
+        except Exception as err:  # noqa: BLE001 (the probe records MATLAB's error)
+            e0 = getattr(err, "identifier", type(err).__name__)
+        p1, m1 = detector(v, sigma, b)
+        detect.clear_threshold_cache()
+        detect.clear_speedup_cache()
+        p2, m2 = detector(v, sigma, b)
+        same = all(
+            np.array_equal(np.asarray(p1[k]), np.asarray(p2[k]), equal_nan=True) for k in p1
+        ) and np.array_equal(m1, m2)
+        return [e0, n0, float(np.size(p1["x"])), float(np.size(p2["x"])), bool(same)]
+
+    return run
+
+
+def _nan_first_cases() -> list[Case]:
+    """MATLAB's per-session t thresholds after a volume that gives a NaN one (docs/parity/
+    detection.md D14; Y05): MATLAB's detectors fail on it, keep no threshold, and detect the
+    next frame as a new session does; the port finds nothing in it and keeps no NaN"""
+    first = ignore(
+        "proposed (Y05, D14): MATLAB's detectors fail on a volume without a finite df "
+        "(MATLAB:structRefFromNonStruct), the port finds nothing in it"
+    )
+    inputs = {
+        "v0": Value(lambda: np.full(REF.ds_frame(0, 1).shape, 100.0)),
+        "v": Value(lambda: REF.ds_frame(0, 1)),
+    }
+    lowsnr = (
+        "XR_pointSourceDetection3D_3({vol}, in{{3}}, "
+        + REF.LOWSNR_OPTS.replace("{", "{{").replace("}", "}}")
+        + ", 'BackgroundInfo', [b, 3])"
+    )
+    speedup = "XR_pointSourceDetection3D({vol}, in{{3}}, 'BackgroundCorrection', false)"
+    return [
+        Case(
+            "psd_nan_first.lowsnr",
+            code=_nan_first_code(lowsnr),
+            args=[In("v0"), In("v"), REF.SIGMA_DS[1]],
+            nargout=5,
+            inputs=inputs,
+            python=_py_nan_first(
+                lambda v, s, b: detect.point_source_detection(v, s, background_info=np.r_[b, 3.0])
+            ),
+            compare={0: first, 1: first},
+        ),
+        Case(
+            "psd_nan_first.speedup",
+            code=_nan_first_code(speedup),
+            args=[In("v0"), In("v"), REF.SIGMA_DS[1]],
+            nargout=5,
+            inputs=inputs,
+            python=_py_nan_first(lambda v, s, b: detect.point_source_detection_speedup(v, s)),
+            compare={0: first, 1: first},
+        ),
+    ]
+
+
+CASES = _cases() + _rt_cases() + _nan_first_cases()
 
 
 @oracle.parametrize(CASES)
@@ -1312,3 +1399,255 @@ def test_the_threshold_condition_tells_the_rules_apart():
         _, weak, bright = _rt_found(k, thr)
         _, weak_alt, bright_alt = _rt_found(k, alt)
         assert weak == kept and weak_alt != kept and bright == bright_alt == 3, (k, thr, alt)
+
+
+# -- no silent wrong or partial results (Y05) ---------------------------------------------------
+
+
+def _sigmas_of(entry) -> list[float]:
+    return sorted(np.asarray(entry["s"], dtype=np.float64).ravel().tolist())
+
+
+def _tree_state(root) -> dict:
+    """every file under root with its bytes"""
+    out = {}
+    for dirpath, _, files in os.walk(root):
+        for f in files:
+            p = os.path.join(dirpath, f)
+            with open(p, "rb") as fh:
+                out[os.path.relpath(p, root)] = fh.read()
+    return out
+
+
+def test_a_frame_subset_changes_nothing_of_the_movie(tmp_path):
+    """``frames`` (the port's): the frames' entries, in the subset's own folder that is removed
+    at the end; nothing of the movie is read, written or removed, with ``overwrite`` too: a
+    later run of the movie keeps one setting"""
+    from petakit5d.detection import run
+    from petakit5d.io import matfile
+
+    REF.make_condition(tmp_path)
+    m = _movie(tmp_path)
+    other = 1.6 * SIGMA_RUN
+    for runner in (run.run_detection, run.run_detection_frame_parallel):
+        rp = str(tmp_path / runner.__name__) + os.sep
+
+        def go(sigma, runner=runner, rp=rp, **kw):
+            detect.clear_threshold_cache()
+            return runner(m, sigma=sigma, results_path=[rp], detection_method="lowSNR", **kw)[0]
+
+        (a,) = go(SIGMA_RUN, frames=[2])  # before the movie: nothing of it made
+        assert _sigmas_of(a) == _sigmas_of({"s": SIGMA_RUN})
+        assert not os.path.exists(rp)  # (not even the results folder)
+        go(SIGMA_RUN)  # the whole movie
+        before = _tree_state(rp)
+        for kw in ({}, {"overwrite": True}):
+            (b,) = go(other, frames=[2], **kw)
+            assert _sigmas_of(b) == _sigmas_of({"s": other})
+            assert _tree_state(rp) == before  # (no subset folder left either)
+        assert go(other) is None  # the movie is still done
+        fi = matfile.read_mat(rp + "Detection3D.mat")["frameInfo"]
+        assert all(_sigmas_of(e) == _sigmas_of({"s": SIGMA_RUN}) for e in fi)
+
+
+@pytest.mark.parametrize("frames", [[], [2, 2], [4], [0], [1.5], ["2"], [10**400]])
+def test_frames_must_name_distinct_frames_of_the_movie(tmp_path, frames):
+    """an empty list, repeated frames, frames outside 1 to n or not whole: the port's error
+    before anything is made, by both runners and through the MATLAB names"""
+    from petakit5d import matlab
+    from petakit5d.detection import run
+
+    REF.make_condition(tmp_path)
+    m = _movie(tmp_path)
+    rp = str(tmp_path / "R") + os.sep
+    calls = [
+        lambda: run.run_detection(m, sigma=SIGMA_RUN, results_path=[rp], frames=frames),
+        lambda: run.run_detection_frame_parallel(
+            m, sigma=SIGMA_RUN, results_path=[rp], detection_method="lowSNR", frames=frames
+        ),
+        lambda: matlab.XR_runDetection3D(
+            m, "Sigma", SIGMA_RUN, "ResultsPath", [rp], "Frames", frames
+        ),
+    ]
+    for call in calls:
+        with pytest.raises(run.FramesError) as err:
+            call()
+        assert err.value.identifier == "petakit5d:detection:badFrames"
+    assert not os.path.exists(rp)
+
+
+def test_detection3d_is_written_under_another_name_first(tmp_path, monkeypatch):
+    """Detection3D.mat marks the movie done: a write that fails leaves no such file (nor its
+    temporary one), so the next run detects the movie again instead of skipping it"""
+    import os
+
+    import pytest
+
+    from petakit5d.detection import run
+    from petakit5d.io import matfile
+
+    REF.make_condition(tmp_path)
+    m = _movie(tmp_path, frames=2)
+    real = matfile.write_mat
+
+    def killed(path, variables, **kw):
+        real(path, variables, **kw)
+        if "frameInfo" in variables:
+            raise OSError("no space left on the device")
+
+    monkeypatch.setattr(matfile, "write_mat", killed)
+    for runner in (run.run_detection, run.run_detection_frame_parallel):
+        rp = str(tmp_path / runner.__name__) + os.sep
+        detect.clear_threshold_cache()
+        with pytest.raises(OSError, match="no space left"):
+            runner(m, sigma=SIGMA_RUN, results_path=[rp], detection_method="lowSNR")
+        assert not any(n.startswith("Detection3D") for n in os.listdir(rp)), os.listdir(rp)
+    # overwrite replaces an existing file
+    monkeypatch.setattr(matfile, "write_mat", real)
+    rp = str(tmp_path / "R") + os.sep
+    os.makedirs(rp)
+    with open(rp + "Detection3D.mat", "wb") as f:
+        f.write(b"old")
+    detect.clear_threshold_cache()
+    run.run_detection(m, sigma=SIGMA_RUN, results_path=[rp], detection_method="lowSNR",
+                      overwrite=True)  # fmt: skip
+    assert len(matfile.read_mat(rp + "Detection3D.mat")["frameInfo"]) == 2
+    assert sorted(os.listdir(rp)) == ["Amira", "Detection3D.mat", "Masks"]
+
+
+def test_frame_parallel_raises_for_frames_without_a_result(tmp_path, monkeypatch):
+    """frames whose per-frame file is missing after the tasks ran (a task failed in a pool or
+    a cluster job): every movie is run, then an error naming each movie's frames (and those
+    without an input frame), not None (a skipped movie's value); no Detection3D.mat for them"""
+    import os
+
+    import pytest
+
+    from petakit5d.detection import run
+    from petakit5d.jobs import framework
+
+    REF.make_condition(tmp_path)
+    m = _movie(tmp_path)
+    m2 = dict(m)
+    ra, rb = str(tmp_path / "RA") + os.sep, str(tmp_path / "RB") + os.sep
+    orig = framework.run_tasks
+
+    def frame_2_of_a_fails(*a, **kw):
+        out = orig(*a, **kw)
+        if os.path.exists(run.detections_file(ra, 2)):
+            os.remove(run.detections_file(ra, 2))
+        return out
+
+    monkeypatch.setattr(framework, "run_tasks", frame_2_of_a_fails)
+    detect.clear_threshold_cache()
+    with pytest.raises(run.FramesFailedError, match=r"frames \[2\]") as err:
+        run.run_detection_frame_parallel(
+            [m, m2], sigma=SIGMA_RUN, results_path=[ra, rb], detection_method="lowSNR"
+        )
+    assert err.value.frames == {str(m["source"]): [2]}
+    assert err.value.identifier == "petakit5d:detection:framesFailed"
+    assert not os.path.exists(ra + "Detection3D.mat")
+    assert os.path.exists(rb + "Detection3D.mat")  # (the movie after it is done)
+    monkeypatch.setattr(framework, "run_tasks", orig)
+    assert run.run_detection_frame_parallel(
+        m, sigma=SIGMA_RUN, results_path=[ra], detection_method="lowSNR"
+    )[0] is not None  # fmt: skip
+    assert run.run_detection_frame_parallel(
+        m, sigma=SIGMA_RUN, results_path=[ra], detection_method="lowSNR"
+    ) == [None]  # fmt: skip
+    # a missing input frame (the framework counts its task done without running it): named
+    gone = dict(m)
+    cols = [np.array(c, dtype=object, copy=True) for c in m["framePathsDS"]]
+    cols[0][2, 0] = str(tmp_path / "no_such_frame.tif")
+    gone["framePathsDS"] = cols
+    with pytest.raises(run.FramesFailedError, match=r"no input frame for \[3\]"):
+        run.run_detection_frame_parallel(
+            gone, sigma=SIGMA_RUN, results_path=[str(tmp_path / "RC") + os.sep],
+            detection_method="lowSNR",
+        )  # fmt: skip
+
+
+def test_a_nan_threshold_is_not_cached():
+    """the session's t thresholds keep their first value, but not a NaN (a volume without a
+    finite df, as a constant one): it would decide every later frame's mask (nothing found)"""
+    for thr, clear in (
+        (detect.t_threshold, detect.clear_threshold_cache),
+        (detect.t_threshold_speedup, detect.clear_speedup_cache),
+    ):
+        clear()
+        assert np.isnan(thr(0.05, float("nan")))
+        a = thr(0.05, 30.0)
+        clear()
+        assert a == thr(0.05, 30.0) and np.isfinite(a)
+        assert thr(0.05, 50.0) == a  # (the first value is kept)
+    clear_all = (detect.clear_threshold_cache, detect.clear_speedup_cache)
+    v = _spots_volume("cache", SPOTS[:2])
+    for prefit in (detect.lowsnr_prefit, detect.speedup_prefit):
+        for c in clear_all:
+            c()
+        first = prefit(np.full(v.shape, 100.0), (1.3, 1.6)).t_threshold
+        after = prefit(v, (1.3, 1.6)).t_threshold
+        for c in clear_all:
+            c()
+        assert np.isnan(first) and after == prefit(v, (1.3, 1.6)).t_threshold
+
+
+def test_the_lowsnr_mask_binding_checks_its_arrays_sizes():
+    import pytest
+
+    T = np.zeros((4, 5, 6))
+    small = np.zeros((4, 5, 5))
+    m = np.zeros(T.shape, dtype=np.uint8)
+    ext = fit._ext()
+    ext.lowsnr_mask(T, T, T, T, T + 1, 27.0, 1.0, 1.0, 1, m, 1)
+    for k in range(4):
+        args = [T, T, T, T + 1]
+        args[k] = small
+        with pytest.raises(ValueError, match="T's size"):
+            ext.lowsnr_mask(T, *args, 27.0, 1.0, 1.0, 1, m, 1)
+    with pytest.raises(ValueError, match="T's size"):
+        ext.lowsnr_mask(T, T, T, T, T + 1, 27.0, 1.0, 1.0, 1, m[:, :, :5].copy(), 1)
+
+
+def test_frames_are_checked_for_every_movie_first(tmp_path, monkeypatch):
+    """frames valid for the first movie only: refused before the first is detected"""
+    from petakit5d.detection import run
+
+    def never(*a, **k):
+        raise AssertionError("a frame was detected")
+
+    monkeypatch.setattr(run, "detect_frame", never)
+    REF.make_condition(tmp_path)
+    ra, rb = str(tmp_path / "RA") + os.sep, str(tmp_path / "RB") + os.sep
+    for runner in (run.run_detection, run.run_detection_frame_parallel):
+        with pytest.raises(run.FramesError):
+            runner([_movie(tmp_path), _movie(tmp_path, frames=2)], sigma=SIGMA_RUN,
+                   results_path=[ra, rb], detection_method="lowSNR", frames=[3])  # fmt: skip
+        assert not os.path.exists(ra) and not os.path.exists(rb)
+
+
+def test_a_failed_subset_s_error_speaks_of_the_subset(tmp_path, monkeypatch):
+    from petakit5d.detection import run
+    from petakit5d.jobs import framework
+
+    REF.make_condition(tmp_path)
+    monkeypatch.setattr(framework, "run_tasks", lambda inputs, outputs, tasks, **kw: [])
+    rp = str(tmp_path / "R") + os.sep
+    with pytest.raises(run.FramesFailedError, match=r"frames \[2\] \(their tasks failed\)") as err:
+        run.run_detection_frame_parallel(_movie(tmp_path), sigma=SIGMA_RUN, results_path=[rp],
+                                         detection_method="lowSNR", frames=[2])  # fmt: skip
+    assert "Detection3D.mat" not in str(err.value) and "another caller" not in str(err.value)
+    assert "entries are not returned" in str(err.value)
+    assert not os.path.exists(rp)
+
+
+def test_a_subset_on_a_fresh_nested_results_path_leaves_no_folder(tmp_path):
+    from petakit5d.detection import run
+
+    REF.make_condition(tmp_path)
+    rp = str(tmp_path / "N" / "deeper") + os.sep
+    for runner in (run.run_detection, run.run_detection_frame_parallel):
+        detect.clear_threshold_cache()
+        runner(_movie(tmp_path), sigma=SIGMA_RUN, results_path=[rp], detection_method="lowSNR",
+               frames=[2])  # fmt: skip
+        assert not (tmp_path / "N").exists()

@@ -257,32 +257,46 @@ def _h5_value(fid, ref, name: str):
     return _h5_array(oid, name in _LOGICAL)
 
 
+def _reference_fields(g, names: Sequence[str]) -> bool:
+    """whether a v7.3 file's ``tracks`` is a struct array of two or more elements: a group whose
+    fields are arrays of object references"""
+    import h5py
+
+    return isinstance(g, h5py.Group) and all(
+        isinstance(g.get(k), h5py.Dataset) and h5py.check_dtype(ref=g[k].dtype) is not None
+        for k in names
+    )
+
+
 def read_processed_tracks(path: str, fields: Sequence[str], ia_fields: Sequence[str] = ()) -> dict:
     """The fields of the ``tracks`` struct array of a ProcessedTracks.mat (v7.3 through h5py's
     low-level interface, v7 and v6 through ``petakit5d.io.matfile``), as lists in track order:
     ``fields`` for every track, ``ia_fields`` only for the category Ia tracks (catIdx 1; None for
     the others). Arrays have MATLAB's shapes (channels x frames); structs (the buffers) are
-    dicts."""
+    dicts. A v7.3 file of one track (a scalar struct, its fields stored in place) or of none
+    (a 0 x 0 struct array), as track processing writes them, is read whole by ``read_mat``."""
     from petakit5d.io import matfile
 
     want = list(dict.fromkeys(list(fields) + ["catIdx"]))
     if matfile.mat_version(path) == "7.3":
         import h5py
 
-        with h5py.File(path, "r") as f:
-            g = f["tracks"]
-            fid = f.id
-            out = {}
-            for k in want:
-                refs = g[k][()].ravel(order="F")
-                out[k] = [_h5_value(fid, r, k) for r in refs]
-            cat = [float(v.ravel()[0]) for v in out["catIdx"]]
-            for k in ia_fields:
-                refs = g[k][()].ravel(order="F")
-                out[k] = [
-                    _h5_value(fid, r, k) if c == 1 else None for r, c in zip(refs, cat, strict=True)
-                ]
-        return out
+        with h5py.File(path, "r", locking=False) as f:
+            g = f.get("tracks")
+            if _reference_fields(g, want):
+                fid = f.id
+                out = {}
+                for k in want:
+                    refs = g[k][()].ravel(order="F")
+                    out[k] = [_h5_value(fid, r, k) for r in refs]
+                cat = [float(v.ravel()[0]) for v in out["catIdx"]]
+                for k in ia_fields:
+                    refs = g[k][()].ravel(order="F")
+                    out[k] = [
+                        _h5_value(fid, r, k) if c == 1 else None
+                        for r, c in zip(refs, cat, strict=True)
+                    ]
+                return out
     tr = matfile.read_mat(path, "tracks")["tracks"]
     els = [tr] if isinstance(tr, dict) else list(tr)
     out = {k: [e[k] for e in els] for k in want}
@@ -692,7 +706,16 @@ def get_lifetime_data(
         if overwrite or not os.path.exists(fn):
             tracks = load_tracks(os.path.join(folder, processed_tracks))
             lf = lifetime_data_from_tracks(tracks, int(d["movieLength"]), nch)
-            matfile.write_mat(fn, lf, version="7")
+            # (its existence marks the movie done: written under another name, then renamed)
+            from petakit5d.jobs.publish import remove_path, temp_path
+
+            tmp = temp_path(fn)
+            try:
+                matfile.write_mat(tmp, lf, version="7")
+                os.replace(tmp, fn)
+            finally:
+                if os.path.lexists(tmp):
+                    remove_path(tmp)
         else:
             lf = _read_lifetime_file(fn)
         movies.append(lf)

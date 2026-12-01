@@ -11,6 +11,8 @@ no or one detection and repeated positions.
 
 from __future__ import annotations
 
+import re
+
 import numpy as np
 import pytest
 
@@ -693,3 +695,123 @@ def test_linear_motion_is_not_ported():
     s["costMatrices"][0]["parameters"]["linearMotion"] = 1.0
     with pytest.raises(NotImplementedError):
         track_detections(movie_pdt(), s)
+
+
+def _changed(path, value):
+    from petakit5d.detection.tracking import track_settings
+
+    s = track_settings(radius=(3, 6), max_gap_length=2)
+    d = s
+    for k in path[:-1]:
+        d = d[k]
+    d[path[-1]] = value
+    return s
+
+
+@pytest.mark.parametrize(
+    ("path", "value", "name"),
+    [
+        (("gapCloseParam", "minTrackLen"), 5.0, "gapCloseParam.minTrackLen"),
+        (("gapCloseParam", "mergeSplit"), 2.0, "gapCloseParam.mergeSplit"),
+        (("gapCloseParam", "mergeSplit"), 3.0, "gapCloseParam.mergeSplit"),
+        (("costMatrices", 0, "parameters", "useLocalDensity"), 0.0,
+         "costMatrices(1).parameters.useLocalDensity"),
+        (("costMatrices", 1, "parameters", "useLocalDensity"), 0.0,
+         "costMatrices(2).parameters.useLocalDensity"),
+        (("costMatrices", 1, "parameters", "ampRatioLimit"), np.array([[0.7, 4.0]]),
+         "costMatrices(2).parameters.ampRatioLimit"),
+        (("costMatrices", 1, "parameters", "gapPenalty"), 1.5,
+         "costMatrices(2).parameters.gapPenalty"),
+        (("costMatrices", 1, "parameters", "resLimit"), 2.0,
+         "costMatrices(2).parameters.resLimit"),
+        (("costMatrices", 0, "parameters", "kalmanInitParam"), {"searchRadiusFirstIteration": 4},
+         "costMatrices(1).parameters.kalmanInitParam"),
+        (("costMatrices", 0, "funcName"), "costMatRandomDirectedSwitchingMotionLink",
+         "costMatrices(1).funcName"),
+        (("kalmanFunctions", "initialize"), "kalmanInitOther", "kalmanFunctions.initialize"),
+    ],
+)  # fmt: skip
+def test_settings_the_tracker_would_ignore_are_refused(tmp_path, path, value, name):
+    """u-track's settings that the port's tracker does not read (minTrackLen, the local
+    density, the amplitude ratio, the gap penalty, merges or splits only, ...) are refused off
+    track_settings' values, before trackedFeatures.mat is written (they changed nothing)"""
+    import os
+
+    from petakit5d.detection.tracking import run_tracking, track_detections
+    from petakit5d.detection.tracking.tracks import TrackSettingsNotPortedError
+    from petakit5d.io.matfile import StructArray, write_mat
+
+    s = _changed(path, value)
+    with pytest.raises(TrackSettingsNotPortedError, match=re.escape(name)) as err:
+        track_detections(movie_pdt(), s)
+    assert err.value.identifier == "petakit5d:tracking:settingNotPorted"
+    rp = str(tmp_path) + os.sep
+    fi = movie_pdt()
+    write_mat(rp + "Detection3D.mat", {"frameInfo": StructArray((1, len(fi)), tuple(fi[0]), fi)},
+              version="7.3")  # fmt: skip
+    with pytest.raises(TrackSettingsNotPortedError):
+        run_tracking({"source": str(tmp_path)}, s, results_path=[rp])
+    assert not os.path.exists(rp + "trackedFeatures.mat")
+
+
+def _track_key(tracks) -> list:
+    return [
+        (t["tracksFeatIndxCG"].tolist(), np.nan_to_num(t["seqOfEvents"]).tolist()) for t in tracks
+    ]
+
+
+@pytest.mark.parametrize(
+    ("movie", "settings"),
+    [
+        ("radius", lambda: _settings_of(radius=(2, 8), max_gap_length=2)),
+        ("radius", lambda: _settings_of(radius=(3, 6), max_gap_length=4)),
+        ("merge_split", lambda: _changed(("gapCloseParam", "mergeSplit"), 0.0)),
+        ("dense", lambda: _changed(("costMatrices", 1, "parameters", "brownStdMult"),
+                                   np.full((3, 1), 1.0))),
+        ("radius", lambda: _changed(("costMatrices", 1, "parameters", "brownScaling"),
+                                    np.array([[0.1, 0.5]]))),
+        ("radius", lambda: _changed(("costMatrices", 1, "parameters", "lenForClassify"), 2.0)),
+        ("radius", lambda: _changed(("costMatrices", 1, "parameters", "timeReachConfB"), 1.0)),
+        ("radius", lambda: _changed(("costMatrices", 0, "parameters", "nnWindow"), 1.0)),
+        ("radius", lambda: _changed(("costMatrices", 0, "parameters", "brownStdMult"), 10.0)),
+        ("dense", lambda: _changed(("costMatrices", 1, "parameters", "nnWindow"), 1.0)),
+        ("dense", lambda: _settings_of(link_radius=(2, 8), gap_radius=(3, 6), max_gap_length=2)),
+        ("dense", lambda: _settings_of(link_radius=(3, 6), gap_radius=(2, 8), max_gap_length=2)),
+    ],
+)  # fmt: skip
+def test_settings_the_tracker_reads_may_change(movie, settings):
+    """the settings the tracker reads are taken and change the tracks (the port's tracker;
+    compared with MATLAB at the demos' values only, parity TK5)"""
+    from petakit5d.detection.tracking import track_detections
+
+    frames = globals()[f"movie_{movie}"]()
+    base = _track_key(track_detections(frames)[0])
+    assert _track_key(track_detections(frames, settings())[0]) != base
+
+
+def _settings_of(**kw):
+    from petakit5d.detection.tracking import track_settings
+
+    return track_settings(**kw)
+
+
+def test_a_time_window_alone_names_the_windows():
+    """gapCloseParam.timeWindow changed alone: the windows track_settings makes from it do not
+    fit; the message says so (not "not ported"); settings without mergeSplit or linearMotion:
+    the port's error, not a KeyError"""
+    from petakit5d.detection.tracking import track_detections
+    from petakit5d.detection.tracking.tracks import TrackSettingsNotPortedError
+
+    with pytest.raises(TrackSettingsNotPortedError, match="do not fit gapCloseParam.timeWindow"):
+        track_detections(movie_pdt(), _changed(("gapCloseParam", "timeWindow"), 5.0))
+    for path in (
+        ("gapCloseParam", "mergeSplit"),
+        ("costMatrices", 0, "parameters", "linearMotion"),
+    ):
+        s = _changed(path, 0.0)
+        d = s
+        for k in path[:-1]:
+            d = d[k]
+        del d[path[-1]]
+        with pytest.raises(TrackSettingsNotPortedError, match="lack"):
+            track_detections(movie_pdt(), s)

@@ -1822,3 +1822,37 @@ def test_matlab_track_classes():
     assert list(m) == list(P.TRACK_FIELDS)
     assert m["gapVect"].dtype == bool and m["hasMultiplePeaks"].dtype == bool
     assert m["gapIdx"][0].shape == (1, 1) and isinstance(m["catIdx"], float)
+
+
+@pytest.mark.parametrize(
+    ("sigma", "pos"),
+    [
+        ((1.3, 3.5), (20.0, 15.0, 7.0)),  # z: half size 7 at plane 7 (it wrapped: empty window)
+        ((1.3, 3.5), (20.0, 15.0, 34.0)),  # z: past the last plane (it was cut short)
+        ((1.3, 1.6), (2.0, 15.0, 10.0)),  # x: at the first column
+        ((1.3, 1.6), (20.0, 39.0, 10.0)),  # y: at the last row
+    ],
+)
+def test_a_read_out_window_outside_the_frame_is_an_error(sigma, pos):
+    """the port's rule (MATLAB's behaviour here is not measured): a window past the first plane
+    wrapped (empty) and one past the last was cut short and fitted without a message"""
+    from petakit5d.detection import detect
+    from petakit5d.detection import processing as P
+
+    vol = 100.0 + synth.CounterRNG(5, "windows").normal((36, 40, 44))
+    sig = np.asarray(sigma, dtype=np.float64)
+    A_map, c_map = detect.est_gaussian_amplitude3d(vol, sig)
+    with pytest.raises(P.ProcessingError, match="not inside the frame") as err:
+        P.read_windows(vol, None, [P._Point(0, 0, "gap", *pos)], sig, A_map, c_map)
+    assert err.value.identifier == "petakit5d:processing:windowOutsideFrame"
+    inside = P._Point(0, 0, "gap", 20.0, 15.0, 18.0)
+    wins, _, _ = P.read_windows(vol, None, [inside], sig, A_map, c_map)
+    wxy, wz = P.window_half_sizes(sig)
+    assert wins[0].shape == (2 * wz + 1, 2 * wxy + 1, 2 * wxy + 1)
+
+
+def test_a_track_s_frames_round_half_away_from_zero():
+    from petakit5d.detection import processing as P
+
+    assert P._n_frames({"lifetime_s": 5.0}, 2.0) == 3  # 2.5 frames (Python's round: 2)
+    assert P._n_frames({"lifetime_s": 7.0}, 2.0) == 4

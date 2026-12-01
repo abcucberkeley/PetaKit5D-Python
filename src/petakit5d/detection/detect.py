@@ -283,13 +283,24 @@ _T_THRESHOLDS: dict[float, float] = {}
 def t_threshold(alpha: float, df: float) -> float:
     """the mask's t threshold ``tinv(16 alpha, df)``, cached per ``alpha`` as MATLAB caches it
     for a session: the first call's value is kept whatever ``df`` later calls give, so a second
-    channel (another sigma, another ``df``) uses the first channel's threshold."""
+    channel (another sigma, another ``df``) uses the first channel's threshold. A NaN (a volume
+    without a finite ``df``, e.g. a constant one) is not kept, so it does not decide the later
+    frames' (``_cached``)."""
     from petakit5d.detection import stats as _st
 
-    a = float(alpha)
-    if a not in _T_THRESHOLDS:
-        _T_THRESHOLDS[a] = _f(_st.tinv(16 * a, df))
-    return _T_THRESHOLDS[a]
+    return _cached(_T_THRESHOLDS, float(alpha), lambda: _f(_st.tinv(16 * float(alpha), df)))
+
+
+def _cached(cache: dict[float, float], key: float, compute) -> float:
+    """a session cache's value: the first one computed, unless it is NaN (then not kept: a
+    volume without a finite df, where MATLAB's detectors fail before they keep one, and later
+    frames are detected as in a new session; docs/parity/detection.md D14)"""
+    if key in cache:
+        return cache[key]
+    v = compute()
+    if not math.isnan(v):
+        cache[key] = v
+    return v
 
 
 def clear_threshold_cache() -> None:
@@ -488,13 +499,11 @@ _T_THRESHOLDS_SPEEDUP: dict[float, float] = {}
 
 def t_threshold_speedup(alpha: float, df: float) -> float:
     """the 'speedup' detector's mask threshold ``tinv(alpha, df)``, cached per ``alpha`` for the
-    session as MATLAB caches it (its own cache, apart from the lowSNR detector's)"""
+    session as MATLAB caches it (its own cache, apart from the lowSNR detector's); a NaN is not
+    kept (``_cached``)"""
     from petakit5d.detection import stats as _st
 
-    a = float(alpha)
-    if a not in _T_THRESHOLDS_SPEEDUP:
-        _T_THRESHOLDS_SPEEDUP[a] = _f(_st.tinv(a, df))
-    return _T_THRESHOLDS_SPEEDUP[a]
+    return _cached(_T_THRESHOLDS_SPEEDUP, float(alpha), lambda: _f(_st.tinv(float(alpha), df)))
 
 
 def background_corrected(vol) -> np.ndarray:

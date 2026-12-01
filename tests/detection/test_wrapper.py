@@ -865,3 +865,91 @@ def test_a_condition_without_movies_is_returned():
     with pytest.raises(wrapper.WrapperError) as err:
         wrapper.deskew_data(cond.Condition([]), aname="Analysis", matlab_quirks=True)
     assert err.value.identifier == "MATLAB:Java:InvalidInput"
+
+
+# -- the deskew's threads and memory (Y05) ------------------------------------------------------
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_the_deskew_of_a_frame_is_deskew_volume_s(tmp_path, reverse):
+    """the frame's deskew on the threads it is given: deskew_volume's result bit for bit"""
+    from types import SimpleNamespace
+
+    from petakit5d.deskew_rotate.volume import deskew_volume
+    from petakit5d.io import read_tiff, write_tiff
+
+    rng = np.random.default_rng(5)
+    raw = rng.integers(90, 400, size=(9, 14, 11)).astype(np.uint16)
+    write_tiff(raw, str(tmp_path / "raw.tif"))
+    mv = SimpleNamespace(objective_scan=False, dz=0.3, pixel_size=0.108)
+    import petakit5d.io as pio
+
+    seen = []
+    real_read, real_write = pio.read_tiff, pio.write_tiff
+
+    def spy_read(path, **kw):
+        seen.append(("read", kw.get("num_threads")))
+        return real_read(path, **kw)
+
+    def spy_write(img, path, **kw):
+        seen.append(("write", kw.get("num_threads"), os.path.basename(path).endswith(".tif")))
+        return real_write(img, path, **kw)
+
+    for nt in (1, 3):
+        out = str(tmp_path / f"ds{nt}.tif")
+        seen.clear()
+        pio.read_tiff, pio.write_tiff = spy_read, spy_write
+        try:
+            lo, hi = wrapper._deskew_frame(str(tmp_path / "raw.tif"), out, mv, 31.5, reverse, nt)
+        finally:
+            pio.read_tiff, pio.write_tiff = real_read, real_write
+        # the frame's read and write on its threads; written under a name the done test does
+        # not count, then renamed
+        assert seen == [("read", nt), ("write", nt, False)]
+        want = deskew_volume(raw.astype(np.float64), 31.5, 0.3, 0.108, reverse, crop=False)
+        got = read_tiff(out)
+        assert np.array_equal(got, want.astype(np.float32)) and (lo, hi) == (want.min(), want.max())
+    assert sorted(p.name for p in tmp_path.iterdir()) == ["ds1.tif", "ds3.tif", "raw.tif"]
+
+
+def test_the_deskew_shares_the_threads_and_fits_the_memory(monkeypatch):
+    """frames at once times threads per frame stay within the threads; the frames at once fit
+    in half the memory (each its raw frame in double, its deskewed one in double and single)"""
+    from types import SimpleNamespace
+
+    from petakit5d.core import memory, threads
+    from petakit5d.deskew_rotate.geometry import deskew_geometry
+    from petakit5d.io import imagesize
+
+    raw = (200, 2048, 2048)
+    ds = deskew_geometry(raw, 31.5, 0.3, 0.108, crop=False)[1]
+    per = 8 * np.prod(raw) + 12 * np.prod(ds)
+    mv = SimpleNamespace(objective_scan=False, dz=0.3, pixel_size=0.108, frame_paths=[["f.tif"]])
+    monkeypatch.setattr(imagesize, "get_image_size", lambda p: raw)
+    monkeypatch.setattr(threads, "resolve_threads", lambda n=None: 48 if n is None else min(n, 48))
+    for mem_frames, n_frames, num_threads, expected in (
+        (1000, 100, None, (48, 1)),
+        (1000, 3, None, (3, 16)),
+        (5.5, 100, None, (5, 9)),
+        (0.5, 100, None, (1, 48)),
+        (1000, 100, 8, (8, 1)),
+        (float("nan"), 100, None, (48, 1)),
+    ):
+        monkeypatch.setattr(memory, "get_system_memory", lambda m=mem_frames: m * 2 * per / 2**30)
+        got = wrapper._deskew_workers(mv, 31.5, n_frames, num_threads)
+        assert got == expected, (mem_frames, n_frames, num_threads, got)
+        assert got[0] * got[1] <= (num_threads or 48)
+
+
+def test_a_deskew_with_overwrite_removes_the_offsets_flags(tmp_path):
+    """the channels' xz_offset.mat describe the frames being replaced: removed before the
+    deskew again (MATLAB keeps them, parity W21), so the offsets' correction redoes the movie"""
+    d = _one_movie(tmp_path)
+    wrapper.deskew_data(d)
+    flags = [os.path.join(os.path.dirname(c[0]), "xz_offset.mat") for c in d[0].frame_paths_ds]
+    for f in flags:
+        open(f, "w").close()
+    wrapper.deskew_data(d)  # (done: skipped, the flags kept)
+    assert all(os.path.exists(f) for f in flags)
+    wrapper.deskew_data(d, overwrite=True)
+    assert not any(os.path.exists(f) for f in flags)

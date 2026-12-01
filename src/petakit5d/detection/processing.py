@@ -38,6 +38,7 @@ __all__ = [
     "EMPTY_FIELDS",
     "FIELDS17",
     "TRACK_FIELDS",
+    "ProcessingError",
     "convert_tracks",
     "process_movie",
     "rotate_tracks",
@@ -120,6 +121,14 @@ def _mat2(a) -> np.ndarray:
     if v.ndim == 1:
         return v.reshape(1, -1)
     return v
+
+
+class ProcessingError(RuntimeError):
+    """An error of the track processing; ``identifier`` is its id."""
+
+    def __init__(self, message: str, identifier: str = ""):
+        super().__init__(message)
+        self.identifier = identifier
 
 
 # -- the tracker's tracks -------------------------------------------------------------------------
@@ -492,9 +501,20 @@ def read_windows(vol, labels, points, sigma, A_map, c_map):
     s, sz = (float(v) for v in np.asarray(sigma, dtype=np.float64).ravel()[:2])
     wins, p0 = [], np.empty((len(points), 7))
     corner = np.empty((len(points), 3), dtype=np.int64)
+    nz, ny, nx = np.shape(vol)
     for i, q in enumerate(points):
         rx, ry, rz = (int(mround(v)) for v in (q.x, q.y, q.z))
         x0, y0, z0 = rx - wxy, ry - wxy, rz - wz  # 1-based first voxel
+        if min(x0, y0, z0) < 1 or rx + wxy > nx or ry + wxy > ny or rz + wz > nz:
+            # (the port's rule: a slice would wrap past the first plane, or be cut short at the
+            # last, and fit a wrong window; MATLAB's behaviour here is not measured)
+            raise ProcessingError(
+                f"the read-out window around (x, y, z) = ({q.x}, {q.y}, {q.z}) "
+                f"[{x0}:{rx + wxy}, {y0}:{ry + wxy}, {z0}:{rz + wz}] (1-based) is not inside "
+                f"the frame of {nx} x {ny} x {nz} voxels: the windows' half sizes "
+                f"({wxy}, {wz}, from sigma) are larger than the border the detections keep",
+                "petakit5d:processing:windowOutsideFrame",
+            )
         w = vol[z0 - 1 : rz + wz, y0 - 1 : ry + wxy, x0 - 1 : rx + wxy].copy()
         if labels is not None:
             lab = labels[z0 - 1 : rz + wz, y0 - 1 : ry + wxy, x0 - 1 : rx + wxy]
@@ -587,7 +607,7 @@ BUFFER_FIELDS = (
 
 
 def _n_frames(tr: dict, framerate: float) -> int:
-    return int(round(float(tr["lifetime_s"]) / framerate))
+    return int(mround(np.float64(float(tr["lifetime_s"]) / framerate)))  # (MATLAB's round)
 
 
 def init_buffers(tracks: list[dict], framerate: float, buffer=(3, 3)) -> None:

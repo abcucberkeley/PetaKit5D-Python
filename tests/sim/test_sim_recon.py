@@ -15,6 +15,7 @@ Tolerances: docs/parity/sim.md (proposed rows R1 to R6).
 from __future__ import annotations
 
 import os
+import re
 from pathlib import Path
 
 import numpy as np
@@ -125,6 +126,8 @@ def _recon_cases() -> list[Case]:
         ("recon.double", [], ["gpuPrecision", "double"], lambda: data_m()),
         ("recon.no_apodize", [], ["apodize", False], lambda: data_m()),
         ("recon.single_input", [], [], lambda: data_m(np.float32)),
+        # signed integers: the background subtraction sets the negative values to 0 (Y05)
+        ("recon.int16", [], [], lambda: data_m(np.int16)),
         ("recon.3beam", [], ["islattice", False], lambda: data_m()),
         # 20 planes: the zero order's mask (the third order's, MATLAB's quirk) is axially
         # smaller than the first orders' on this grid
@@ -233,6 +236,20 @@ def _frame_cases() -> list[Case]:
             python=py_frame,
             inputs={"d": Tree(frame_tree(), "d")},
             tree=_RECON_TREE,
+        )
+    )
+    # an odd height (35) in one chunk: the chunk widened to 36 ends past the image, MATLAB's
+    # index error outside its try (Y05)
+    cs.append(
+        Case(
+            "frame.odd_one_chunk",
+            code=_FRAME,
+            args=[InPath("d"), "data.tif"],
+            nargout=0,
+            python=py_frame,
+            inputs={"d": Tree(frame_tree(data=lambda: data_m(shape=(10, 35, 32))), "d")},
+            expect_error="MATLAB:badsubscript",
+            py_error=ERRORS,
         )
     )
     cs.append(
@@ -511,7 +528,7 @@ def test_deskew_phases_dataset_and_rotate_dataset_run_locally(tmp_path):
     assert (tmp_path / "DS" / "cell_CamA.tif").exists()
 
 
-def test_automatic_processing_deskews_then_reconstructs(tmp_path, monkeypatch):
+def test_automatic_processing_deskews_then_reconstructs(tmp_path, monkeypatch, capsys):
     from petakit5d.sim import automatic
 
     monkeypatch.setattr(automatic, "_PAUSE", 0.05)
@@ -523,6 +540,8 @@ def test_automatic_processing_deskews_then_reconstructs(tmp_path, monkeypatch):
     )  # fmt: skip
     assert (tmp_path / "DS" / "cell_CamA.tif").exists()
     assert (tmp_path / "DS" / "sim_recon" / "cell_CamA_recon.tif").exists()
+    out = capsys.readouterr().out
+    assert "Finished Deskew on 1 file(s)" in out and "Finished Recon on 1 file(s)" in out
 
 
 @pytest.mark.gpu
@@ -544,3 +563,387 @@ def test_gpu_path_runs_on_the_gpu_and_agrees_with_the_cpu(monkeypatch):
     assert paths == [True, False]
     assert isinstance(g, np.ndarray) and g.dtype == np.float32 and g.shape == c.shape
     assert np.linalg.norm(g - c) / np.linalg.norm(c) < 1e-3
+
+
+# ---------------------------------------------------------------------------------------------
+# no silent wrong or partial results (Y05)
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("given", "names"),
+    [
+        ({"na_det": 1.1, "save_16bit": True}, ["na_det", "save_16bit"]),
+        ({"pxl_dim_data": (0.2, 0.108, 0.108)}, ["pxl_dim_data"]),
+        ({"w": 1e-3, "overwrite": True, "uuid": "x"}, ["w", "overwrite"]),
+        ({"pxl_dim_psf": (0.10716535899579933, 0.11)}, ["pxl_dim_psf"]),
+    ],
+)
+def test_sim_recon_dataset_refuses_what_it_does_not_pass_on(tmp_path, given, names):
+    """the optics, voxel sizes, overwrite, save_16bit and the rest are not passed to the tasks
+    (MATLAB's wrapper would reconstruct every file with the defaults): refused, nothing run"""
+    from petakit5d.sim.dataset import sim_recon_dataset
+
+    frame_tree()(tmp_path)
+    os.rename(tmp_path / "data.tif", tmp_path / "cell_CamA.tif")
+    with pytest.raises(SimError, match=", ".join(names)) as err:
+        sim_recon_dataset(str(tmp_path), [str(tmp_path / "psf.tif")], channel_patterns=["CamA"],
+                          parse_cluster=False, use_gpu=False, **given)  # fmt: skip
+    assert err.value.identifier == "petakit5d:sim:parameterNotPassed"
+    assert not (tmp_path / "sim_recon").exists()
+
+
+def test_sim_recon_dataset_takes_the_defaults_given(tmp_path):
+    """the defaults given explicitly (a list for a tuple, [] for None) are not refused"""
+    from petakit5d.sim.dataset import sim_recon_dataset
+
+    assert sim_recon_dataset(str(tmp_path), [str(tmp_path / "psf.tif")], channel_patterns=["CamA"],
+                             parse_cluster=False, use_gpu=False, na_det=1.0, overwrite=False,
+                             pxl_dim_data=[0.16074803849369898, 0.11, 0.11], crop=[],
+                             erode_maskfile="") == []  # fmt: skip
+
+
+def test_the_sim_wrappers_take_job_settings(tmp_path):
+    """job settings a wrapper does not pass on change no file: accepted; cpus_per_task,
+    slurm_param and the dataset wrappers' job_log_dir, which they do not pass to the framework,
+    with a warning"""
+    import warnings
+
+    from petakit5d.sim import automatic
+    from petakit5d.sim.dataset import deskew_phases_dataset, rotate_3d_dataset, sim_recon_dataset
+    from petakit5d.sim.recon import SimWarning
+
+    d = str(tmp_path)
+    jobs = {"uuid": "x", "max_trial_num": 5, "unit_wait_time": 1, "master_cpu": True,
+            "cpu_max_mem": 100, "large_file": True}  # fmt: skip
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", SimWarning)
+        assert sim_recon_dataset(d, [d + "/psf.tif"], parse_cluster=False, use_gpu=False,
+                                 split_jobs_by_channel_pattern=True, **jobs) == []  # fmt: skip
+        assert deskew_phases_dataset(d, 0.108, 0.3, parse_cluster=False, chunk_size=(9, 9, 9),
+                                     overlap=3, max_sub_volume=1e6, **jobs) == []  # fmt: skip
+        assert rotate_3d_dataset(d, 0.108, 0.3, parse_cluster=False, max_sub_volume=1e6,
+                                 **jobs) == []  # fmt: skip
+    for call in (
+        lambda: sim_recon_dataset(d, [d + "/psf.tif"], parse_cluster=False, cpus_per_task=24),
+        lambda: deskew_phases_dataset(d, 0.108, 0.3, parse_cluster=False, job_log_dir=d),
+        lambda: automatic.sim_recon_automatic_processing(
+            d, parse_cluster=False, use_gpu=False, slurm_param="-p other"
+        ),
+    ):
+        with pytest.warns(SimWarning) as rec:
+            call()
+        assert [w.message.identifier for w in rec if isinstance(w.message, SimWarning)].count(
+            "petakit5d:sim:parameterNotUsed"
+        ) == 1
+
+
+def test_the_matlab_names_of_the_sim_wrappers_refuse_too(tmp_path):
+    """through the MATLAB-name layer: refused off the defaults, taken at them (an empty folder:
+    nothing to run)"""
+    d, psf = str(tmp_path), [str(tmp_path / "psf.tif")]
+    for call, off in (
+        (lambda *o: matlab.simRecon_data_wrapper(d, psf, "parseCluster", False, *o),
+         ("NA_det", 1.1)),
+        (lambda *o: matlab.deskewPhases_data_wrapper(d, 0.108, 0.3, "parseCluster", False, *o),
+         ("Save16bit", True)),
+        (lambda *o: matlab.Rotate3D_data_wrapper(d, 0.108, 0.3, "parseCluster", False, *o),
+         ("Overwrite", True)),
+        (lambda *o: matlab.simReconAutomaticProcessing(d, "parseCluster", False, "useGPU", False,
+                                                       *o),
+         ("Overwrite", True)),
+    ):  # fmt: skip
+        call()
+        with pytest.raises(SimError) as err:
+            call(*off)
+        assert err.value.identifier == "petakit5d:sim:parameterNotPassed"
+
+
+def _python_pool_in_forked_child() -> None:
+    from petakit5d.sim import recon as R
+
+    out = np.zeros(64)
+
+    def fn(lo, hi):
+        out[lo:hi] = 1
+
+    R._par(64, fn, 4)
+    os._exit(0 if out.all() else 3)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this platform")
+def test_the_python_thread_pools_work_in_a_forked_child():
+    """the Python thread pools of the reconstruction (``recon._par``) only: a child forked
+    after the parent's pools started their threads gets new pools (the kept executors have no
+    threads in the child: their work never ran, the child hung). The C++ kernels' OpenMP pools
+    in a forked child are not covered here: the package-wide fork handling covers them."""
+    import multiprocessing
+    import threading
+    import warnings
+
+    from petakit5d.sim import recon as R
+
+    barrier = threading.Barrier(4)
+    R._par(4, lambda lo, hi: barrier.wait(30), 4)  # (all 4 threads must start to pass)
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)  # (fork of a threaded process)
+        p = multiprocessing.get_context("fork").Process(target=_python_pool_in_forked_child)
+        p.start()
+    p.join(60)
+    if p.is_alive():
+        p.kill()
+        p.join()
+        pytest.fail("the forked child hung in the SIM Python thread pool")
+    assert p.exitcode == 0
+
+
+def _chunks_fail(monkeypatch):
+    from petakit5d.sim import recon as R
+
+    def boom(*a, **k):
+        raise R.SimError("no memory left")
+
+    monkeypatch.setattr(R, "sim_recon_volume", boom)
+
+
+def _ids(rec, ident):
+    return [w for w in rec if getattr(w.message, "identifier", "") == ident]
+
+
+def test_failed_chunks_are_reported(tmp_path, monkeypatch):
+    """MATLAB leaves a chunk whose reconstruction fails 0 and publishes the file: kept, with a
+    warning that counts them and gives the first error, and a file beside the result naming
+    them, which a later complete result removes"""
+    from petakit5d.io import read_tiff
+    from petakit5d.sim.file import failed_chunks_file, sim_recon_file
+    from petakit5d.sim.recon import SimWarning
+
+    _chunks_fail(monkeypatch)
+    frame_tree()(tmp_path)
+    d = str(tmp_path) + "/"
+    with pytest.warns(SimWarning) as rec:
+        sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False)
+    (w,) = [x.message for x in _ids(rec, "petakit5d:sim:chunksFailed")]
+    assert "1 of 1 chunks failed" in str(w) and "no memory left" in str(w)
+    result = d + "sim_recon/data_recon.tif"
+    assert not read_tiff(result).any()
+    with open(failed_chunks_file(result)) as f:
+        assert "chunk 1: SimError: no memory left" in f.read()
+    monkeypatch.undo()
+    os.remove(result)
+    sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False)
+    assert read_tiff(result).any() and not os.path.exists(failed_chunks_file(result))
+
+
+@pytest.mark.parametrize("wrapper", ["dataset", "automatic"])
+def test_failed_chunks_reach_the_caller_of_a_stage(tmp_path, monkeypatch, capsys, wrapper):
+    """the tasks' failed chunks (as a cluster job would leave them: the file beside the
+    result): the dataset wrapper and the automatic stage warn the caller, each time"""
+    import warnings
+
+    from petakit5d.sim import automatic
+    from petakit5d.sim.dataset import sim_recon_dataset
+
+    _chunks_fail(monkeypatch)
+    monkeypatch.setattr(automatic, "_PAUSE", 0.05)
+    frame_tree()(tmp_path)
+    os.rename(tmp_path / "data.tif", tmp_path / "cell_CamA.tif")
+    d = str(tmp_path)
+    if wrapper == "dataset":
+
+        def call(**kw):
+            sim_recon_dataset(d, [d + "/psf.tif"], channel_patterns=["CamA"],
+                              parse_cluster=False, use_gpu=False, **kw)  # fmt: skip
+
+    else:
+
+        def call(**kw):
+            automatic.sim_recon_automatic_processing(
+                d, psfs=[d + "/psf.tif"], channel_patterns=["CamA"], parse_cluster=False,
+                use_gpu=False, par_pool_size=2, deskew=False, **kw,
+            )  # fmt: skip
+
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("default")
+        call()
+        call()  # (results exist: skipped, the failed chunks still reported)
+    stage = [w for w in _ids(rec, "petakit5d:sim:chunksFailed") if "cell_CamA_recon.tif" in str(
+        w.message) and "results" in str(w.message)]  # fmt: skip
+    assert len(stage) == 2
+    if wrapper == "automatic":
+        assert "Finished Recon on 1 file(s)" in capsys.readouterr().out
+
+
+def test_the_rotate_hint_names_only_what_rotate_file_takes(tmp_path):
+    from petakit5d.sim.dataset import rotate_3d_dataset
+
+    with pytest.raises(SimError) as err:
+        rotate_3d_dataset(str(tmp_path), 0.108, 0.3, parse_cluster=False,
+                          s_cmos_camera_flip=True)  # fmt: skip
+    assert "rotate_file" not in str(err.value)
+    with pytest.raises(SimError, match="rotate_file takes overwrite"):
+        rotate_3d_dataset(str(tmp_path), 0.108, 0.3, parse_cluster=False, overwrite=True)
+
+
+@pytest.mark.parametrize("how", ["flags", "raises", "no_output"])
+def test_a_failed_stage_of_the_automatic_processing_is_reported(tmp_path, monkeypatch, capsys,
+                                                                how):  # fmt: skip
+    """a stage whose tasks have no result (the framework's done flags false, as a cluster job
+    that failed gives them; its call raised; or a done flag without its output, as for a task
+    whose input went away): "Failed ..." and a warning each time, not "Finished ..." (MATLAB
+    reports every stage finished: its futures are not read)"""
+    import warnings
+
+    from petakit5d.jobs import framework
+    from petakit5d.sim import automatic
+
+    def failed(inputs, outputs, tasks, **kw):
+        if how == "raises":
+            raise RuntimeError("no GPU")
+        return [how == "no_output"] * len(outputs)
+
+    monkeypatch.setattr(automatic, "_PAUSE", 0.05)
+    monkeypatch.setattr(framework, "run_tasks", failed)
+    frame_tree()(tmp_path)
+    os.rename(tmp_path / "data.tif", tmp_path / "cell_CamA.tif")
+    want = "RuntimeError: no GPU" if how == "raises" else "1 of 1 tasks have no result"
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("default")
+        for _ in range(2):  # (the same text twice: shown twice)
+            automatic.sim_recon_automatic_processing(
+                str(tmp_path), psfs=[str(tmp_path / "psf.tif")], channel_patterns=["CamA"],
+                parse_cluster=False, use_gpu=False, par_pool_size=2, deskew=False,
+            )  # fmt: skip
+    got = _ids(rec, "petakit5d:sim:stageFailed")
+    assert len(got) == 2 and all(re.search(f"Recon on 1 file.*{want}", str(w.message)) for w in got)
+    out = capsys.readouterr().out
+    assert "Finished" not in out and out.count("Failed Recon on 1 file(s)") == 2
+
+
+@pytest.mark.parametrize(
+    ("dtype", "background", "expected"),
+    [
+        (np.int16, 105, [0, 5, 0]),
+        (np.int16, 104.5, [0, 6, 0]),
+        (np.int32, 105, [0, 5, 0]),
+        (np.uint16, 105, [0, 5, 0]),
+        (np.float32, 105, [0, 5, 0]),
+    ],
+)
+def test_background_subtraction_sets_negative_values_to_0(dtype, background, expected):
+    """``data = data - Background; data(data < 0) = 0`` in the data's class: signed integers
+    too (they kept their negative values)"""
+    from petakit5d.sim.recon import _subtract_background
+
+    d = _subtract_background(np.array([100, 110, 90], dtype=dtype), background)
+    assert d.dtype == np.dtype(dtype) and d.tolist() == expected
+
+
+def test_an_odd_size_in_one_chunk_is_matlabs_index_error(tmp_path):
+    """the chunk widened to an even size ends past the image: MATLAB's index error, nothing
+    written (a NumPy slice clipped it: an odd chunk, the result's last row left 0)"""
+    from petakit5d.sim.file import sim_recon_file
+
+    frame_tree(data=lambda: data_m(shape=(10, 35, 32)))(tmp_path)
+    d = str(tmp_path) + "/"
+    with pytest.raises(SimError, match="Index in position 1 exceeds array bounds") as err:
+        sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False)
+    assert err.value.identifier == "MATLAB:badsubscript"
+    assert not os.path.exists(d + "sim_recon/data_recon.tif")
+
+
+def test_the_deskewed_phases_are_written_under_another_name_first(tmp_path, monkeypatch):
+    """the DS file marks the deskew task done and is the reconstruction's input: a write that
+    fails leaves neither it nor its temporary file (which the stages' listings do not match)"""
+    import petakit5d.io as pio
+    from petakit5d.sim.file import deskew_phases_file
+
+    frame_tree(psf=False)(tmp_path)
+    real = pio.write_tiff
+    names = []
+
+    def killed(img, path, **kw):
+        names.append(os.path.basename(path))
+        real(img, path, **kw)
+        raise OSError("no space left on the device")
+
+    monkeypatch.setattr(pio, "write_tiff", killed)
+    with pytest.raises(OSError, match="no space left"):
+        deskew_phases_file(str(tmp_path / "data.tif"), 0.108, 0.3)
+    assert names and not names[0].endswith(".tif")
+    assert os.listdir(tmp_path / "DS") == []
+    monkeypatch.setattr(pio, "write_tiff", real)
+    deskew_phases_file(str(tmp_path / "data.tif"), 0.108, 0.3)
+    assert os.listdir(tmp_path / "DS") == ["data.tif"]
+
+
+def test_the_deskewed_phases_keep_a_result_another_writer_published(tmp_path, monkeypatch):
+    """a result that appears while the deskew runs (another writer's) is kept (jobs.publish's
+    rule); one that was there before the call is rewritten (a direct call, as MATLAB's)"""
+    import petakit5d.io as pio
+    from petakit5d.io import read_tiff
+    from petakit5d.sim.file import deskew_phases_file
+
+    frame_tree(psf=False)(tmp_path)
+    final = tmp_path / "DS" / "data.tif"
+    real = pio.write_tiff
+
+    def other_writer_first(img, path, **kw):
+        real(img, path, **kw)
+        real(np.ones((2, 3, 4), np.float32), str(final))
+
+    monkeypatch.setattr(pio, "write_tiff", other_writer_first)
+    deskew_phases_file(str(tmp_path / "data.tif"), 0.108, 0.3)
+    assert read_tiff(str(final)).shape == (2, 3, 4)
+    assert os.listdir(tmp_path / "DS") == ["data.tif"]
+    monkeypatch.setattr(pio, "write_tiff", real)
+    deskew_phases_file(str(tmp_path / "data.tif"), 0.108, 0.3)
+    assert read_tiff(str(final)).shape != (2, 3, 4)
+
+
+def test_overwrite_replaces_the_result_and_its_failed_chunks_file(tmp_path, monkeypatch):
+    """with overwrite an existing result is replaced (MATLAB's movefile), and the failed chunks
+    file follows the result published: a run whose chunks fail over a complete result, then a
+    complete run over that"""
+    from petakit5d.io import read_tiff
+    from petakit5d.sim.file import failed_chunks_file, sim_recon_file
+
+    frame_tree()(tmp_path)
+    d = str(tmp_path) + "/"
+    result = d + "sim_recon/data_recon.tif"
+    sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False)
+    assert read_tiff(result).any() and not os.path.exists(failed_chunks_file(result))
+    _chunks_fail(monkeypatch)
+    with pytest.warns(Warning):
+        sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False, overwrite=True)
+    assert not read_tiff(result).any() and os.path.exists(failed_chunks_file(result))
+    monkeypatch.undo()
+    sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False, overwrite=True)
+    assert read_tiff(result).any() and not os.path.exists(failed_chunks_file(result))
+
+
+def test_a_failed_replace_keeps_the_failed_chunks_file(tmp_path, monkeypatch):
+    """a zeros result with its failed chunks file, then an overwrite whose replace fails (a
+    viewer holds the file on Windows): the zeros result keeps its file"""
+    from petakit5d.io import read_tiff
+    from petakit5d.sim.file import failed_chunks_file, sim_recon_file
+
+    frame_tree()(tmp_path)
+    d = str(tmp_path) + "/"
+    result = d + "sim_recon/data_recon.tif"
+    _chunks_fail(monkeypatch)
+    with pytest.warns(Warning):
+        sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False)
+    monkeypatch.undo()
+    real = os.replace
+
+    def held(src, dst):
+        if os.path.normpath(os.fspath(dst)) == os.path.normpath(result):
+            raise PermissionError("the file is open in another program")
+        return real(src, dst)
+
+    monkeypatch.setattr(os, "replace", held)
+    with pytest.raises(PermissionError):
+        sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False, overwrite=True)
+    monkeypatch.undo()
+    assert not read_tiff(result).any() and os.path.exists(failed_chunks_file(result))

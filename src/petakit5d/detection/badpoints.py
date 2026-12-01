@@ -154,8 +154,10 @@ def stage12(sr):
 
 def bg_bin(cnt, e, pq):
     """the bin with the largest count among bins 1..round((pq - e(1)) / w) (first on ties)"""
+    from petakit5d.core.dtypes import mround
+
     w = e[1] - e[0]
-    k = int(round((pq - e[0]) / w))
+    k = int(mround(np.float64((pq - e[0]) / w)))  # (MATLAB's round: half away from zero)
     k = max(1, min(k, cnt.size))
     return int(np.argmax(cnt[:k])) + 1, k
 

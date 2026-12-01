@@ -132,7 +132,11 @@ def run_tracking(
     """``XR_runTracking3D``: track each movie's detections into ``<results>/<file_name>``.
     ``data``: the condition (``condition.Condition``, as detection takes it), or MATLAB's struct
     array as the port holds it (``condition.struct_array``: one movie's dict, a ``StructArray``)
-    or a sequence of the movies' structs."""
+    or a sequence of the movies' structs. ``settings``: ``track_settings``'s; of its fields the
+    tracker reads the search radii, the Brownian search's multipliers and scaling, the time
+    window and windows, ``lenForClassify`` and ``mergeSplit`` 0 or 1, and refuses other values
+    than ``track_settings``'s in the rest (``tracks.check_settings``:
+    ``TrackSettingsNotPortedError``) before anything is written."""
     from petakit5d.io.matfile import read_mat
 
     del parallel_method

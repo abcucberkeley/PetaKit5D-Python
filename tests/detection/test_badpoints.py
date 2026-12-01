@@ -611,3 +611,14 @@ def test_the_smoothing_takes_conv_for_a_dip_in_the_first_bins():
     assert BP.M.median(np.asarray(dip)[np.array(lst) - 1]) == 14.0
     assert BP.smooth_rule(dip, lst, [1], locs, 60) == (True, True)
     assert BP.smooth_rule(shallow, lst, [1], locs, 60) == (True, False)
+
+
+def test_the_background_bin_rounds_half_away_from_zero():
+    """``round((pq - e(1)) / w)`` is MATLAB's round (half away from zero), not Python's (half
+    to even: 2.5 gave bin 2)"""
+    from petakit5d.detection import badpoints
+
+    cnt = np.array([1.0, 2.0, 9.0, 4.0, 1.0])
+    e = np.arange(6.0)
+    assert badpoints.bg_bin(cnt, e, 2.5) == (3, 3)
+    assert badpoints.bg_bin(cnt, e, 1.5) == (2, 2)

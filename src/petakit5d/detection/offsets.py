@@ -22,7 +22,26 @@ included:
 - only channel 1's ``xz_offset.mat`` decides whether a movie is done (without ``overwrite``);
 - the lock ``<DS of channel 1>/xz_offset.tmp`` makes a second run skip the movie; ``*.tmp``
   files under that folder older than ``5 * nF * nCh`` minutes are removed first (MATLAB's
-  ``chunk_lock_clean``; MATLAB misses them when the path holds the text ``tmp`` elsewhere);
+  ``chunk_lock_clean``; MATLAB misses them when the path holds the text ``tmp`` elsewhere).
+  The port's differences (parity W21), for every run, with or without ``overwrite``, in this
+  order: (0) a finished movie (every channel's flag, no marker, no ``overwrite``) is skipped
+  before any lock is made; (1) a live lock (another run's, or a killed run's until it is old):
+  the movie is skipped with a warning (``OffsetWarning``, each time) and nothing is changed;
+  (2) else the failure marker ``<channel 1's folder>/xz_offset_failed.txt``: ``OffsetError``
+  (``petakit5d:detection:xzOffsetFailed``), nothing changed, the message listing the recovery
+  (deskew again with overwrite, delete the marker, delete each channel's ``xz_offset.mat``,
+  run again); (3) else the flags, as MATLAB. With ``overwrite`` the movie's flags are removed
+  (strictly) when the run starts, after the lock and the marker, before the estimate. When the
+  padding starts the run checks that the lock is still its own (else
+  ``petakit5d:detection:xzOffsetLockLost``, no frame padded), the marker is written (strictly:
+  no padding without it), a run that fails removes only the flags it wrote, and the marker is
+  removed only after the last flag; an error before the marker is written leaves none. The
+  lock is made atomically with an id, its time is refreshed as the run goes (so its age is the
+  time since the last progress), a run removes only its own, and channel 1's padding keeps
+  the lock in the new folder. MATLAB leaves its lock: its reruns skip silently until the lock
+  is old, then estimate again from half-padded frames. As in MATLAB, everything keys on the
+  first channel of the run's sorted channels: a run over another channel set does not see the
+  marker;
 - channels are sorted by name for the estimate (``data`` is returned as given);
 - with one chosen frame and three or more channels the median runs along the row (MATLAB's
   ``median`` of a row vector), and the padding step fails as in MATLAB;
@@ -45,7 +64,9 @@ from petakit5d.params import Param, register
 __all__ = [
     "XZOFF_SHIFTS",
     "ZOFF_SHIFTS",
+    "FAILED_MARKER",
     "OffsetError",
+    "OffsetWarning",
     "correct_xz_offset_data",
     "pick_offset",
     "xz_correlations",
@@ -57,11 +78,132 @@ ZOFF_SHIFTS = tuple(range(-5, 6))
 
 
 class OffsetError(RuntimeError):
-    """An error MATLAB raises here; ``identifier`` is its error id."""
+    """An error MATLAB raises here; ``identifier`` is its error id (the port's own:
+    ``petakit5d:detection:xzOffsetFailed``, a movie whose correction failed partway)."""
 
     def __init__(self, message: str, identifier: str = ""):
         super().__init__(message)
         self.identifier = identifier
+
+
+class OffsetWarning(UserWarning):
+    """The port's warning here: a movie skipped for a lock (``identifier``)."""
+
+    identifier = "petakit5d:detection:xzOffsetLocked"
+
+
+FAILED_MARKER = "xz_offset_failed.txt"  # (not *.tmp: the lock cleaning removes those)
+
+
+def _take_lock(lock: str) -> str | None:
+    """the lock made by this call (its id written in it), or None when it exists"""
+    import uuid
+
+    try:
+        fd = os.open(lock, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o664)
+    except FileExistsError:
+        return None
+    me = uuid.uuid4().hex
+    with os.fdopen(fd, "w") as f:
+        f.write(me)
+    return me
+
+
+def _owns_lock(lock: str, me: str) -> bool:
+    try:
+        with open(lock) as f:
+            return f.read().strip() == me
+    except OSError:
+        return False
+
+
+def _touch_lock(lock: str, me: str) -> None:
+    """the lock's time set to now while it is still this run's (its age is then the time since
+    the run's last progress)"""
+    if _owns_lock(lock, me):
+        try:
+            os.utime(lock)
+        except OSError:
+            pass
+
+
+def _release_lock(lock: str, me: str) -> None:
+    """remove the lock only if it is still this call's"""
+    try:
+        with open(lock) as f:
+            if f.read().strip() != me:
+                return
+        os.remove(lock)
+    except OSError:
+        pass
+
+
+def _write_marker(marker: str, what: str, padded: Sequence[str], strict: bool = False) -> None:
+    """the failure marker; best effort (an error here never replaces the run's own), but
+    ``strict`` for the first write, before any frame is padded"""
+    try:
+        with open(marker, "w") as f:
+            f.write(f"{what}; channels padded: {', '.join(padded) if padded else 'none'}")
+    except OSError:
+        if strict:
+            raise
+
+
+def _remove_quietly(path: str) -> None:
+    try:
+        os.remove(path)
+    except OSError:
+        pass
+
+
+def _warn_every_time(w: Warning, stacklevel: int = 2) -> None:
+    """``warnings.warn`` without Python's once-per-text-and-place rule (the filters apply)"""
+    import sys
+    import warnings
+
+    f = sys._getframe(stacklevel)
+    warnings.warn_explicit(
+        w, type(w), f.f_code.co_filename, f.f_lineno, module=f.f_globals.get("__name__"),
+        registry=None, module_globals=f.f_globals,
+    )  # fmt: skip
+
+
+def _warn_locked(source: str, lock: str, minutes: float, marker: str) -> None:
+    import time
+
+    try:
+        age = (time.time() - os.path.getmtime(lock)) / 60
+    except OSError:
+        age = 0.0
+    _warn_every_time(
+        OffsetWarning(
+            f"xz-offset correction of '{source}' skipped, nothing changed: the lock {lock} "
+            f"exists ({age:.0f} minutes old; another run is correcting this movie, or a run was "
+            f"killed; it is cleared when it is {minutes:g} minutes old). If no run is correcting "
+            "this movie, delete the lock and run again; if a killed run had started padding, the "
+            f"next run, once the lock is gone, stops at the marker {marker} and lists the "
+            "recovery."
+        ),
+        stacklevel=4,  # (the caller of correct_xz_offset_data, past the registry's wrapper)
+    )
+
+
+def _failed_error(m: Any, marker: str, flags: Sequence[str]) -> OffsetError:
+    """the error of a run that finds the failure marker (it changes nothing)"""
+    try:
+        with open(marker) as f:
+            what = f.read().strip()
+    except OSError:
+        what = ""
+    return OffsetError(
+        f"xz-offset correction of '{m.source}' failed or was killed while padding ({what}); "
+        "its DS frames may be half padded (the channels padded keep their padding), and "
+        "nothing was changed now. To recover: (1) deskew the movie again with overwrite, "
+        f"(2) delete {marker}, (3) delete each channel's flag file: {', '.join(flags)}, "
+        "(4) run the correction again. (A marker left on a finished movie, by a kill after its "
+        "last flag, is recovered the same way.)",
+        "petakit5d:detection:xzOffsetFailed",
+    )
 
 
 def _ranges(off: int, n: int) -> tuple[slice, slice]:
@@ -196,9 +338,12 @@ def _sorted_channels(movie) -> Any:
     return m
 
 
-def _pad_frames(paths: Sequence[str], ds_path: str, pad: np.ndarray) -> None:
+def _pad_frames(
+    paths: Sequence[str], ds_path: str, pad: np.ndarray, keep: Sequence[str] = ()
+) -> None:
     """write each frame padded by ``pad`` (rows x, z; columns before, after) as single into
-    ``<ds_path>_tmp_xz_correct/``, then replace ``ds_path`` by that folder"""
+    ``<ds_path>_tmp_xz_correct/``, then replace ``ds_path`` by that folder; the files ``keep``
+    (the lock, whoever's it is) are moved into the new folder first"""
     from petakit5d.io import read_tiff, write_tiff
 
     out_dir = ds_path + "_tmp_xz_correct"
@@ -216,22 +361,34 @@ def _pad_frames(paths: Sequence[str], ds_path: str, pad: np.ndarray) -> None:
         im2[zb : zb + nz, :, xb : xb + nx] = im.astype(np.float64)
         name = os.path.splitext(os.path.basename(p))[0]
         write_tiff(im2, os.path.join(out_dir, name + ".tif"))
+    for k in keep:
+        if os.path.exists(os.path.join(ds_path, k)):
+            shutil.copy2(os.path.join(ds_path, k), os.path.join(out_dir, k))
     shutil.rmtree(ds_path)
     os.replace(out_dir, ds_path)
 
 
 def _save_flag(path: str, xzoff: np.ndarray, pad_mat: np.ndarray, channels: Sequence[str]) -> None:
+    """``xz_offset.mat``, whose existence marks the channel done: written under another name
+    (not ``*.tmp``, which the lock cleaning removes), then renamed into place"""
     from petakit5d.io import write_mat
+    from petakit5d.jobs.publish import remove_path, temp_path
 
-    write_mat(
-        path,
-        {
-            "xzoff_mat": xzoff,  # MATLAB's size; write_mat takes the values by index
-            "pad_mat": pad_mat,
-            "channels": list(channels),
-        },
-        version="7.3",
-    )
+    tmp = temp_path(path)
+    try:
+        write_mat(
+            tmp,
+            {
+                "xzoff_mat": xzoff,  # MATLAB's size; write_mat takes the values by index
+                "pad_mat": pad_mat,
+                "channels": list(channels),
+            },
+            version="7.3",
+        )
+        os.replace(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            remove_path(tmp)
 
 
 def _movies_from_matlab(x: Any) -> Any:
@@ -299,43 +456,115 @@ def correct_xz_offset_data(
         chosen = list(range(1, n_f + 1)) if n_f < 3 else [1, int(_round((n_f - 1) / 2)), n_f]
         xzoff = np.zeros((len(chosen), n_ch - 1, 2))
         ds_path = os.path.dirname(m.frame_paths_ds[0][0])
-        if os.path.isfile(os.path.join(ds_path, "xz_offset.mat")) and not overwrite:
+        all_flags = [os.path.join(os.path.dirname(c[0]), "xz_offset.mat") for c in m.frame_paths_ds]
+        # (beside channel 1's DS folder, which channel 1's padding replaces)
+        marker = os.path.join(os.path.dirname(ds_path), FAILED_MARKER)
+        # 0. a finished movie (every flag, no marker, no overwrite): done, before any lock is
+        # made (MATLAB's test, first; a folder that cannot be written is no obstacle then)
+        if (
+            not overwrite
+            and all(os.path.isfile(fl) for fl in all_flags)
+            and not os.path.exists(marker)
+        ):
             continue
-        _lock_clean(ds_path, 5 * len(m.frame_paths_ds[0]) * n_ch)
+        # 1. a live lock: another run (or a killed one, until the lock is old): skip, change
+        # nothing (MATLAB skips without a word)
+        minutes = 5 * len(m.frame_paths_ds[0]) * n_ch
+        _lock_clean(ds_path, minutes)
         tmp = os.path.join(ds_path, "xz_offset.tmp")
-        if os.path.exists(tmp):
+        try:
+            me = _take_lock(tmp)
+        except FileNotFoundError:  # (channel 1's DS folder gone: a kill in its padding)
+            if os.path.exists(marker):
+                raise _failed_error(m, marker, all_flags) from None
+            raise
+        if me is None:
+            _warn_locked(m.source, tmp, minutes, marker)
             continue
-        open(tmp, "w").close()
-        src = m.frame_paths_ds if ds else m.frame_paths
-        for k, f in enumerate(chosen):
-            prim = _read_frame(src[0][f - 1], s_cmos_camera_flip)
-            for j in range(1, n_ch):
-                other = _read_frame(src[j][f - 1], s_cmos_camera_flip)
-                xzoff[k, j - 1, :] = xz_offset_estimation_3d(prim, other)
-        xmove = np.concatenate(([0.0], np.trunc(_median_rows(xzoff[:, :, 0]))))
-        zmove = np.concatenate(([0.0], np.trunc(_median_rows(xzoff[:, :, 1]))))
-        xpad = np.abs(xmove[:, None] - np.array([xmove.min(), xmove.max()])[None, :])
-        zpad = np.abs(zmove[:, None] - np.array([zmove.min(), zmove.max()])[None, :])
-        pad_mat = np.stack((xpad, zpad), axis=2)  # nCh x [before after] x [x z]
-        for j in range(n_ch - 1, -1, -1):
-            ds_j = os.path.dirname(m.frame_paths_ds[j][0])
-            flag_j = os.path.join(ds_j, "xz_offset.mat")
-            if os.path.isfile(flag_j) and not overwrite:
-                continue
-            if j >= pad_mat.shape[0]:
-                raise OffsetError(
-                    "Index in position 1 exceeds array bounds.", "MATLAB:badsubscript"
-                )
-            cur = pad_mat[j].T  # rows x, z; columns before, after
-            if np.all(cur == 0):
+        # 2. a failure marker: raise, change nothing
+        if os.path.exists(marker):
+            _release_lock(tmp, me)
+            raise _failed_error(m, marker, all_flags)
+        # 3. the flags: channel 1's marks the movie done (without overwrite)
+        if os.path.isfile(all_flags[0]) and not overwrite:
+            _release_lock(tmp, me)
+            continue
+        padded: list[str] = []
+        flags: list[str] = []
+        try:
+            if overwrite:
+                # the movie's flags go first, strictly, before the estimate: no frame has
+                # changed yet, and a run that stops now leaves a movie without flags, which the
+                # next run corrects from its frames, with or without overwrite
+                for fl in all_flags:
+                    if os.path.lexists(fl):
+                        os.remove(fl)
+            src = m.frame_paths_ds if ds else m.frame_paths
+            for k, f in enumerate(chosen):
+                prim = _read_frame(src[0][f - 1], s_cmos_camera_flip)
+                for j in range(1, n_ch):
+                    other = _read_frame(src[j][f - 1], s_cmos_camera_flip)
+                    xzoff[k, j - 1, :] = xz_offset_estimation_3d(prim, other)
+                _touch_lock(tmp, me)  # (progress: the age rule clears no live run's lock)
+            xmove = np.concatenate(([0.0], np.trunc(_median_rows(xzoff[:, :, 0]))))
+            zmove = np.concatenate(([0.0], np.trunc(_median_rows(xzoff[:, :, 1]))))
+            # MATLAB's min and max leave NaN out (one channel of one frame: the median of 1 x 0
+            # is NaN)
+            xpad = np.abs(xmove[:, None] - _min_max(xmove)[None, :])
+            zpad = np.abs(zmove[:, None] - _min_max(zmove)[None, :])
+            pad_mat = np.stack((xpad, zpad), axis=2)  # nCh x [before after] x [x z]
+            for j in range(n_ch - 1, -1, -1):
+                ds_j = os.path.dirname(m.frame_paths_ds[j][0])
+                flag_j = os.path.join(ds_j, "xz_offset.mat")
+                if os.path.isfile(flag_j) and not overwrite:
+                    continue
+                if j >= pad_mat.shape[0]:
+                    raise OffsetError(
+                        "Index in position 1 exceeds array bounds.", "MATLAB:badsubscript"
+                    )
+                cur = pad_mat[j].T  # rows x, z; columns before, after
+                if not np.all(cur == 0):
+                    # 4. the marker is on disk before a frame changes and until the last flag:
+                    # a run killed while padding leaves it too. Its first write is strict (no
+                    # padding without it); with overwrite the movie's older flags go right
+                    # after it, so a half-padded movie never looks done
+                    if not padded:
+                        if not _owns_lock(tmp, me):
+                            raise OffsetError(
+                                f"xz-offset correction of '{m.source}': the lock {tmp} was "
+                                "taken over by another run (this run's had grown old), which "
+                                "may have corrected the movie; no frame was padded by this "
+                                "run",
+                                "petakit5d:detection:xzOffsetLockLost",
+                            )
+                        _write_marker(marker, "padding in progress", [], strict=True)
+                    padded.append(f"{m.channels[j]} (started)")
+                    _write_marker(marker, "padding in progress", padded)
+                    _pad_frames(m.frame_paths_ds[j][:n_f], ds_j, cur, keep=("xz_offset.tmp",))
+                    padded[-1] = m.channels[j]
+                    _write_marker(marker, "padding in progress", padded)
+                    _touch_lock(tmp, me)
                 _save_flag(flag_j, xzoff, pad_mat, m.channels)
-                continue
-            _pad_frames(m.frame_paths_ds[j][:n_f], ds_j, cur)
-            _save_flag(flag_j, xzoff, pad_mat, m.channels)
-        if os.path.exists(tmp):
-            os.remove(tmp)
+                flags.append(flag_j)
+        except BaseException as err:
+            # (MATLAB leaves its lock and nothing else: its reruns skip the movie silently until
+            # the lock is old, then estimate again from half-padded frames. The port: parity W21)
+            for fl in flags:  # (so that a rerun after the recovery redoes every channel)
+                _remove_quietly(fl)
+            if padded:  # frames changed: the marker stays, with the error
+                _write_marker(marker, f"{type(err).__name__}: {err}", padded)
+            _release_lock(tmp, me)
+            raise
+        if padded:
+            _remove_quietly(marker)
+        _release_lock(tmp, me)
         print("Done!", end="")
     return data
+
+
+def _min_max(v: np.ndarray) -> np.ndarray:
+    """MATLAB's ``[min(v), max(v)]``: NaN left out (NaN only if every value is NaN)"""
+    return np.array([np.fmin.reduce(v), np.fmax.reduce(v)])
 
 
 def _round(x: float) -> float:

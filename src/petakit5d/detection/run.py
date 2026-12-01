@@ -37,6 +37,8 @@ __all__ = [
     "FIELD_ORDER",
     "AmiraNotWrittenWarning",
     "CameraSettingsError",
+    "FramesError",
+    "FramesFailedError",
     "assemble_frame",
     "camera_threshold",
     "camera_type",
@@ -109,6 +111,27 @@ class CameraSettingsError(RuntimeError):
     def __init__(self, identifier: str, message: str):
         super().__init__(message)
         self.identifier = identifier
+
+
+class FramesFailedError(RuntimeError):
+    """frames whose per-frame result is missing after the frame-parallel runner's tasks ran
+    (they failed, their input frame is missing, or another caller holds them), raised after
+    every movie was run; ``frames``: per movie (its ``source``) the frames (1-based)"""
+
+    identifier = "petakit5d:detection:framesFailed"
+
+    def __init__(self, message: str, frames: dict[str, list[int]]):
+        super().__init__(message)
+        self.frames = frames
+
+
+class _MovieFailed(Exception):
+    """a movie's frames without a result (``missing``), of them those without an input frame;
+    ``subset``: a run of ``frames``"""
+
+    def __init__(self, missing: list[int], no_input: list[int], subset: bool = False):
+        super().__init__(missing)
+        self.missing, self.no_input, self.subset = missing, no_input, subset
 
 
 class AmiraNotWrittenWarning(UserWarning):
@@ -712,11 +735,17 @@ def run_detection(
     (``max_mixtures`` matters only with mixtures). ``write_amira``: MATLAB's Amira writer fails
     and writes nothing; an empty ``Amira/Detection`` folder stays, and the port warns once per
     movie (``AmiraNotWrittenWarning``, where MATLAB's runner warns without an identifier).
-    ``frames``: only these frames (1-based; the port's); ``residual_sigma_threshold``: the
-    camera threshold, by default as MATLAB finds it from the settings file above ``source``
-    (``camera_threshold``: 3 for sCMOS cameras; none, NaN, without such a file:
-    ``runner_camera_threshold``); each frame's detector gets the residual threshold of it and
-    the frame's noise (``residual_threshold``). Returns per movie its ``frameInfo`` entries."""
+    ``frames``: only these frames (1-based, distinct, from 1 to the movie's number of frames,
+    else ``FramesError``, ``petakit5d:detection:badFrames``; the port's): a subset changes
+    nothing of the movie. Its masks are made in a folder of its own,
+    ``<results_path>subset_<uuid>``, removed when the run ends (a killed run leaves it: it can
+    be deleted), and its entries are returned; no ``Detection3D.mat`` (which stands for the
+    whole movie), no mask in ``Masks``, whatever ``overwrite`` says;
+    ``residual_sigma_threshold``: the camera threshold, by default as MATLAB finds it from the
+    settings file above ``source`` (``camera_threshold``: 3 for sCMOS cameras; none, NaN,
+    without such a file: ``runner_camera_threshold``); each frame's detector gets the residual
+    threshold of it and the frame's noise (``residual_threshold``). Returns per movie its
+    ``frameInfo`` entries."""
     if sigma is None or np.size(sigma) == 0:
         raise ValueError("run_detection: give sigma (MATLAB asks for it interactively)")
     if mode != "xyzAc":
@@ -739,9 +768,10 @@ def run_detection(
         raise NotImplementedError("run_detection: WindowSize: the default (empty) is ported")
     movies = _movies(data)
     paths = _results_paths(results_path, movies)
+    _check_frames_of(frames, movies)
     out: list[list[dict] | None] = []
     for mv, rp in zip(movies, paths, strict=True):
-        if not overwrite and os.path.isfile(rp + "Detection3D.mat"):
+        if frames is None and not overwrite and os.path.isfile(rp + "Detection3D.mat"):
             out.append(None)
             continue
         out.append(
@@ -749,6 +779,7 @@ def run_detection(
                 mv,
                 sigma,
                 rp,
+                overwrite=bool(overwrite),
                 window_size=window_size,
                 detection_method=detection_method,
                 background_correction=bool(background_correction),
@@ -766,6 +797,7 @@ def _run_movie(
     sigma,
     results_path: str,
     *,
+    overwrite: bool,
     window_size,
     detection_method: str,
     background_correction: bool,
@@ -774,22 +806,46 @@ def _run_movie(
     residual_sigma_threshold,
     num_threads,
 ) -> list[dict]:
-    """one movie of ``run_detection``"""
-    from petakit5d.io import read_tiff, write_tiff
-
+    """one movie of ``run_detection`` (``Detection3D.mat`` only for the whole movie)"""
     chans = [os.path.normpath(c) for c in _strings(data["channels"])]
     src = os.path.normpath(str(data["source"]))
     master = chans.index(src) if src in chans else 0
     paths = _frame_paths(data["framePathsDS"])
     nframes = len(paths[master])
-    sel = range(1, nframes + 1) if frames is None else [int(f) for f in frames]
+    sel = range(1, nframes + 1) if frames is None else _check_frames(frames, nframes)
     thr = residual_sigma_threshold
     if thr is None:
         thr = runner_camera_threshold(data["source"])
+    kw = {"detection_method": detection_method, "background_correction": background_correction,
+          "window_size": window_size}  # fmt: skip
+    if frames is not None:  # a subset: nothing of the movie's is read, written or removed
+        sub = _subset_dir(results_path)
+        try:
+            return _detect_frames(
+                paths, sel, nframes, sigma, data, master, thr, num_threads, sub, **kw
+            )
+        finally:
+            _remove_subset(sub)
     masks = results_path + os.sep + "Masks"
     os.makedirs(masks, exist_ok=True)
     if write_amira:
         os.makedirs(os.path.join(results_path, "Amira", "Detection"), exist_ok=True)
+    entries = _detect_frames(
+        paths, sel, nframes, sigma, data, master, thr, num_threads, masks, **kw
+    )
+    _write_detection3d(results_path + "Detection3D.mat", entries, replace=overwrite)
+    if write_amira:
+        _warn_amira(results_path)
+    return entries
+
+
+def _detect_frames(
+    paths, sel, nframes, sigma, data, master, thr, num_threads, mask_dir, *, detection_method,
+    background_correction, window_size,
+) -> list[dict]:  # fmt: skip
+    """``run_detection``'s frames in order, each frame's dmask written to ``mask_dir``"""
+    from petakit5d.io import read_tiff, write_tiff
+
     entries = []
     for k in sel:
         vols = [read_tiff(paths[ch][k - 1]) for ch in range(len(paths))]
@@ -805,12 +861,91 @@ def _run_movie(
             background_correction=background_correction,
             window=window_size,
         )
-        write_tiff(dm, os.path.join(masks, dmask_name(k, nframes)))
+        write_tiff(dm, os.path.join(mask_dir, dmask_name(k, nframes)))
         entries.append(entry)
-    _write_detection3d(results_path + "Detection3D.mat", entries)
-    if write_amira:
-        _warn_amira(results_path)
     return entries
+
+
+class FramesError(ValueError):
+    """``frames`` that cannot be a subset of the movie (empty, not whole numbers, repeated, or
+    outside 1 to the number of frames); ``identifier``: the port's"""
+
+    identifier = "petakit5d:detection:badFrames"
+
+
+def _movie_nframes(data: dict) -> int:
+    """a movie's number of frames (its master channel's DS frames)"""
+    chans = [os.path.normpath(c) for c in _strings(data["channels"])]
+    src = os.path.normpath(str(data["source"]))
+    master = chans.index(src) if src in chans else 0
+    return len(_frame_paths(data["framePathsDS"])[master])
+
+
+def _check_frames_of(frames, movies) -> None:
+    """``frames`` checked against every movie before any is run (``_check_frames``)"""
+    if frames is not None:
+        for mv in movies:
+            _check_frames(frames, _movie_nframes(mv))
+
+
+def _check_frames(frames, nframes: int) -> list[int]:
+    """``frames`` as a list of frame numbers, refused (``FramesError``) unless it names
+    distinct whole frames from 1 to ``nframes``"""
+    a = np.asarray(frames, dtype=object).reshape(-1)
+    numbers = all(
+        isinstance(x, int | float | np.integer | np.floating) and not isinstance(x, bool | np.bool_)
+        for x in a
+    )
+    try:
+        v = np.asarray(a, dtype=np.float64) if numbers and a.size else np.array([np.nan])
+    except (OverflowError, TypeError, ValueError):  # (a number too large for a double)
+        v = np.array([np.nan])
+    bad = (
+        a.size == 0
+        or not numbers
+        or not np.all(np.isfinite(v))
+        or not np.all(v == np.floor(v))
+        or len(set(v.tolist())) != v.size
+        or not np.all((v >= 1) & (v <= nframes))
+    )
+    if bad:
+        raise FramesError(
+            f"frames {frames!r}: give distinct whole frame numbers from 1 to {nframes} (the "
+            "movie's frames), or None for all of them"
+        )
+    return [int(x) for x in v]
+
+
+def _subset_dir(results_path: str) -> str:
+    """a run of ``frames`` (a subset): its own folder ``<results_path>subset_<uuid>`` for its
+    masks and per-frame files; nothing of the movie's is read, written or removed. Removed
+    when the run ends; a run that was killed leaves it (it can be deleted)"""
+    from petakit5d.core.ids import get_uuid
+
+    d = f"{results_path}subset_{get_uuid()}"
+    made = []  # (the folders makedirs makes for it, deepest first: a fresh movie's)
+    parent = os.path.dirname(d)
+    while parent and not os.path.isdir(parent):
+        made.append(parent)
+        parent = os.path.dirname(parent)
+    os.makedirs(d, exist_ok=True)
+    _MADE_BY_SUBSET[d + os.sep] = made
+    return d + os.sep
+
+
+_MADE_BY_SUBSET: dict[str, list[str]] = {}
+
+
+def _remove_subset(path: str) -> None:
+    """the subset's folder, and the folders it made if they are empty"""
+    from petakit5d.jobs.publish import remove_path
+
+    remove_path(path)
+    for parent in _MADE_BY_SUBSET.pop(path, []):
+        try:
+            os.rmdir(parent)  # (only if empty)
+        except OSError:
+            pass
 
 
 def _entry_row(e: dict) -> dict:
@@ -818,12 +953,25 @@ def _entry_row(e: dict) -> dict:
     return {f: (e[f] if f != "dRange" else list(e[f])) for f in FIELD_ORDER}
 
 
-def _write_detection3d(path: str, entries: list[dict]) -> None:
+def _write_detection3d(path: str, entries: list[dict], *, replace: bool) -> None:
+    """``Detection3D.mat``, whose existence marks the movie done: written under a temporary
+    name and renamed into place (``replace``: over an existing one; else another caller's,
+    published first, is kept)"""
     from petakit5d.io import matfile
+    from petakit5d.jobs.publish import publish_result, remove_path, temp_path
 
     rows = [_entry_row(e) for e in entries]
     fi = matfile.StructArray((1, len(rows)), FIELD_ORDER, rows)
-    matfile.write_mat(path, {"frameInfo": fi}, version="7.3")
+    tmp = temp_path(path)
+    try:
+        matfile.write_mat(tmp, {"frameInfo": fi}, version="7.3")
+        if replace:
+            os.replace(tmp, path)
+        else:
+            publish_result(tmp, path)
+    finally:
+        if os.path.lexists(tmp):
+            remove_path(tmp)
 
 
 # -- XR_runDetection3D_frame_parallel ------------------------------------------------------------
@@ -850,13 +998,15 @@ def frame_task(
     background_correction: bool = False,
     window_size=None,
     num_threads: int | None = None,
+    subset_dir: str | None = None,
 ) -> None:
     """One frame of ``run_detection_frame_parallel`` (a task of the job framework): frame ``k``
     (1-based) of every channel (``frame_paths``, the DS frames in channel order) detected as
     ``run_detection`` does it (``detect_frame``), its dmask written to
     ``<results_path>/Masks/dmask_<k>.tif``, then its entry published as
     ``detections_file(results_path, k)`` (MAT v7.3, the variable ``frameInfo_k``), last and by
-    one rename, since the file's existence marks the task done."""
+    one rename, since the file's existence marks the task done. ``subset_dir`` (a run of a
+    subset of frames): the dmask and the file go there instead (``Detection_F_<k>.mat``)."""
     from petakit5d.io import matfile, read_tiff, write_tiff
     from petakit5d.jobs.publish import publish_result, temp_path
 
@@ -873,8 +1023,13 @@ def frame_task(
         background_correction=bool(background_correction),
         window=window_size,
     )
-    write_tiff(dm, os.path.join(results_path + os.sep + "Masks", dmask_name(int(k), int(nframes))))
-    out = detections_file(results_path, int(k))
+    mask_dir = subset_dir or results_path + os.sep + "Masks"
+    write_tiff(dm, os.path.join(mask_dir, dmask_name(int(k), int(nframes))))
+    out = (
+        detections_file(results_path, int(k))
+        if subset_dir is None
+        else f"{subset_dir}Detection_F_{int(k)}.mat"
+    )
     tmp = temp_path(out)
     matfile.write_mat(tmp, {"frameInfo_k": _entry_row(entry)}, version="7.3")
     publish_result(tmp, out)
@@ -985,8 +1140,15 @@ def run_detection_frame_parallel(
     variable ``frameInfo_k``, the frame's ``frameInfo`` entry); a frame whose file exists is not
     run again, and a task another caller holds (its ``Detection_F_<k>.tmp`` marker, fresh) is
     left to it, as MATLAB's job framework does, so several callers share a movie's frames.
-    When every frame's file exists, ``Detection3D.mat`` is written from them (else the movie
-    gives None); ``Detection3D.mat`` existing counts as all frames done.
+    When every frame's file exists, ``Detection3D.mat`` is written from them (under a temporary
+    name, then renamed); ``Detection3D.mat`` existing counts as all frames done. If a frame's
+    file is still missing after the tasks ran (the task failed, or another caller holds it),
+    ``FramesFailedError`` (``petakit5d:detection:framesFailed``), raised after every movie was
+    run, names each movie's frames and those without an input frame: a movie skipped because
+    its result exists is None in the result. With ``frames`` (the port's) as
+    ``run_detection``'s: the subset's per-frame files and masks are made in its own folder
+    ``<results_path>subset_<uuid>`` (removed when the run ends; a killed run leaves it), its
+    entries returned, and nothing of the movie is read, written or removed.
 
     Three differences from MATLAB (its quirks that are bugs; docs/parity/detection.md D11 to
     D13): ``overwrite`` true removes the movie's ``Detection3D.mat`` and per-frame files first,
@@ -1037,6 +1199,7 @@ def run_detection_frame_parallel(
     del max_mixtures  # (only with mixtures)
     movies = _movies(data)
     paths = _results_paths(results_path, movies)
+    _check_frames_of(frames, movies)
     jobs = {
         "parse_cluster": bool(parse_cluster),
         "local_worker_num": int(local_worker_num),
@@ -1047,13 +1210,15 @@ def run_detection_frame_parallel(
     if job_log_dir:
         jobs["job_log_dir"] = job_log_dir
     out: list[list[dict] | None] = []
+    failed: dict[str, list[int]] = {}
+    lines = []
     for mv, rp in zip(movies, paths, strict=True):
         final = rp + "Detection3D.mat"
-        if os.path.isfile(final) and not overwrite:
+        if frames is None and os.path.isfile(final) and not overwrite:
             out.append(None)
             continue
-        out.append(
-            _run_movie_frame_parallel(
+        try:
+            entries = _run_movie_frame_parallel(
                 mv,
                 sigma,
                 rp,
@@ -1067,6 +1232,30 @@ def run_detection_frame_parallel(
                 num_threads=num_threads,
                 jobs=jobs,
             )
+        except _MovieFailed as err:
+            source = str(mv["source"])
+            failed[source] = err.missing
+            why = (
+                "their tasks failed"
+                if err.subset
+                else "their tasks failed, or another caller still holds them; Detection3D.mat "
+                "not written"
+            )
+            if err.no_input:
+                why = f"no input frame for {err.no_input}; the others: {why}"
+            lines.append(f"{source}: frames {err.missing} ({why})")
+            entries = None
+        out.append(entries)
+    if failed:
+        raise FramesFailedError(
+            "run_detection_frame_parallel: frames without a result"
+            + (
+                " (the other movies' entries are not returned): "
+                if frames is not None
+                else " (the other movies are done): "
+            )
+            + "; ".join(lines),
+            failed,
         )
     return out
 
@@ -1095,49 +1284,71 @@ def _run_movie_frame_parallel(
     master = chans.index(src) if src in chans else 0
     fpaths = _frame_paths(data["framePathsDS"])
     nframes = len(fpaths[master])
-    sel = list(range(1, nframes + 1)) if frames is None else [int(f) for f in frames]
+    whole = frames is None
+    sel = list(range(1, nframes + 1)) if whole else _check_frames(frames, nframes)
     thr = residual_sigma_threshold
     if thr is None:
         # (MATLAB's frame-parallel runner stops on the camera search's errors and drops every
         # detection without a camera threshold: D13; the port follows XR_runDetection3D)
         thr = runner_camera_threshold(data["source"])
     final = results_path + "Detection3D.mat"
-    outputs = [detections_file(results_path, k) for k in sel]
-    if overwrite:
-        for p in [final, *outputs]:
-            if os.path.isfile(p):
-                os.remove(p)
-    os.makedirs(results_path + os.sep + "Masks", exist_ok=True)
-    os.makedirs(os.path.dirname(outputs[0]) if outputs else results_path, exist_ok=True)
+    inputs = [fpaths[master][k - 1] for k in sel]
     s = np.array(sigma, dtype=np.float64, ndmin=2).tolist()
     z_aniso = float(np.asarray(data["zAniso"]).reshape(-1)[0])
-    tasks = [
-        Task.of(
-            frame_task,
-            [fpaths[ch][k - 1] for ch in range(len(fpaths))],
-            k,
-            nframes,
-            s,
-            z_aniso,
-            master,
-            float(thr),
-            results_path,
-            detection_method=detection_method,
-            background_correction=background_correction,
-            window_size=None,
-            num_threads=num_threads,
+    # a subset (``frames``) works in a folder of its own and changes nothing of the movie
+    sub = None if whole else _subset_dir(results_path)
+    try:
+        outputs = [
+            detections_file(results_path, k) if whole else f"{sub}Detection_F_{k}.mat" for k in sel
+        ]
+        if whole:
+            if overwrite:
+                for p in [final, *outputs]:
+                    if os.path.isfile(p):
+                        os.remove(p)
+            os.makedirs(results_path + os.sep + "Masks", exist_ok=True)
+            os.makedirs(os.path.dirname(outputs[0]) if outputs else results_path, exist_ok=True)
+        tasks = [
+            Task.of(
+                frame_task,
+                [fpaths[ch][k - 1] for ch in range(len(fpaths))],
+                k,
+                nframes,
+                s,
+                z_aniso,
+                master,
+                float(thr),
+                results_path,
+                detection_method=detection_method,
+                background_correction=background_correction,
+                window_size=None,
+                num_threads=num_threads,
+                subset_dir=sub,
+            )
+            for k in sel
+        ]
+        framework.run_tasks(
+            inputs, outputs, tasks, final_out_fullpath=final if whole else "", **jobs
         )
-        for k in sel
-    ]
-    framework.run_tasks(
-        [fpaths[master][k - 1] for k in sel], outputs, tasks, final_out_fullpath=final, **jobs
-    )
-    if write_amira:
-        os.makedirs(os.path.join(results_path, "Amira", "Detection"), exist_ok=True)
-        _warn_amira(results_path)
-    if not all(os.path.isfile(p) for p in outputs):
-        return None
-    entries = [_read_frame_entry(p) for p in outputs]
-    if not os.path.isfile(final):
-        _write_detection3d(final, entries)
+        if write_amira and whole:
+            os.makedirs(os.path.join(results_path, "Amira", "Detection"), exist_ok=True)
+            _warn_amira(results_path)
+        missing = [k for k, p in zip(sel, outputs, strict=True) if not os.path.isfile(p)]
+        if missing:
+            if whole and os.path.isfile(final):  # (another caller finished the movie)
+                from petakit5d.io import matfile
+
+                fi = matfile.read_mat(final, "frameInfo")["frameInfo"]
+                fi = [fi] if isinstance(fi, dict) else list(fi)
+                return [
+                    {f: (list(e[f]) if f == "dRange" else e[f]) for f in FIELD_ORDER} for e in fi
+                ]
+            no_input = [k for k, p in zip(sel, inputs, strict=True) if not os.path.exists(p)]
+            raise _MovieFailed(missing, no_input, subset=not whole)
+        entries = [_read_frame_entry(p) for p in outputs]
+    finally:
+        if sub is not None:
+            _remove_subset(sub)
+    if whole and not os.path.isfile(final):
+        _write_detection3d(final, entries, replace=False)
     return entries

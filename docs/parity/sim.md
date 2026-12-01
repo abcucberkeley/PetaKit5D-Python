@@ -34,14 +34,32 @@ MATLAB R2024b on Linux x86-64 (GPU: an A100).
 | R5 | `simRecon` and the files of `simReconFrame` on the CPU | max <= 2e-4 of the largest value, relative L2 <= 1e-4 | `simRecon` 2.2e-6, 3.0e-6; files 2.2e-6 (small chunks 2.2e-5, 1.1e-5; odd chunks 1.4e-5, 9.3e-6, with NaN in MATLAB's places, 21 % of the voxels; uint16 1.5e-5: +-1 in 0.2 % of the voxels); the 2020 data 1.5e-6, 8.4e-7 | R1 to R4 through the reconstruction: the refined shift vectors (R3) and the weights fitted on the overlaps move and scale the bands (more in small chunks, each refined on its own); rounding to uint16 at .5 |
 | R6 | the same on a GPU (CuPy against MATLAB's gpuArray) | max <= 1e-4 of the largest value, relative L2 <= 5e-5 | 2.4e-6, 2.2e-6 (A100; the 2020 data 1.2e-6, 6.6e-7) | single precision in both, cuFFT plans (11.0.8, decision 0003) and element-wise kernels of CuPy against MATLAB's |
 
+## The port's refusals and warnings (proposed by Y05, 2026-12-01)
+
+| Row | What | MATLAB | The port |
+|---|---|---|---|
+| R7 | the parameters a wrapper does not pass on to its tasks and that change the files it makes: `simRecon_data_wrapper`'s optics (`NA_det`, `NA_ext`, `nimm`, `wvl_em`, `wvl_ext`, `w`, `apodize`, `islattice`), voxel sizes (`pxl_dim_data`, `pxl_dim_PSF`), `norientations`, `lattice_angle`, `normalize_orientations`, `Overwrite`, `Save16bit`, `flipZstack`, `maxSubVolume`, `EdgeErosion`, `ErodeMaskfile`, `SaveMaskfile`, `EdgeSoften`, `zEdgeSoften`, `Crop`, `zFlip`, `GenMaxZproj`, `ResizeImages`; `deskewPhases_data_wrapper`'s `Overwrite`, `Save16bit`, `flipZstack`, `EdgeErosion`, `ErodeMaskfile`, `SaveMaskfile`, `EdgeSoften`, `zEdgeSoften`, `Crop`, `zFlip`, `GenMaxZproj`, `ResizeImages`; `Rotate3D_data_wrapper`'s `sCMOSCameraFlip`, `Overwrite`, `flipZstack`, `Crop`, `EdgeSoften`, `zEdgeSoften`; `simReconAutomaticProcessing`'s `Overwrite`, `flipZstack`, `maxSubVolume`, `EdgeSoften`, `zEdgeSoften`, `Crop`, `zFlip`, `GenMaxZproj`, `ResizeImages` | the wrappers' function strings name only some parameters, so every file is processed with the defaults of the others and nothing is said (the lab's code as RV1 read it; the wrappers fail in today's tree before that, see the notes) | refused when given another value than the default: `SimError` `petakit5d:sim:parameterNotPassed`, naming them (and the file function that takes those it takes), before anything runs. The job settings they do not pass on (`uuid`, `maxTrialNum`, `unitWaitTime`, `masterCPU`, `CPUMaxMem`, `largeFile`, ...) are accepted; `cpusPerTask` and `jobLogDir` of the dataset wrappers and `SlurmParam` of the automatic processing, which they do not pass to the job framework as given, with a warning (`petakit5d:sim:parameterNotUsed`). The wrappers are not extended (the user, 2026-11-20) |
+| R8 | a chunk of `simReconFrame` whose reconstruction fails; a stage of `simReconAutomaticProcessing` that fails (its call raises, or its tasks end without results, as a failed cluster job's do) | the chunk is left 0 and the file published (the line "chunk k failed!!!!!!!!!!!!" only), so later runs skip it; every stage is reported "Finished" (its future is not read). From the lab's code as RV1 read it, not from a case: MATLAB's runs of these wrappers fail earlier in today's tree | chunks: the same files and lines, a warning `SimWarning` `petakit5d:sim:chunksFailed` in the task's process, and the file `<name>_recon_failed_chunks.txt` beside the result it belongs to (written before the result is placed, a stale one removed only after a complete result is in place; with `Overwrite` a result that existed when the call started is replaced, as MATLAB's `movefile` does; a result another writer publishes during the call is kept), which the stage and `simRecon_data_wrapper` read, so the caller is warned in cluster mode too ("Finished ..." then a `chunksFailed` warning naming the results). Stages: "Failed <stage>: ..." and a warning `petakit5d:sim:stageFailed` with the error or the number of tasks without a result (the framework's flags and the outputs), instead of "Finished". Each of these warnings shows every time |
+
 ## Notes
 
 - `simRecon` with `wVer` 2 fails in MATLAB ("Reference to a cleared variable denom.",
   `MATLAB:refClearedVar`); the port raises the same error before computing.
 - The dataset wrappers and `simReconAutomaticProcessing` fail in today's MATLAB tree (they pass
-  `cpuOnlyNodes`, which the job framework no longer takes); the port runs them as written. Their
-  oracle cases record MATLAB's error only; the port's wrappers are tested on their own, and the
-  frame functions they run are compared with MATLAB's.
+  `cpuOnlyNodes`, which the job framework no longer takes); the port runs them as written, but
+  refuses the parameters they would drop (R7). Their oracle cases record MATLAB's error only;
+  the port's wrappers are tested on their own, and the frame functions they run are compared
+  with MATLAB's.
+- An odd width or height in one chunk (the image narrower than `ChunkSize`): the chunk widened
+  to an even size ends past the image, MATLAB's index error (`MATLAB:badsubscript`, outside the
+  chunk's `try`), and the port's (case `frame.odd_one_chunk`). Signed integer data: the
+  background subtraction sets negative values to 0, as for the other classes (`recon.int16`).
+- Forked processes (`multiprocessing`'s fork start method, after the parent reconstructed): the
+  reconstruction's Python thread pools are made again in the child, so they do not wait for
+  threads the child does not have. The C++ kernels' OpenMP thread pools have the same problem in
+  every module of the package (a forked child that calls them with more than one thread hangs);
+  the package-wide fork handling covers them, not this page's fix. Until then use the spawn or
+  forkserver start method.
 - sim3D's reconstruction is not the original 2020 workflow's: by default each order is
   Wiener-filtered by its own OTF (`wVer` 1; the original: by the sum of the shifted OTFs, `wVer`
   0), the OTF is interpolated linearly (the original: cubic) and the masks are moved by a rounded

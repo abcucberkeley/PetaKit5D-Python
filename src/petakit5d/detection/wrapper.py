@@ -217,20 +217,68 @@ def _save_settings(path: str, movie: Any) -> None:
 
 
 def _deskew_frame(
-    src: str, dst: str, movie: Any, skew_angle: float, reverse: bool
+    src: str, dst: str, movie: Any, skew_angle: float, reverse: bool, num_threads: int | None = None
 ) -> tuple[float, float]:
-    from petakit5d.deskew_rotate.volume import deskew_volume
+    """one DS frame: ``deskew_volume``'s deskew (``deskewFrame3D``, 'linear', no crop) of the
+    frame in double, written as single; its read, deskew and write each on ``num_threads``
+    threads"""
+    from petakit5d.deskew_rotate.geometry import deskew_geometry
     from petakit5d.io import read_tiff, write_tiff
+    from petakit5d.matlabcompat.warp import imwarp
 
-    v = np.asarray(read_tiff(src), dtype=np.float64)
+    v = np.asarray(read_tiff(src, num_threads=num_threads), dtype=np.float64)
     if bool(np.asarray(movie.objective_scan).reshape(-1)[0]):
         ds = v
     else:
-        ds = deskew_volume(
-            v, float(skew_angle), float(movie.dz), float(movie.pixel_size), reverse, crop=False
+        t, size, _ = deskew_geometry(
+            v.shape if v.ndim == 3 else (1, *v.shape),
+            float(skew_angle),
+            float(movie.dz),
+            float(movie.pixel_size),
+            reverse=bool(reverse),
+            crop=False,
         )
-    write_tiff(ds.astype(np.float32), dst)
+        ds = imwarp(v, t, "linear", output_size=size, num_threads=num_threads)
+    # written under a name the done test (``*.tif*`` files) does not count, then renamed: a
+    # deskew killed while writing leaves no frame that counts, only its ``.pk5d_<hex>.partial``
+    # file, which nothing reads and which can be deleted (L8)
+    import uuid
+
+    tmp = os.path.join(os.path.dirname(dst), f".pk5d_{uuid.uuid4().hex}.partial")
+    try:
+        write_tiff(ds.astype(np.float32), tmp, num_threads=num_threads)
+        os.replace(tmp, dst)
+    finally:
+        if os.path.lexists(tmp):
+            os.remove(tmp)
     return float(ds.min()), float(ds.max())
+
+
+def _deskew_workers(movie: Any, skew_angle: float, n_frames: int, num_threads: int | None):
+    """frames deskewed at once and threads per frame: the threads (``num_threads``, None: the
+    CPUs available) shared among the frames, as many frames as fit in half the memory (each
+    holds its raw frame in double, its deskewed one in double and in single; no limit when the
+    memory is unknown)"""
+    import math
+
+    from petakit5d.core.memory import get_system_memory
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.deskew_rotate.geometry import deskew_geometry
+    from petakit5d.io.imagesize import get_image_size
+
+    nt = resolve_threads(num_threads)
+    workers = max(1, min(nt, n_frames))
+    mem = get_system_memory() * 2.0**30 / 2
+    if workers > 1 and math.isfinite(mem):
+        raw = tuple(int(n) for n in get_image_size(movie.frame_paths[0][0])[:3])
+        ds = raw
+        if not bool(np.asarray(movie.objective_scan).reshape(-1)[0]):
+            ds = deskew_geometry(
+                raw, float(skew_angle), float(movie.dz), float(movie.pixel_size), crop=False
+            )[1]
+        per = 8 * math.prod(raw) + 12 * math.prod(ds)
+        workers = max(1, min(workers, int(mem // per)))
+    return workers, max(1, nt // workers)
 
 
 class _Isstr:
@@ -297,8 +345,11 @@ def _deskew_movies(
     """deskewData's work (module docstring): the DS frames of every movie, ``settings.mat`` and
     ``dynRange.mat`` (in ``<source><aname>``: ``_results_name``). Returns ``data`` unchanged.
     ``reverse``: deskewData's ``'Reverse'`` for all movies (False, as in MATLAB); None, each
-    movie's scan direction (``reversed``: the wrapper's, W2). ``num_threads`` frames are deskewed
-    at once (None: the CPUs available)."""
+    movie's scan direction (``reversed``: the wrapper's, W2). ``num_threads`` (None: the CPUs
+    available) are shared among the frames deskewed at once, as many as fit in half the memory
+    (``_deskew_workers``). With ``overwrite`` each channel's ``xz_offset.mat`` (the channel
+    offsets' flag) is removed before its frames are deskewed again (MATLAB keeps it; parity
+    W21)."""
     ow = _logical(overwrite, "Overwrite")
     rev = None if reverse is None else _logical(reverse, "Reverse")
     for flag, name in ((rotate, "Rotate"), (crop, "Crop"), (llff_correction, "LLFFCorrection")):
@@ -309,13 +360,18 @@ def _deskew_movies(
     flip = _logical(s_cmos_camera_flip, "sCMOSCameraFlip")
     from concurrent.futures import ThreadPoolExecutor
 
-    from petakit5d.core.threads import resolve_threads
-
     for movie in data:
         out = movie.source + _results_name(aname) + os.sep
         os.makedirs(out, exist_ok=True)
         if not ow and _ds_done(movie):
             continue
+        if ow:
+            # the channels' xz-offset flags go before the frames are deskewed again: they
+            # describe the frames being replaced (MATLAB keeps them; parity W21)
+            for col in movie.frame_paths_ds:
+                flag = os.path.join(os.path.dirname(col[0]), "xz_offset.mat")
+                if os.path.lexists(flag):
+                    os.remove(flag)
         r = bool(np.asarray(movie.reversed).reshape(-1)[0]) if rev is None else rev
         _save_settings(os.path.join(out, "settings.mat"), movie)
         n_f = len(movie.frame_paths[0])
@@ -329,11 +385,14 @@ def _deskew_movies(
                     "MATLAB:UndefinedFunction",
                 )
             jobs = list(zip(movie.frame_paths[c][:n_f], movie.frame_paths_ds[c][:n_f], strict=True))
-            nt = max(1, min(resolve_threads(num_threads), len(jobs)))
-            with ThreadPoolExecutor(nt) as ex:
+            workers, per = _deskew_workers(movie, skew_angle, len(jobs), num_threads)
+            with ThreadPoolExecutor(workers) as ex:
                 res = list(
                     ex.map(
-                        lambda j, mv=movie, r=r: _deskew_frame(j[0], j[1], mv, skew_angle, r), jobs
+                        lambda j, mv=movie, r=r, per=per: _deskew_frame(
+                            j[0], j[1], mv, skew_angle, r, per
+                        ),
+                        jobs,
                     )
                 )
             for f, (lo, hi) in enumerate(res):
@@ -573,6 +632,12 @@ def _four(overwrite: Any) -> tuple[bool, bool, bool, bool]:
         "forward angle (W20).",
         python_only=True,
     ),
+    Param(
+        "numThreads",
+        None,
+        "Threads of the deskew and of each frame's detection (None: the CPUs available).",
+        python_only=True,
+    ),
     keep_unmatched=True,
     task="C04",
 )
@@ -612,11 +677,13 @@ def run_detection_tracking(
     background_ch_4: str = "",
     x_zoffset_correction: bool = False,
     matlab_quirks: bool = False,
+    num_threads: int | None = None,
 ) -> None:
     """Deskew, channel offsets, detection, tracking, track processing and track rotation of a
     condition (MATLAB's ``XR_runDetTrack3d``; module docstring). ``matlab_quirks``: MATLAB's
     output for its two slips (W2, W3) and for the rotation of reversed scans (W20) instead of
-    the fixed ones."""
+    the fixed ones. ``num_threads``: the threads of the deskew and of each frame's detection
+    (None: the CPUs available)."""
     from petakit5d.detection.condition import Condition, short_path
     from petakit5d.detection.offsets import correct_xz_offset_data
 
@@ -653,6 +720,7 @@ def run_detection_tracking(
             llff_correction=llff_correction,
             zoffset_correction=False,
             reverse=False if matlab_quirks else None,
+            num_threads=num_threads,
         )
     )
     if x_zoffset_correction:
@@ -666,6 +734,7 @@ def run_detection_tracking(
         "max_mixtures": max_mixtures,
         "detection_method": detection_method,
         "background_correction": background_correction,
+        "num_threads": num_threads,
     }
     from petakit5d.detection.condition import struct_array
 

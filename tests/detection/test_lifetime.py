@@ -1184,3 +1184,47 @@ def test_visitors_are_the_short_tracks_above_the_long_tracks_percentile():
     A2 = A.copy()
     A2[12, :3, 0] = 1e3  # a short track with a bright start
     assert lt.visitor_index({"lifetime_s": L, "A": A2})[12]
+
+
+@pytest.mark.parametrize("n", [0, 1, 2])
+def test_a_v73_track_file_of_one_track_or_none(tmp_path, n):
+    """track processing writes v7.3 (a 1 x 1 struct holds its fields in place, a movie without
+    tracks the 0 x 0 struct array): read as the same tracks as the v7 file of them"""
+    from petakit5d.detection import processing
+
+    tracks = synth_tracks(1, "early", 12, 60, True)
+    ia = [t for t in tracks if t["catIdx"] == 1]
+    tracks = (ia[:1] + [t for t in tracks if t["catIdx"] != 1][:1])[:n]
+    st = (
+        StructArray((1, n), TRACK_FIELDS, tracks)
+        if n
+        else StructArray.empty(processing.EMPTY_FIELDS, (0, 0))
+    )
+    for v in ("7", "7.3"):
+        write_mat(str(tmp_path / f"v{v}.mat"), {"tracks": st}, version=v)
+    a = lt.load_tracks(str(tmp_path / "v7.mat"))
+    b = lt.load_tracks(str(tmp_path / "v7.3.mat"))
+    assert len(b["catIdx"]) == len([t for t in tracks if t["end"] - t["start"] + 1 >= 3])
+    da, db = lt.lifetime_data_from_tracks(a, 60, 2), lt.lifetime_data_from_tracks(b, 60, 2)
+    assert list(da) == list(db) and db["lifetime_s"].size == len(b["catIdx"])
+    for k in da:
+        assert np.array_equal(da[k], db[k], equal_nan=True) and da[k].dtype == db[k].dtype, k
+
+
+def test_track_files_are_opened_without_hdf5_locks(tmp_path, monkeypatch):
+    """as every HDF5 file of the port (locks fail on some network file systems)"""
+    import h5py
+
+    tracks = synth_tracks(1, "early", 3, 60, True)
+    write_mat(str(tmp_path / "t.mat"), {"tracks": StructArray((1, 3), TRACK_FIELDS, tracks)},
+              version="7.3")  # fmt: skip
+    seen = []
+    real = h5py.File
+
+    def spy(*a, **k):
+        seen.append(k.get("locking"))
+        return real(*a, **k)
+
+    monkeypatch.setattr(h5py, "File", spy)
+    lt.load_tracks(str(tmp_path / "t.mat"))
+    assert seen and all(v is False for v in seen)

@@ -10,8 +10,13 @@ pool of ``par_pool_size`` workers; here threads): ``deskew_phases_file`` into ``
 (``DSR`` with ``rotate``), ``sim_recon_file`` from there into ``<path>/DS/<results_dir_name>``
 (the data path itself without ``deskew``). A stage whose results all exist is skipped. The loop
 ends when every worker has finished and, while streaming, when no file changed for
-``max_modify_time`` minutes. A worker that finished reports "Finished ..." (also when it failed:
-MATLAB's, whose futures' errors are not read).
+``max_modify_time`` minutes. A worker that finished reports "Finished ..." when every task has
+its result; one that failed warns instead, with the stage's error or the number of its tasks
+without a result (``SimWarning``, ``petakit5d:sim:stageFailed``), where MATLAB reports every
+stage finished (its futures' errors are not read). The parameters it
+does not pass on and that change its files are refused when they are given another value than
+the default (``petakit5d:sim:parameterNotPassed``, as the dataset wrappers'); its job settings
+are accepted, ``slurm_param`` with a warning (``petakit5d:sim:parameterNotUsed``).
 
 The values reach the tasks as MATLAB's function strings give them (``%.10f`` text). MATLAB's
 own runs of this function fail in today's tree: its framework call passes ``cpuOnlyNodes``,
@@ -34,9 +39,63 @@ __all__ = ["sim_recon_automatic_processing"]
 _PAUSE = 5.0  # seconds between loops (MATLAB's pause(5))
 
 
+def _report(fut: Any, msg: str, outputs: Sequence[str]) -> None:
+    """a finished stage's job: "Finished ..." when every task has its result; "Failed ..." and
+    a warning (``petakit5d:sim:stageFailed``) with its error or its tasks without a result (the
+    framework's done flags, which a cluster job that failed gives, and the outputs, since a task
+    whose input went away counts as done); a warning (``petakit5d:sim:chunksFailed``) after
+    "Finished ..." for results whose chunks failed and were left 0 (their failed chunks files,
+    written in the task's process). Each warning shows each time. MATLAB reports every stage
+    finished (its futures are not read)"""
+    from petakit5d.sim.recon import SimWarning, warn_every_time
+
+    stage = msg.removeprefix("Finished ").strip()
+    err = fut.exception()
+    if err is not None:
+        reason = f"{type(err).__name__}: {err}"
+    else:
+        done = list(fut.result() or [])
+        missing = [o for o in outputs if not os.path.exists(o)]
+        if all(done) and not missing:
+            print(msg, end="", flush=True)
+            _warn_zeros(stage, outputs)
+            return
+        n_bad = max(done.count(False), len(missing))
+        reason = f"{n_bad} of {len(outputs)} tasks have no result"
+    print(f"Failed {stage}: {reason}\n", end="", flush=True)
+    warn_every_time(SimWarning(f"{stage} failed: {reason}", "petakit5d:sim:stageFailed"))
+
+
+def _warn_zeros(stage: str, outputs: Sequence[str]) -> None:
+    """a warning (``petakit5d:sim:chunksFailed``) naming the results whose chunks failed and
+    were left 0, from their failed chunks files (written in the tasks' processes)"""
+    from petakit5d.sim.file import chunk_failures
+    from petakit5d.sim.recon import SimWarning, warn_every_time
+
+    zeros = chunk_failures(outputs)
+    if zeros:
+        warn_every_time(
+            SimWarning(
+                f"{stage}: chunks failed and were left 0 in {len(zeros)} of {len(outputs)} "
+                f"results ({', '.join(os.path.basename(z) for z in zeros)}; see their "
+                "_failed_chunks.txt files)",
+                "petakit5d:sim:chunksFailed",
+            ),
+            stacklevel=3,
+        )
+
+
 def _minutes_old(paths: Sequence[str]) -> list[float]:
     now = time.time()
     return [(now - os.path.getmtime(p)) / 60 for p in paths]
+
+
+# the parameters it does not pass on that change its files (refused off their defaults); the
+# job settings it does not pass on are accepted, SlurmParam warned about
+_NOT_PASSED = (
+    "overwrite", "flip_zstack", "edge_soften", "z_edge_soften", "crop", "z_flip",
+    "gen_max_zproj", "resize_images", "max_sub_volume",
+)  # fmt: skip
 
 
 @register(
@@ -84,16 +143,16 @@ def _minutes_old(paths: Sequence[str]) -> list[float]:
     Param("edgeTaper", "@islogical", "Tukey edge taper."),
     Param("edgeTaperVal", "@isnumeric", "Roll-off of the taper."),
     Param("useGPU", "@islogical", "Reconstruct on GPUs."),
-    Param("Overwrite", "@islogical", "Not used."),
+    Param("Overwrite", "@islogical", "Not used: refused off its default."),
     Param("Save16bit", "@islogical", "Save as uint16."),
     Param("gpuPrecision", "@ischar", "Precision of GPU arrays and phase ramps."),
-    Param("flipZstack", "@islogical", "Not used."),
-    Param("EdgeSoften", "@isnumeric", "Not used."),
-    Param("zEdgeSoften", "@isnumeric", "Not used."),
-    Param("Crop", "@isnumeric", "Not used."),
-    Param("zFlip", "@islogical", "Not used."),
-    Param("GenMaxZproj", "@isnumeric", "Not used.", convert="flags_yxz"),
-    Param("ResizeImages", "@isnumeric", "Not used."),
+    Param("flipZstack", "@islogical", "Not used: refused off its default."),
+    Param("EdgeSoften", "@isnumeric", "Not used: refused off its default."),
+    Param("zEdgeSoften", "@isnumeric", "Not used: refused off its default."),
+    Param("Crop", "@isnumeric", "Not used: refused off its default."),
+    Param("zFlip", "@islogical", "Not used: refused off its default."),
+    Param("GenMaxZproj", "@isnumeric", "Not used: refused off its default.", convert="flags_yxz"),
+    Param("ResizeImages", "@isnumeric", "Not used: refused off its default."),
     Param("EdgeErosion", "@isnumeric", "Radius of the erosion of the data's mask (0: none)."),
     Param("ErodeBefore", "@islogical", "Apply the eroded mask to the raw data."),
     Param("ErodeAfter", "@islogical", "Apply the eroded mask to the result."),
@@ -101,16 +160,16 @@ def _minutes_old(paths: Sequence[str]) -> list[float]:
     Param("SaveMaskfile", "@islogical", "Save the eroded masks."),
     Param("ChunkSize", "@isvector", "Chunk size (z, y, x) of one phase.", convert="size_yxz"),
     Param("Overlap", "@isnumeric", "Chunk overlap.", convert="same"),
-    Param("maxSubVolume", "@isnumeric", "Not used."),
-    Param("CPUMaxMem", "@isnumeric", "Not used."),
-    Param("splitJobsByChannelPattern", "@islogical", "Not used."),
-    Param("largeFile", "@islogical", "Not used."),
+    Param("maxSubVolume", "@isnumeric", "Not used: refused off its default."),
+    Param("CPUMaxMem", "@isnumeric", "Not used (a job setting)."),
+    Param("splitJobsByChannelPattern", "@islogical", "Not used (a job setting)."),
+    Param("largeFile", "@islogical", "Not used (a job setting)."),
     Param("parseCluster", "@islogical", "Run the tasks as Slurm jobs."),
     Param("masterCompute", "@islogical", "This process computes tasks too."),
-    Param("masterCPU", "@islogical", "Not used."),
+    Param("masterCPU", "@islogical", "Not used (a job setting)."),
     Param("jobLogDir", "@ischar", "Job log folder (<path>/job_logs if it does not exist)."),
     Param("cpusPerTask", "@isnumeric", "CPUs per task (5 for GPU reconstructions)."),
-    Param("uuid", "@ischar", "Not used."),
+    Param("uuid", "@ischar", "Not used (a job setting)."),
     Param("maxModifyTime", "@isnumeric", "Streaming ends after this many minutes without changes."),
     Param("maxTrialNum", "@isnumeric", "Passed to the reconstructions (not used there)."),
     Param("unitWaitTime", "@isnumeric", "Minutes a new file must be old to be processed."),
@@ -118,7 +177,7 @@ def _minutes_old(paths: Sequence[str]) -> list[float]:
     Param(
         "SlurmParam",
         "@ischar",
-        "Not used (the stages' jobs take the cluster configuration's).",
+        "Not used (the stages' jobs take the cluster configuration's): warned off its default.",
         differs="site-specific MATLAB default (from the cluster config)",
     ),
     Param("intThresh", "@isnumeric", "A chunk is reconstructed if its sum is above this."),
@@ -209,9 +268,22 @@ def sim_recon_automatic_processing(
     from petakit5d.core.text import sprintf
     from petakit5d.core.threads import available_cpus
     from petakit5d.jobs.tasks import Task
-    from petakit5d.sim.dataset import _f10, _job_log_dir, _paths, _patterns, _run
+    from petakit5d.sim.dataset import (
+        _f10,
+        _job_log_dir,
+        _paths,
+        _patterns,
+        _run,
+        refuse_not_passed,
+        warn_not_used,
+    )
     from petakit5d.sim.file import deskew_phases_file, sim_recon_file
 
+    refuse_not_passed(
+        sim_recon_automatic_processing, locals(), _NOT_PASSED,
+        ("sim_recon_file", frozenset({"overwrite", "max_sub_volume", "flip_zstack"})),
+    )  # fmt: skip
+    warn_not_used(sim_recon_automatic_processing, locals(), ("slurm_param",))
     del overwrite, flip_zstack, edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj
     del resize_images, max_sub_volume, cpu_max_mem, split_jobs_by_channel_pattern, large_file
     del master_cpu, uuid, matlab_launch_str, slurm_param
@@ -283,7 +355,7 @@ def sim_recon_automatic_processing(
         )
         workers = cpus
     pool = ThreadPoolExecutor(max_workers=max(1, workers))
-    jobs: list[tuple[Any, str]] = []
+    jobs: list[tuple[Any, str, list[str]]] = []
     submitted: set[str] = set()
     first = True
     latest = 0.0
@@ -321,7 +393,7 @@ def sim_recon_automatic_processing(
         )  # fmt: skip
         msg = sprintf("Finished %s on %d file(s) for pattern '%s' in folder '%s'\n", label,
                       len(inputs), pattern, folder)  # fmt: skip
-        jobs.append((fut, msg))
+        jobs.append((fut, msg, list(outputs)))
 
     try:
         while first or jobs or (streaming and latest < max_modify_time):
@@ -417,6 +489,7 @@ def sim_recon_automatic_processing(
                                 end="",
                                 flush=True,
                             )
+                            _warn_zeros(f"Recon of pattern '{patt}' in folder '{d}'", outputs)
                             continue
                         submit("Recon", inputs, outputs, tasks, gpu=bool(use_gpu), folder=d,
                                pattern=patt)  # fmt: skip
@@ -433,11 +506,11 @@ def sim_recon_automatic_processing(
                             if files:
                                 latest = min(latest, min(_minutes_old(files)))
             still = []
-            for fut, msg in jobs:
+            for fut, msg, outs in jobs:
                 if fut.done():
-                    print(msg, end="", flush=True)
+                    _report(fut, msg, outs)
                 else:
-                    still.append((fut, msg))
+                    still.append((fut, msg, outs))
             jobs[:] = still
     finally:
         pool.shutdown(wait=True)

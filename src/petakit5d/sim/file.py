@@ -86,6 +86,57 @@ def _even_chunks(lo: np.ndarray, hi: np.ndarray) -> tuple[np.ndarray, np.ndarray
     return lo, hi
 
 
+def failed_chunks_file(result: str) -> str:
+    """the file beside a reconstruction (``<name>_recon.tif``) that names its chunks whose
+    reconstruction failed (left 0): ``<name>_recon_failed_chunks.txt``"""
+    return f"{result[:-4]}_failed_chunks.txt"
+
+
+def _failed_chunks_text(failed: list, n: int) -> str:
+    lines = [f"{len(failed)} of {n} chunks failed and are left 0 in the result"]
+    lines += [f"chunk {ck}: {type(err).__name__}: {err}" for ck, err in failed]
+    return "\n".join(lines) + "\n"
+
+
+def _set_failed_chunks(result: str, text: str | None) -> None:
+    """the failed chunks file of ``result``: written (by rename) with ``text``, or removed
+    for a complete result (None)"""
+    from petakit5d.jobs.publish import remove_path, temp_path
+
+    side = failed_chunks_file(result)
+    if text is None:
+        if os.path.lexists(side):
+            remove_path(side)
+        return
+    tmp = temp_path(side)
+    try:
+        with open(tmp, "w") as f:
+            f.write(text)
+        os.replace(tmp, side)
+    finally:
+        if os.path.lexists(tmp):
+            remove_path(tmp)
+
+
+def chunk_failures(results: Sequence[str]) -> list[str]:
+    """of the reconstructions ``results``, those beside which a failed chunks file lies"""
+    return [r for r in results if os.path.isfile(failed_chunks_file(r))]
+
+
+def _check_chunk(ymax: float, xmax: float, shape: Sequence[int]) -> None:
+    """MATLAB's ``im_raw(ymin:ymax, xmin:xmax, ...)`` error where a chunk widened to an even
+    size (``_even_chunks``: an odd width or height in one chunk) ends past the image (NumPy's
+    slice would clip it: an odd chunk, the result's last row or column left 0)"""
+    from petakit5d.sim.recon import SimError
+
+    for pos, (end, n) in enumerate(((ymax, shape[1]), (xmax, shape[2])), start=1):
+        if end > n:
+            raise SimError(
+                f"Index in position {pos} exceeds array bounds. Index must not exceed {n}.",
+                "MATLAB:badsubscript",
+            )
+
+
 def _eroded_mask(im_raw: np.ndarray, radius: float) -> np.ndarray:
     """``imerode`` of the data's nonzero mask, padded by one false voxel, by ``strel('disk', r)``"""
     from petakit5d.matlabcompat.morphology import imerode, strel
@@ -256,7 +307,7 @@ def sim_recon_file(
     from petakit5d.io import write_tiff
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs.publish import publish_result
-    from petakit5d.sim.recon import SimError, SimWarning, sim_recon_volume
+    from petakit5d.sim.recon import SimError, SimWarning, sim_recon_volume, warn_every_time
 
     del edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj, resize_images, cpu_max_mem
     del large_file, parse_cluster, master_compute, master_cpu, job_log_dir, cpus_per_task
@@ -314,7 +365,8 @@ def sim_recon_file(
         os.makedirs(recon_path, exist_ok=True)
         group_writable(recon_path)
         recon_full = f"{recon_path}/{fsname}_recon.tif"
-        if os.path.exists(recon_full) and not overwrite:
+        existed = os.path.exists(recon_full)
+        if existed and not overwrite:
             print("Reconstruction results already exist, skip it!", flush=True)
             continue
         im_raw = _read_volume(frame, ext)
@@ -361,9 +413,11 @@ def sim_recon_file(
         im = np.zeros((int(nz_out), int(msize[0] * 2), int(msize[1] * 2)), dtype=dtype)
         isz = np.array([im.shape[1], im.shape[2], im.shape[0]], dtype=np.float64)
         lol, rol = int(np.floor(overlap / 2)), int(np.ceil(overlap / 2))
+        failed: list[tuple[int, BaseException]] = []
         for ck in range(int(nn)):
             z0 = int((zmin[ck] - 1) * steps)
             z1 = int(zmax[ck] * steps)
+            _check_chunk(ymax[ck], xmax[ck], im_raw.shape)
             chunk = im_raw[
                 z0:z1, int(ymin[ck]) - 1 : int(ymax[ck]), int(xmin[ck]) - 1 : int(xmax[ck])
             ]
@@ -372,10 +426,24 @@ def sim_recon_file(
                 print(sprintf("processing chunk:%d of %d \n", ck + 1, nn), end="", flush=True)
                 try:
                     tim = sim_recon_volume(chunk, otf, **recon_kw)
-                except Exception:  # noqa: BLE001 (MATLAB's try/catch around the chunk)
+                except Exception as err:  # noqa: BLE001 (MATLAB's try/catch around the chunk)
                     print(sprintf("chunk %d failed!!!!!!!!!!!!\n", ck + 1), end="", flush=True)
+                    failed.append((ck + 1, err))
                     continue
                 _place(im, tim, ck, xmin, xmax, ymin, ymax, zmin, zmax, isz, lol, rol)
+        # (MATLAB leaves the failed chunks 0 and publishes the file without a word: the port
+        # warns, and writes them beside the published result (_failed_chunks_text), where the
+        # stages and the dataset wrapper read them, also after a cluster job; a later complete
+        # result removes the file)
+        if failed:
+            ck1, err = failed[0]
+            warn_every_time(
+                SimWarning(
+                    f"{frame}: {len(failed)} of {int(nn)} chunks failed and are left 0 in the "
+                    f"result (chunk {ck1}: {type(err).__name__}: {err})",
+                    "petakit5d:sim:chunksFailed",
+                )
+            )
         if edge_erosion > 0 and erode_after:
             if im_bw_erode.shape != im.shape:
                 raise SimError(
@@ -396,7 +464,21 @@ def sim_recon_file(
             write_tiff(im, tmp)
         else:
             write_tiff(im * (im >= 0), tmp)
-        publish_result(tmp, recon_full)
+        # the result and its failed chunks file: a failure file is written before the result
+        # is placed, a stale one removed only after the new result is in place (a kill or a
+        # failed replace between them errs towards a warning too many). With overwrite a result
+        # that existed when the call started is replaced (MATLAB's movefile); else
+        # publish_result keeps one another writer published first
+        side = _failed_chunks_text(failed, int(nn)) if failed else None
+        if side is not None:
+            _set_failed_chunks(recon_full, side)
+        if existed:
+            os.replace(tmp, recon_full)
+            published = True
+        else:
+            published = publish_result(tmp, recon_full)
+        if side is None and published:
+            _set_failed_chunks(recon_full, None)
         # MATLAB deletes temporary files that were never written: two warnings
         for never in (
             sprintf("%s_%s_recon.tif", recon_full[:-10], uuid),
@@ -496,6 +578,7 @@ def deskew_phases_file(
     from petakit5d.deskew_rotate.volume import deskew_volume, rotate_volume
     from petakit5d.io import read_tiff, write_tiff
     from petakit5d.io.tiff import group_writable
+    from petakit5d.jobs.publish import publish_result, remove_path, temp_path
     from petakit5d.matlabcompat import elementary as E
 
     if not isinstance(data_file, (str, os.PathLike)):
@@ -504,6 +587,7 @@ def deskew_phases_file(
     filepath, name, ext = fileparts(data_file)
     fol = f"{filepath}/"
     fol_str = "DSR" if rotate else "DS"
+    existed = os.path.exists(f"{fol}{fol_str}/{name}{ext}")
     if not os.path.isdir(fol + fol_str):
         os.makedirs(fol + fol_str, exist_ok=True)
         group_writable(fol + fol_str)
@@ -525,7 +609,20 @@ def deskew_phases_file(
         z_aniso = dz0 / xy_pixel_size
         dsim = rotate_volume(dsim, skew_angle, z_aniso, reverse, crop=True, objective_scan=True)
     dsim = np.asarray(dtypes.to_class(dsim, "uint16")) if save_16bit else dsim.astype(np.float32)
-    write_tiff(dsim, f"{fol}{fol_str}/{name}{ext}")
+    # the file marks the task done (the dataset wrappers' and the automatic processing's
+    # output, the reconstruction's input): written under another name (which the stages'
+    # *<pattern>*.tif listings do not match; a killed run leaves it), then renamed into place
+    final = f"{fol}{fol_str}/{name}{ext}"
+    tmp = temp_path(final)
+    try:
+        write_tiff(dsim, tmp)
+        if existed:  # (a direct call rewrites an older result, as MATLAB's does)
+            os.replace(tmp, final)
+        else:  # (one another writer published meanwhile is kept: jobs.publish's rule)
+            publish_result(tmp, final)
+    finally:
+        if os.path.lexists(tmp):
+            remove_path(tmp)
     print(sprintf("Elapsed time is %f seconds.\n", time.perf_counter() - t0), end="", flush=True)
 
 

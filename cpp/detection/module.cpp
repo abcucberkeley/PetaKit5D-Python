@@ -895,6 +895,10 @@ void bind_lowsnr_mask(f64_in T, f64_in c, f64_in fu, f64_in fu2, f64_in sres, do
     pk5d::check_threads(num_threads);
     if (T.ndim() != 3) throw std::invalid_argument("(nz, ny, nx) arrays");
     const i64 nz = (i64)T.shape(0), ny = (i64)T.shape(1), nx = (i64)T.shape(2);
+    const i64 N = nz * ny * nx;
+    if ((i64)c.size() != N || (i64)fu.size() != N || (i64)fu2.size() != N || (i64)sres.size() != N ||
+        (i64)mask.size() != N)
+        throw std::invalid_argument("c, fu, fu2, sres and mask must be T's size");
     const double *PT = T.data(), *PC = c.data(), *FU = fu.data(), *FU2 = fu2.data(), *PS = sres.data();
     uint8_t *M = mask.data();
     nb::gil_scoped_release release;

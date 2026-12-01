@@ -177,7 +177,11 @@ here) and leaves an empty `Amira/Detection` folder (MATLAB's behaviour at 45b2bb
   a whole run: once in the sigma estimate, once in detection), so the second channel's
   threshold is the first channel's, whatever its window and degrees of freedom
   (PointDetectionTest clears the function for this reason). On the synthetic references a second
-  call gave the same detections as a fresh one (case `psd_threshold_cache`);
+  call gave the same detections as a fresh one (case `psd_threshold_cache`). A volume without
+  a finite degree of freedom (a constant one) makes MATLAB's detectors fail and keeps nothing;
+  the port finds nothing in it and keeps no NaN threshold either (parity D14, case
+  `psd_nan_first`). In Python a session is the process a frame is detected in: a pool's or a
+  cluster's workers each compute their own threshold, as MATLAB's workers do;
 - `XR_estimate_overall_background_information` samples the volume with MATLAB's random number
   generator seeded with 1 (`'randseed', 1`), so its values depend on MATLAB's Mersenne Twister
   stream and its sampling functions;
@@ -185,6 +189,12 @@ here) and leaves an empty `Amira/Detection` folder (MATLAB's behaviour at 45b2bb
   subnormal results; SciPy rounds them to 0): compare `pval_Ar` with an absolute floor.
 
 ### 3.5 Tracking (C03)
+
+Memory: the tracker holds arrays of detections times frames for the movie (the linking's
+history, detections x (frames - 1) x 3 doubles; the tracks' tables, tracks x frames): about
+120 GB for 1,000 frames of 5,000 detections, asked for at once (on a machine with less memory,
+and on Windows, the request fails with a memory error). Split such a movie into time windows
+(the demos' 60 frames need under 100 MB).
 
 `XR_runTracking3D` loads `Detection3D.mat` and calls `trackCloseGapsKalmanSparse`:
 

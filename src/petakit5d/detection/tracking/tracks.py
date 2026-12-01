@@ -14,6 +14,16 @@ by start), their rows (segments joined by closed gaps) by first segment. Per com
   the row it splits from, an end's the row it merges into (the end's frame is then the frame of
   the merge, one after its last), NaN for births and deaths; the starts (by row), then the ends
   (by row), stably sorted by frame, a merge's end counted at its last frame.
+
+The settings the tracker reads (``track_frames``): the linking's ``minSearchRadius``,
+``maxSearchRadius``, ``brownStdMult`` and ``nnWindow``; the gap closing's ``minSearchRadius``,
+``maxSearchRadius``, ``brownStdMult``, ``brownScaling``, ``timeReachConfB``, ``lenForClassify``
+and ``nnWindow``; ``gapCloseParam.timeWindow`` and ``mergeSplit`` 0 or 1 (none, or both merges and
+splits); ``linearMotion`` 0. Every other field must have the value ``track_settings`` gives it
+for those radii and that time window (``minTrackLen`` 1, ``useLocalDensity`` 1, ``ampRatioLimit``
+``[0 Inf]``, ``gapPenalty`` and ``resLimit`` empty, the function names, ...): another value,
+which u-track would use, is refused (``TrackSettingsNotPortedError``,
+``petakit5d:tracking:settingNotPorted``), not ignored.
 """
 
 from __future__ import annotations
@@ -25,7 +35,115 @@ from petakit5d.detection.tracking.gapclosing import gap_cost_problem
 from petakit5d.detection.tracking.lap import solve_assignment
 from petakit5d.detection.tracking.linking import Frames, KalmanInfo, link_pass, reverse_kalman
 
-__all__ = ["frames_from_frame_info", "kalman_to_matlab", "track_frames"]
+__all__ = [
+    "TrackSettingsNotPortedError",
+    "check_settings",
+    "frames_from_frame_info",
+    "kalman_to_matlab",
+    "track_frames",
+]
+
+# the settings' fields the tracker reads (the others are checked against track_settings')
+_READ_LINK = frozenset(
+    ("linearMotion", "minSearchRadius", "maxSearchRadius", "brownStdMult", "nnWindow")
+)
+_READ_GAPS = _READ_LINK | {"brownScaling", "timeReachConfB", "lenForClassify"}
+_READ_CLOSE = frozenset({"timeWindow", "mergeSplit"})
+
+
+class TrackSettingsNotPortedError(NotImplementedError):
+    """Tracker settings the port does not implement (``identifier``: the port's)."""
+
+    identifier = "petakit5d:tracking:settingNotPorted"
+
+
+def _same_value(a, b) -> bool:
+    if isinstance(a, str) or isinstance(b, str):
+        return isinstance(a, str) and isinstance(b, str) and a == b
+    try:
+        x = np.asarray(a, dtype=np.float64).ravel()
+        y = np.asarray(b, dtype=np.float64).ravel()
+    except (TypeError, ValueError):
+        return False
+    return x.shape == y.shape and bool(np.array_equal(x, y, equal_nan=True))
+
+
+def _scalar(v) -> float:
+    a = np.asarray(v, dtype=np.float64).ravel()
+    return float(a[0]) if a.size else float("nan")
+
+
+def check_settings(settings: dict) -> None:
+    """``TrackSettingsNotPortedError`` naming the settings the tracker would ignore: fields
+    other than those it reads (module docstring) whose values differ from ``track_settings``'s
+    for the same radii and time window, missing or extra fields, ``mergeSplit`` other than 0
+    and 1, and ``linearMotion`` other than 0"""
+    from petakit5d.detection.tracking.settings import track_settings
+
+    bad: list[str] = []
+    try:
+        cms = list(settings["costMatrices"])
+        lp, gp = cms[0]["parameters"], cms[1]["parameters"]
+        gc = settings["gapCloseParam"]
+        merge_split = _scalar(gc["mergeSplit"])
+        motion = (_scalar(lp["linearMotion"]), _scalar(gp["linearMotion"]))
+        ref = track_settings(
+            link_radius=(_scalar(lp["minSearchRadius"]), _scalar(lp["maxSearchRadius"])),
+            gap_radius=(_scalar(gp["minSearchRadius"]), _scalar(gp["maxSearchRadius"])),
+            max_gap_length=int(_scalar(gc["timeWindow"])) - 1,
+        )
+    except (KeyError, IndexError, TypeError, ValueError) as err:
+        raise TrackSettingsNotPortedError(
+            f"tracking: the settings lack what track_settings gives ({err!r})"
+        ) from err
+    if len(cms) != 2:
+        bad.append(f"costMatrices ({len(cms)} cost functions)")
+    for i, (cm, rcm, read) in enumerate(
+        zip(cms, ref["costMatrices"], (_READ_LINK, _READ_GAPS), strict=False), start=1
+    ):
+        if not _same_value(cm.get("funcName"), rcm["funcName"]):
+            bad.append(f"costMatrices({i}).funcName")
+        par, rpar = dict(cm["parameters"]), rcm["parameters"]
+        for k in sorted(set(par) | set(rpar)):
+            if k in read and k in par:
+                continue
+            if k not in par or k not in rpar or not _same_value(par[k], rpar[k]):
+                bad.append(f"costMatrices({i}).parameters.{k}")
+    for k in sorted(set(gc) | set(ref["gapCloseParam"])):
+        if k in _READ_CLOSE and k in gc:
+            continue
+        if (
+            k not in gc
+            or k not in ref["gapCloseParam"]
+            or not _same_value(gc[k], ref["gapCloseParam"][k])
+        ):
+            bad.append(f"gapCloseParam.{k}")
+    if merge_split not in (0.0, 1.0):
+        bad.append("gapCloseParam.mergeSplit (2: merges only, 3: splits only)")
+    kf, rkf = dict(settings.get("kalmanFunctions", {})), ref["kalmanFunctions"]
+    for k in sorted(set(kf) | set(rkf)):
+        if k not in kf or k not in rkf or not _same_value(kf[k], rkf[k]):
+            bad.append(f"kalmanFunctions.{k}")
+    for i, m in enumerate(motion, start=1):
+        if m != 0:
+            bad.append(f"costMatrices({i}).parameters.linearMotion (only Brownian motion, 0)")
+    windowed = {
+        "costMatrices(2).parameters.linStdMult",
+        "costMatrices(2).parameters.timeReachConfL",
+    }
+    if bad and set(bad) <= windowed:
+        raise TrackSettingsNotPortedError(
+            f"tracking: {', '.join(bad)} do not fit gapCloseParam.timeWindow "
+            f"({_scalar(gc['timeWindow']):g}): track_settings makes them from the time window; "
+            "change it with track_settings(max_gap_length=...)"
+        )
+    if bad:
+        raise TrackSettingsNotPortedError(
+            "tracking: these settings are not ported (the tracker would ignore them): "
+            + ", ".join(bad)
+            + "; leave them at the values track_settings gives"
+        )
+
 
 # the nearest-neighbour distance MATLAB gives the only detection of a frame (measured)
 NN_ALONE = 1000.0
@@ -213,11 +331,10 @@ def track_frames(frames: Frames, settings: dict) -> tuple[list[dict], KalmanInfo
     """``trackCloseGapsKalmanSparse(movieInfo, costMatrices, gapCloseParam, kalmanFunctions, 3,
     ...)``: the compound tracks (MATLAB's ``tracksFinal`` elements) and the last linking pass's
     filter state"""
+    check_settings(settings)
     lp = settings["costMatrices"][0]["parameters"]
     gp = settings["costMatrices"][1]["parameters"]
     gc = settings["gapCloseParam"]
-    if float(lp["linearMotion"]) != 0 or float(gp["linearMotion"]) != 0:
-        raise NotImplementedError("tracking: only Brownian motion (linearMotion 0) is ported")
     kw = {
         "min_radius": float(lp["minSearchRadius"]),
         "max_radius": float(lp["maxSearchRadius"]),

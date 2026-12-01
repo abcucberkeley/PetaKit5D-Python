@@ -10,6 +10,18 @@ The tasks get their values as MATLAB's function strings give them (``%.10f`` tex
 other values of the wrapper are not used: MATLAB's quirk). Results go to ``<path>/sim_recon/``,
 ``<path>/DS/`` (``DSR`` with ``rotate``) and ``<path>/Rotated/``.
 
+The wrappers are kept as MATLAB wrote them and not extended: a parameter a wrapper does not pass
+on and that changes the files it makes (the optics, the voxel sizes, ``overwrite``,
+``save_16bit`` and the others its table marks "refused off its default") is refused when it is
+given a value other than its default (``SimError``, ``petakit5d:sim:parameterNotPassed``, naming
+them), where MATLAB's wrapper would run every file with the default and say nothing
+(``docs/parity/sim.md``, R7). The job settings it does not pass on (``uuid``, ``maxTrialNum``,
+...) are accepted; ``cpus_per_task``, which the wrappers set themselves, is warned about off its
+default (``petakit5d:sim:parameterNotUsed``), as is ``job_log_dir``, which they make but do not
+pass to the job framework. Results whose chunks failed (left 0, as MATLAB publishes them) are
+named in one warning after each pattern (``petakit5d:sim:chunksFailed``), from the
+``<name>_recon_failed_chunks.txt`` files ``sim_recon_file`` writes beside them.
+
 MATLAB's three wrappers fail in today's MATLAB tree, because they still pass ``cpuOnlyNodes``,
 which the job framework no longer takes (``MATLAB:InputParser:UnmatchedParameter``); the port
 runs them as they were written, GPU tasks as GPU jobs (MATLAB's site-specific ``SlurmParam``
@@ -23,6 +35,8 @@ import os
 import warnings
 from collections.abc import Sequence
 from typing import Any
+
+import numpy as np
 
 from petakit5d.params import Param, register
 
@@ -72,6 +86,72 @@ def _job_log_dir(job_log_dir: str, data_path: str, *, group: bool) -> str:
     return d
 
 
+def _same(value: Any, default: Any) -> bool:
+    """whether a parameter's value is its default (None: [] or empty too; text by text; numbers
+    and logical values by value, element by element)"""
+    if default is None:
+        return value is None or (not isinstance(value, str) and np.size(value) == 0)
+    if isinstance(default, str):
+        return isinstance(value, str) and value == default
+    if value is None or isinstance(value, str):
+        return False
+    try:
+        a = np.asarray(value, dtype=np.float64).ravel()
+        b = np.asarray(default, dtype=np.float64).ravel()
+    except (TypeError, ValueError):
+        return False
+    return a.shape == b.shape and bool(np.array_equal(a, b))
+
+
+def refuse_not_passed(
+    fn: Any,
+    given: dict[str, Any],
+    names: Sequence[str],
+    used_by: tuple[str, frozenset] = ("", frozenset()),
+) -> None:
+    """``SimError`` (``petakit5d:sim:parameterNotPassed``) naming the parameters of ``names``
+    (those that change the files a call makes) that ``given`` (the call's values) sets to other
+    values than ``fn``'s defaults: the wrapper cannot pass them on to its tasks, and MATLAB's
+    would use the defaults silently. ``used_by``: a function that takes some of them, named in
+    the message for those"""
+    import inspect
+
+    from petakit5d.sim.recon import SimError
+
+    sig = inspect.signature(fn).parameters
+    off = [n for n in names if not _same(given[n], sig[n].default)]
+    if off:
+        other, takes = used_by
+        hint = [n for n in off if n in takes]
+        raise SimError(
+            f"{fn.__name__}: {', '.join(off)} {'is' if len(off) == 1 else 'are'} not passed on "
+            "to its tasks (MATLAB's wrapper would use the default); leave "
+            f"{'it' if len(off) == 1 else 'them'} at the default"
+            + (f" (the file function {other} takes {', '.join(hint)})" if hint else ""),
+            "petakit5d:sim:parameterNotPassed",
+        )
+
+
+def warn_not_used(fn: Any, given: dict[str, Any], names: Sequence[str]) -> None:
+    """``SimWarning`` (``petakit5d:sim:parameterNotUsed``) for the job settings of ``names``
+    that ``given`` sets off ``fn``'s defaults and that the wrapper does not apply as given"""
+    import inspect
+
+    from petakit5d.sim.recon import SimWarning
+
+    sig = inspect.signature(fn).parameters
+    off = [n for n in names if not _same(given[n], sig[n].default)]
+    if off:
+        warnings.warn(
+            SimWarning(
+                f"{fn.__name__}: {', '.join(off)} {'is' if len(off) == 1 else 'are'} not passed "
+                "to the job framework (the wrapper sets its tasks' jobs itself, as MATLAB's does)",
+                "petakit5d:sim:parameterNotUsed",
+            ),
+            stacklevel=3,
+        )
+
+
 def _f10(v: float) -> float:
     """a value through ``%.10f`` text"""
     from petakit5d.core.text import through_text
@@ -112,60 +192,105 @@ def _run(
     return list(done)
 
 
+# the parameters each wrapper does not pass on to its tasks and that change the files it
+# makes (refused off their defaults); the job settings it does not pass on are accepted, those
+# that decide how its jobs run warned about (_WARNED)
+_NOT_PASSED_RECON = (
+    "islattice", "na_det", "na_ext", "nimm", "wvl_em", "wvl_ext", "w", "apodize",
+    "norientations", "lattice_angle", "pxl_dim_data", "pxl_dim_psf", "normalize_orientations",
+    "overwrite", "save_16bit", "flip_zstack", "edge_soften", "z_edge_soften", "crop", "z_flip",
+    "gen_max_zproj", "resize_images", "edge_erosion", "erode_maskfile", "save_maskfile",
+    "max_sub_volume",
+)  # fmt: skip
+_RECON_FILE_TAKES = frozenset(
+    _NOT_PASSED_RECON[:16] + ("edge_erosion", "erode_maskfile", "save_maskfile", "max_sub_volume")
+)
+_NOT_PASSED_DESKEW = (
+    "overwrite", "save_16bit", "flip_zstack", "edge_soften", "z_edge_soften", "crop", "z_flip",
+    "gen_max_zproj", "resize_images", "edge_erosion", "erode_maskfile", "save_maskfile",
+)  # fmt: skip
+_NOT_PASSED_ROTATE = (
+    "s_cmos_camera_flip", "overwrite", "flip_zstack", "crop", "edge_soften", "z_edge_soften",
+)  # fmt: skip
+_WARNED = ("cpus_per_task", "job_log_dir")
+
+
 @register(
     "simRecon_data_wrapper",
     Param("dataPaths", "@(x) ischar(x) || iscell(x)", "Dataset folders."),
     Param("PSFs", None, "One PSF tiff file per channel pattern.", py="psfs"),
     Param("ChannelPatterns", "@iscell", "Channel identifiers of the files."),
-    Param("islattice", "@islogical", "Not passed to the tasks (MATLAB's)."),
-    Param("NA_det", "@isnumeric", "Not passed to the tasks."),
-    Param("NA_ext", "@isnumeric", "Not passed to the tasks."),
-    Param("nimm", "@isnumeric", "Not passed to the tasks."),
-    Param("wvl_em", "@isnumeric", "Not passed to the tasks."),
-    Param("wvl_ext", "@isnumeric", "Not passed to the tasks."),
-    Param("w", "@isnumeric", "Not passed to the tasks."),
-    Param("apodize", "@islogical", "Not passed to the tasks."),
+    Param(
+        "islattice", "@islogical", "Not passed to the tasks (MATLAB's): refused off its default."
+    ),
+    Param("NA_det", "@isnumeric", "Not passed to the tasks: refused off its default."),
+    Param("NA_ext", "@isnumeric", "Not passed to the tasks: refused off its default."),
+    Param("nimm", "@isnumeric", "Not passed to the tasks: refused off its default."),
+    Param("wvl_em", "@isnumeric", "Not passed to the tasks: refused off its default."),
+    Param("wvl_ext", "@isnumeric", "Not passed to the tasks: refused off its default."),
+    Param("w", "@isnumeric", "Not passed to the tasks: refused off its default."),
+    Param("apodize", "@islogical", "Not passed to the tasks: refused off its default."),
     Param("DS", "@islogical", "The data are deskewed."),
     Param("nphases", "@isnumeric", "Phases."),
     Param("norders", "@isnumeric", "Information orders."),
-    Param("norientations", "@isnumeric", "Not passed to the tasks."),
+    Param("norientations", "@isnumeric", "Not passed to the tasks: refused off its default."),
     Param("lattice_period", "@isnumeric", "Lattice period in um."),
-    Param("lattice_angle", "@isnumeric", "Not passed to the tasks."),
+    Param("lattice_angle", "@isnumeric", "Not passed to the tasks: refused off its default."),
     Param("phase_step", "@isnumeric", "Phase step in um."),
-    Param("pxl_dim_data", "@isnumeric", "Not passed to the tasks (z, y, x).", convert="size_yxz"),
-    Param("pxl_dim_PSF", "@isnumeric", "Not passed to the tasks (z, y, x).", convert="size_yxz"),
+    Param(
+        "pxl_dim_data",
+        "@isnumeric",
+        "Not passed to the tasks (z, y, x): refused off its default.",
+        convert="size_yxz",
+    ),
+    Param(
+        "pxl_dim_PSF",
+        "@isnumeric",
+        "Not passed to the tasks (z, y, x): refused off its default.",
+        convert="size_yxz",
+    ),
     Param("Background", "@isnumeric", "Background.", convert="same"),
-    Param("normalize_orientations", "@islogical", "Not passed to the tasks."),
+    Param(
+        "normalize_orientations", "@islogical", "Not passed to the tasks: refused off its default."
+    ),
     Param("perdecomp", "@islogical", "Periodic-plus-smooth decomposition."),
     Param("edgeTaper", "@islogical", "Tukey edge taper."),
     Param("edgeTaperVal", "@isnumeric", "Roll-off of the taper."),
     Param("useGPU", "@islogical", "Run the tasks on GPUs."),
-    Param("Overwrite", "@islogical", "Not used."),
-    Param("Save16bit", "@islogical", "Not used."),
-    Param("flipZstack", "@islogical", "Not used."),
-    Param("EdgeSoften", "@isnumeric", "Not used."),
-    Param("zEdgeSoften", "@isnumeric", "Not used."),
-    Param("Crop", "@isnumeric", "Not used."),
-    Param("zFlip", "@islogical", "Not used."),
-    Param("GenMaxZproj", "@isnumeric", "Not used.", convert="flags_yxz"),
-    Param("ResizeImages", "@isnumeric", "Not used."),
-    Param("EdgeErosion", "@isnumeric", "Not used."),
-    Param("ErodeMaskfile", "@ischar", "Not used."),
-    Param("SaveMaskfile", "@islogical", "Not used."),
+    Param("Overwrite", "@islogical", "Not used: refused off its default."),
+    Param("Save16bit", "@islogical", "Not used: refused off its default."),
+    Param("flipZstack", "@islogical", "Not used: refused off its default."),
+    Param("EdgeSoften", "@isnumeric", "Not used: refused off its default."),
+    Param("zEdgeSoften", "@isnumeric", "Not used: refused off its default."),
+    Param("Crop", "@isnumeric", "Not used: refused off its default."),
+    Param("zFlip", "@islogical", "Not used: refused off its default."),
+    Param("GenMaxZproj", "@isnumeric", "Not used: refused off its default.", convert="flags_yxz"),
+    Param("ResizeImages", "@isnumeric", "Not used: refused off its default."),
+    Param("EdgeErosion", "@isnumeric", "Not used: refused off its default."),
+    Param("ErodeMaskfile", "@ischar", "Not used: refused off its default."),
+    Param("SaveMaskfile", "@islogical", "Not used: refused off its default."),
     Param("ChunkSize", "@isvector", "Chunk size (z, y, x) of the tasks.", convert="size_yxz"),
     Param("Overlap", "@isnumeric", "Chunk overlap.", convert="same"),
-    Param("maxSubVolume", "@isnumeric", "Not used."),
-    Param("CPUMaxMem", "@isnumeric", "Not used."),
-    Param("splitJobsByChannelPattern", "@islogical", "Not used."),
-    Param("largeFile", "@islogical", "Not used."),
+    Param("maxSubVolume", "@isnumeric", "Not used: refused off its default."),
+    Param("CPUMaxMem", "@isnumeric", "Not used (a job setting)."),
+    Param("splitJobsByChannelPattern", "@islogical", "Not used (a job setting)."),
+    Param("largeFile", "@islogical", "Not used (a job setting)."),
     Param("parseCluster", "@islogical", "Run the tasks as Slurm jobs."),
     Param("masterCompute", "@islogical", "This process computes tasks too."),
-    Param("masterCPU", "@islogical", "Not used."),
-    Param("jobLogDir", "@ischar", "Job log folder (<path>/job_logs if it does not exist)."),
-    Param("cpusPerTask", "@isnumeric", "Not used (5 for GPU tasks, 24 otherwise: MATLAB's)."),
-    Param("uuid", "@ischar", "Not used."),
-    Param("maxTrialNum", "@isnumeric", "Not used."),
-    Param("unitWaitTime", "@isnumeric", "Not used."),
+    Param("masterCPU", "@islogical", "Not used (a job setting)."),
+    Param(
+        "jobLogDir",
+        "@ischar",
+        "Made if missing (<path>/job_logs), not passed to the framework; warned off its default.",
+    ),
+    Param(
+        "cpusPerTask",
+        "@isnumeric",
+        "Not used (5 for GPU tasks, 24 otherwise: MATLAB's); warned off its default.",
+    ),
+    Param("uuid", "@ischar", "Not used (a job setting)."),
+    Param("maxTrialNum", "@isnumeric", "Not used (a job setting)."),
+    Param("unitWaitTime", "@isnumeric", "Not used (a job setting)."),
     task="C06",
 )
 def sim_recon_dataset(
@@ -225,11 +350,16 @@ def sim_recon_dataset(
 ) -> list[bool]:
     """SIM reconstructions (``sim_recon_file``) of every ``*<pattern>*.tif`` of the datasets
     with the pattern's PSF, into ``<path>/sim_recon/`` (``simRecon_data_wrapper``); returns the
-    done flags of the last pattern's tasks."""
+    done flags of the last pattern's tasks. The parameters it does not pass on are refused off
+    their defaults (module docstring)."""
     from petakit5d.core.paths import fileparts
     from petakit5d.jobs.tasks import Task
     from petakit5d.sim.file import sim_recon_file
 
+    refuse_not_passed(
+        sim_recon_dataset, locals(), _NOT_PASSED_RECON, ("sim_recon_file", _RECON_FILE_TAKES)
+    )
+    warn_not_used(sim_recon_dataset, locals(), _WARNED)
     psf_list = _paths(psfs)
     done: list[bool] = []
     cs = [_f10(v) for v in chunk_size]
@@ -265,7 +395,28 @@ def sim_recon_dataset(
                 task_batch_num=5 if use_gpu else 1, master_compute=master_compute,
                 parse_cluster=parse_cluster,
             )  # fmt: skip
+            _warn_failed_chunks(d, patt, outputs)
     return done
+
+
+def _warn_failed_chunks(folder: str, pattern: str, outputs: Sequence[str]) -> None:
+    """the results whose chunks failed and were left 0 (their failed chunks files, written in
+    the tasks' processes, also on a cluster): one warning (MATLAB says nothing)"""
+    from petakit5d.sim.file import chunk_failures
+    from petakit5d.sim.recon import SimWarning, warn_every_time
+
+    zeros = chunk_failures(outputs)
+    if zeros:
+        warn_every_time(
+            SimWarning(
+                f"pattern '{pattern}' in '{folder}': chunks failed and were left 0 in "
+                f"{len(zeros)} of {len(outputs)} results "
+                f"({', '.join(os.path.basename(z) for z in zeros)}; see their "
+                "_failed_chunks.txt files)",
+                "petakit5d:sim:chunksFailed",
+            ),
+            stacklevel=3,
+        )
 
 
 @register(
@@ -278,31 +429,37 @@ def sim_recon_dataset(
     Param("nphases", "@isnumeric", "Phases."),
     Param("ChannelPatterns", "@iscell", "Channel identifiers of the files."),
     Param("Rotate", "@islogical", "Rotate after the deskew (DSR)."),
-    Param("Overwrite", "@islogical", "Not used."),
-    Param("Save16bit", "@islogical", "Not passed to the tasks (MATLAB's)."),
-    Param("flipZstack", "@islogical", "Not used."),
-    Param("EdgeSoften", "@isnumeric", "Not used."),
-    Param("zEdgeSoften", "@isnumeric", "Not used."),
-    Param("Crop", "@isnumeric", "Not used."),
-    Param("zFlip", "@islogical", "Not used."),
-    Param("GenMaxZproj", "@isnumeric", "Not used.", convert="flags_yxz"),
-    Param("ResizeImages", "@isnumeric", "Not used."),
-    Param("EdgeErosion", "@isnumeric", "Not used."),
-    Param("ErodeMaskfile", "@ischar", "Not used."),
-    Param("SaveMaskfile", "@islogical", "Not used."),
-    Param("ChunkSize", "@isvector", "Not used.", convert="size_yxz"),
-    Param("Overlap", "@isnumeric", "Not used.", convert="same"),
-    Param("maxSubVolume", "@isnumeric", "Not used."),
-    Param("CPUMaxMem", "@isnumeric", "Not used."),
-    Param("largeFile", "@islogical", "Not used."),
+    Param("Overwrite", "@islogical", "Not used: refused off its default."),
+    Param(
+        "Save16bit", "@islogical", "Not passed to the tasks (MATLAB's): refused off its default."
+    ),
+    Param("flipZstack", "@islogical", "Not used: refused off its default."),
+    Param("EdgeSoften", "@isnumeric", "Not used: refused off its default."),
+    Param("zEdgeSoften", "@isnumeric", "Not used: refused off its default."),
+    Param("Crop", "@isnumeric", "Not used: refused off its default."),
+    Param("zFlip", "@islogical", "Not used: refused off its default."),
+    Param("GenMaxZproj", "@isnumeric", "Not used: refused off its default.", convert="flags_yxz"),
+    Param("ResizeImages", "@isnumeric", "Not used: refused off its default."),
+    Param("EdgeErosion", "@isnumeric", "Not used: refused off its default."),
+    Param("ErodeMaskfile", "@ischar", "Not used: refused off its default."),
+    Param("SaveMaskfile", "@islogical", "Not used: refused off its default."),
+    Param("ChunkSize", "@isvector", "Not used (changes nothing).", convert="size_yxz"),
+    Param("Overlap", "@isnumeric", "Not used (changes nothing).", convert="same"),
+    Param("maxSubVolume", "@isnumeric", "Not used (changes nothing)."),
+    Param("CPUMaxMem", "@isnumeric", "Not used (a job setting)."),
+    Param("largeFile", "@islogical", "Not used (a job setting)."),
     Param("parseCluster", "@islogical", "Run the tasks as Slurm jobs."),
     Param("masterCompute", "@islogical", "This process computes tasks too."),
-    Param("masterCPU", "@islogical", "Not used."),
-    Param("jobLogDir", "@ischar", "Job log folder (<path>/job_logs if it does not exist)."),
-    Param("cpusPerTask", "@isnumeric", "Not used (24: MATLAB's)."),
-    Param("uuid", "@ischar", "Not used."),
-    Param("maxTrialNum", "@isnumeric", "Not used."),
-    Param("unitWaitTime", "@isnumeric", "Not used."),
+    Param("masterCPU", "@islogical", "Not used (a job setting)."),
+    Param(
+        "jobLogDir",
+        "@ischar",
+        "Made if missing (<path>/job_logs), not passed to the framework; warned off its default.",
+    ),
+    Param("cpusPerTask", "@isnumeric", "Not used (24: MATLAB's); warned off its default."),
+    Param("uuid", "@ischar", "Not used (a job setting)."),
+    Param("maxTrialNum", "@isnumeric", "Not used (a job setting)."),
+    Param("unitWaitTime", "@isnumeric", "Not used (a job setting)."),
     task="C06",
 )
 def deskew_phases_dataset(
@@ -343,11 +500,17 @@ def deskew_phases_dataset(
 ) -> list[bool]:
     """Deskew every ``*<pattern>*.tif`` of the datasets phase by phase (``deskew_phases_file``)
     into ``<path>/DS/`` (``DSR`` with ``rotate``; ``deskewPhases_data_wrapper``); returns the
-    done flags of the last pattern's tasks."""
+    done flags of the last pattern's tasks. The parameters it does not pass on are refused off
+    their defaults (module docstring)."""
     from petakit5d.core.paths import fileparts
     from petakit5d.jobs.tasks import Task
     from petakit5d.sim.file import deskew_phases_file
 
+    refuse_not_passed(
+        deskew_phases_dataset, locals(), _NOT_PASSED_DESKEW,
+        ("deskew_phases_file", frozenset({"save_16bit"})),
+    )  # fmt: skip
+    warn_not_used(deskew_phases_dataset, locals(), _WARNED)
     fol = "DSR" if rotate else "DS"
     done: list[bool] = []
     kw = {
@@ -384,24 +547,28 @@ def deskew_phases_dataset(
     Param("Reverse", "@islogical", "Reverse scan direction."),
     Param("ChannelPatterns", "@iscell", "Channel identifiers of the files."),
     Param("ObjectiveScan", "@islogical", "Objective scan."),
-    Param("sCMOSCameraFlip", "@islogical", "Not used."),
+    Param("sCMOSCameraFlip", "@islogical", "Not used: refused off its default."),
     Param("Save16bit", "@islogical", "Save as uint16."),
-    Param("Overwrite", "@islogical", "Not used."),
-    Param("flipZstack", "@islogical", "Not used."),
-    Param("EdgeSoften", "@isnumeric", "Not used."),
-    Param("zEdgeSoften", "@isnumeric", "Not used."),
-    Param("Crop", "@isnumeric", "Not used."),
-    Param("maxSubVolume", "@isnumeric", "Not used."),
-    Param("CPUMaxMem", "@isnumeric", "Not used."),
-    Param("largeFile", "@islogical", "Not used."),
+    Param("Overwrite", "@islogical", "Not used: refused off its default."),
+    Param("flipZstack", "@islogical", "Not used: refused off its default."),
+    Param("EdgeSoften", "@isnumeric", "Not used: refused off its default."),
+    Param("zEdgeSoften", "@isnumeric", "Not used: refused off its default."),
+    Param("Crop", "@isnumeric", "Not used: refused off its default."),
+    Param("maxSubVolume", "@isnumeric", "Not used (changes nothing)."),
+    Param("CPUMaxMem", "@isnumeric", "Not used (a job setting)."),
+    Param("largeFile", "@islogical", "Not used (a job setting)."),
     Param("parseCluster", "@islogical", "Run the tasks as Slurm jobs."),
     Param("masterCompute", "@islogical", "This process computes tasks too."),
-    Param("masterCPU", "@islogical", "Not used."),
-    Param("jobLogDir", "@ischar", "Job log folder (<path>/job_logs if it does not exist)."),
-    Param("cpusPerTask", "@isnumeric", "Not used (24: MATLAB's)."),
-    Param("uuid", "@ischar", "Not used."),
-    Param("maxTrialNum", "@isnumeric", "Not used."),
-    Param("unitWaitTime", "@isnumeric", "Not used."),
+    Param("masterCPU", "@islogical", "Not used (a job setting)."),
+    Param(
+        "jobLogDir",
+        "@ischar",
+        "Made if missing (<path>/job_logs), not passed to the framework; warned off its default.",
+    ),
+    Param("cpusPerTask", "@isnumeric", "Not used (24: MATLAB's); warned off its default."),
+    Param("uuid", "@ischar", "Not used (a job setting)."),
+    Param("maxTrialNum", "@isnumeric", "Not used (a job setting)."),
+    Param("unitWaitTime", "@isnumeric", "Not used (a job setting)."),
     task="C06",
 )
 def rotate_3d_dataset(
@@ -434,11 +601,17 @@ def rotate_3d_dataset(
 ) -> list[bool]:
     """Rotate every ``*<pattern>*.tif`` of the datasets (``rotate_file``, MATLAB's
     ``XR_RotateFrame3D``) into ``<path>/Rotated/`` (``Rotate3D_data_wrapper``); returns the
-    done flags of the last pattern's tasks."""
+    done flags of the last pattern's tasks. The parameters it does not pass on are refused off
+    their defaults (module docstring)."""
     from petakit5d.core.paths import fileparts
     from petakit5d.deskew_rotate.file import rotate_file
     from petakit5d.jobs.tasks import Task
 
+    refuse_not_passed(
+        rotate_3d_dataset, locals(), _NOT_PASSED_ROTATE,
+        ("rotate_file", frozenset({"overwrite"})),
+    )  # fmt: skip
+    warn_not_used(rotate_3d_dataset, locals(), _WARNED)
     done: list[bool] = []
     kw = {
         "skew_angle": _f10(skew_angle),
