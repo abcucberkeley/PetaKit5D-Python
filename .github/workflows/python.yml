@@ -1,12 +1,10 @@
 name: Python
 
-# The Python port (python/) only; the MATLAB workflow (tests.yml) ignores python/**.
+# The tests of petakit5d on Linux, Windows and macOS.
 on:
   push:
-    branches: [main, dev, test]
-    paths: ['python/**', '.github/workflows/python.yml']
+    branches: [main, dev]
   pull_request:
-    paths: ['python/**', '.github/workflows/python.yml']
   workflow_dispatch:
 
 permissions:
@@ -19,7 +17,6 @@ concurrency:
 defaults:
   run:
     shell: bash
-    working-directory: python
 
 jobs:
   test:
@@ -44,7 +41,7 @@ jobs:
         # environment (Linux), and the newest supported one with the newest packages
         os: [ubuntu-24.04, macos-15, windows-2025]
         python: ['3.12', '3.14']
-        # Windows: the source build's own choice of toolchain (python/docs/platforms.md, "Windows:
+        # Windows: the source build's own choice of toolchain (docs/platforms.md, "Windows:
         # the toolchain of a source build"): MinGW-w64 where MinGW-builds' GCC 12.2.0 is (mingw: in
         # tools/get_mingw.sh's folder with no MinGW-w64 on PATH for 3.12, first on PATH for 3.14),
         # and else MSVC, at the second attempt, after the first one left out the runners' own
@@ -109,7 +106,7 @@ jobs:
           python -m pip install --upgrade pip
           python -m pip install -v ".[test,figures,n5]" 2>&1 | tee "$RUNNER_TEMP/pip-install.log"
 
-      # the toolchain the build took, and why (python/cmake/Pk5dToolchain.cmake): MinGW-builds' GCC
+      # the toolchain the build took, and why (cmake/Pk5dToolchain.cmake): MinGW-builds' GCC
       # 12.2.0 where it is (where the job put it), else MSVC at the second attempt
       - name: Toolchain (Windows)
         if: runner.os == 'Windows'
@@ -273,7 +270,7 @@ jobs:
 
       - name: Cluster tests
         env:
-          PETAKIT5D_TEST_SLURM_CONFIG: ${{ github.workspace }}/python/tests/ci/github_actions_slurm.json
+          PETAKIT5D_TEST_SLURM_CONFIG: ${{ github.workspace }}/tests/ci/github_actions_slurm.json
           PETAKIT5D_TEST_SLURM_SOAK: 200x20
         run: |
           # the hardening soak (test_hardening_soak.py) is sized for a real cluster and opt-in

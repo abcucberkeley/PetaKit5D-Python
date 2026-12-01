@@ -92,7 +92,7 @@ wheel.exclude = ["**/__pycache__/**"]
 # use no Python API outside the limited API
 wheel.py-api = "cp312"
 # the exact FFT add-on (FFTW, GPL) is a package of its own (cpp/fft/exact): not in this one
-sdist.exclude = ["build/", "dist/", ".venv/", "**/__pycache__/**", "cpp/fft/exact/"]
+sdist.exclude = ["build/", "dist/", ".venv/", "**/__pycache__/**", "cpp/fft/exact/", ".github/"]
 metadata.version.provider = "scikit_build_core.metadata.regex"
 metadata.version.input = "src/petakit5d/_version.py"
 
