@@ -17,9 +17,9 @@ package moved into this repository. What waits for a decision of the user is mar
   newer; the classifiers of the tested platforms and Pythons; `[project.urls]`: the repository
   (home page and source), its `docs/` on `main`, its issues and its releases (the changelog).
 - **Dependencies:** NumPy, SciPy, scikit-image, h5py, cpp-zarr and cpp-tiff. The floors of
-  cpp-zarr and cpp-tiff move to their next release (1.8.0) once it is published, in both
-  `[project] dependencies` and `[build-system] requires` (the Linux build links cpp-zarr's
-  OpenMP runtime, below).
+  cpp-zarr and cpp-tiff are 1.8.0 since 2026-12-01, and move to 1.8.1 (their zstd 1.6.0 security
+  release) once it is published, in both `[project] dependencies` and `[build-system] requires`
+  (the Linux build links cpp-zarr's OpenMP runtime, below).
 
 ## Wheels
 
@@ -255,7 +255,7 @@ redistributable terms (the Visual Studio that builds them: 2026 on the windows-2
 | pillow (scikit-image's) | MIT-CMU | libjpeg-turbo, libpng, libtiff, libwebp, libavif, freetype, harfbuzz, brotli, lcms2, zlib, libXau, ... (permissive) |
 | packaging (scikit-image's) | Apache-2.0 OR BSD-2-Clause | - |
 | h5py | BSD-3-Clause | HDF5 (BSD-3-Clause-like), libaec and libsz (BSD-2-Clause) |
-| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.7.3 wheels declare no license in their metadata) | their library, with its compression libraries linked in; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
+| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
 
 ### Optional extras
 
@@ -327,12 +327,12 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
 
 ## The release checklist
 
-1. **The libraries (user):** cpp-tiff 1.8.0 and cpp-zarr 1.8.0 are published, from the pinned
-   image. The user publishes them once the port's work is done. The candidates (cpp-tiff's build 6
-   and cpp-zarr's release build) carry their license metadata; their Linux and macOS code is the
-   code the port's suites passed with. Raise the floors to 1.8.0 (dependencies and build requirements), check that their Linux
-   wheels still bundle `libgomp-e985bcbb.so.1.0.0`, and rerun the OpenMP runtime tests against
-   them. On macOS this also ends the known crash of the 1.7.3 wheels.
+1. **The libraries (user):** cpp-tiff 1.8.0 and cpp-zarr 1.8.0 were published on 2026-12-01, from
+   the pinned image, and the floors moved to them (dependencies, build requirements and the lock
+   file): their Linux wheels still bundle `libgomp-e985bcbb.so.1.0.0`, the same file, the OpenMP
+   runtime tests pass against them, and the macOS crash of the 1.7.3 wheels is gone. Their 1.8.1
+   (zstd 1.6.0, a security release) comes before this release: raise the floors to 1.8.1 and
+   regenerate the lock file the same way.
 2. **The version:** `src/petakit5d/_version.py` to `0.1.0rcN` (then `0.1.0`); the add-on's only
    if FFTW or its build changed.
 3. **The suites, green:** the full CPU suite with and without the golden store, the exact add-on's
@@ -351,7 +351,8 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
 6. **The licenses:** the tables above against the installed packages' metadata; new bundled
    libraries go into `THIRD_PARTY_NOTICES.md`.
 7. **The new repository:** done on 2026-12-01 (above): the move with the history, the
-   workflows' layout, `[project.urls]`. Open: the CI's first green runs there.
+   workflows' layout, `[project.urls]`. The CI's first runs there passed (Linux and Windows gate;
+   macOS reports, see `platforms.md`), and so did the wheel workflow.
 8. **Publishing:** PyPI (petakit5d, and petakit5d-fftw apart from it), from CI with trusted
    publishing, first to TestPyPI, after the libraries (agreed with the user, 2026-11-19); the
    history's authors and their e-mail addresses stay as they are, and so does `[project] authors`; the tag `v0.1.0rcN` on the release commit.
@@ -404,6 +405,7 @@ Behavior change
 ```
 
 The release's packages are the wheels and the source distribution that this repository's wheel
-workflow (`wheels.yml`) builds for the tag, and nothing else builds them. They will be published
-to PyPI from CI with trusted publishing, to TestPyPI first (step 8); the wheel workflow publishes
-nothing yet.
+workflow (`wheels.yml`) builds for the tag, and nothing else builds them. They are uploaded
+with twine from a maintainer's machine with the project's API tokens, to TestPyPI first, then to
+PyPI (step 8; the user's decision of 2026-12-01). Trusted publishing from CI can replace this
+later. The wheel workflow publishes nothing.
