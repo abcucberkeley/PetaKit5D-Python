@@ -4,7 +4,9 @@ MATLAB's documentation and black-box measurements of their outputs (task C02; no
 source was read): bit for bit on every recorded call of the detection's bad-point filter (136
 histograms, 149 peak searches). ``histcounts`` of data with one finite value or none, and with
 NaN or infinities beside it, as measured on 712 designed calls (task C02c: equal on 640, the
-other 72, bins near the value's resolution, refused).
+other 72, bins near the value's resolution, refused); of data whose range is at most sqrt(eps)
+of its largest magnitude, which takes the constant data's limits (task Y06: the switch found by
+bisection on 96 series, 600 of 600 random calls of release review RV2 equal).
 """
 
 from __future__ import annotations
@@ -24,27 +26,28 @@ def _pow10(k: int) -> float:
     return float(_el.power(np.array(10.0), np.array(float(k))))
 
 
-def _half_grid(q: float, up: bool) -> float:
-    """q to the nearest whole number, a tie up (``up``) or down"""
-    f = math.floor(q)
-    r = q - f
-    if r > 0.5 or (r == 0.5 and up):
-        f += 1
-    return float(f)
+# data whose range is at most this times its largest magnitude, or at most realmin, take the
+# constant data's limits (measured by bisection; realmin: release review of Y06, 11 bases)
+_SQRT_EPS = 2.0**-26
+_REALMIN = 2.2250738585072014e-308
 
 
-def _constant_edges(v: float, nbins: int) -> np.ndarray:
-    """the edges of ``histcounts`` for one finite value ``v`` (task C02c, probes hc1 and hc2, 512
-    calls): ``v - 0.5`` and ``v + 0.5``, each to the nearest multiple of 0.5 with a tie toward
-    ``v`` (so 2.814 gives [2.5, 3.5], 6.36 [6, 7], 0.25 [0, 0.5]), and ``nbins`` equal bins
-    between them (``left + k * ((right - left) / nbins)``, the last edge ``right``)"""
-    left = _half_grid(2.0 * (v - 0.5), True) / 2.0
-    right = _half_grid(2.0 * (v + 0.5), False) / 2.0
+def _constant_edges(lo: float, hi: float, nbins: int) -> np.ndarray:
+    """the edges of ``histcounts`` for one finite value ``lo == hi`` (task C02c, probes hc1 and
+    hc2, 512 calls), or for values ``lo`` to ``hi`` within ``sqrt(eps)`` of their largest
+    magnitude (release review RV2 and task Y06): ``floor(2*(lo - 1/4))/2`` and
+    ``ceil(2*(hi + 1/4))/2``, ``lo - 0.5`` and ``hi + 0.5`` to the nearest multiple of 0.5 with a
+    tie toward the data (so 2.814 gives [2.5, 3.5], 6.36 [6, 7], 0.25 [0, 0.5], and -0.3 [-1, -0]:
+    MATLAB's ceil keeps the sign of a negative value), and ``nbins`` equal bins between them
+    (``left + k * ((right - left) / nbins)``, the last edge ``right``)"""
+    if not 1.0 / nbins >= 1024.0 * math.ulp(max(abs(lo), abs(hi), 0.5)):
+        # MATLAB widens the limits when the bins come near the values' resolution (by about
+        # nbins*eps(max|x|)/4: v = 1e15 + 0.25 with 13 bins, 2^50 with 10 bins, 1e14 with 341;
+        # release review of Y06); its rule was not measured, so the port refuses on the bin count
+        raise NotImplementedError("histcounts of near-constant data this large is not ported")
+    left = float(np.floor(2.0 * (lo - 0.25))) / 2.0
+    right = float(np.ceil(2.0 * (hi + 0.25))) / 2.0
     w = (right - left) / nbins
-    if not w >= 1024.0 * math.ulp(max(abs(left), abs(right))):
-        # MATLAB widens the limits when the bins come near the value's resolution (v = 1e15 +
-        # 0.25 with 13 bins or more); not measured further
-        raise NotImplementedError("histcounts of constant data this large is not ported")
     e = left + np.arange(nbins + 1, dtype=np.float64) * w
     e[-1] = right
     return e
@@ -56,8 +59,9 @@ def histcounts_edges(x, nbins: int) -> np.ndarray:
     ``min(x)`` rounded down to a multiple of the raw width ``(max - min)/nbins`` truncated to one
     significant digit; the width is the smallest multiple of the largest power of ten not above
     ``ul - ll`` that is at least ``ll``, with ``ll = (max - left)/nbins`` and
-    ``ul = (max - left)/(nbins - 1)``; the last edge is at least ``max(x)``. One value: see
-    ``_constant_edges``. No finite value: the edges ``0, 1, ..., nbins`` (measured, task C02c)."""
+    ``ul = (max - left)/(nbins - 1)``; the last edge is at least ``max(x)``. One value, or a
+    range of at most ``max(sqrt(eps)*max|x|, realmin)``: see ``_constant_edges``. No finite
+    value: the edges ``0, 1, ..., nbins`` (measured, task C02c)."""
     v = np.asarray(x, dtype=np.float64).ravel()
     nbins = int(nbins)
     if nbins < 1:
@@ -66,8 +70,8 @@ def histcounts_edges(x, nbins: int) -> np.ndarray:
     if v.size == 0:
         return np.arange(nbins + 1, dtype=np.float64)
     xmin, xmax = float(v.min()), float(v.max())
-    if xmax == xmin:
-        return _constant_edges(xmin, nbins)
+    if xmax - xmin <= max(_SQRT_EPS * max(abs(xmin), abs(xmax)), _REALMIN):
+        return _constant_edges(xmin, xmax, nbins)
     raw = (xmax - xmin) / nbins
     p = _pow10(math.floor(math.log10(raw)))
     u = p * math.floor(raw / p)

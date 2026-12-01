@@ -166,6 +166,19 @@ for cid, args, ident in (
     ("integer_grid", [mtyped([1, 2, 3], "int32"), [1.0, 2.0, 4.0], 2.5], "MATLAB:interp1:Xnumeric"),
     ("integer_values", [[1.0, 2.0, 3.0], mtyped([1, 2, 4], "int16"), 2.5],
      "MATLAB:interp1:NonFloatValues"),
+    ("int32_queries", [[1.0, 2.0], [1.0, 3.0], mtyped([1, 2], "int32")],
+     GI + "NonFloatInpPtsErrId"),
+    ("uint8_query", [[1.0, 2.0, 3.0], [1.0, 3.0, 4.0], mtyped([2], "uint8")],
+     GI + "NonFloatInpPtsErrId"),
+    ("logical_queries", [[0.0, 1.0], [1.0, 3.0], np.array([True, False])],
+     GI + "NonFloatInpPtsErrId"),
+    # the grid's errors come before the queries' class
+    ("repeated_points_int_query", [[1.0, 1.0], [1.0, 3.0], mtyped([1], "int32")],
+     GI + "NonUniqueCompVecsPtsErrId"),
+    ("one_point_int_query", [1.0, 3.0, mtyped([1], "int32")], GI + "DegenerateGridErrId"),
+    ("too_few_values_int_query", [[1.0, 2.0, 3.0], [1.0, 3.0], mtyped([1], "int32")],
+     "MATLAB:interp1:YVectorInvalidNumRows"),
+    ("too_few_values", [[1.0, 2.0, 3.0], [1.0, 3.0], 1.5], "MATLAB:interp1:YVectorInvalidNumRows"),
 ):  # fmt: skip
     py = [np.asarray(a.data).reshape(-1) if hasattr(a, "mclass") else a for a in args]
     CASES.append(
@@ -197,6 +210,14 @@ def test_formula_on_the_traced_values():
     ]  # fmt: skip
     for x, v, q, r in rec:
         assert interp1(np.array(x, float), np.array(v), np.array(q, float)).tolist() == r
+
+
+def test_integer_queries_are_refused():
+    """MATLAB refuses queries of an integer class or logical ones (it converted them before)"""
+    for q in (np.array([1, 2], dtype=np.int32), np.array([True]), np.uint8(1)):
+        with pytest.raises(InterpError) as e:
+            interp1(np.array([1.0, 2.0]), np.array([1.0, 3.0]), q)
+        assert e.value.identifier == "MATLAB:griddedInterpolant:NonFloatInpPtsErrId"
 
 
 def test_unported():

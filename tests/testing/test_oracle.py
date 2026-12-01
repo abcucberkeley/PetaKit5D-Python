@@ -43,6 +43,7 @@ from petakit5d.testing.cases import (
     snapshot,
 )
 from petakit5d.testing.compare import (
+    Masks,
     MCell,
     MMap,
     MStruct,
@@ -813,6 +814,50 @@ def test_reference_errors_must_be_expected(tmp_path, monkeypatch):
     with pytest.warns(UserWarning, match="manifest"):
         with pytest.raises(pytest.fail.Exception, match="Python returned normally"):
             oracle.check(expected, tmp_path / "r2")
+
+
+class _PortError(ValueError):
+    identifier = "MATLAB:badsubscript"
+
+
+def _error_ref(identifier):
+    return oracle.Reference(
+        key="k", status="error", error={"identifier": identifier, "message": "MATLAB's message"},
+        warnings=[], outputs=None, files=None, meta={}, source="manifest", masks=Masks(),
+        commit="c",
+    )  # fmt: skip
+
+
+def _raising(exc):
+    def f():
+        raise exc
+
+    return f
+
+
+@pytest.mark.parametrize("ident", ["MATLAB:badsubscript", ""])
+def test_an_error_case_needs_the_ports_exception(tmp_path, ident):
+    """without py_error, MATLAB's error is matched only by an exception with an identifier: a bug
+    (an AttributeError) fails the case; with py_error the class decides, as before"""
+    bug = AttributeError("'NoneType' object has no attribute 'shape'")
+    for kw, exc, ok in (
+        ({}, bug, False),
+        ({}, ValueError("no identifier"), False),
+        ({}, _PortError("the port's error"), True),
+        ({"py_error": ValueError}, bug, False),
+        ({"py_error": AttributeError}, bug, True),
+        ({"py_error": Exception}, bug, False),
+        ({"py_error": (BaseException,)}, bug, False),
+        ({"py_error": Exception}, _PortError("the port's error"), True),
+        ({"py_error": ValueError}, _PortError("the port's error"), True),
+    ):
+        c = Case(
+            "x", matlab="f", python=_raising(exc), expect_error=ident or True, files=False, **kw
+        )
+        rep = oracle.compare_case(c, _error_ref(ident), c.run_python(tmp_path / "w"))
+        assert rep.ok == ok, (kw, exc, rep.text())
+        if not ok and kw.get("py_error") in (None, Exception, (BaseException,)):
+            assert "py_error" in rep.text()
 
 
 class _ThirdPartyError(ValueError):

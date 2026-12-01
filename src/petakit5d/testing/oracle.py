@@ -571,11 +571,26 @@ def compare_case(case: Case, ref: Reference, res: PyResult) -> Report:
             )
         else:
             pid = getattr(res.error, "identifier", None)
-            if not isinstance(res.error, case.py_error):
+            # Exception or BaseException names no kind: it counts as left out
+            named = case.py_error not in (None, Exception, BaseException)
+            named = named and case.py_error not in ((Exception,), (BaseException,))
+            if named and not isinstance(res.error, case.py_error):
                 rep.add(
                     "error",
                     "error",
                     f"Python raised {type(res.error).__name__}, the case allows {case.py_error}",
+                )
+            elif not named and pid is None:
+                # without py_error only an exception of the port's (an identifier) stands for
+                # MATLAB's error: any other one may be a bug
+                tail = res.error_text.strip().splitlines()[-4:]
+                rep.add(
+                    "error",
+                    "error",
+                    f"MATLAB raised {rid or 'an error without an identifier'}; Python raised "
+                    f"{type(res.error).__name__} without an identifier attribute: {res.error}",
+                    "name the exception classes the case expects in py_error",
+                    *tail,
                 )
             if by_id and pid is not None and pid != rid:
                 rep.add("error", "identifier", f"MATLAB {rid!r}, Python {pid!r}")

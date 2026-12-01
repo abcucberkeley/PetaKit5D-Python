@@ -1,18 +1,19 @@
 """MAT-file reading and writing (petakit5d.io.matfile).
 
 Every case is a MATLAB expression, the value read_mat returns for it, and the other Python values
-write_mat maps to the same MATLAB value. Against MATLAB (the oracle, cluster only): MATLAB saves
-each expression with -v7.3, -v7 and -v6 and read_mat must return the value; write_mat writes the
-value in each version and MATLAB's load must give the expression's value with the same class,
-size, complexity, sparsity and bits. Without MATLAB the cases run Python round trips and check the
-HDF5 layout MATLAB uses.
+write_mat maps to the same MATLAB value. Against MATLAB (the oracle; the golden store, cluster
+only): MATLAB saves each expression with -v7.3, -v7 and -v6 and read_mat must return the value;
+write_mat writes the value in each version and MATLAB's load must give the expression's value with
+the same class, size, complexity, sparsity and bits. MATLAB's side is one oracle case
+(``REFERENCES``), made with ``orun.sh tests/io/test_matfile.py``. Without MATLAB the cases run
+Python round trips and check the HDF5 layout MATLAB uses.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import json
 import math
-import os
 import warnings
 from collections.abc import Callable
 from pathlib import Path
@@ -20,6 +21,9 @@ from typing import Any
 
 import numpy as np
 import pytest
+
+from petakit5d.testing import oracle
+from petakit5d.testing.cases import Case, InPath, Tree
 
 VERSIONS = ("7.3", "7", "6")
 # MATLAB's NaN on x86-64 has the sign bit set (0xFFF8...), unlike Python's float("nan")
@@ -970,23 +974,68 @@ def write_python_files(out: Path) -> None:
         )
 
 
-def _matlab_ref_dir() -> Path | None:
-    """MATLAB's results for these cases (stand-in for the F04 store until it lands): the folder
-    PETAKIT5D_MATFILE_REF with ml<version>/<case>.mat, ascii/<case>.txt and load_results.txt"""
-    ref = os.environ.get("PETAKIT5D_MATFILE_REF")
-    return Path(ref) if ref and Path(ref).is_dir() else None
+def _make_python_files(folder: str) -> None:
+    """write_python_files with a fixed time in the files' headers (the input's bytes are its key)"""
+    from unittest import mock
+
+    from petakit5d.io import matfile
+
+    with mock.patch.object(matfile, "_ctime", lambda: "Thu Jan  1 00:00:00 2026"):
+        write_python_files(Path(folder))
+
+
+# MATLAB's side, one oracle case: MATLAB saves every case's value in each version and every ASCII
+# case (outputs 1 and 2: the files' paths and bytes), and loads every file write_mat makes
+# (output 4: a verdict per file); output 3 lists the saves that failed or warned. Its key holds
+# the cases and the bytes write_mat writes, so a changed case or writer needs a new reference
+# (orun.sh tests/io/test_matfile.py); the tests below read it from the golden store.
+REFERENCES = Case(
+    "matfile.references",
+    code="[o1, o2, o3, o4] = pkpy_matfile_ref(in{1}, in{2}); out = {o1, o2, o3, o4};",
+    args=[json.dumps(oracle_spec(), sort_keys=True), InPath("py")],
+    nargout=4,
+    inputs={"py": Tree(_make_python_files, "py")},
+    files=False,
+    helpers=["tests/io/matlab_matfile"],
+)
+
+
+@oracle.parametrize([REFERENCES])
+def test_matlab_references(case, tmp_path) -> None:
+    """MATLAB's side ran without an error (the reference exists for these cases and files)"""
+    if oracle.Store.from_env() is None:
+        pytest.skip("the MAT-file references need the golden store (cluster only)")
+    oracle.check(case, tmp_path)
+
+
+@pytest.fixture(scope="module")
+def matlab_ref(tmp_path_factory) -> Path:
+    """MATLAB's results of REFERENCES from the golden store, as a folder: ml<version>/<case>.mat,
+    ascii/<case>.txt, save_log.txt and load_results.txt"""
+    if oracle.Store.from_env() is None:
+        pytest.skip("the MAT-file references need the golden store (cluster only)")
+    ref = oracle.reference(REFERENCES)
+    if ref.source != "store" or ref.status != "ok":
+        pytest.fail(f"no MATLAB result of {REFERENCES.id} in the golden store", pytrace=False)
+    names, data, save_log, load_log = ref.outputs
+    out = tmp_path_factory.mktemp("matfile_ref")
+    for n, b in zip(names.items, data.items, strict=True):
+        f = out / n.text()
+        f.parent.mkdir(parents=True, exist_ok=True)
+        f.write_bytes(b.data.tobytes(order="F"))
+    for fn, log in (("save_log.txt", save_log), ("load_results.txt", load_log)):
+        (out / fn).write_text("".join(f"{x.text()}\n" for x in log.items), encoding="utf-8")
+    return out
 
 
 @pytest.mark.oracle
 @pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.name)
-def test_matlab_reads(case: MatCase, version: str) -> None:
+def test_matlab_reads(case: MatCase, version: str, matlab_ref: Path) -> None:
     """read_mat reads what MATLAB R2024b saves"""
     from petakit5d.io.matfile import read_mat
 
-    ref = _matlab_ref_dir()
-    if ref is None:
-        pytest.skip("no MATLAB references (cluster only)")
+    ref = matlab_ref
     if version not in case.ml:
         pytest.skip(f"MATLAB's -v{version} does not keep this value")
     with warnings.catch_warnings():
@@ -999,14 +1048,12 @@ def test_matlab_reads(case: MatCase, version: str) -> None:
 @pytest.mark.oracle
 @pytest.mark.parametrize("version", VERSIONS)
 @pytest.mark.parametrize("case", CASES, ids=lambda c: c.name)
-def test_matlab_reads_by_name(case: MatCase, version: str) -> None:
+def test_matlab_reads_by_name(case: MatCase, version: str, matlab_ref: Path) -> None:
     """read_mat of the variable by name (MAT 5: the named reader, objects' store read as needed)
     reads what MATLAB saves"""
     from petakit5d.io.matfile import read_mat
 
-    ref = _matlab_ref_dir()
-    if ref is None:
-        pytest.skip("no MATLAB references (cluster only)")
+    ref = matlab_ref
     if version not in case.ml:
         pytest.skip(f"MATLAB's -v{version} does not keep this value")
     with warnings.catch_warnings():
@@ -1018,11 +1065,9 @@ def test_matlab_reads_by_name(case: MatCase, version: str) -> None:
 
 @pytest.mark.oracle
 @pytest.mark.parametrize("case", [c for c in CASES if c.write], ids=lambda c: c.name)
-def test_matlab_loads(case: MatCase) -> None:
+def test_matlab_loads(case: MatCase, matlab_ref: Path) -> None:
     """MATLAB loads what write_mat writes: the MATLAB side's verdicts (load_results.txt)"""
-    ref = _matlab_ref_dir()
-    if ref is None:
-        pytest.skip("no MATLAB references (cluster only)")
+    ref = matlab_ref
     verdicts = {}
     for line in (ref / "load_results.txt").read_text().splitlines():
         key, _, verdict = line.partition(" ")
@@ -1038,13 +1083,11 @@ def test_matlab_loads(case: MatCase) -> None:
 @pytest.mark.parametrize(
     ("name", "expr", "value", "opts"), ASCII_CASES, ids=[a[0] for a in ASCII_CASES]
 )
-def test_matlab_ascii(name, expr, value, opts, tmp_path: Path) -> None:
+def test_matlab_ascii(name, expr, value, opts, tmp_path: Path, matlab_ref: Path) -> None:
     """save_ascii writes the bytes MATLAB's save -ascii writes"""
     from petakit5d.io.matfile import save_ascii
 
-    ref = _matlab_ref_dir()
-    if ref is None:
-        pytest.skip("no MATLAB references (cluster only)")
+    ref = matlab_ref
     fn = tmp_path / f"{name}.txt"
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")

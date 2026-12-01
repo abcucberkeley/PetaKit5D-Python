@@ -247,7 +247,6 @@ def cases(
                 py_kwargs={"backend": be},
                 inputs=inputs,
                 out_roles=out_roles,
-                py_error=Exception,
                 files=False,
                 **({"compare": compare} if compare else {}),
             )

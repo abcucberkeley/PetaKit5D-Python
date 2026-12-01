@@ -78,7 +78,7 @@ def test_matlab(case, tmp_path):
 | `compare` | a spec for every output, or `{output name or index: spec}` (default exact) |
 | `files`, `tree` | compare the files written in the work folder (default: when the case uses `Work`, `InPath` or file inputs); `tree(...)` sets how |
 | `expect_error` | MATLAB must raise (a string: with that identifier); otherwise a MATLAB error fails the test as a broken case |
-| `py_error`, `error_message` | the exception classes Python may raise when MATLAB raises; compare messages too |
+| `py_error`, `error_message` | the exception classes Python may raise when MATLAB raises; compare messages too. Left out (or `Exception` itself, which names no kind), only an exception with an `identifier` attribute stands for MATLAB's error (its identifier compared with MATLAB's): any other exception fails the case, so that a bug (an `AttributeError`) never passes for MATLAB's error |
 | `error_text` | `'record'` (default), or `'withheld'` for third-party MATLAB code whose message texts the repository does not keep (decided by the user on 2026-11-20): the manifest holds the identifiers of the error and the warnings with `(third-party text: withheld)` for their messages, reports never show them, and the error is compared by its identifier only, an empty one too (the Python exception's `identifier` must equal MATLAB's). Not part of the key |
 | `warning_text` | `'record'` (default), or `'withheld'` for the warnings alone (decided by the user on 2026-11-21): third-party warnings in a case whose error, if it has one, keeps its text. The manifest holds each warning's identifier, an empty one too, with `(third-party text: withheld)` for its message, so their number stays, and reports never show them. Warnings are compared as `warnings` says (never by text); with `'ids'` each Python warning must also carry an `identifier` attribute, an empty one too. `error_text='withheld'` withholds the warnings' texts as well. Not part of the key. A manifest entry that keeps a text its case withholds (written before) fails the case until `orun.sh --manifest` writes it again |
 | `warnings` | `'record'` (default) or `'ids'`: Python must give warnings with the same identifiers (set `identifier` on the warning). MATLAB's warnings are read from its command window text (kept as the result's `stdout.txt` and parsed again when a reference is read): identifiers are exact; messages as displayed, long ones wrapped at the window width, the last one exact. A warning issued with verbose off (MATLAB prints no "Type warning off" line) has an empty identifier unless it is the last one, which gets `lastwarn`'s |
@@ -425,6 +425,19 @@ case (a changed case is one changed line); older layouts are read too.
 | `PETAKIT5D_ORACLE_REPORT_DIR` | write a JSON report of every compared case there |
 | `PETAKIT5D_ORACLE_HARNESS` | the MATLAB side (default `tests/oracle_matlab`) |
 | `PETAKIT5D_ORACLE_TEST_STORE` | the harness's own tests make their private stores there (to test on network storage) |
+
+The MAT-file tests that need MATLAB (`tests/io/test_matfile.py`: `test_matlab_reads`,
+`test_matlab_reads_by_name`, `test_matlab_loads` and `test_matlab_ascii`) read MATLAB's side
+from the golden store, so they run wherever `PETAKIT5D_GOLDEN_DIR` is set (the cluster suites),
+and skip in GitHub's CI. That side is one oracle case, `matfile.references`: in one MATLAB
+session `pkpy_matfile_ref` (`tests/io/matlab_matfile`) saves every case's value with `-v7.3`,
+`-v7` and `-v6` and every ASCII case, returns the files' bytes, and loads every file
+`write_mat` makes (the case's `Tree` input) with a verdict per file. Its key holds the cases'
+expressions and `write_mat`'s bytes, so a new or changed case, or a writer that writes other
+bytes, needs a new reference: `orun.sh tests/io/test_matfile.py`, then `orun.sh -M`. The
+tests fail on the cluster until it exists. The bytes also follow the libraries behind
+`write_mat` (zlib's deflate stream in `-v7`, h5py's and HDF5's file layout in `-v7.3`): a new
+h5py, HDF5 or zlib in the lock can give other bytes and needs a new reference too.
 
 Two tests read MATLAB's sources from the oracle tree and skip without it, so they run in the
 cluster suites, not in GitHub's CI: the check that the MATLAB identifiers the port copies are in

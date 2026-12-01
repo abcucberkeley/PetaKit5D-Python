@@ -37,8 +37,9 @@ The data flow, as measured:
   of its tracks between their 25th and 75th percentiles.
 
 The fits (``matlabcompat.optim.lsqnonlin``) follow MATLAB's path in most cases, and the results
-then agree to about 1e-9; where MATLAB takes a step the port does not reproduce, they differ
-more (the mode fit's non-smooth objective can end in another local minimum).
+then typically agree to about 1e-9 (less closely where a bound is active at the solution); where
+MATLAB takes a step the port does not reproduce, they differ more (the mode fit's non-smooth
+objective can end in another local minimum).
 ``docs/parity/detection.md`` (rows L1 to L7) lists what was measured: on the demo data every
 field of ``lftRes`` but the threshold (9.9e-10) is MATLAB's bit for bit. Everything else is
 MATLAB's arithmetic in MATLAB's order; MATLAB's quirks are kept and listed in that page. Cell

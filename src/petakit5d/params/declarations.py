@@ -226,11 +226,7 @@ def value(x: Any) -> Value:
     if isinstance(x, bool):
         return Value("array", "logical", (1, 1), np.full((1, 1), x))
     if isinstance(x, int | float):
-        try:
-            f = float(x)
-        except OverflowError:  # (an int beyond the doubles: MATLAB's literal is Inf)
-            f = math.inf if x > 0 else -math.inf
-        return Value("array", "double", (1, 1), np.full((1, 1), f))
+        return Value("array", "double", (1, 1), np.full((1, 1), _v.double(x)))
     if isinstance(x, complex):
         return Value("array", "double", (1, 1), np.full((1, 1), x), True)
     if x is None:

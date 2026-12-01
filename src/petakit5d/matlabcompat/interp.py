@@ -15,7 +15,9 @@ and ``interp1(x, v, xq, 'linear', extrapval)`` for vectors ``x`` and ``v`` of th
   same formula on the first or last interval; a NaN query gives NaN in every form;
 - a decreasing or unsorted grid is sorted first (``v`` with it); repeated points, NaN or Inf
   points and a one-point grid raise MATLAB's errors (``identifier``); integer ``x`` or ``v`` raise
-  ``MATLAB:interp1:Xnumeric`` and ``MATLAB:interp1:NonFloatValues``;
+  ``MATLAB:interp1:Xnumeric`` and ``MATLAB:interp1:NonFloatValues``, integer or logical queries
+  ``MATLAB:griddedInterpolant:NonFloatInpPtsErrId`` (as for ``x`` and ``v``, the class is the
+  array's: Python ints and lists of them are integer data, not MATLAB's double literals);
 - the result has the shape of ``xq``; every NaN is MATLAB's (sign bit set). All single: single
   arithmetic; a single grid or single queries with double values: double, then single (both
   measured); single values with a double grid or queries are not ported (the probes did not
@@ -61,8 +63,6 @@ def interp1(x: Any, v: Any, xq: Any, method: str = "linear", extrap: Any = None)
     xa = _float_vector(x, "MATLAB:interp1:Xnumeric", "grid vector x")
     va = _float_vector(v, "MATLAB:interp1:NonFloatValues", "values v")
     q = np.asarray(xq)
-    if q.dtype.kind not in "f":
-        q = q.astype(np.float64)
     single = any(a.dtype == np.float32 for a in (xa, va, q))
     # all single: single arithmetic; single grid or queries with double values: double, then
     # single (measured); single values with a double grid or queries: not resolved by the probes
@@ -71,7 +71,10 @@ def interp1(x: Any, v: Any, xq: Any, method: str = "linear", extrap: Any = None)
         raise NotImplementedError("interp1: single values with a double grid or queries")
     dt = np.float32 if all_single else np.float64
     if xa.size != va.size:
-        raise InterpError("The grid vectors and the values do not have the same length.")
+        raise InterpError(
+            "The grid vectors and the values do not have the same length.",
+            "MATLAB:interp1:YVectorInvalidNumRows",
+        )
     if xa.size < 2:
         raise InterpError(
             "Interpolation requires at least two sample points for each grid dimension.",
@@ -95,6 +98,12 @@ def interp1(x: Any, v: Any, xq: Any, method: str = "linear", extrap: Any = None)
                 "The grid vectors must contain unique points.",
                 "MATLAB:griddedInterpolant:NonUniqueCompVecsPtsErrId",
             )
+    # after the grid's errors (measured: repeated, NaN or one grid point, fewer values first)
+    if q.dtype.kind != "f" or q.dtype.itemsize not in (4, 8):
+        raise InterpError(
+            "The query points must be of type double or single.",
+            "MATLAB:griddedInterpolant:NonFloatInpPtsErrId",
+        )
     qq = q.astype(dt)
     flat = qq.reshape(-1)
     n = xs.size

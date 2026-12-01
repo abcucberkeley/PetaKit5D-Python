@@ -773,11 +773,14 @@ class Case:
     for every output, or {output name or index: spec}. files: compare the files written
     (default: when the case uses a work folder or file inputs); tree: how. expect_error:
     MATLAB must raise (an identifier string: that one). py_error: exception classes Python
-    may raise when MATLAB raises. error_message: compare error messages too. error_text:
-    'record', or 'withheld' for MATLAB code whose message texts the repository does not keep
-    (third-party code): the manifest holds the identifiers of the error and the warnings, not
-    their messages, and the error is compared by its identifier only, an empty one too (the
-    Python exception's ``identifier`` must be MATLAB's). warning_text: 'record', or 'withheld'
+    may raise when MATLAB raises; left out (None, or ``Exception`` itself, which names no
+    kind), any exception that carries an ``identifier`` attribute (compared with MATLAB's),
+    so that a bug (an ``AttributeError``) never passes for MATLAB's error. error_message:
+    compare error messages too. error_text: 'record', or 'withheld' for MATLAB code whose
+    message texts the repository does not keep (third-party code): the manifest holds the
+    identifiers of the error and the warnings, not their messages, and the error is compared by
+    its identifier only, an empty one too (the Python exception's ``identifier`` must be
+    MATLAB's). warning_text: 'record', or 'withheld'
     for the warnings' messages alone (third-party warnings in a case whose error, if any, keeps
     its text): the manifest holds each warning's identifier, an empty one too, so their number
     stays; with warnings='ids' each Python warning must carry an ``identifier``. helpers:
@@ -803,7 +806,7 @@ class Case:
     files: bool | None = None
     tree: TreeSpec = TreeSpec()
     expect_error: bool | str = False
-    py_error: type | tuple = Exception
+    py_error: type | tuple | None = None
     error_message: bool = False
     error_text: str = "record"
     warning_text: str = "record"

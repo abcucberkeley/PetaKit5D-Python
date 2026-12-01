@@ -25,16 +25,22 @@ Comput. 21, 1999), for f(x) = |F(x)|^2 / 2, gradient g = J'F, Gauss-Newton Hessi
 - **Stops** (exit flags): 1, first-order optimality ``|v.*g|_inf`` below ``TolFun`` (MATLAB's legacy
   ``TolFun`` is also the optimality tolerance), checked at every iterate; 3, an accepted step that
   changed the sum of squares by less than ``TolFun*(1 + ss)`` with ratio > 0.25 and (ratio > 0.75 or
-  the step inside 0.9 of the radius); 2, ``|sh| < TolX`` after any trial; 0, the evaluation or
-  iteration limit.
+  the step inside 0.9 of the radius), 1 if the new iterate's optimality is also below the
+  tolerance (release review RV2: MATLAB reports 1 when both stops hold); 2, ``|sh| < TolX`` after
+  any trial; 0, the evaluation or iteration limit.
 
 **Not reproduced**: MATLAB sometimes takes the dogleg point of the subspace (the rule was not
 found), and its subproblem solution is sometimes off the exact one by up to 1e-3 of the step; its
-products and solves (BLAS and LAPACK) round otherwise. Where the paths agree the results agree to
-about 1e-9 (relative); a non-smooth objective (the lifetime analysis' mode fit) can turn a
-different step into a different local minimum (``docs/parity/detection.md``, rows L1 to L4).
+products and solves (BLAS and LAPACK) round otherwise. Where the paths agree the results typically
+agree to about 1e-9 (relative), less closely where a bound is active at the solution (MATLAB's
+interior steps end just inside it): on 100 random bounded fits 82 within 1e-6, all within 1.3e-3
+(``docs/parity/detection.md``, row L1); a non-smooth objective (the lifetime analysis' mode
+fit) can turn a different step into a different local minimum (rows L1 to L4 there).
 Starting values where the objective is undefined (NaN or Inf) raise MATLAB's
-``optimlib:commonMsgs:UsrObjUndefAtX0``.
+``optimlib:commonMsgs:UsrObjUndefAtX0``. A start outside the bounds is first moved inside them
+as MATLAB moves it (``_start_inside``); with a lower bound above its upper one MATLAB returns the
+start at once with exit flag -2 (no infeasible point is evaluated), and so does the port (its
+resnorm and optimality NaN, which MATLAB's outputs there were not measured).
 The arithmetic is written out (left-to-right sums, closed-form 2 x 2 eigenvalues, Gaussian
 elimination), so the results do not depend on the BLAS, the CPU or the thread count.
 """
@@ -44,6 +50,8 @@ from __future__ import annotations
 from dataclasses import dataclass
 
 import numpy as np
+
+from petakit5d.core import dtypes
 
 __all__ = ["LsqResult", "LsqnonlinError", "lsqnonlin"]
 
@@ -301,6 +309,22 @@ def _step(x, g, H, lb, ub, delta):
     return Dinv * sh, sh, gh, Mh, C
 
 
+def _start_inside(x, lb, ub):
+    """the start as MATLAB moves it (measured, task Y06): a component strictly outside its bounds
+    goes to the middle of two finite bounds, ``(lb + ub)/2``, or inside a single one by half its
+    magnitude but at least 1/2, ``lb + max(1, |lb|)/2`` and ``ub - max(1, |ub|)/2``; one on a
+    bound or inside stays"""
+    lo = x < lb
+    hi = x > ub
+    if not (lo.any() or hi.any()):
+        return x
+    both = np.isfinite(lb) & np.isfinite(ub)
+    with np.errstate(invalid="ignore"):
+        x = np.where((lo | hi) & both, (lb + ub) / 2, x)
+        x = np.where(lo & ~both, lb + np.maximum(1.0, np.abs(lb)) / 2, x)
+        return np.where(hi & ~both, ub - np.maximum(1.0, np.abs(ub)) / 2, x)
+
+
 def lsqnonlin(
     fun,
     x0,
@@ -333,6 +357,19 @@ def lsqnonlin(
     )
     tol_opt = tol_fun if tol_opt is None else tol_opt
     max_fun_evals = 100 * n if max_fun_evals is None else int(max_fun_evals)
+    if np.any(lb > ub):
+        # MATLAB returns at once (measured): the start as it is, exit flag -2, no evaluation
+        return LsqResult(
+            x=x,
+            resnorm=float(dtypes.NAN),
+            residual=np.zeros(0),
+            exitflag=-2,
+            iterations=0,
+            func_count=0,
+            first_order_opt=float(dtypes.NAN),
+            step_size=0.0,
+        )
+    x = _start_inside(x, lb, ub)
     F = np.asarray(fun(x, *args), dtype=np.float64).ravel()
     if not np.all(np.isfinite(F)):
         raise LsqnonlinError(
@@ -378,10 +415,11 @@ def lsqnonlin(
             ss_old = ss
             x, F, J, ss = xt, Ft, Jt, sst
             if change < tol_fun * (1.0 + ss_old) and ratio > 0.25 and (ratio > 0.75 or inside):
-                flag = 3
                 H, g = _gram(J, F)
                 v, _ = _definev(x, g, lb, ub)
                 opt = float(np.max(np.abs(v * g)))
+                # both stops at this iterate: MATLAB reports the first-order optimality (1)
+                flag = 1 if opt < tol_opt else 3
                 break
         delta = new_delta
         if nrmsh < tol_x:

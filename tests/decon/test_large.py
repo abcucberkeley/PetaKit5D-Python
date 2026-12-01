@@ -336,7 +336,6 @@ def _cases(
                 py_kwargs={"backend": be},
                 inputs={"root": Tree(root or MEM_ROOT, "root")},
                 expect_error=expect_error,
-                py_error=Exception,
                 tree=large_tree(single) if be == "permissive" else tree(ignore=[FIGURE]),
             )
         )
@@ -475,7 +474,6 @@ CASES.append(
         py_kwargs={"backend": "exact"},
         inputs={"root": Tree(ZARR_ROOT, "root")},
         expect_error="decon:noUsableGPU",
-        py_error=Exception,
         tree=tree(ignore=[FIGURE]),
     )
 )

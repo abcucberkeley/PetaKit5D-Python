@@ -461,7 +461,7 @@ def _numbers(x: Any) -> Any:
     import numpy as np
 
     if isinstance(x, bool) or _is_num(x):
-        return np.full((1, 1), float(x))
+        return np.full((1, 1), _v.double(x))
     if isinstance(x, str) and not isinstance(x, _v.MString):
         return np.array([float(ord(c)) for c in x]).reshape((1, len(x)) if x else (0, 0))
     if isinstance(x, _v.MArray):
@@ -472,7 +472,7 @@ def _numbers(x: Any) -> Any:
         a = np.asarray(x, dtype=float)
         return a.reshape(_size(x)) if a.ndim < 2 else a
     if isinstance(x, list | tuple) and _seq_all(x, lambda e: isinstance(e, bool) or _is_num(e)):
-        return np.array([float(e) for e in x]).reshape(1, len(x)) if x else np.zeros((0, 0))
+        return np.array([_v.double(e) for e in x]).reshape(1, len(x)) if x else np.zeros((0, 0))
     return None
 
 
@@ -824,6 +824,8 @@ class ParamSpec(_Record):
         checked as MATLAB's arguments block does (``params.declarations``: a column made a row,
         numbers made logical values, MATLAB's errors; the conversions that hide mistakes
         refused). ``position``: a positional argument's place, which MATLAB's messages name."""
+        # an int beyond the doubles is MATLAB's Inf: the check sees it and the function gets it
+        value = _v.huge_as_inf(value)
         if self.declaration is not None:
             return self.declaration.apply(value, self.matlab, position)
         self.check(value, fname)

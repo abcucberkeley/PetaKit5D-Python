@@ -407,3 +407,41 @@ def test_python_values_against_matlab_predicates():
     assert _pred("isvector", (1, 2)) and not _pred("isvector", ((1, 2), (3, 4)))
     assert _pred("isstruct", {"a": 1}) and _pred("function_handle", len)
     assert _pred("isnumeric", MArray("uint8", (1, 1), [1]))
+
+
+def test_an_int_beyond_the_doubles_is_inf_for_every_registered_check():
+    """MATLAB reads such a literal as Inf: every registered parameter's check and take give the
+    registry's own error where MATLAB's check fails on Inf, or take it as Inf (never Python's
+    OverflowError, never the int itself)"""
+    import math
+
+    from petakit5d.params import REGISTRY
+    from petakit5d.params import values as V
+
+    assert V.double(10**400) == math.inf and V.double(-(10**400)) == -math.inf
+    assert V.from_python([1, 10**400]).data == [1.0, math.inf]
+    assert V.huge_as_inf([1, (10**400, -(10**400))]) == [1, (math.inf, -math.inf)]
+    REGISTRY.load_all()
+    n = taken = 0
+    odd = []
+    for fs in REGISTRY.specs():
+        for p in fs.params:
+            for v in (10**400, -(10**400), [1, 10**400], [[10**400, 2], [3, 4]]):
+                for how in ("check", "take"):
+                    n += 1
+                    try:
+                        if how == "check":
+                            p.check(v, fs.matlab_name)
+                        else:
+                            got = p.take(v, fs.matlab_name, 1)
+                            # taken: the function gets MATLAB's Inf, not the int no check saw
+                            if V._huge(got):
+                                odd.append((fs.matlab_name, p.matlab, repr(v)[:20], "passed on"))
+                            else:
+                                taken += 1
+                    except MatlabArgumentError:
+                        pass
+                    except Exception as e:  # noqa: BLE001
+                        odd.append((fs.matlab_name, p.matlab, repr(v)[:20], how, repr(e)[:60]))
+    assert n > 10000 and taken > 100
+    assert not odd, odd[:10]

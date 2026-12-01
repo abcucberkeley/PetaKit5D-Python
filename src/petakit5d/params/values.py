@@ -296,6 +296,37 @@ def _is_number(x: Any) -> bool:
     return isinstance(x, int | float) and not isinstance(x, bool)
 
 
+def _huge(x: Any) -> bool:
+    if isinstance(x, int) and not isinstance(x, bool):
+        try:
+            float(x)
+        except OverflowError:
+            return True
+        return False
+    return isinstance(x, list | tuple) and any(_huge(e) for e in x)
+
+
+def huge_as_inf(x: Any) -> Any:
+    """``x`` with every Python int beyond the doubles (also in lists and tuples) as MATLAB's
+    literal of it, Inf or -Inf; anything else as it is (the same object)"""
+    if not _huge(x):
+        return x
+    if isinstance(x, int):
+        return double(x)
+    return type(x)(huge_as_inf(e) for e in x)
+
+
+def double(x: Any) -> float:
+    """a Python number as MATLAB's double: an int beyond the doubles is Inf (or -Inf), as
+    MATLAB's literal of it is, not Python's OverflowError"""
+    try:
+        return float(x)
+    except OverflowError:
+        if isinstance(x, int):
+            return math.inf if x > 0 else -math.inf
+        raise
+
+
 def _numpy_to_model(x: Any) -> MArray | None:
     import numpy as np
 
@@ -341,7 +372,7 @@ def from_python(x: Any, hint: str | None = None) -> Any:
     if isinstance(x, bool):
         return MArray.scalar("logical", x)
     if _is_number(x):
-        return MArray.scalar("double", float(x))
+        return MArray.scalar("double", double(x))
     if x is None:
         return MArray.empty()
     if isinstance(x, Mapping):
@@ -356,7 +387,7 @@ def from_python(x: Any, hint: str | None = None) -> Any:
         if all(isinstance(e, bool) for e in x):
             return MArray("logical", (1, len(x)), list(x))
         if all(isinstance(e, bool) or _is_number(e) for e in x):
-            return MArray("double", (1, len(x)), [float(e) for e in x])
+            return MArray("double", (1, len(x)), [double(e) for e in x])
         if (
             all(isinstance(e, list | tuple) and e for e in x)
             and len({len(e) for e in x}) == 1
@@ -367,7 +398,7 @@ def from_python(x: Any, hint: str | None = None) -> Any:
             data = [x[i][j] for j in range(c) for i in range(r)]
             if allbool:
                 return MArray("logical", (r, c), data)
-            return MArray("double", (r, c), [float(d) for d in data])
+            return MArray("double", (r, c), [double(d) for d in data])
         return Cell([from_python(e) for e in x])
     raise TypeError(f"no MATLAB value for a {type(x).__name__}")
 

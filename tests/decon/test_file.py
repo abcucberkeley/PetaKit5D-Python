@@ -258,7 +258,6 @@ def frame_cases(
                 py_kwargs={"backend": be},
                 inputs={"root": Tree(root or make_root(), "root")},
                 expect_error=expect_error,
-                py_error=Exception,
                 tree=frame_tree(single) if be == "permissive" else tree(ignore=[FIGURE]),
             )
         )

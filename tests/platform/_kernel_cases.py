@@ -1759,8 +1759,8 @@ def _():
 def _():
     """hist with bin centers as the lifetime analysis calls it (lifetimes on the histogram's times,
     the starts per frame); values on the edges (the lower bin) and one ulp beside them, NaN (left
-    out), both infinities (the end bins), signed zeros, uneven centers, one center, integer and
-    logical data, matrix columns (MATLAB's layout), no data"""
+    out), both infinities (the end bins), signed zeros, uneven centers, one center (MATLAB's bin
+    count: 3 bins), integer and logical data, matrix columns (MATLAB's layout), no data"""
     from petakit5d.matlabcompat import hist as Hi
 
     t = np.arange(3.0, 51.0) * 2.0
@@ -1770,7 +1770,9 @@ def _():
     y = specials(double("hiy", (300,), 4.0) + 5.0, every=29, payload=True)
     on = np.array([1.5, 3.0, 5.5, 9.0, 3.0000000000000004, 5.4999999999999991, -0.0, 0.0])
     out += [Hi.hist(y, c), Hi.hist(on, c), Hi.hist(y, np.array([-1.0, 0.0, 2.5, 3.0, 12.0]))]
-    out += [Hi.hist(ints("hii", (200,), -5, 20, np.int16), c), Hi.hist(y, np.array([3.0]))]
+    out += [Hi.hist(ints("hii", (200,), -5, 20, np.int16), c)]
+    # one center: a bin count, on data without realmax (whose range overflows: not ported)
+    out.append(Hi.hist(double("hin", (300,), 4.0) + 5.0, np.array([3.0])))
     out += [Hi.hist(logical("hib", (50,)), np.array([0.0, 1.0])), Hi.hist(np.zeros(0), c)]
     return out + [Hi.hist(double("him", (40, 3), 3.0) + 5.0, c, matlab_layout=True)]
 

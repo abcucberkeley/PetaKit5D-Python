@@ -382,7 +382,8 @@ def _range_starts(starts: Sequence[int] | np.ndarray, n: int) -> list[int]:
     vals = [float(x) for x in st.astype(np.float64).ravel()]
     prev = -1.0
     for r, x in enumerate(vals):
-        if x <= prev or x >= float(n) or x != math.floor(x) or (r == 0 and x != 0):
+        # (NaN fails every comparison: it is refused first, not left to int())
+        if math.isnan(x) or x <= prev or x >= float(n) or x != math.floor(x) or (r == 0 and x != 0):
             raise MatlabError(
                 ident, "starts must be increasing integers from 0 to below the size along axis."
             )

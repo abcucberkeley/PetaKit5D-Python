@@ -247,7 +247,6 @@ def file_cases(
                 py_kwargs={"backend": be},
                 inputs={"root": Tree(root or make_root(), "root")},
                 expect_error=expect_error,
-                py_error=Exception,
                 **(
                     {"tree": file_tree(single)}
                     if be == "permissive"
@@ -510,7 +509,6 @@ def mem_cases(
                 py_kwargs={"backend": be},
                 inputs={"root": Tree(make_root(noisy=noisy), "root"), "im": Value(make)},
                 expect_error=expect_error,
-                py_error=Exception,
                 files=False,
                 **({"compare": spec} if spec else {}),
             )
@@ -609,7 +607,6 @@ def mem_file_cases(cid, opts, *, out="", noisy=False, expect_error=False, backen
                     "im": Value(lambda: to_matlab(frame(2))),
                 },
                 expect_error=expect_error,
-                py_error=Exception,
                 **({"compare": spec} if spec else {}),
                 **(
                     {"tree": file_tree()} if be == "permissive" else {"tree": tree(ignore=[FIGURE])}

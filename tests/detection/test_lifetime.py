@@ -975,7 +975,7 @@ def test_hist_counts_a_value_on_an_edge_in_the_lower_bin():
     assert mhist.hist(HIST_Y, HIST_CENTERS).tolist() == [4, 2, 4, 2, 3]
     assert mhist.hist([], [1.0, 2.0]).tolist() == [0, 0]
     with pytest.raises(ValueError):
-        mhist.hist([1.0], [2.0, 1.0])
+        mhist.hist([1.0], [3.0, 2.0, 1.0])
 
 
 def test_normcdf_is_erfc_of_the_standardized_value():

@@ -507,7 +507,7 @@ for _ms, _es in (
                 out_roles=("vol",),
                 device="gpu",
                 expect_error=True if _bad else None,
-                py_error=Exception if _bad else None,
+                py_error=None,
             )
         )
 # erosion values the mex doesn't take: MATLAB's imerode code (and strel's errors); a single 3 is
@@ -523,7 +523,7 @@ for _e, _err in ((2.5, True), (np.float32(3.0), False), (0.0, True), (-1.0, True
             out_roles=("vol",),
             device="gpu",
             expect_error=True if _err else None,
-            py_error=Exception if _err else None,
+            py_error=None,
         )
     )
 
