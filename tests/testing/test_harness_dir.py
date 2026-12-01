@@ -1,5 +1,5 @@
-"""The oracle harness finds the repo's MATLAB side, and the python/ folder that cases' helper
-folders are relative to, also when petakit5d is installed (CI)."""
+"""The oracle harness finds the repository's MATLAB side, and the repository's root that cases'
+helper folders are relative to, also when petakit5d is installed (CI)."""
 
 from pathlib import Path
 

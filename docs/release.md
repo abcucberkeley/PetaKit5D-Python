@@ -1,8 +1,8 @@
 # Releasing petakit5d
 
 The plan for the first release (Phase 1) and the checklist for every release: the version, the
-wheels, the licenses of everything the wheels bundle or require, and the move of the package into
-a repository of its own. What waits for a decision of the user is marked **(user)**.
+wheels, the licenses of everything the wheels bundle or require, the release notes, and how the
+package moved into this repository. What waits for a decision of the user is marked **(user)**.
 
 ## Version and metadata
 
@@ -14,8 +14,8 @@ a repository of its own. What waits for a decision of the user is marked **(user
   build changes, not with every petakit5d release.
 - **Metadata** (`pyproject.toml`): license `BSD-3-Clause` with `LICENSE`,
   `THIRD_PARTY_NOTICES.md` and pocketfft's license in the wheel's `licenses/`; Python 3.11 and
-  newer; the classifiers of the tested platforms and Pythons. `[project.urls]` (home page,
-  documentation, issues) is added with the new repository **(user: its name and owner)**.
+  newer; the classifiers of the tested platforms and Pythons; `[project.urls]`: the repository
+  (home page and source), its `docs/` on `main`, its issues and its releases (the changelog).
 - **Dependencies:** NumPy, SciPy, scikit-image, h5py, cpp-zarr and cpp-tiff. The floors of
   cpp-zarr and cpp-tiff move to their next release (1.8.0) once it is published, in both
   `[project] dependencies` and `[build-system] requires` (the Linux build links cpp-zarr's
@@ -158,12 +158,12 @@ and test cases), so their contents get the `--forbid` patterns only.
 
 `.github/workflows/wheels.yml` builds all of it and keeps it as the run's artifacts; it
 publishes nothing, uploads nothing anywhere else and uses no secret. It runs for a tag `v*`, for
-a push to the branch `wheels-trial` (trial runs) and by hand (`workflow_dispatch`, for the new
-repository's default branch later). The `test` branch's pushes don't run it.
+a push to the branch `wheels-trial` (trial runs) and by hand (`workflow_dispatch`). Pushes to
+`main` and `dev` don't run it.
 
 | Job | Runners | Steps |
 |---|---|---|
-| `wheels` | ubuntu-24.04, macos-15, windows-2025 twice (MinGW-w64, the release's; MSVC) | cibuildwheel 4.3.5, run from `python/` with `[tool.cibuildwheel]`: per Python the build, the repair, the audit of the abi3 wheel (`abi3audit --strict`) and the test command in a fresh environment; then the checks |
+| `wheels` | ubuntu-24.04, macos-15, windows-2025 twice (MinGW-w64, the release's; MSVC) | cibuildwheel 4.3.5, run from the repository's root with `[tool.cibuildwheel]`: per Python the build, the repair, the audit of the abi3 wheel (`abi3audit --strict`) and the test command in a fresh environment; then the checks |
 | `sdist` | ubuntu-24.04 | `python -m build --sdist`; a wheel built from the sdist alone (`pip wheel`, isolated), installed in a fresh environment and tested by the sdist's own smoke and OpenMP tests; the checks of both |
 | `addon` | the same four | cibuildwheel from `python/cpp/fft/exact`: one `py3-none` wheel per platform, built once (CPython 3.12; on Linux in petakit5d's image), its test (both libraries load and are `fftw-3.3.8`) and the checks |
 
@@ -171,7 +171,7 @@ The artifacts are `petakit5d-<system>-<architecture>`, `sdist` and
 `petakit5d-fftw-<system>-<architecture>`, the release's wheels; MSVC's Windows wheels are
 `petakit5d-Windows-X64-msvc` and `petakit5d-fftw-Windows-X64-msvc`, which are not published. To
 check wheels anywhere else, run
-`python tools/check_wheel.py <folder>` from `python/`; with the site's own names
+`python tools/check_wheel.py <folder>` from the repository's root; with the site's own names
 (`--forbid-file`, a file outside the repository) on the lab's machines.
 
 ### First results (2026-11-19)
@@ -274,54 +274,56 @@ the license classifiers) and their bundled libraries (`*.libs/`, `.dylibs/`).
 
 ## The new repository
 
-The package moves into a repository of its own, with its history. PetaKit5D (MATLAB) stays as it
-is: it remains the reference that the oracle cases were made from.
+On 2026-12-01 the package moved, with its history, into a repository of its own,
+https://github.com/abcucberkeley/PetaKit5D-Python. This repository holds the port, and all port
+work happens here. The MATLAB PetaKit5D repository stays the reference: the oracle trees that the
+references are made from (`PETAKIT5D_ORACLE_DIR`) are checkouts of it at the commit
+`ORACLE_COMMIT` names.
 
-### What travels, and how
+### How it moved
+
+```
+git filter-repo --preserve-commit-hashes --path python/ --path .github/workflows/python.yml \
+    --path .github/workflows/wheels.yml --path-rename python/:
+```
+
+- **The filter:** `python/` and the two workflows of PetaKit5D's `test` branch at 0114e4a, with
+  `python/` as the root: 381 commits, every commit that touched them, with its authors, dates
+  and messages.
+- **The checks:** the commit count against
+  `git rev-list --count 0114e4a -- python .github/workflows/python.yml .github/workflows/wheels.yml`
+  in PetaKit5D; every commit's tree, its authors and its dates against its original, one for
+  one; every message exactly as in PetaKit5D (`--preserve-commit-hashes`), so every commit hash
+  a message names, of a MATLAB commit or a port commit, is PetaKit5D's; the confidentiality scan
+  over the whole history (every blob and message), not only the last tree.
+- **The merge:** the filtered history was merged onto the new repository's initial commit.
+- **The layout commit:** the workflows in the new layout: no `working-directory: python` and no
+  `paths:` filters; the tests run on pushes to `main` and `dev` and on pull requests; the
+  artifacts' paths and the Slurm config's path without `python/`; `.github/` left out of the
+  source distribution.
+- **Then** the texts' paths (`pip install .`, `docs/...`) and `[project.urls]`, in one commit.
+
+### What moved
 
 | What | How |
 |---|---|
-| `python/` with its history | `git filter-repo` (below): every commit that touched it, with its authors, dates and messages; `python/` becomes the root |
-| the CI workflow (`.github/workflows/python.yml`) | in the same filter, with its history; then one commit for the new layout: no `working-directory: python`, no `paths:` filters, the Slurm config's path without `python/` |
-| the wheel workflow (`.github/workflows/wheels.yml`) | in the same filter, with its history; in the layout commit: no `working-directory: python` (the add-on's `python/cpp/fft/exact` becomes `cpp/fft/exact`; its `../../../tools/check_wheel.py` stays), and the artifacts' paths without `python/` |
-| the oracle manifests (`tests/**/*.oracle.json`) | in `python/`, so with the history: they carry the MATLAB references that CI compares with |
-| the oracle harness (`tests/oracle_matlab`: the MATLAB side and `ORACLE_COMMIT`) | in `python/`. Making new references needs a MATLAB PetaKit5D tree at the commit `ORACLE_COMMIT` names (`PETAKIT5D_ORACLE_DIR`): a checkout of the MATLAB repository, which stays public. The docs name that repository and the commit |
+| `python/` with its history | the filter above; `python/` became the root |
+| the CI workflow (`.github/workflows/python.yml`) and the wheel workflow (`wheels.yml`) | in the same filter, with their history; then the layout commit |
+| the oracle manifests (`tests/**/*.oracle.json`) | with the history: they carry the MATLAB references that CI compares with |
+| the oracle harness (`tests/oracle_matlab`: the MATLAB side and `ORACLE_COMMIT`) | with the history. Making new references needs an oracle tree: a checkout of the MATLAB PetaKit5D repository at the commit `ORACLE_COMMIT` names (`PETAKIT5D_ORACLE_DIR`) |
 | the golden store (the full MATLAB outputs, `PETAKIT5D_GOLDEN_DIR`) | not in git; CI does not need it. kept local; the user's decision of 2026-11-19 (published as a versioned archive keyed by the oracle commit only if another site needs it) |
-| the demo data (`PETAKIT5D_DEMO_DATA`) | not in git, as now |
-| docs, examples, benchmarks, the lock files, the MATLAB test map | in `python/` |
+| the demo data (`PETAKIT5D_DEMO_DATA`) | not in git, as before |
+| docs, examples, benchmarks, the lock files, the MATLAB test map | with the history |
 | the exact FFT add-on (`cpp/fft/exact`) | in `python/`, as a package with its own license. it stays a folder of the new repository (the user, 2026-11-19) |
-| paths that say `python/` (`pip install ./python`, `python/docs/...`) | one commit in the new repository |
 
-### What stays in PetaKit5D
+### What stayed in PetaKit5D
 
 The MATLAB code, its tests (`tests/`), demos, `mcc/`, `setup.m`, `third_parties/` and the MATLAB
-workflow (`tests.yml`). The compiled MATLAB package is retired after the port's first release;
-`pk5d-master` and `pk5d mcc-shim` replace it for PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to the new repository for now (the user, 2026-11-19), and
-`python/`, `python.yml` and `wheels.yml` stay in PetaKit5D until the user decides otherwise.
-
-### The steps (rehearsed on a throw-away clone)
-
-```
-git clone --no-local --single-branch --branch <branch> <PetaKit5D> petakit5d-split
-cd petakit5d-split
-git filter-repo --path python/ --path .github/workflows/python.yml \
-    --path .github/workflows/wheels.yml --path-rename python/:
-# check: the commit count, the authors, the trees (below)
-# then, in the new repository: the workflows' layout commit, the paths commit, the remote
-git remote add origin <the new repository>
-```
-
-The checks after the filter:
-
-- the number of commits equals
-  `git rev-list --count <branch> -- python .github/workflows/python.yml .github/workflows/wheels.yml`
-  in PetaKit5D;
-- with `--subdirectory-filter python` instead, every commit's tree is the `python/` tree of its
-  original, one for one (`git rev-parse <commit>:python` against the new commit's tree);
-- authors, committers and dates are unchanged; messages too, except the abbreviated hashes of
-  kept commits, which filter-repo rewrites to the new hashes (hashes of MATLAB commits stay);
-- the confidentiality scan over the whole history (every blob and message), not only the last
-  tree.
+workflow (`tests.yml`). PetaKit5D's `python/` is frozen at 0114e4a; its copies of `python.yml`
+and `wheels.yml` stay there until the user decides otherwise. The compiled MATLAB package is
+retired after the port's first release; `pk5d-master` and `pk5d mcc-shim` replace it for
+PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this repository for now
+(the user, 2026-11-19).
 
 ## The release checklist
 
@@ -348,12 +350,60 @@ The checks after the filter:
    folders, and a wheel built from it alone passes the smoke tests.
 6. **The licenses:** the tables above against the installed packages' metadata; new bundled
    libraries go into `THIRD_PARTY_NOTICES.md`.
-7. **The new repository (user):** its name and owner (to be decided later); the split as above; the CI in its new
-   layout green there; `[project.urls]` filled in.
+7. **The new repository:** done on 2026-12-01 (above): the move with the history, the
+   workflows' layout, `[project.urls]`. Open: the CI's first green runs there.
 8. **Publishing:** PyPI (petakit5d, and petakit5d-fftw apart from it), from CI with trusted
    publishing, first to TestPyPI, after the libraries (agreed with the user, 2026-11-19); the
    history's authors and their e-mail addresses stay as they are, and so does `[project] authors`; the tag `v0.1.0rcN` on the release commit.
 9. **The switch (user):** PetaKit5D-GUI and PyPetaKit5D move to `pk5d mcc-shim` / `pk5d-master`
    ([migration.md](migration.md)); the compiled MATLAB package is retired after the first release.
-10. **The old repository (user):** no pointer in PetaKit5D's README for now; whether PetaKit5D
+10. **The MATLAB PetaKit5D repository (user):** no pointer in its README for now; whether PetaKit5D
     still takes the 1.8.0 vendoring of cpp-tiff and cpp-zarr and its Windows demos.
+11. **The GitHub release:** after step 8, the release of the tag with its notes (below): a
+    pre-release for a candidate, marked Latest for a release.
+
+## Release notes
+
+Every release on GitHub is written in the lab's style for its repositories (the user,
+2026-11-30):
+
+- **The tag:** a lightweight tag `vX.Y.Z` on the release commit of `main`, once its CI is green.
+  The release's title is the tag, and the release is marked Latest.
+- **Release candidates** (`vX.Y.ZrcN`, the version scheme above) get the same tag, title and
+  notes, as a GitHub pre-release, never marked Latest.
+- **The sections:** each a plain word on its own line, only those that apply, in this order:
+  New, Performance, Fixes, Behavior change, Build, Docs, Tests.
+- **The bullets:** `- ` bullets, one user-facing change each, with measured numbers and their
+  setting (threads, CPU type, storage type); no commit hashes or jargon. "Behavior change" lists
+  anything that can change results or break use.
+- **The last line,** after a blank line:
+  `**Full Changelog**: https://github.com/abcucberkeley/PetaKit5D-Python/compare/vPREV...vNEW`,
+  where `vPREV` is the tag of the release before (for a candidate, the candidate before, if
+  any). The first release, or the first candidate, has no `vPREV`: its last line is
+  `**Full Changelog**: https://github.com/abcucberkeley/PetaKit5D-Python/commits/vNEW`.
+- **Privacy:** no host, node, mount, storage-vendor or people names. A `~` is written `\~`
+  (GitHub's Markdown turns text between tildes into struck-out text); the rendered notes must
+  have none: `gh api -X POST markdown -F text=@notes.md -f mode=gfm | grep -c '<del>'` prints 0.
+  No AI attribution.
+- **The text** is written from the diff `vPREV..HEAD` (for the first release or candidate: the
+  package as it is, against MATLAB PetaKit5D) and reviewed before the user's go.
+
+The form:
+
+```
+New
+- <a new function or option, in a user's words>
+
+Performance
+- <what got faster>: <new> s instead of <old> s (<threads>, <CPU type>, <storage type>)
+
+Behavior change
+- <what can give other results or break a script, and what to do>
+
+**Full Changelog**: https://github.com/abcucberkeley/PetaKit5D-Python/compare/vPREV...vNEW
+```
+
+The release's packages are the wheels and the source distribution that this repository's wheel
+workflow (`wheels.yml`) builds for the tag, and nothing else builds them. They will be published
+to PyPI from CI with trusted publishing, to TestPyPI first (step 8); the wheel workflow publishes
+nothing yet.

@@ -1,7 +1,7 @@
 // Helpers shared by the kernel groups: array types, thread counts, binding registration.
 //
 // Kernels take (z, y, x) C-contiguous arrays (cvolume, cimage: x fastest, as in a tiff page;
-// see python/docs/conventions.md), check class and layout at the binding,
+// see docs/conventions.md), check class and layout at the binding,
 // release the interpreter lock around their loops and take the thread count as an argument
 // (never omp_set_num_threads: no global state). Array arguments are bound with
 // nb::arg("name").noconvert(): without it nanobind silently copies an array of another

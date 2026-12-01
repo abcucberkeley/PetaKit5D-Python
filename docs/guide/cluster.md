@@ -112,5 +112,5 @@ folder every node sees:
 ```
 PETAKIT5D_TEST_SLURM_CONFIG=/mnt/projects/configs/cluster_cpu.json \
 PETAKIT5D_TEST_SLURM_SCRATCH=/mnt/projects/scratch \
-python -m pytest python/tests -m cluster
+python -m pytest tests -m cluster
 ```

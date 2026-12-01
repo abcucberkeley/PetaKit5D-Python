@@ -17,14 +17,14 @@ from __future__ import annotations
 import re
 from pathlib import Path
 
-ROOT = Path(__file__).resolve().parents[2]  # python/
+ROOT = Path(__file__).resolve().parents[2]  # the repository's root
 SRC = ROOT / "src" / "petakit5d"
 ALLOWED_PY = ("core", "io", "testing")
 ELEMENT_ORDER = re.compile(r"\.(reshape|ravel|flatten|tobytes)\(|ravel_multi_index|unravel_index")
 FORTRAN_PY = re.compile(r"asfortranarray|order\s*=\s*['\"]F['\"]")
 FORTRAN_CPP = re.compile(r"\bf_contig\b|\bfvolume\b|\bfimage\b")
 
-# path relative to python/ -> number of lines, and who removes them
+# path relative to the repository's root -> number of lines, and who removes them
 KNOWN: dict[str, tuple[int, str]] = {}
 KNOWN_CPP: dict[str, tuple[int, str]] = {}
 ALLOWED_CPP = ("common", "io")

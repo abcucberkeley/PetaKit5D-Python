@@ -4,17 +4,18 @@
 ``<area>`` is the lowercase name of the petakit5d package or module that raises it (``params``,
 ``detection``, ``bioformats``), ``<name>`` lowerCamelCase. MATLAB's identifiers stay as MATLAB
 has them: MathWorks' (``MATLAB:...`` and the toolboxes': ``images:``, ``stats:``, ...) and those
-that MATLAB code raises and the port copies for parity (MATLAB_COPIED, each with the file that
-raises it: PetaKit5D's MATLAB code beside python/, or the oracle harness's).
+that MATLAB code raises and the port copies for parity (MATLAB_COPIED, each with the file of the
+MATLAB PetaKit5D repository that raises it, checked in the oracle tree; HARNESS_COPIED, the oracle
+harness's).
 
 Scanned:
 - the package's Python code (src/petakit5d, tools, examples, benchmarks): every string whose
   whole text has an identifier's form (names joined by colons), f-strings with the module
   constants they format filled in (one whose first or last part is another formatted value is
   not an identifier: ``f"custom:{name}"``);
-- every text file of python/ (code, tests, docs) for mentions in the port's form (``petakit5d:``
-  or ``pk5d:``, in any case): each one an identifier the package gives, in the style, one of
-  MATLAB_COPIED or a figure's group id.
+- every text file of the repository (code, tests, docs) for mentions in the port's form
+  (``petakit5d:`` or ``pk5d:``, in any case): each one an identifier the package gives, in the
+  style, a copied one (MATLAB_COPIED, HARNESS_COPIED) or a figure's group id.
 """
 
 import ast
@@ -24,7 +25,6 @@ from pathlib import Path
 import pytest
 
 PYROOT = Path(__file__).resolve().parents[1]
-REPO = PYROOT.parent  # PetaKit5D's repository, whose MATLAB code is beside python/
 PACKAGE = PYROOT / "src" / "petakit5d"
 CODE = ("src", "tools", "examples", "benchmarks")
 TEXT = {".py", ".md", ".m", ".json", ".txt", ".toml", ".yml", ".cfg", ".cmake", ".c", ".cpp",
@@ -41,8 +41,8 @@ HOLE = "\0"  # a formatted value of an f-string that is not a module constant
 # Processing, Statistics, Optimization, Parallel Computing, Database)
 MATHWORKS = frozenset({"MATLAB", "images", "stats", "optimlib", "parallel", "database"})
 
-# identifiers of MATLAB code that the port copies, by the file that raises them (from the
-# repository's root; python/ for the oracle harness's MATLAB code)
+# identifiers of MATLAB code that the port copies, by the file that raises them (from the root
+# of the MATLAB PetaKit5D repository, as in the oracle tree)
 MATLAB_COPIED = {
     "microscopeDataProcessing/crop/mex/crop3d_mex.c": ("crop:dataTypeError", "crop:inputError"),
     "microscopeDataProcessing/crop/mex/crop4d_mex.cpp": ("tiff:dataTypeError",),
@@ -144,10 +144,18 @@ MATLAB_COPIED = {
     "utils/generic_computing_framework/task_metrics_run.m": ("task_metrics_run:failed",),
     "utils/generic_computing_framework/task_runner_run.m": ("task_runner_run:single",),
     "utils/mex_fallback.m": ("PetaKit5D:mexFallback",),
-    # the oracle harness's MATLAB code: its mark for warnings it could not parse
-    "python/tests/oracle_matlab/+pkpy_oracle/parse_warnings.m": ("pkpy:oracle:unparsedWarning",),
 }
-COPIED = {i: src for src, ids in MATLAB_COPIED.items() for i in ids}
+# the oracle harness's MATLAB code (from this repository's root): its mark for warnings it could
+# not parse
+HARNESS_COPIED = {
+    "tests/oracle_matlab/+pkpy_oracle/parse_warnings.m": ("pkpy:oracle:unparsedWarning",),
+}
+# copied identifiers that MATLAB code got after ORACLE_COMMIT, with the MATLAB commit that added
+# each: not in the oracle tree yet (drop an entry once ORACLE_COMMIT has its commit)
+AFTER_ORACLE = {
+    "stitch_generate_imagelist_from_sqlite:missingMetadataHashInView": "63b2d58",
+}
+COPIED = {i: src for d in (MATLAB_COPIED, HARNESS_COPIED) for src, ids in d.items() for i in ids}
 
 # the figures' axes group ids (matplotlib set_gid: tools.figures, tools.psf_analysis)
 FIGURE_GIDS = frozenset(
@@ -284,7 +292,8 @@ def _rel(p: Path) -> str:
 
 @pytest.fixture(scope="module")
 def scan():
-    """the package's code strings (file, line, text) and the mentions in python/'s text files"""
+    """the package's code strings (file, line, text) and the mentions in the repository's text
+    files"""
     code, files = [], []
     for d in CODE:
         for p in _files(PYROOT / d, {".py"}):
@@ -343,21 +352,124 @@ def test_every_listed_string_is_in_the_package(scan):
     assert not stale, f"listed but not in the package's code: {stale}"
 
 
+def _text(path: Path) -> str:
+    return path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
+
+
+def copied_problems(
+    tree: Path | None, matlab=MATLAB_COPIED, harness=HARNESS_COPIED, after=AFTER_ORACLE
+) -> list[str]:
+    """the copied identifiers missing from their files: the harness's always, MATLAB's in the
+    oracle tree when there is one, where the identifiers of ``after`` must still be missing"""
+    bad = [f"{i} is not in {src}" for src, ids in harness.items() for i in ids
+           if i not in _text(PYROOT / src)]  # fmt: skip
+    if tree is None:
+        return bad
+    for src, ids in matlab.items():
+        text = _text(tree / src)
+        for i in ids:
+            if i not in after and i not in text:
+                bad.append(f"{i} is not in {src}")
+            elif i in after and i in text:
+                bad.append(f"{i} is in {src} of the oracle tree: drop it from AFTER_ORACLE")
+    return bad
+
+
+def source_tree() -> Path | None:
+    """the oracle tree (PETAKIT5D_ORACLE_DIR, a checkout of the MATLAB PetaKit5D repository at
+    ORACLE_COMMIT), or None without one; a set folder that is no MATLAB PetaKit5D tree, or a
+    tree at another commit, fails"""
+    from petakit5d.testing import oracle
+
+    tree = oracle.oracle_dir()
+    if tree is not None:
+        assert (tree / "setup.m").is_file(), f"{tree} is no MATLAB PetaKit5D tree"
+        assert (tree / "microscopeDataProcessing").is_dir(), f"{tree} is no MATLAB PetaKit5D tree"
+        have, want = oracle.current_commit(), oracle.expected_commit()
+        assert oracle.same_commit(have, want), (
+            f"the oracle tree {tree} is at {oracle.short(have)}, "
+            f"ORACLE_COMMIT is {oracle.short(want)}"
+        )
+    return tree
+
+
 def test_the_copied_identifiers_come_from_their_files():
-    matlab = (REPO / "setup.m").is_file() and (REPO / "microscopeDataProcessing").is_dir()
-    bad = []
-    for src, ids in MATLAB_COPIED.items():
-        if src.startswith("python/"):
-            path = PYROOT / src.removeprefix("python/")
-        elif matlab:
-            path = REPO / src
-        else:
-            continue
-        text = path.read_text(encoding="utf-8", errors="replace") if path.is_file() else ""
-        bad += [f"{i} is not in {src}" for i in ids if i not in text]
+    """MATLAB's files in the oracle tree, the harness's in this repository. Without an oracle tree
+    (GitHub's CI) only the harness's are checked; the cluster suites run with one."""
+    tree = source_tree()
+    bad = copied_problems(tree)
     assert not bad, "\n".join(bad)
-    if not matlab:
-        pytest.skip("PetaKit5D's MATLAB code is not beside python/ (checked: the harness's)")
+    if tree is None:
+        pytest.skip("no oracle tree (PETAKIT5D_ORACLE_DIR): checked the harness's identifiers only")
+
+
+def test_the_source_tree_is_the_oracle_tree(monkeypatch, tmp_path):
+    monkeypatch.delenv("PETAKIT5D_ORACLE_DIR", raising=False)
+    monkeypatch.delenv("PETAKIT5D_ORACLE_COMMIT", raising=False)
+    assert source_tree() is None
+    monkeypatch.setenv("PETAKIT5D_ORACLE_DIR", str(tmp_path))
+    with pytest.raises(AssertionError, match="no MATLAB PetaKit5D tree"):
+        source_tree()
+    (tmp_path / "setup.m").write_text("function setup(varargin)\n")
+    with pytest.raises(AssertionError, match="no MATLAB PetaKit5D tree"):
+        source_tree()
+    (tmp_path / "microscopeDataProcessing").mkdir()
+    assert source_tree() == tmp_path
+    monkeypatch.setenv("PETAKIT5D_ORACLE_COMMIT", "0" * 40)
+    with pytest.raises(AssertionError, match="is at 0000000, ORACLE_COMMIT is"):
+        source_tree()
+
+
+def test_copied_problems_name_each_missing_identifier(tmp_path):
+    matlab = {
+        "a/f.m": ("f:one", "f:two"),
+        "b/g.m": ("g:three",),
+    }
+    (tmp_path / "a").mkdir()
+    (tmp_path / "a" / "f.m").write_text("error('f:one', 'x'); error('f:two', 'y');\n")
+    (tmp_path / "b").mkdir()
+    (tmp_path / "b" / "g.m").write_text("% none\n")
+    harness = {
+        "tests/oracle_matlab/+pkpy_oracle/parse_warnings.m": ("pkpy:oracle:unparsedWarning",)
+    }
+    assert copied_problems(tmp_path, matlab, harness, {}) == ["g:three is not in b/g.m"]
+    assert copied_problems(None, matlab, harness, {}) == []
+    (tmp_path / "a" / "f.m").write_text("error('f:one', 'x');\n")
+    assert copied_problems(tmp_path, matlab, harness, {}) == [
+        "f:two is not in a/f.m",
+        "g:three is not in b/g.m",
+    ]
+    bad_harness = {"tests/oracle_matlab/+pkpy_oracle/parse_warnings.m": ("pkpy:oracle:other",)}
+    assert copied_problems(None, {}, bad_harness, {}) == [
+        "pkpy:oracle:other is not in tests/oracle_matlab/+pkpy_oracle/parse_warnings.m"
+    ]
+
+
+def test_copied_problems_keep_after_oracle_out_of_the_oracle_tree(tmp_path):
+    ident, src = "s:later", "stitch/s.m"
+    after = {ident: "0123456"}
+    (tmp_path / "stitch").mkdir()
+    (tmp_path / "stitch" / "s.m").write_text("% older\n")
+    assert copied_problems(tmp_path, {src: (ident,)}, {}, after) == []
+    (tmp_path / "stitch" / "s.m").write_text(f"warning('{ident}', 'x');\n")
+    assert copied_problems(tmp_path, {src: (ident,)}, {}, after) == [
+        f"{ident} is in {src} of the oracle tree: drop it from AFTER_ORACLE"
+    ]
+    # the entry dropped, as the message says: the identifier is checked as every other one
+    assert copied_problems(tmp_path, {src: (ident,)}, {}, {}) == []
+    (tmp_path / "stitch" / "s.m").write_text("% older\n")
+    assert copied_problems(tmp_path, {src: (ident,)}, {}, {}) == [f"{ident} is not in {src}"]
+
+
+def test_the_checks_pass_with_after_oracle_emptied(monkeypatch):
+    """dropping the last AFTER_ORACLE entry breaks no test of this module"""
+    monkeypatch.setitem(globals(), "AFTER_ORACLE", {})
+    test_after_oracle_lists_copied_identifiers()
+    assert copied_problems(None, after={}) == []
+
+
+def test_after_oracle_lists_copied_identifiers():
+    assert set(AFTER_ORACLE) <= {i for ids in MATLAB_COPIED.values() for i in ids}
 
 
 AREAS = {"params", "detection", "bioformats", "sim"}

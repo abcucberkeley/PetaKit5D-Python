@@ -156,8 +156,9 @@ Rules:
 
 ## Getting a skeleton
 
+From the repository's root:
+
 ```
-cd python
 PYTHONPATH=src python tools/check_registry.py skeleton XR_crop_dataset --matlab-root <MATLAB tree>
 ```
 

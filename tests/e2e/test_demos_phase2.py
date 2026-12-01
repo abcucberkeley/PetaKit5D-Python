@@ -1,4 +1,4 @@
-"""The examples of the demos' Phase 2 steps (python/examples/phase2).
+"""The examples of the demos' Phase 2 steps (examples/phase2).
 
 The examples' own logic is tested on small synthetic inputs: imports do no work, the run-all
 runs each phase 1 example with its Phase 2 steps after it, the data tools steps call the tools

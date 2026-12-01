@@ -421,17 +421,21 @@ def test_flat_field_and_deskew_rotate(tmp_path):
 
 
 def test_demo_parameter_sets_are_accepted(tmp_path):
-    """(demoParameterSetIsAccepted) the demos' Save16bit (they once passed 4 values) is taken"""
+    """(demoParameterSetIsAccepted) the demos' Save16bit (they once passed 4 values) is taken;
+    the demos come from the oracle tree, so this runs in the cluster suites, not in GitHub's CI"""
     from petakit5d import matlab
     from petakit5d.params import literal
     from petakit5d.params.values import to_plain
 
-    demos = Path(__file__).resolve().parents[3] / "demos"
+    tree = oracle.oracle_dir()
+    if tree is None:
+        pytest.skip("no oracle tree (PETAKIT5D_ORACLE_DIR) with the MATLAB demos")
+    demos = tree / "demos"
     names = ("demo_microscope_pipeline_single_dataset",
              "demo_microscope_pipeline_single_dataset_nostitch",
              "demo_microscope_pipeline_multiple_dataset")  # fmt: skip
-    if not all((demos / f"{n}.m").is_file() for n in names):
-        pytest.skip("the MATLAB demos are not next to python/")
+    missing = [n for n in names if not (demos / f"{n}.m").is_file()]
+    assert not missing, f"the oracle tree {tree} has no demos {missing}"
     data = tmp_path / "data"
     data.mkdir()
     synth.write_tiff(tile_fn(data), raw_volume())

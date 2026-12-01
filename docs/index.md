@@ -29,7 +29,8 @@ microscopy, with MATLAB PetaKit5D's results and files.
 - [detection_scope.md](detection_scope.md): Phase 3's scope: point detection, tracking and lifetime
   analysis as MATLAB runs them, traced from the demos (stages, inputs and outputs, what is reached).
 - [release.md](release.md): the release plan and checklist: versions, the wheels, the licenses of
-  what they bundle or require, and the move into a repository of its own.
+  what they bundle or require, the release notes, and how the package moved into this
+  repository.
 - [testing.md](testing.md): the oracle harness that compares the port with MATLAB, and the test
   suite; [test_map/README.md](test_map/README.md): what became of each MATLAB test.
 - [hardening.md](hardening.md): what the suite misses: the mutation campaign, coverage per

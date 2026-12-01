@@ -1,13 +1,13 @@
 // petakit5d._ext.detection: the Gaussian fits of the 3-D point-source detection (task C02),
 // written from the published method (Aguet et al. 2013) and MATLAB R2024b's behaviour measured as
-// a black box (python/docs/detection_scope.md; no GPL or MathWorks source):
+// a black box (docs/detection_scope.md; no GPL or MathWorks source):
 // - fit_cd: XR_fitGaussian3D's 'CD_Newton' fit of A exp(-((x-x0)^2 + (y-y0)^2)/(2 s^2)
 //   - (z-z0)^2/(2 sz^2)) + c to windows (sigmas fixed): Newton steps on the position (the
 //   gradient and Hessian of the RSS as compute_gradient_hessian_mex sums them, in voxel order),
 //   a damped step where the Hessian is not positive definite, the step cut to the window's box,
 //   an Armijo line search (1/4 of the predicted decrease, at most 27 halvings), then A by least
 //   squares at the new position and c from the new A; restarts from the window's LoG maxima
-//   (python/src/petakit5d/detection/fit.py); the result's covariance from the Hessian in
+//   (src/petakit5d/detection/fit.py); the result's covariance from the Hessian in
 //   (x, y, z, A, c) and the residual tests.
 // - ad_stat: the Anderson-Darling statistic of a sample in its given order (adtest_mex's).
 // Sums over a window's voxels are MATLAB's (index order up to 43 values, four lanes above), the

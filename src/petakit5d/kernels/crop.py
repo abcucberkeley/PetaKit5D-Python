@@ -3,7 +3,7 @@
 ``indexing4d_crop_mex`` (``microscopeDataProcessing/crop/mex``), and the MATLAB wrappers
 ``crop3d``, ``crop4d`` and ``indexing4d``.
 
-The Python side of ``petakit5d._ext.crop`` (``python/cpp/crop``). Two levels:
+The Python side of ``petakit5d._ext.crop`` (``cpp/crop``). Two levels:
 
 - the kernels, with the port's arrays and boxes (``docs/conventions.md``): volumes ``(z, y,
   x)``, images ``(y, x)``, 4-D arrays ``(t, z, y, x)``; boxes ``(z0, y0, x0, z1, y1, x1)`` (2-D

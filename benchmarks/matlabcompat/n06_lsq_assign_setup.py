@@ -1,6 +1,6 @@
 """N06 benchmark setup: 900-tile assignment problems (the test module's generator) as MAT-files.
 
-usage: n06_lsq_assign_setup.py <python/ tree> <work folder>
+usage: n06_lsq_assign_setup.py <repository tree> <work folder>
 """
 
 import importlib.util

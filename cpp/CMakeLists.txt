@@ -1,4 +1,4 @@
-# Header-only helpers shared by every group (python/cpp/common/pk5d/*.hpp)
+# Header-only helpers shared by every group (cpp/common/pk5d/*.hpp)
 add_library(pk5d_common INTERFACE)
 target_include_directories(pk5d_common INTERFACE "${CMAKE_CURRENT_SOURCE_DIR}/common")
 

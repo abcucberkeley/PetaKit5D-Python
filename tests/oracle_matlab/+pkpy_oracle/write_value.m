@@ -1,5 +1,5 @@
 function [] = write_value(fn, x)
-% write a MATLAB value to a value file (format: python/docs/testing.md)
+% write a MATLAB value to a value file (format: docs/testing.md)
 %
 % Arrays keep their class, size and every bit (column-major, little-endian;
 % complex: the real block, then the imaginary block). Cells, structs (field

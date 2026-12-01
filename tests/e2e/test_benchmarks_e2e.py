@@ -1,4 +1,4 @@
-"""The end-to-end benchmark files (python/benchmarks/e2e, docs/benchmarks_e2e.md): the task-cost
+"""The end-to-end benchmark files (benchmarks/e2e, docs/benchmarks_e2e.md): the task-cost
 spec, the task probe and its call folders for the job entry point, and the workflow driver in
 local mode on small synthetic tiles (the cluster runs are the benchmarks themselves)."""
 

@@ -1,6 +1,6 @@
 """Max pooling, range maximum (MIPs) and the minimum in a box, on ``(z, y, x)`` volumes.
 
-The Python side of ``petakit5d._ext.mip`` (``python/cpp/mip``), the kernels of MATLAB's
+The Python side of ``petakit5d._ext.mip`` (``cpp/mip``), the kernels of MATLAB's
 ``max_pooling_3d_mex``, ``range_max_3d_mex`` and ``min_bbox_3d_mex``:
 
 - ``max_pooling_3d(vol, pool_size)``: pools ``(pz, py, px)``;

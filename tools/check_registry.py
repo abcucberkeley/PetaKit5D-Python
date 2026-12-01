@@ -14,7 +14,7 @@ Third-party MATLAB code (petakit5d/params/provenance.py) is kept as its interfac
 all three: its validators are withheld and not compared (names, kinds, order and defaults
 are), and its skeleton takes nothing from its header.
 
-Run from python/ with PYTHONPATH=src (or the package installed).
+Run from the repository's root with PYTHONPATH=src (or the package installed).
 """
 
 from __future__ import annotations

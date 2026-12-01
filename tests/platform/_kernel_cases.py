@@ -18,7 +18,7 @@ The cases cover every binding of the extension modules (ALL_BINDINGS less EXEMPT
 every function of petakit5d.matlabcompat (less EXEMPT_FUNCTIONS); test_kernel_hashes.py checks
 that by recording the calls.
 
-usage (from python/):
+usage (from the repository's root):
     python tests/platform/_kernel_cases.py                         the digests (JSON)
     python tests/platform/_kernel_cases.py --write                 write kernel_hashes.json
     python tests/platform/_kernel_cases.py --save F.npz            every case's outputs

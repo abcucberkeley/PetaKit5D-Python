@@ -110,7 +110,7 @@ python tools/mutation/campaign.py report --plan plan.jsonl --results results_*.j
 GPL add-on or the shared headers of `cpp/common`): sites by tokens (comments, strings and
 preprocessor lines left alone; binary operators only with blanks around them, so templates
 are not touched), the tests of a group from the coverage of the Python modules that load it,
-and per job one copy of `python/` and one CMake build on local disk, then per mutant an
+and per job one copy of the repository's tree and one CMake build on local disk, then per mutant an
 incremental build and pytest. A mutant that doesn't compile is reported as `uncompiled` and
 left out of the scores; the results go through `campaign.py report` like the Python ones.
 

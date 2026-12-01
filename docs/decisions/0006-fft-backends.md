@@ -117,7 +117,7 @@ FFTs take 1.18 to 1.33 times as long: pocketfft built without vectors against th
 on Linux, `fftn` + `ifftn` of 512 x 512 x 500, 2304 x 2304 and 3082 x 11530 x 4 single at 1, 4
 and 24 threads (3 interleaved repeats). clang-cl (Visual Studio's "C++ Clang tools for Windows")
 compiles the vector code; the build has not been tried with it (no Windows machine in this task):
-from a Developer prompt, `pip install ./python -C cmake.define.CMAKE_C_COMPILER=clang-cl
+from a Developer prompt, `pip install . -C cmake.define.CMAKE_C_COMPILER=clang-cl
 -C cmake.define.CMAKE_CXX_COMPILER=clang-cl`; the other kernels then need clang-cl's OpenMP.
 
 ## Tolerances (approved 2026-11-12)

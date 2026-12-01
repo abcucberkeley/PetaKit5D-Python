@@ -16,7 +16,7 @@ From a clone of the repository, in a fresh virtual environment:
 ```
 python -m venv /opt/envs/petakit5d
 source /opt/envs/petakit5d/bin/activate        # Windows: \opt\envs\petakit5d\Scripts\activate
-pip install ./python
+pip install .
 ```
 
 This installs NumPy, SciPy, scikit-image, h5py, cpp-tiff and cpp-zarr, and the two commands
@@ -80,15 +80,15 @@ works, and a function that needs the extra says which one to install.
 
 | Extra | Install | For | Licenses |
 |---|---|---|---|
-| `figures` | `pip install "./python[figures]"` | the figures of the decon wrappers (back projector and OTF masks), the MIP masks, the PSF and FSC plots, tile positions (`petakit5d.tools.figures`): matplotlib | matplotlib (PSF-based, permissive) |
-| `n5` | `pip install "./python[n5]"` | N5 with blosc, MATLAB's N5 compression, and zstd before Python 3.14 (`petakit5d.io.n5`): numcodecs | MIT |
-| `formats` | `pip install "./python[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
-| `basic` | `pip install "./python[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
-| `gpu` | `pip install "./python[gpu]"` | the GPU paths (deconvolution, its OTFs and back projectors): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8 ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's CUDA license for the CUDA libraries |
-| `test` | `pip install "./python[test]"` | pytest, to run the test suite | MIT |
-| `dev` | `pip install "./python[dev]"` | pytest and ruff, for development | MIT |
+| `figures` | `pip install ".[figures]"` | the figures of the decon wrappers (back projector and OTF masks), the MIP masks, the PSF and FSC plots, tile positions (`petakit5d.tools.figures`): matplotlib | matplotlib (PSF-based, permissive) |
+| `n5` | `pip install ".[n5]"` | N5 with blosc, MATLAB's N5 compression, and zstd before Python 3.14 (`petakit5d.io.n5`): numcodecs | MIT |
+| `formats` | `pip install ".[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
+| `basic` | `pip install ".[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
+| `gpu` | `pip install ".[gpu]"` | the GPU paths (deconvolution, its OTFs and back projectors): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8 ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's CUDA license for the CUDA libraries |
+| `test` | `pip install ".[test]"` | pytest, to run the test suite | MIT |
+| `dev` | `pip install ".[dev]"` | pytest and ruff, for development | MIT |
 
-Extras combine: `pip install "./python[figures,n5,formats]"`.
+Extras combine: `pip install ".[figures,n5,formats]"`.
 
 **BaSiCPy:** BaSiCPy 2.0.0 declares `scipy<1.13`, which this package's `scipy>=1.13` rules out,
 although it uses only `scipy.fft`. The `basic` extra therefore installs its dependencies, and
@@ -102,7 +102,7 @@ A GPU is optional: every CPU path imports and runs without CuPy and without a GP
 `gpu` extra's packages, all from PyPI (no CUDA toolkit is needed):
 
 ```
-pip install "./python[gpu]"
+pip install ".[gpu]"
 ```
 
 The extra pins cuFFT to 11.0.8.103 and keeps CuPy, CUDA's runtime and NVRTC and cuda-pathfinder
@@ -154,6 +154,6 @@ covered by the GPL. The GPU path uses NVIDIA's cuFFT, which is not GPL.
 
 ## Development installs
 
-For work on the package, build the C++ modules in a build tree outside the repository and point
-the package at it; the steps are in the package's `README.md` ("Development"). Never build
-inside the repository: MATLAB's `setup.m` puts every folder of the repository on its path.
+For work on the package, build the C++ modules in a build tree outside the clone, so that the
+clone holds only sources, and point the package at it; the steps are in the package's
+`README.md` ("Development").

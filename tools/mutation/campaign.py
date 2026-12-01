@@ -15,7 +15,7 @@ each run against the tests that execute its line (docs/hardening.md).
     campaign.py show     --root PY --mutants mutants.jsonl ID...
     campaign.py tree     --root PY --mutants mutants.jsonl ID --dest DIR
 
-PY is a python/ folder of the repo (src/petakit5d, tests/). Areas are the subpackages of
+PY is a tree of the repository (src/petakit5d, tests/). Areas are the subpackages of
 petakit5d (plus "package" for the top-level modules); an area's tests are tests/<area>/.
 
 generate  samples mutants per area (mutants.py has the operators and the sampling): ``auto``
@@ -85,7 +85,7 @@ EQUIVALENT_KINDS = ("equivalent", "unreachable", "diagnostic")
 
 
 def area_of(rel: str) -> str:
-    """the area of a module path relative to python/ (src/petakit5d/<area>/...)"""
+    """the area of a module path relative to the tree's root (src/petakit5d/<area>/...)"""
     parts = Path(rel).parts
     if len(parts) > 3 and parts[2] != "_ext":
         return parts[2]

@@ -1,7 +1,7 @@
-"""The compiled extension modules: ``petakit5d._ext.<group>``, one per folder of ``python/cpp``.
+"""The compiled extension modules: ``petakit5d._ext.<group>``, one per folder of ``cpp/``.
 
 Installed modules sit in this folder. A build tree outside the package
-(``cmake -S python -B <build>``) is used by setting ``PETAKIT5D_EXT_DIR=<build>/petakit5d/_ext``
+(``cmake -S . -B <build>``) is used by setting ``PETAKIT5D_EXT_DIR=<build>/petakit5d/_ext``
 (several folders separated by ``os.pathsep``); it is searched before this folder.
 """
 
@@ -56,7 +56,7 @@ def groups() -> list[str]:
 def cuda_source_dirs() -> list[Path]:
     """Folders with the CUDA kernel sources compiled at run time, in search order.
 
-    The build copies ``python/cpp/cuda`` to ``<module folder>/cuda``; without a build, the
+    The build copies ``cpp/cuda`` to ``<module folder>/cuda``; without a build, the
     source tree's folder is used.
     """
     dirs = [Path(folder) / "cuda" for folder in __path__]

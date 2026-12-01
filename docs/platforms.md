@@ -202,7 +202,7 @@ with the UCRT where it finds it, and MSVC otherwise:
   and are the plain expressions elsewhere.
 - **Line ends.** git on Windows checks text files out with CRLF by default (core.autocrlf), which
   changed the bytes of the MATLAB helper and harness files that oracle keys hash.
-  `python/.gitattributes` (`* -text`) checks every file out as committed. Text files that tests
+  `.gitattributes` (`* -text`) checks every file out as committed. Text files that tests
   or the port write must be written with `newline="\n"` (Python's text mode writes CRLF on
   Windows); the oracle cases' input generators do. cpp-zarr writes `.zarray` and the other zarr
   metadata in text mode, so with CRLF on Windows: MATLAB reads them the same, and the oracle

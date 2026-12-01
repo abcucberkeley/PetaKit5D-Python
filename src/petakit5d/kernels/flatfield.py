@@ -1,6 +1,6 @@
 """Flat-field correction of a ``(z, y, x)`` volume, the kernel of ``flat_field_correction_3d_mex``.
 
-The Python side of ``petakit5d._ext.flatfield`` (``python/cpp/flatfield``):
+The Python side of ``petakit5d._ext.flatfield`` (``cpp/flatfield``):
 
 - ``flat_field_correction_3d(vol, flat, background, cast_data_type=, const_offset=)``: per voxel
   ``max((vol - background) / flat, 0) + (const_offset or background)`` in single precision, with

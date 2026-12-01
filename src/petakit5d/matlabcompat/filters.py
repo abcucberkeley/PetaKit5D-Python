@@ -223,7 +223,7 @@ def _out_cast(y: np.ndarray, cls: str, nt: int | None = None) -> np.ndarray:
 
 
 # ---------------------------------------------------------------------------------------------
-# tap programs (python/cpp/filters): one row of ints per program; >= 0 a fused tap, <= -10 a
+# tap programs (cpp/filters): one row of ints per program; >= 0 a fused tap, <= -10 a
 # plain tap (-op - 10), -1 the end of a chain (the chains are added in order), -3 the end of a
 # chain after which the taps continue from the sum so far, -2 padding
 # ---------------------------------------------------------------------------------------------

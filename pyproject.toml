@@ -42,7 +42,13 @@ classifiers = [
     "Environment :: GPU :: NVIDIA CUDA :: 12",
     "Topic :: Scientific/Engineering :: Image Processing",
 ]
-# [project.urls] comes with the new repository (its name and owner are the user's decision)
+
+[project.urls]
+Homepage = "https://github.com/abcucberkeley/PetaKit5D-Python"
+Source = "https://github.com/abcucberkeley/PetaKit5D-Python"
+Documentation = "https://github.com/abcucberkeley/PetaKit5D-Python/tree/main/docs"
+Issues = "https://github.com/abcucberkeley/PetaKit5D-Python/issues"
+Changelog = "https://github.com/abcucberkeley/PetaKit5D-Python/releases"
 
 [project.scripts]
 pk5d = "petakit5d.cli.main:main"

@@ -1,6 +1,6 @@
 function e2e_cluster_workflow(workflow, dataPath, configFile, mccMode, timingFile)
 % One end-to-end workflow in cluster mode (or locally with configFile ''), as MATLAB runs it,
-% for the speed comparison with the port (python/benchmarks/e2e/e2e_cluster_workflow.py does the
+% for the speed comparison with the port (benchmarks/e2e/e2e_cluster_workflow.py does the
 % same steps with the same parameters). Appends "<workflow> <seconds>" to timingFile.
 %
 % workflow:

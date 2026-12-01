@@ -16,8 +16,8 @@ and Python variants that run the same work on the same inputs, timed inside the 
 python -m petakit5d.testing.bench run benchmarks/<area>/<name>.json --out <results folder>
 ```
 
-from `python/`, with the oracle tree in `PETAKIT5D_ORACLE_DIR` for the MATLAB side. Numbers
-that count come from one job per comparison on a pinned node type (the cluster helper does
-that and keeps the results with their history).
+from the repository's root, with the oracle tree in `PETAKIT5D_ORACLE_DIR` for the MATLAB
+side. Numbers that count come from one job per comparison on a pinned node type (the cluster
+helper does that and keeps the results with their history).
 
 The harness's own tests: `python -m pytest tests/testing/test_bench.py` (run by CI with the rest of the suite).

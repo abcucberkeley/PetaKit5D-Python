@@ -762,7 +762,7 @@ class PyResult:
 
 @dataclasses.dataclass(eq=False)
 class Case:
-    """one oracle case (see the module docstring and python/docs/testing.md)
+    """one oracle case (see the module docstring and docs/testing.md)
 
     id: unique in its test module. matlab: function name (``feval``), or None with ``code``: a
     MATLAB snippet that reads ``in`` (cell of the arguments) and ``work`` and sets ``out`` (cell
@@ -781,9 +781,10 @@ class Case:
     for the warnings' messages alone (third-party warnings in a case whose error, if any, keeps
     its text): the manifest holds each warning's identifier, an empty one too, so their number
     stays; with warnings='ids' each Python warning must carry an ``identifier``. helpers:
-    folders of MATLAB helper files (relative to python/) put on MATLAB's path. device: 'cpu',
-    'gpu' or 'gpu:<model>'. marks: extra pytest marks. outputs: output names. out_roles: one
-    out role per output (see ``out_to_matlab``): Python's results in MATLAB's form.
+    folders of MATLAB helper files (relative to the repository's root) put on MATLAB's path.
+    device: 'cpu', 'gpu' or 'gpu:<model>'. marks: extra pytest marks. outputs: output names.
+    out_roles: one out role per output (see ``out_to_matlab``): Python's results in MATLAB's
+    form.
     warnings: 'record' or 'ids' (Python must give warnings with the same identifiers).
     Arguments in args, py_args and py_kwargs may carry roles (Vol, Box, PerAxis, Index1,
     Range1, Dim, LinIndex): MATLAB and the key see the value, Python its Python form.
@@ -1166,15 +1167,15 @@ def _subst(v: MValue, input_ref: Callable[[MPlaceholder], MValue]) -> MValue:
 
 
 def _python_root() -> Path:
-    """the python/ folder of the repo (oracle.python_root: also when petakit5d is installed)"""
+    """the repository's root (oracle.python_root: also when petakit5d is installed)"""
     from petakit5d.testing.oracle import python_root
 
     return python_root()
 
 
 def _helpers_hash(helpers: Sequence[str]) -> dict[str, str]:
-    """{folder: tree_hash} of a case's helper folders (relative to python/); a folder that is
-    not there is an error, not the hash of an empty folder"""
+    """{folder: tree_hash} of a case's helper folders (relative to the repository's root); a
+    folder that is not there is an error, not the hash of an empty folder"""
     out = {}
     for h in sorted(helpers):
         p = _python_root() / h

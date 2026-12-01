@@ -53,7 +53,7 @@ inline i64 pad_index(i64 q, i64 n, int mode) {
     }
 }
 
-// program codes of the edge taps (python/src/petakit5d/matlabcompat/filters.py)
+// program codes of the edge taps (src/petakit5d/matlabcompat/filters.py)
 constexpr i64 kEdgeLow = i64(1) << 21;
 constexpr i64 kEdgeHigh = i64(1) << 22;
 

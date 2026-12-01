@@ -1,12 +1,12 @@
 # Build of the petakit5d extension modules: one nanobind module per kernel group,
-# petakit5d._ext.<group>, from python/cpp/<group>/ (see cmake/Pk5dExtension.cmake and
+# petakit5d._ext.<group>, from cpp/<group>/ (see cmake/Pk5dExtension.cmake and
 # docs/decisions/0001-build.md).
 #
 # Two ways to build:
 #   pip install .                         scikit-build-core; modules go into the wheel
-#   cmake -S python -B <build> -G Ninja   then cmake --build <build>; modules land in
+#   cmake -S . -B <build> -G Ninja        then cmake --build <build>; modules land in
 #                                         <build>/petakit5d/_ext, used with
-#                                         PYTHONPATH=python/src PETAKIT5D_EXT_DIR=<build>/petakit5d/_ext
+#                                         PYTHONPATH=src PETAKIT5D_EXT_DIR=<build>/petakit5d/_ext
 cmake_minimum_required(VERSION 3.26...4.2)
 
 # Windows: the compilers of a source build, chosen before project() enables the languages

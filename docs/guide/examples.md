@@ -1,9 +1,10 @@
 # The examples: the MATLAB demos in Python
 
-`python/examples/phase1/` has one Python file per MATLAB demo (`demos/demo_*.m`). Each follows
+`examples/phase1/` has one Python file per MATLAB demo (`demos/demo_*.m` of the MATLAB
+PetaKit5D repository). Each follows
 its demo step by step with the same parameters, through the snake_case API; comments give
 MATLAB's values where the Python form differs (boxes, sizes). They need no MATLAB.
-`python/examples/phase2/` has the demos' Phase 2 steps, to run after them on the same data.
+`examples/phase2/` has the demos' Phase 2 steps, to run after them on the same data.
 
 | Example | MATLAB demo | What it shows |
 |---|---|---|
@@ -22,7 +23,7 @@ MATLAB's values where the Python form differs (boxes, sizes). They need no MATLA
 | `run_all_demos_for_the_paper.py` | demo_run_all_demos_for_the_paper.m | the paper's nine demos in order, in one process |
 | `compare_demo_trees.py` | | compares a Python run's output tree with a MATLAB run's |
 
-The Phase 2 examples, in `python/examples/phase2/`:
+The Phase 2 examples, in `examples/phase2/`:
 
 | Example | MATLAB demo | What it shows |
 |---|---|---|
@@ -34,7 +35,7 @@ The phase 1 examples of the phase and 2-photon stitching and of the widefield an
 deconvolution have their demos' Phase 2 steps already: the phase flat field (with the `basic`
 extra) and the OTF mask figures (with the `figures` extra).
 
-The Phase 3 examples, in `python/examples/phase3/`, are the point-detection demos
+The Phase 3 examples, in `examples/phase3/`, are the point-detection demos
 (`demos/demo_point_detection_3d_*.m`), one function per demo step:
 
 | Example | MATLAB demo | What it shows |
@@ -56,7 +57,7 @@ The Phase 3 examples, in `python/examples/phase3/`, are the point-detection demo
 
 ```
 export PETAKIT5D_DEMO_DATA=/mnt/projects/demo_copy
-cd python/examples/phase1
+cd examples/phase1
 python demo_rl_deconvolution.py
 python run_all_demos_for_the_paper.py                         # all nine, in the paper's order
 python run_all_demos_for_the_paper.py demo_useful_tools       # some of them
@@ -67,12 +68,12 @@ Later demos use the results of earlier ones (the tools use the deconvolved tiles
 so run them in the paper's order on one copy of the data. They need a large-memory machine: the
 reference runs took about 20 minutes on 24 cores with 450 GB.
 
-The Phase 2 examples run the same way from `python/examples/phase2/`, on the same copy of the
+The Phase 2 examples run the same way from `examples/phase2/`, on the same copy of the
 data and after the phase 1 examples whose results they use. Its `run_all_demos_for_the_paper.py`
 runs each demo's phase 1 example and then its Phase 2 steps, in place of phase 1's:
 
 ```
-cd python/examples/phase2
+cd examples/phase2
 python run_all_demos_for_the_paper.py                         # all nine with their Phase 2 steps
 python demo_useful_tools.py                                   # after phase 1's demo_useful_tools.py
 ```
@@ -87,7 +88,7 @@ and `rfp`):
 
 ```
 export PETAKIT5D_DEMO_DATA=/mnt/projects/point_detection_copy
-cd python/examples/phase3
+cd examples/phase3
 python demo_point_detection_3d_by_step.py
 python demo_point_detection_3d_multiple_experiments.py   # on another copy: the same folders
 ```

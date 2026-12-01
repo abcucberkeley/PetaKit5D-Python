@@ -1,8 +1,9 @@
 # Testing against MATLAB: the oracle harness
 
-MATLAB PetaKit5D is the reference of the port. The oracle harness runs MATLAB and Python on the
-same inputs and compares their results, bit for bit unless a case declares a tolerance. Its
-parts:
+The MATLAB PetaKit5D repository is the reference of the port; an oracle tree
+(`PETAKIT5D_ORACLE_DIR`) is a checkout of it at the commit `ORACLE_COMMIT` names. The oracle
+harness runs MATLAB and Python on the same inputs and compares their results, bit for bit unless
+a case declares a tolerance. Its parts:
 
 | Part | Where | What |
 |---|---|---|
@@ -81,7 +82,7 @@ def test_matlab(case, tmp_path):
 | `error_text` | `'record'` (default), or `'withheld'` for third-party MATLAB code whose message texts the repository does not keep (decided by the user on 2026-11-20): the manifest holds the identifiers of the error and the warnings with `(third-party text: withheld)` for their messages, reports never show them, and the error is compared by its identifier only, an empty one too (the Python exception's `identifier` must equal MATLAB's). Not part of the key |
 | `warning_text` | `'record'` (default), or `'withheld'` for the warnings alone (decided by the user on 2026-11-21): third-party warnings in a case whose error, if it has one, keeps its text. The manifest holds each warning's identifier, an empty one too, with `(third-party text: withheld)` for its message, so their number stays, and reports never show them. Warnings are compared as `warnings` says (never by text); with `'ids'` each Python warning must also carry an `identifier` attribute, an empty one too. `error_text='withheld'` withholds the warnings' texts as well. Not part of the key. A manifest entry that keeps a text its case withholds (written before) fails the case until `orun.sh --manifest` writes it again |
 | `warnings` | `'record'` (default) or `'ids'`: Python must give warnings with the same identifiers (set `identifier` on the warning). MATLAB's warnings are read from its command window text (kept as the result's `stdout.txt` and parsed again when a reference is read): identifiers are exact; messages as displayed, long ones wrapped at the window width, the last one exact. A warning issued with verbose off (MATLAB prints no "Type warning off" line) has an empty identifier unless it is the last one, which gets `lastwarn`'s |
-| `helpers` | folders of MATLAB helper files (relative to `python/`) put on MATLAB's path for the pack; part of the key |
+| `helpers` | folders of MATLAB helper files (relative to the repository's root) put on MATLAB's path for the pack; part of the key |
 | `device` | `'cpu'` (default), `'gpu'` or `'gpu:<model>'` (the MATLAB GPU's name must contain it) |
 | `marks` | more pytest marks (`slow`, ...) |
 
@@ -282,9 +283,9 @@ tiff_bytes=False, zarr_chunks='note', text_format=True, masks=[(regex, replaceme
 
 ## Making references: `orun.sh` and `python -m petakit5d.testing.oracle`
 
-References are made on the cluster, from the oracle tree (an immutable copy of the reference
-commit), never from a worktree. The cluster helper `orun.sh` (outside the repo, with the
-cluster's own paths) snapshots your `python/`, submits one CPU job (a GPU job with `-g`) and runs
+References are made on the cluster, from the oracle tree (an immutable checkout of the MATLAB
+PetaKit5D repository at the reference commit), never from a working copy. The cluster helper `orun.sh` (outside the repo, with the
+cluster's own paths) snapshots your tree, submits one CPU job (a GPU job with `-g`) and runs
 
 ```
 python -m petakit5d.testing.oracle run [--manifest] [--dry-run] <pytest selection>
@@ -423,6 +424,12 @@ case (a changed case is one changed line); older layouts are read too.
 | `PETAKIT5D_ORACLE_REPORT_DIR` | write a JSON report of every compared case there |
 | `PETAKIT5D_ORACLE_HARNESS` | the MATLAB side (default `tests/oracle_matlab`) |
 | `PETAKIT5D_ORACLE_TEST_STORE` | the harness's own tests make their private stores there (to test on network storage) |
+
+Two tests read MATLAB's sources from the oracle tree and skip without it, so they run in the
+cluster suites, not in GitHub's CI: the check that the MATLAB identifiers the port copies are in
+the MATLAB files the test names (`tests/test_identifier_style.py`; the oracle harness's own
+identifier is checked everywhere), and the check that the MATLAB demos' `Save16bit` values are
+accepted (`tests/pipeline/test_automatic.py::test_demo_parameter_sets_are_accepted`).
 
 ## Troubleshooting
 

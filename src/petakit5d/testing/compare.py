@@ -13,7 +13,7 @@ MATLAB values are held in small classes that keep MATLAB's class and size:
 ``to_mvalue`` converts Python values (guided by the MATLAB reference when one is given),
 ``read_pkv``/``write_pkv`` read and write the value files exchanged with MATLAB, ``vhash`` and
 ``describe`` give the SHA-256 and the JSON descriptor kept in the repo manifests, ``compare``
-and ``compare_trees`` compare and explain. Formats and rules: ``python/docs/testing.md``.
+and ``compare_trees`` compare and explain. Formats and rules: ``docs/testing.md``.
 """
 
 from __future__ import annotations

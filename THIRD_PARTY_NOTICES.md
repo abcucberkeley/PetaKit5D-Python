@@ -10,7 +10,7 @@ The CPU FFTs' default backend, bundled in `cpp/fft/third_party/pocketfft`. Its l
 
 ## normxcorr3 (Daniel Eaton)
 
-`petakit5d.kernels.xcorr` (`python/src/petakit5d/kernels/xcorr.py`, `python/cpp/xcorr/`) ports
+`petakit5d.kernels.xcorr` (`src/petakit5d/kernels/xcorr.py`, `cpp/xcorr/`) ports
 PetaKit5D's `normxcorr3_fast`. That function is the lab's adaptation of Daniel Eaton's
 `normxcorr3` ("normxcorr3 (Fast 3D NCC)", MATLAB File Exchange submission 73946, version 1.0.1,
 2020), which computes the normalized cross-correlation by the method of J. P. Lewis, "Fast

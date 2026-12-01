@@ -1,5 +1,5 @@
 function [summary] = run_pack(packFn)
-% run a pack of oracle cases in this MATLAB session (python/docs/testing.md)
+% run a pack of oracle cases in this MATLAB session (docs/testing.md)
 %
 % packFn: pack.json written by petakit5d.testing.oracle. For each case the
 % outputs, the files it wrote, its warnings and its error go to a staging

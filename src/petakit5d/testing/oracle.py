@@ -17,7 +17,7 @@ In a test module::
 (``<module>.oracle.json``: hashes, sizes and small arrays), as CI does. References are made on
 the cluster by ``python -m petakit5d.testing.oracle run`` (through ``orun.sh``), which runs every
 case missing from the store in one MATLAB session and, with ``--manifest``, writes the
-manifests. Details: ``python/docs/testing.md``.
+manifests. Details: ``docs/testing.md``.
 """
 
 from __future__ import annotations
@@ -81,7 +81,7 @@ ENV_COMMIT = "PETAKIT5D_ORACLE_COMMIT"  # override of the oracle commit
 ENV_MATLAB = "PETAKIT5D_MATLAB"  # MATLAB command (default: matlab)
 ENV_MISSING = "PETAKIT5D_ORACLE_MISSING"  # 'skip': skip cases without a reference (default: fail)
 ENV_REPORT = "PETAKIT5D_ORACLE_REPORT_DIR"  # write a JSON report per compared case here
-ENV_HARNESS = "PETAKIT5D_ORACLE_HARNESS"  # the MATLAB side (default: python/tests/oracle_matlab)
+ENV_HARNESS = "PETAKIT5D_ORACLE_HARNESS"  # the MATLAB side (default: tests/oracle_matlab)
 ENV_WORK = "PETAKIT5D_ORACLE_WORK"  # MATLAB work folders (default: the temp folder)
 
 _REGISTRY: dict[str, list[Case]] = {}  # module file -> its cases (filled by parametrize)
@@ -94,14 +94,14 @@ _ABS_PATH = re.compile(r'(?<![\w<>.~-])/(?:[^\s/\'":;,()\[\]{}<>]+/)+[^\s/\'":;,
 
 
 def harness_dir() -> Path:
-    """python/tests/oracle_matlab: the MATLAB package and the repo's oracle commit"""
+    """tests/oracle_matlab: the MATLAB package and the repo's oracle commit"""
     p = os.environ.get(ENV_HARNESS)
     return Path(p) if p else Path(__file__).resolve().parents[3] / "tests" / "oracle_matlab"
 
 
 def python_root() -> Path:
-    """the repo's python/ folder, which the cases' helper folders and the manifests' module
-    names are relative to: the harness's (python/tests/oracle_matlab), since an installed
+    """the repository's root, which the cases' helper folders and the manifests' module names
+    are relative to: the harness's (tests/oracle_matlab), since an installed
     petakit5d (site-packages, as in CI) is not inside it"""
     return harness_dir().resolve().parents[1]
 
@@ -514,7 +514,7 @@ def write_manifest(path: Path, entries: dict[str, dict], module: str) -> bool:
 
 
 def check_manifests(root: str | os.PathLike | None = None) -> list[str]:
-    """problems of the manifests under root (default python/tests): entries made with another
+    """problems of the manifests under root (default tests/): entries made with another
     oracle commit or another case format"""
     root = Path(root) if root else harness_dir().parent
     exp = expected_commit()

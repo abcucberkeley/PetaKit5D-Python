@@ -103,7 +103,7 @@ class Site:
 
 @dataclass
 class Mutant:
-    """a site of a module (``file`` relative to the tree's python/ folder)"""
+    """a site of a module (``file`` relative to the tree's root)"""
 
     id: str
     area: str

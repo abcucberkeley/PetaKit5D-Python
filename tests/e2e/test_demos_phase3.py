@@ -1,4 +1,4 @@
-"""The examples of the point-detection demos (python/examples/phase3), end to end.
+"""The examples of the point-detection demos (examples/phase3), end to end.
 
 The examples' own logic is tested on small inputs: imports do no work, the dataset's folders
 are found as the demos name them, each demo's steps call the port with the MATLAB demo's

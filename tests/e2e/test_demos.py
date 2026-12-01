@@ -1,5 +1,5 @@
-"""The demo examples (python/examples/phase1) and the checks on the demo dataset
-(tests/demo_data/DemoDatasetTest.m).
+"""The demo examples (examples/phase1) and the checks on the demo dataset
+(tests/demo_data/DemoDatasetTest.m of the MATLAB PetaKit5D repository).
 
 The examples' own logic (data paths, registration results, timings, the generic computing
 framework's user function) is tested on small synthetic inputs. The DemoDatasetTest checks need

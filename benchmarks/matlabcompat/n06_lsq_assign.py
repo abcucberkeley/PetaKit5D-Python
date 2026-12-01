@@ -2,7 +2,7 @@
 MATLAB code builds them, the test module's replica) and petakit5d.matlabcompat.lsq; the same
 code at every thread count (it is serial).
 
-usage: n06_lsq_assign.py <python/ tree> <work folder> [--threads N ...] [--repeats R]
+usage: n06_lsq_assign.py <repository tree> <work folder> [--threads N ...] [--repeats R]
 """
 
 import argparse

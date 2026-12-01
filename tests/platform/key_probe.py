@@ -3,7 +3,7 @@
 For each case: its key and, per input, the input's hash and every file it holds (relative path,
 size, SHA-256), so that a key that differs between Linux, macOS and Windows names its file.
 
-usage (from python/): python tests/platform/key_probe.py <test module>::<case id> ...
+usage (from the repository's root): python tests/platform/key_probe.py <test module>::<case id> ...
 """
 
 from __future__ import annotations

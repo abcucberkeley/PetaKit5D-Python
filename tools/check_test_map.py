@@ -7,9 +7,11 @@ parameterized cases of each, as matlab.unittest names them). Every class has a c
 owner (the port task that accounts for it) and a flag `finished`; every method (or single
 case) has a fate, a list of
 
-    pytest:<path under python/>::<test>   ported, e.g. pytest:tests/crop/test_crop.py::test_crop3d
-    oracle:<path under python/>::<case>   covered by an oracle case (a case id, '*' globs allowed)
-    na:<reason>                           not applicable to the port, and why
+    pytest:<path>::<test>   ported, e.g. pytest:tests/crop/test_crop.py::test_crop3d
+    oracle:<path>::<case>   covered by an oracle case (a case id, '*' globs allowed)
+    na:<reason>             not applicable to the port, and why
+
+(<path> from the repository's root.)
 
 An empty fate is pending. A class's `fate` applies to methods without one of their own; a
 method's `case_fates` ({parameter string: fate}) to single cases.

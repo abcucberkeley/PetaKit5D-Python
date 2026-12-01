@@ -15,7 +15,7 @@ without a GPU, and its import must stay cheap (start-up time is a goal of the po
 **Build:** scikit-build-core, CMake (3.26 or newer) and nanobind, C++17 and C11.
 `pip install .` builds a wheel; developers build a CMake tree outside the repository and set
 `PETAKIT5D_EXT_DIR` to its `petakit5d/_ext` folder, which `petakit5d._ext` searches before its
-own folder (`PYTHONPATH=python/src` for the Python sources).
+own folder (`PYTHONPATH=src` for the Python sources).
 
 **One module per kernel group:** each folder `cpp/<group>/` with a `CMakeLists.txt` is found by
 `cpp/CMakeLists.txt` (also a folder added after configuring) and calls
@@ -81,9 +81,10 @@ with the `uv pip compile` command in its header) for reproducible runs and the L
 Building needs a Python with its development headers; where the system Python has none, a
 standalone CPython build (for example one installed by `uv python install`) works.
 
-**CI** (`.github/workflows/python.yml`, only for changes under `python/`): Ubuntu 24.04,
-macOS 15 (Apple silicon) and Windows Server 2025, Python 3.12 (Linux: the lock file) and 3.14
-(newest packages); build with `pip install -v`, print `build_info()`, run the tests; ruff.
+**CI** (`.github/workflows/python.yml`, for pushes to `main` and `dev` and pull requests):
+Ubuntu 24.04, macOS 15 (Apple silicon) and Windows Server 2025, Python 3.12 (Linux: the lock
+file) and 3.14 (newest packages); build with `pip install -v`, print `build_info()`, run the
+tests; ruff.
 
 ## Consequences
 

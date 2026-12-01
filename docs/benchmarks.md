@@ -127,18 +127,18 @@ JSON (or a Python file that defines `SPEC`), in `benchmarks/<area>/`:
 | Variant field | Meaning |
 |---|---|
 | `id`, `impl` | unique id; `python`, `matlab` or `command` |
-| `script` / `module` / `code`, `args` | Python: a file (relative to `python/`), a module or code, with arguments |
+| `script` / `module` / `code`, `args` | Python: a file (relative to the repository's root), a module or code, with arguments |
 | `python`, `python_flags` | another interpreter; flags before `-c` |
-| `code`, `paths`, `setup`, `flags`, `launch`, `matlab` | MATLAB: statements, folders to add (relative to `python/`), `setup([])` first (default true), launcher flags (default the framework's `-nodisplay -nosplash -nodesktop -nojvm`), `batch` (default) or `r` (`-r` with `exit`, as the framework launched before), the MATLAB command (default `PETAKIT5D_MATLAB` or `matlab`) |
+| `code`, `paths`, `setup`, `flags`, `launch`, `matlab` | MATLAB: statements, folders to add (relative to the repository's root), `setup([])` first (default true), launcher flags (default the framework's `-nodisplay -nosplash -nodesktop -nojvm`), `batch` (default) or `r` (`-r` with `exit`, as the framework launched before), the MATLAB command (default `PETAKIT5D_MATLAB` or `matlab`) |
 | `argv` | a command (`command`): only launch and exit are known |
 | `env`, `cwd` | more environment variables (a variant gets the harness's environment, MATLAB without the `GOMP_SPINCOUNT` that importing petakit5d set, as the user's shell starts it: decision 0007; `env` can set it); the folder to start in (MATLAB: the oracle tree; others: the work folder) |
 | `cache`, `evict`, `env_copy` | `cold`, the files to drop from the cache, `local` (above) |
 | `timeout` | seconds; a process past it is stopped with its process group (`rc` != 0, `timed_out`) |
 | `when` | run the variant only when this environment variable is set (e.g. a compiled build) |
 
-Placeholders: `{src}` (the synced `python/`), `{work}` (the job's work folder on local disk),
-`{python}`, `{oracle}` (`PETAKIT5D_ORACLE_DIR`), `{data}` (`PETAKIT5D_DEMO_DATA`), `{common}`,
-`{env[NAME]}`, and the spec's `params`. Other braces are left alone.
+Placeholders: `{src}` (the synced tree of the repository), `{work}` (the job's work folder on
+local disk), `{python}`, `{oracle}` (`PETAKIT5D_ORACLE_DIR`), `{data}` (`PETAKIT5D_DEMO_DATA`),
+`{common}`, `{env[NAME]}`, and the spec's `params`. Other braces are left alone.
 
 In a Python benchmark script (the import is cheap; nothing happens without `PK5D_BENCH_FILE`):
 
@@ -227,7 +227,7 @@ are kept, and Python variants keep the port's value.
 |---|---|
 | `PK5D_BENCH_FILE` | set by the harness for each process: its marks and timings |
 | `PK5D_BENCH_ROUND` | set by the harness: the round (negative for warm-up runs) |
-| `PK5D_SRC` | the `python/` tree specs are relative to (default: the current folder) |
+| `PK5D_SRC` | the repository's tree specs are relative to (default: the current folder) |
 | `PK5D_TASKS_JSON` | `tasks.json`, for the task's gate |
 | `PK5D_BENCH_COMMIT`, `PK5D_BENCH_DIRTY`, `PK5D_BENCH_TASK`, `PK5D_BENCH_NODETYPE`, `PK5D_BENCH_WORKTREE` | recorded with the result (the cluster helper sets them) |
 | `PETAKIT5D_MATLAB`, `PETAKIT5D_ORACLE_DIR`, `PETAKIT5D_DEMO_DATA` | as for the oracle harness |

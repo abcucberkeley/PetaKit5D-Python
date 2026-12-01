@@ -20,7 +20,7 @@ ready: process start to the first line of the work), ``task`` (ready to last), `
 (last to exit), ``overhead`` (startup + teardown) and ``total``. The result (JSON) holds every
 run, the node (host, CPU model, CPUs, memory, load, huge pages, GPUs), the versions and the
 source commit, medians and spreads, the comparisons and the gate. ``history`` makes a table
-of all results so changes between tasks show. Details: ``python/docs/benchmarks.md``.
+of all results so changes between tasks show. Details: ``docs/benchmarks.md``.
 
 In a benchmark script (cheap to import; does nothing without ``PK5D_BENCH_FILE``)::
 

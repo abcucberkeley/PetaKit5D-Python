@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Single-line mutants of the C++ extension modules (``python/cpp/<group>/``), built and run
+"""Single-line mutants of the C++ extension modules (``cpp/<group>/``), built and run
 against the Python tests of the modules that load each group (docs/hardening.md).
 
     cpp.py generate --root PY --out mutants.jsonl [--seed S] [--per-group auto|N]
@@ -20,7 +20,7 @@ generate  sites are found by tokens, not a parser: comments, strings, characters
 plan      the tests of a group are those that run any line of the Python modules that load
           it (``load("<group>")``, from the coverage contexts), fastest first, up to --budget
           seconds; tests that failed or were skipped there are left out.
-run       one copy of python/ and one CMake build per job (--work, node-local), then per
+run       one copy of the tree and one CMake build per job (--work, node-local), then per
           mutant: the file mutated, an incremental build, pytest -x on its tests with the
           job's build as PETAKIT5D_EXT_DIR, the file restored.
 """
@@ -176,7 +176,7 @@ _LOADERS = {"deskew": ["src/petakit5d/kernels/deskew.py"]}
 
 
 def loaders(root: Path) -> dict[str, list[str]]:
-    """group -> the package modules (python/ relative) that load it"""
+    """group -> the package modules (relative to the tree's root) that load it"""
     out: dict[str, list[str]] = defaultdict(list)
     for rel in C.modules(root):
         text = (root / rel).read_text(encoding="utf-8")

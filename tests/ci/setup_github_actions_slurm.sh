@@ -1,7 +1,7 @@
 #!/bin/bash
 # Set up a single-node Slurm cluster (controller and compute node on this machine) for the
 # cluster tests (marker cluster, tests/cluster) in GitHub Actions, with the cluster config
-# github_actions_slurm.json. Run as root on Ubuntu 24.04, from python/:
+# github_actions_slurm.json. Run as root on Ubuntu 24.04, from the repository's root:
 #   sudo bash tests/ci/setup_github_actions_slurm.sh
 # There is no accounting database: the job framework needs only sbatch, squeue, scancel, sinfo
 # and scontrol. Jobs run on this machine as the user who submits them, so the tests' temporary

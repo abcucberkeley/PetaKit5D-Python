@@ -20,7 +20,7 @@ What MATLAB does, and this module with it:
   Python floats in the same order.
 - ``linear`` and ``nearest`` run MATLAB's ``warp3d`` built-in, ``cubic`` runs ``interp3``'s
   cubic convolution (griddedInterpolant); the arithmetic per output voxel is in
-  ``python/cpp/warp/warp.cpp``. Values never depend on the thread count.
+  ``cpp/warp/warp.cpp``. Values never depend on the thread count.
 - The class of the result is the input's: ``uint8``, ``int16``, ``uint16``, ``single`` or
   ``double`` (other classes take other paths in MATLAB and are refused).
 """

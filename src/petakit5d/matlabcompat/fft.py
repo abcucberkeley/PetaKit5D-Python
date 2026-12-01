@@ -6,7 +6,7 @@ dimension 2, x, is axis -1; dimension k >= 3 is axis -k), ``shape`` is the Pytho
 padded or truncated array (MATLAB's ``siz``, mapped), and the result is
 ``from_matlab(MATLAB's result of to_matlab(x))``. A 1-D array is a row.
 
-The transforms run MATLAB's driver (``python/cpp/fft/driver.h``): 1D FFTW-style plans per
+The transforms run MATLAB's driver (``cpp/fft/driver.h``): 1D FFTW-style plans per
 dimension; the lines MATLAB transforms in groups of four and alone, numbered in MATLAB's order and
 visited in the C array's memory order; the real-to-complex and complex-to-real stages; the
 Hermitian fill of ``fftn`` (and of ``ifftn`` with ``symmetric``); MATLAB's exact test for

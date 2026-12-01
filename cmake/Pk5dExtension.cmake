@@ -4,13 +4,13 @@
 #                    [DEFINITIONS <defs>...])
 #
 # Builds the nanobind module petakit5d._ext.<group> (target pk5d_ext_<group>) from the
-# sources of python/cpp/<group>/, with the flags every kernel gets:
+# sources of cpp/<group>/, with the flags every kernel gets:
 #   -O3, OpenMP, -ffp-contract=off, no -march=native, no fast-math
 #   (MSVC: /O2, /fp:precise, /openmp:llvm; VS 2022 does not contract under /fp:precise;
 #   MinGW-w64 GCC on Windows: GCC's, docs/decisions/0011-windows-toolchain.md).
 # AVX2 adds -mavx2 (/arch:AVX2) on x86-64 to every source of the group, AVX2_SOURCES only to
 # those; neither does anything on other processors. The sources write NB_MODULE(<group>, m)
-# (or NB_MODULE(PK5D_MODULE_NAME, m)); python/cpp/common is on the include path.
+# (or NB_MODULE(PK5D_MODULE_NAME, m)); cpp/common is on the include path.
 
 set(PK5D_X86_64 FALSE)
 if(CMAKE_SYSTEM_PROCESSOR MATCHES "^(x86_64|AMD64|amd64|x64|X64)$")
