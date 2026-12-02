@@ -5,8 +5,11 @@
 ``process_stitch_block`` blends its batches of the stitched volume from the tiles' zarr files
 and writes each batch into the stitched zarr (made by the frame), then its flag: with
 ``save_mip`` the batches' z MIPs (one per batch position in y and x, MATLAB's ``.mat`` with
-``batchInds``, ``mipBboxes``, ``mips``), else an empty file. As processStitchBlock.m at the
-oracle commit:
+``batchInds``, ``mipBboxes``, ``mips``), with ``mip_batch_size`` (Python-only) the y, x and z
+MIPs of each batch for the MIP slabs of ``tools.mip.mip_zarr`` (``tools.mip.block_mips``:
+``blockBboxes``, ``mipBatchSize``, ``yMIPs``, ``xMIPs``, ``zMIPs``, as ``MIP_zarr_save_block_mips``
+saves them; both sets in one flag when both are asked for), else an empty file. As
+processStitchBlock.m at the oracle commit:
 
 - nothing is done if the flag's folder is missing (all batches were done and it was removed)
   or the flag exists (``overwrite`` removes it);
@@ -48,6 +51,7 @@ from __future__ import annotations
 import math
 import os
 import time
+import warnings
 from collections.abc import Mapping, Sequence
 from typing import Any
 
@@ -262,6 +266,16 @@ def _range_max_z(a: np.ndarray, nt: int | None) -> np.ndarray:
     from petakit5d.tools.mip import axis_max
 
     return np.ascontiguousarray(axis_max(a, -3, num_threads=nt).reshape(a.shape[1:]))
+
+
+def _slab_mips(
+    nv: np.ndarray, box: Sequence[int], mbs: Sequence[int], dtype: str, nt: int | None
+) -> list:
+    """the ``[z, y, x]`` MIPs of a batch written to box for MIP slabs of batch size mbs
+    (``tools.mip.block_mips``, on the task's nt threads as its z MIP)"""
+    from petakit5d.tools.mip import block_mips
+
+    return block_mips(nv, box, mbs, dtype, num_threads=nt)
 
 
 class _Maps:
@@ -661,13 +675,23 @@ def _blend_batch(
 
 
 def save_block_flag(
-    flag_fullname: str, batch_inds: Sequence[int], mip_boxes: Sequence[Sequence[int]], mips: list
+    flag_fullname: str,
+    batch_inds: Sequence[int],
+    mip_boxes: Sequence[Sequence[int]],
+    mips: list,
+    *,
+    block_boxes: Sequence[Sequence[int]] = (),
+    block_mips: Sequence[Sequence[np.ndarray]] = (),
+    mip_batch_size: Sequence[int] | None = None,
 ) -> None:
     """the flag of a blending task with the z MIPs of its batches, as processStitchBlock saves
     it: ``batchInds`` (1-based), ``mipBboxes`` (MATLAB's ``[ymin xmin ymax xmax]``, unique rows
     sorted) and ``mips`` (a column cell: per row the max of the batches' MIPs there, in batch
     order), uncompressed (MAT v6 below 2 GB, else v7.3), under a temporary name and moved into
-    place. ``mip_boxes`` are our ``(y0, x0, y1, x1)``, ``mips`` ``(y, x)`` images."""
+    place. ``mip_boxes`` are our ``(y0, x0, y1, x1)``, ``mips`` ``(y, x)`` images (none: only
+    the slabs' MIPs). With ``mip_batch_size`` the flag also has the batches' MIPs for the MIP
+    slabs of ``mip_zarr`` as ``tools.mip.save_block_mips`` saves them (``block_boxes``: the
+    batches' boxes, ``block_mips``: their ``[z, y, x]`` of ``tools.mip.block_mips``)."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import write_mat
     from petakit5d.matlabcompat.reduce import max as mmax
@@ -690,11 +714,16 @@ def save_block_flag(
     nbytes = sum(int(m.nbytes) + _CELL_HEADER_BYTES for m in merged)
     tmp = f"{flag_fullname[:-4]}_{get_uuid()}.mat"
     # (MATLAB's save writes the variables in the order of its workspace)
-    data = {
-        "batchInds": np.asarray(batch_inds, dtype=np.float64) + 1,
-        "mips": cell,
-        "mipBboxes": uniq,
-    }
+    data: dict[str, Any] = {"batchInds": np.asarray(batch_inds, dtype=np.float64) + 1}
+    if mips:
+        data["mips"] = cell
+        data["mipBboxes"] = uniq
+    if mip_batch_size is not None:
+        from petakit5d.tools.mip import block_mip_variables
+
+        slab_vars, slab_bytes = block_mip_variables(block_boxes, block_mips, mip_batch_size)
+        data.update(slab_vars)
+        nbytes += slab_bytes
     write_mat(tmp, data, version="6" if nbytes < 2**31 else "7.3", compression=False)
     os.replace(tmp, flag_fullname)
 
@@ -755,6 +784,14 @@ def _stitch_block_info_to_matlab(v: Any) -> Any:
     Param("weightDegree", "@isnumeric", "Power of the distance weights (pooled maps)."),
     Param("saveMIP", "@islogical", "Save the batches' z MIPs in the flag."),
     Param(
+        "mipBatchSize",
+        "@isnumeric",
+        "Batch size (z, y, x) of the result's MIP slabs: save the batches' y, x and z MIPs for "
+        "them in the flag (empty: none).",
+        convert="size_yxz",
+        python_only=True,
+    ),
+    Param(
         "numThreads",
         None,
         "Threads of the kernels, reads and writes (None: the CPUs this process may use).",
@@ -783,6 +820,7 @@ def process_stitch_block(
     pool_size: Sequence[int] | None = None,
     weight_degree: float = 10,
     save_mip: bool = False,
+    mip_batch_size: Sequence[int] | None = None,
     num_threads: int | None = None,
 ) -> list[bool] | None:
     """``processStitchBlock``: blend the batches ``batch_inds`` of the stitched volume (size
@@ -790,8 +828,9 @@ def process_stitch_block(
     the module). The batches' tiles come from ``per_block_info_fullname`` (JSON, or ``.mat``),
     else ``stitch_block_info`` (``{k: [TileBlock, ...]}`` for the task's k-th batch, MATLAB's
     struct); the tiles' paths from
-    ``block_info_fullname``, else ``tile_fns``. Returns the batches' done flags (None if
-    nothing was done)."""
+    ``block_info_fullname``, else ``tile_fns``. ``mip_batch_size`` (Python-only): the flag also
+    gets the y, x and z MIPs of the batches for ``mip_zarr``'s slabs of that batch size. Returns
+    the batches' done flags (None if nothing was done)."""
     from petakit5d.jobs.files import exist
     from petakit5d.stitch.blockinfo import read_per_block_info
 
@@ -837,10 +876,18 @@ def process_stitch_block(
         )
     b_sub = [-(-a // b) for a, b in zip(ims, bs, strict=True)]
     ndt = _ndtype(dtype)
+    mbs = None
+    if mip_batch_size is not None and len(mip_batch_size) > 0:
+        mbs = _ints(mip_batch_size, "mip_batch_size")
+        if len(mbs) != 3 or min(mbs) <= 0:
+            raise StitchBlockError(f"mip_batch_size needs 3 sizes above 0, got {mip_batch_size!r}")
 
     done = [False] * len(inds)
     mips: list[np.ndarray] = []
     mip_boxes: list[tuple[int, int, int, int]] = []
+    # the batches' y, x and z MIPs for the MIP slabs (mbs) and their boxes
+    slab_mips: list[list[np.ndarray]] = []
+    slab_boxes: list[list[int]] = []
     # (two sets of buffers taken in turn: a batch, which may be a buffer's view, is written while
     # the next batch is made in the other set)
     bufs = (_BatchBuffers(), _BatchBuffers())
@@ -862,7 +909,11 @@ def process_stitch_block(
                 )
             tiles = list(info[i])
             if not tiles:
-                writer.put(i, np.zeros(nbsz, dtype=ndt), obox)
+                zeros = np.zeros(nbsz, dtype=ndt)
+                if mbs is not None:
+                    slab_mips.append(_slab_mips(zeros, obox, mbs, dtype, nt))
+                    slab_boxes.append(list(obox))
+                writer.put(i, zeros, obox)
                 if save_mip:
                     mips.append(np.zeros(nbsz[1:], dtype=ndt))
                     mip_boxes.append((ob0[1], ob0[2], ob1[1], ob1[2]))
@@ -884,10 +935,20 @@ def process_stitch_block(
                 nv = _crop3(nv, [s[q] for q in range(3)] + [s[q] + nbsz[q] for q in range(3)], nt)
             if list(nv.shape) != nbsz:
                 nv = _crop3(nv, [0, 0, 0, *nbsz], nt)
+            three = None
+            if mbs is not None:
+                # (the y, x and z MIPs of the batch as written, in one pass over it)
+                three = _slab_mips(nv, obox, mbs, dtype, nt)
+                slab_mips.append(three)
+                slab_boxes.append(list(obox))
             if save_mip:
                 # cast(max(nv_block, [], 3), dtype): the cast keeps the order of values. (Before
-                # the write, where MATLAB takes it after: the same values.)
-                mips.append(_as_class(_range_max_z(nv, nt), dtype))
+                # the write, where MATLAB takes it after: the same values.) The z MIP of the
+                # slabs' is the same image where the batch is in one slab batch along z.
+                if three is not None and three[0].shape[0] == 1:
+                    mips.append(np.ascontiguousarray(three[0].reshape(nbsz[1:])))
+                else:
+                    mips.append(_as_class(_range_max_z(nv, nt), dtype))
                 mip_boxes.append((ob0[1], ob0[2], ob1[1], ob1[2]))
             # (written in the zarr's class, as MATLAB's writezarr casts)
             writer.put(i, np.ascontiguousarray(nv), obox)
@@ -902,8 +963,11 @@ def process_stitch_block(
 
     if all(done):
         print(f"Processing of batches {inds[0] + 1} - {inds[-1] + 1} are done!", flush=True)
-        if save_mip:
-            save_block_flag(flag_fullname, inds, mip_boxes, mips)
+        if save_mip or mbs is not None:
+            save_block_flag(
+                flag_fullname, inds, mip_boxes, mips,
+                block_boxes=slab_boxes, block_mips=slab_mips, mip_batch_size=mbs,
+            )  # fmt: skip
         else:
             open(flag_fullname, "w").close()
     return done
@@ -1039,10 +1103,14 @@ def merge_block_mips(
     else:
         mip = np.full(ims[1:3], dtypes.intmin(dtype), dtype=ndt)
     for fn in flag_fullpaths:
-        try:
-            a = read_mat(os.fspath(fn))
-        except Exception:
-            a = {}
+        # (only the z MIPs: a flag may also hold the MIPs of the slabs; a flag without them
+        # warns)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore")
+            try:
+                a = read_mat(os.fspath(fn), ["mips", "mipBboxes"])
+            except Exception:
+                a = {}
         if "mips" not in a or "mipBboxes" not in a:
             return None
         items = a["mips"]

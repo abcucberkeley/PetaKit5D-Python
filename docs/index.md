@@ -14,6 +14,8 @@ microscopy, with MATLAB PetaKit5D's results and files.
   - [guide/imaris.md](guide/imaris.md): the Imaris conversion (the `imaris` extra).
   - [guide/tile_functions.md](guide/tile_functions.md): tile functions written as MATLAB code
     (flat field, dark subtraction, edge erosion) and the forms the port reads.
+  - [guide/stitching.md](guide/stitching.md): the MIPs of the stitched volumes, and the
+    Python-only `mip_axis` for their y and x MIPs.
 - [migration.md](migration.md): moving from MATLAB PetaKit5D, PetaKit5D-GUI or PyPetaKit5D:
   unchanged configs plus `PythonLaunchStr`, the GUI and PyPetaKit5D switch, the files that differ.
 - [MATLAB_MAPPING.md](MATLAB_MAPPING.md): every MATLAB function and parameter with its Python

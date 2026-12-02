@@ -1206,6 +1206,36 @@ def test_online_stitch_removes_results_of_fewer_tiles(tmp_path, frames):
     assert keep.exists()
 
 
+@pytest.mark.parametrize("mip_axis, removed", [((1, 1, 1), True), ((1, 0, 0), False)])
+def test_online_stitch_removes_the_y_and_x_mips_of_fewer_tiles(tmp_path, frames, mip_axis,
+                                                                removed):  # fmt: skip
+    # (with mip_axis asking for y or x, the y and x MIPs and the MIP slabs of the removed result go
+    # with it; without, they stay, as MATLAB leaves those of its large-data MIPs; the z MIP goes
+    # either way, and those of the kept result stay)
+    gt = random_volume(GRID_GT)
+    csv = write_tiles(tmp_path, gt)
+    rt = tmp_path / "matlab_stitch"
+    mips = rt / "MIPs"
+    old = rt / f"{NAME}_000z_003ntile.zarr"
+    old.mkdir(parents=True)
+    mips.mkdir()
+    keep = rt / f"{NAME}_000z_005ntile.zarr"
+    keep.mkdir()
+    gone, kept = [], []
+    for stem, out in ((f"{NAME}_000z_003ntile", gone), (f"{NAME}_000z_005ntile", kept)):
+        for lab in ("z", "y", "x"):
+            (mips / f"{stem}_MIP_{lab}.tif").touch()
+            (mips / f"{stem}_{lab}.zarr").mkdir()
+            out += [mips / f"{stem}_MIP_{lab}.tif", mips / f"{stem}_{lab}.zarr"]
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    stitch(tmp_path, csv, online_stitch=True, streaming=True, mip_axis=mip_axis)
+    assert not old.exists() and keep.exists()
+    assert not (mips / f"{NAME}_000z_003ntile_MIP_z.tif").exists()
+    left = [p.name for p in gone if p.exists()]
+    assert left == ([] if removed else [p.name for p in gone if not p.name.endswith("_MIP_z.tif")])
+    assert all(p.exists() for p in kept)
+
+
 def test_streaming_waits_for_tiles_and_gives_up(tmp_path, frames, pauses):
     """(streaming) missing tiles are waited for in 5 s rounds; with online stitching the
     wrapper gives up after 5 rounds without a new tile"""

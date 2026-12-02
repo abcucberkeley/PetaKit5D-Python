@@ -619,6 +619,13 @@ def _sprintf(fmt: str, *args: Any) -> str:
     Param("distBboxes", "@isnumeric", "Boxes of the feather distance maps.", convert="bboxes"),
     Param("saveMIP", "@islogical", "Save the z MIPs of the results."),
     Param(
+        "mipAxis",
+        "@isnumeric",
+        "Axes (z, y, x) of the results' MIPs with saveMIP (nonzero); y and x made during blending.",
+        convert="flags_yxz",
+        python_only=True,
+    ),
+    Param(
         "stitchMIP",
         "@(x) isempty(x)  || (islogical(x) && (numel(x) == 1 || numel(x) == 3))",
         "Stitch the tiles' MIPs (flags z, y, x; one value: z).",
@@ -704,6 +711,7 @@ def stitch_dataset(
     edge_artifacts=0,
     dist_bboxes=None,
     save_mip=True,
+    mip_axis=(1, 0, 0),
     stitch_mip=None,
     online_stitch=False,
     process_fun_path="",
@@ -724,8 +732,10 @@ def stitch_dataset(
     from petakit5d.core.ids import get_uuid
     from petakit5d.params import matlab_results
     from petakit5d.params.values import to_plain
+    from petakit5d.stitch.volume import _mip_axis_flags
 
     pr = {k: to_plain(v) for k, v in matlab_results(stitch_dataset, values).items()}
+    mip_axis = _mip_axis_flags(mip_axis)
 
     # the root folder
     if multi_loc:
@@ -835,6 +845,7 @@ def stitch_dataset(
         "large_file": bool(large_file),
         "xcorr_shift": bool(xcorr_shift),
         "stitch_mip": mip_flags,
+        "mip_axis": mip_axis,
         "pr": pr,
         "axis_order": axis_order,
         # (the size estimate's Python values)
@@ -1327,6 +1338,15 @@ class _Loop:
                 else:
                     _delete(full)
                 _delete(mip)
+                # (and, when this run asks for y or x MIPs (mipAxis), its y and x MIPs and MIP
+                # slabs; else as MATLAB, which leaves those of its large-data MIPs)
+                if any(self.s["mip_axis"][1:]):
+                    base = f"{rt}/MIPs/{fileparts(full)[1]}"
+                    for lab in ("y", "x"):
+                        _delete(f"{base}_MIP_{lab}.tif")
+                    for lab in ("y", "x", "z"):
+                        if os.path.isdir(f"{base}_{lab}.zarr"):
+                            remove_path(f"{base}_{lab}.zarr")
                 self.done[sub] = False
 
     # -- the function string -----------------------------------------------------------------
@@ -1437,6 +1457,10 @@ class _Loop:
             "config_file": pr["configFile"],
         }
         func_str = frame_task_string(v)
+        # (the Python-only mipAxis, MATLAB's [y x z], only when it asks for more than z)
+        if any(s["mip_axis"][1:]) or not s["mip_axis"][0]:
+            z, y, x = (int(f) for f in s["mip_axis"])
+            func_str = _sprintf("%s,'mipAxis',[%d,%d,%d])", func_str[:-1], y, x, z)
         # (only then, so that the jobs of before the option still run)
         if not self.cluster and (s["local_worker_num"] > 1 or s["local_worker_num_given"]):
             func_str = _sprintf("%s,'localWorkerNum',%d)", func_str[:-1], s["local_worker_num"])
@@ -1498,6 +1522,11 @@ class _Loop:
             mip_mem = ny_ * nx_ * nbytes / 2**30
             if nz_ * ny_ * nx_ * nbytes / 2**30 >= self.job_max_cpu_num * self.job_mem_per_cpu / 2:
                 mip_mem = (ny_ * nx_ + ny_ * nz_ + nx_ * nz_) * nbytes / 2**30
+            elif any(s["mip_axis"][1:]):
+                # (the y and x MIPs that mipAxis asks for)
+                mip_mem += (ny_ * nz_ * s["mip_axis"][2] + nx_ * nz_ * s["mip_axis"][1]) * (
+                    nbytes / 2**30
+                )
             # (a block's job: 2 CPUs, 1 for big data)
             big = (
                 self.big_stitch_data

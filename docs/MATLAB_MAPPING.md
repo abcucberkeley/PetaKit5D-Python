@@ -745,7 +745,7 @@ Flat-field correction of a frame in memory with the flat field and the backgroun
 
 ### `processStitchBlock` -> `petakit5d.stitch.block.process_stitch_block`
 
-``processStitchBlock``: blend the batches ``batch_inds`` of the stitched volume (size ``im_size``, batches ``batch_size``) into ``stitch_fullname`` and write the task's flag (see the module). The batches' tiles come from ``per_block_info_fullname`` (JSON, or ``.mat``), else ``stitch_block_info`` (``{k: [TileBlock, ...]}`` for the task's k-th batch, MATLAB's struct); the tiles' paths from ``block_info_fullname``, else ``tile_fns``. Returns the batches' done flags (None if nothing was done).
+``processStitchBlock``: blend the batches ``batch_inds`` of the stitched volume (size ``im_size``, batches ``batch_size``) into ``stitch_fullname`` and write the task's flag (see the module). The batches' tiles come from ``per_block_info_fullname`` (JSON, or ``.mat``), else ``stitch_block_info`` (``{k: [TileBlock, ...]}`` for the task's k-th batch, MATLAB's struct); the tiles' paths from ``block_info_fullname``, else ``tile_fns``. ``mip_batch_size`` (Python-only): the flag also gets the y, x and z MIPs of the batches for ``mip_zarr``'s slabs of that batch size. Returns the batches' done flags (None if nothing was done).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -767,6 +767,7 @@ Flat-field correction of a frame in memory with the flat field and the backgroun
 | `poolSize` | `pool_size` | par | size_yxz | `[]` | `None` | `@isnumeric` | Pooling of the distance maps (z, y, x). |
 | `weightDegree` | `weight_degree` | par |  | `10` | `10` | `@isnumeric` | Power of the distance weights (pooled maps). |
 | `saveMIP` | `save_mip` | par |  | `false` | `False` | `@islogical` | Save the batches' z MIPs in the flag. |
+| `mipBatchSize` | `mip_batch_size` | par | size_yxz | `[]` | `None` | `@isnumeric` | Batch size (z, y, x) of the result's MIP slabs: save the batches' y, x and z MIPs for them in the flag (empty: none). (Python only) |
 | `numThreads` | `num_threads` | par |  | `[]` | `None` |  | Threads of the kernels, reads and writes (None: the CPUs this process may use). (Python only) |
 
 ### `psf_gen_new` -> `petakit5d.decon.psf.psf_gen`
@@ -2473,6 +2474,7 @@ Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the 
 | `edgeArtifacts` | `edge_artifacts` | par |  | `0` | `0` | `@isnumeric` | Edge erosion of the tiles (voxels; 0: none). |
 | `distBboxes` | `dist_bboxes` | par | bboxes | `[]` | `None` | `@isnumeric` | Boxes of the feather distance maps. |
 | `saveMIP` | `save_mip` | par |  | `true` | `True` | `@islogical` | Save the z MIPs of the results. |
+| `mipAxis` | `mip_axis` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Axes (z, y, x) of the results' MIPs with saveMIP (nonzero); y and x made during blending. (Python only) |
 | `stitchMIP` | `stitch_mip` | par | flags_yxz | `[]` | `None` | `@(x) isempty(x)  \|\| (islogical(x) && (numel(x) == 1 \|\| numel(x) == 3))` | Stitch the tiles' MIPs (flags z, y, x; one value: z). |
 | `onlineStitch` | `online_stitch` | par |  | `false` | `False` | `@(x) islogical(x)` | Stitch the tiles there are (with streaming, per z layer). |
 | `processFunPath` | `process_fun_path` | par |  | `''` | `''` | `@(x) isempty(x) \|\| ischar(x) \|\| iscell(x)` | Function files (.mat or .txt) for the tiles, one per channel pattern. |
@@ -3115,7 +3117,7 @@ Third-party MATLAB code: its header names an outside author (cmeAnalysis). Its v
 
 ### `XR_stitching_frame_zarr_dev_v1` -> `petakit5d.stitch.volume.stitch_volume`
 
-Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps and files are in the module's docstring): the tiles (``tile_fullpaths``, at stage ``coordinates``) are prepared, registered (a primary channel with ``xcorr_shift``) or placed with a primary channel's shifts (``is_primary_ch`` False, ``stitch_info_fullpath``), blended by ``blend_method`` in batches and published as ``result_path`` (by default ``<data>/matlab_stitch/<name>.zarr``, the first tile's name without its last 21 characters), with its z MIP in ``MIPs/``. An existing result is kept.
+Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps and files are in the module's docstring): the tiles (``tile_fullpaths``, at stage ``coordinates``) are prepared, registered (a primary channel with ``xcorr_shift``) or placed with a primary channel's shifts (``is_primary_ch`` False, ``stitch_info_fullpath``), blended by ``blend_method`` in batches and published as ``result_path`` (by default ``<data>/matlab_stitch/<name>.zarr``, the first tile's name without its last 21 characters), with its z MIP in ``MIPs/`` (``mip_axis``, Python-only: also its y and x MIPs, see ``_blend``). An existing result is kept.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -3179,6 +3181,7 @@ Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps 
 | `resLevel` | `res_level` | par |  | `4` | `4` | `@isnumeric` | Not ported (levels of the multi-resolution result). |
 | `BorderSize` | `border_size` | par | size_yxz | `[0,0,0]` | `(0, 0, 0)` | `@isnumeric` | Border of the blending batches (z, y, x). |
 | `saveMIP` | `save_mip` | par |  | `true` | `True` | `@islogical` | Save the z MIP of the result. |
+| `mipAxis` | `mip_axis` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Axes (z, y, x) of the result's MIPs with saveMIP (nonzero); y and x made during blending. (Python only) |
 | `tileIdx` | `tile_idx` | par | same | `[]` | `None` | `@isnumeric` | Tile indices (x, y, z, location), one row per tile. |
 | `processFunPath` | `process_fun_path` | par |  | `''` | `''` | `@(x) isempty(x) \|\| iscell(x) \|\| ischar(x)` | Function files (.mat or .txt) applied to the tiles. |
 | `stitchMIP` | `stitch_mip` | par | flags_yxz | `[]` | `None` | `@(x) isempty(x)  \|\| (islogical(x) && (numel(x) == 1 \|\| numel(x) == 3))` | Stitch the tiles' MIPs (flags z, y, x; one value: z). |

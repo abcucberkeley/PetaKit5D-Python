@@ -650,6 +650,29 @@ def _matlab_cell(arrays: Sequence[np.ndarray]) -> np.ndarray:
     return cell
 
 
+def block_mip_variables(
+    block_boxes: Sequence[Sequence[int]],
+    mips: Sequence[Sequence[np.ndarray]],
+    mip_batch_size: Sequence[int],
+) -> tuple[dict[str, Any], int]:
+    """the variables of ``save_block_mips``' flag but ``t`` (``blockBboxes``, ``mipBatchSize``,
+    ``yMIPs``, ``xMIPs``, ``zMIPs``, MATLAB's values) and the bytes MATLAB's ``whos`` gives the
+    MIPs (the flag's MAT version)"""
+    from petakit5d.core.bbox import boxes_to_matlab
+
+    rows = np.asarray(block_boxes, dtype=np.int64).reshape(-1, 6)
+    per_axis = [[m[_ZYX[i]] for m in mips] for i in range(3)]
+    nbytes = sum(int(np.asarray(m).nbytes) + _CELL_HEADER_BYTES for m3 in mips for m in m3)
+    v = {
+        "blockBboxes": boxes_to_matlab(rows).astype(np.float64),
+        "mipBatchSize": np.asarray(_yxz(mip_batch_size), dtype=np.float64).reshape(1, 3),
+        "yMIPs": _matlab_cell(per_axis[0]),
+        "xMIPs": _matlab_cell(per_axis[1]),
+        "zMIPs": _matlab_cell(per_axis[2]),
+    }
+    return v, nbytes
+
+
 def save_block_mips(
     flag_fullname: str,
     block_boxes: Sequence[Sequence[int]],
@@ -662,23 +685,18 @@ def save_block_mips(
     ``blockBboxes`` (MATLAB's boxes), ``mipBatchSize`` (``[y x z]``), ``yMIPs``, ``xMIPs`` and
     ``zMIPs`` (cells of MATLAB's arrays), uncompressed (MAT v6 up to 2 GB, else v7.3), under a
     temporary name and moved into place (the flag marks the task as done)."""
-    from petakit5d.core.bbox import boxes_to_matlab
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import write_mat
 
-    rows = np.asarray(block_boxes, dtype=np.int64).reshape(-1, 6)
-    boxes = boxes_to_matlab(rows).astype(np.float64)
-    mbs = np.asarray(_yxz(mip_batch_size), dtype=np.float64).reshape(1, 3)
-    per_axis = [[m[_ZYX[i]] for m in mips] for i in range(3)]
-    nbytes = sum(int(np.asarray(m).nbytes) + _CELL_HEADER_BYTES for m3 in mips for m in m3)
+    v, nbytes = block_mip_variables(block_boxes, mips, mip_batch_size)
+    # (MATLAB's save writes them in the order of its workspace)
     data = {
-        # (MATLAB's save writes them in the order of its workspace)
-        "blockBboxes": boxes,
-        "mipBatchSize": mbs,
+        "blockBboxes": v["blockBboxes"],
+        "mipBatchSize": v["mipBatchSize"],
         "t": None if t is None else float(t),
-        "yMIPs": _matlab_cell(per_axis[0]),
-        "xMIPs": _matlab_cell(per_axis[1]),
-        "zMIPs": _matlab_cell(per_axis[2]),
+        "yMIPs": v["yMIPs"],
+        "xMIPs": v["xMIPs"],
+        "zMIPs": v["zMIPs"],
     }
     tmp = f"{flag_fullname[:-4]}_{get_uuid()}.mat"
     write_mat(tmp, data, version="6" if nbytes < 2**31 else "7.3", compression=False)
@@ -1126,10 +1144,58 @@ def mip_zarr(
     box or pool size) the slabs are merged from the MIPs of their blocks instead of reading the
     zarr. Existing MIPs (or slabs, with ``mip_slab``) are kept; existing slabs give the MIPs; a
     slab another writer published is kept. The slabs are published before the MIPs."""
+    from petakit5d.core.paths import fileparts, strip_trailing_sep
+
+    zarr_fullpath = strip_trailing_sep(zarr_fullpath)
+    data_path, fsname, _ext = fileparts(zarr_fullpath)
+    _mip_zarr(
+        zarr_fullpath,
+        f"{data_path}/{result_dir_name}/",
+        fsname,
+        axis=axis,
+        input_bbox=input_bbox,
+        batch_size=batch_size,
+        pool_size=pool_size,
+        mip_slab=mip_slab,
+        parse_cluster=parse_cluster,
+        parse_parfor=parse_parfor,
+        job_log_dir=job_log_dir,
+        master_compute=master_compute,
+        mcc_mode=mcc_mode,
+        config_file=config_file,
+        uuid=uuid,
+        debug=debug,
+        block_flag_fullpaths=block_flag_fullpaths,
+    )
+
+
+def _mip_zarr(
+    zarr_fullpath: str,
+    mip_path: str,
+    fsname: str,
+    *,
+    axis: Sequence[float] = (1, 1, 1),
+    input_bbox: Sequence[int] | None = None,
+    batch_size: Sequence[int] = (2048, 2048, 2048),
+    pool_size: Sequence[float] | None = None,
+    mip_slab: bool = False,
+    parse_cluster: bool = True,
+    parse_parfor: bool = False,
+    job_log_dir: str = "../job_logs/",
+    master_compute: bool = True,
+    mcc_mode: bool = False,
+    config_file: str = "",
+    uuid: str = "",
+    debug: bool = False,
+    block_flag_fullpaths: Sequence[str] = (),
+) -> None:
+    """``mip_zarr`` with its MIPs and slabs in the folder ``mip_path`` and named after
+    ``fsname`` (the stitch's MIPs of ``mip_axis``: the z MIP's folder and the final result's
+    name); ``mip_zarr`` gives ``<folder of the zarr>/<result_dir_name>/`` and the zarr's name"""
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.memory import get_system_memory
-    from petakit5d.core.paths import fileparts, mkdir_recursive, strip_trailing_sep
+    from petakit5d.core.paths import mkdir_recursive, strip_trailing_sep
     from petakit5d.io import create_zarr, get_zarr_info, write_zarr
     from petakit5d.jobs import framework
     from petakit5d.jobs.publish import publish_result
@@ -1139,8 +1205,6 @@ def mip_zarr(
     if not uuid:
         uuid = get_uuid()
     zarr_fullpath = strip_trailing_sep(zarr_fullpath)
-    data_path, fsname, _ext = fileparts(zarr_fullpath)
-    mip_path = f"{data_path}/{result_dir_name}/"
     if not os.path.isdir(mip_path):
         os.makedirs(mip_path, exist_ok=True)
     mip_fullpaths = [f"{mip_path}/{fsname}_MIP_{a}.tif" for a in _LABELS]

@@ -28,7 +28,12 @@ The steps, in MATLAB's order:
    ``zarr_flags/<name>_<uuid>/``, retried three times with twice the CPUs and time each;
    'separate' writes each tile on a canvas of its own instead (``block.process_separate_tiles``);
 9. **the z MIP** (merged from the tasks' flags when the volume fits half the memory, else from
-   the volume, or by the large-file MIPs), then the result is published by one rename.
+   the volume, or by the large-file MIPs), then the result is published by one rename. The
+   large-file MIPs (``tools.mip.mip_zarr``: y, x and z, with their slabs) and the y and x MIPs
+   that the Python-only ``mip_axis`` asks for (MATLAB has no such option) merge their slabs from
+   the y, x and z MIPs the blending tasks saved per batch in their flags, the same files and
+   values as ``mip_zarr`` of the result; flags without them (an earlier run's) make ``mip_zarr``
+   read the result.
 
 Conventions (``docs/conventions.md``; S03's for the geometry): arrays and tile sizes ``(z, y,
 x)`` with ``data_order`` naming the tiles' axes (``'z,y,x'``; MATLAB's ``'y,x,z'``); boxes ``(z0,
@@ -511,6 +516,45 @@ def _stitch_mip_flags(stitch_mip: Any) -> tuple[bool, bool, bool] | None:
     return (f[0], f[1], f[2])
 
 
+def _slab_merge_fits(
+    im_size: Sequence[int], batch_size: Sequence[int], block_size: Sequence[int], dtype: str
+) -> bool:
+    """whether mip_zarr's merge of the MIP slabs from the MIPs of the blending batches
+    (``tools.mip.merge_memory`` of the result, batches of ``batch_size``) fits half of this
+    process's memory, mip_zarr's limit for it (it runs here; unknown memory: no limit)"""
+    from petakit5d.core import memory
+    from petakit5d.tools.mip import merge_memory
+
+    limit = memory.get_system_memory() / 2
+    if math.isnan(limit):
+        return True
+    return merge_memory(im_size, batch_size, block_size, dtype) <= limit
+
+
+def _remove_mips(mip_path: str, fsname: str, axis: Sequence[Any]) -> None:
+    """an earlier result's MIPs that mip_zarr would keep: the MIP tiffs of the flagged axes (z,
+    y, x) and the three MIP slabs"""
+    for lab, f in zip(("z", "y", "x"), axis, strict=True):
+        p = f"{mip_path}/{fsname}_MIP_{lab}.tif"
+        if f and os.path.isfile(p):
+            os.remove(p)
+    for lab in ("y", "x", "z"):
+        p = f"{mip_path}/{fsname}_{lab}.zarr"
+        if os.path.isdir(p):
+            shutil.rmtree(p)
+
+
+def _mip_axis_flags(mip_axis: Any) -> tuple[bool, bool, bool]:
+    """mipAxis as three flags (z, y, x), nonzero values true (as mip_zarr's axis)"""
+    a = np.asarray(mip_axis if mip_axis is not None else [], dtype=np.float64).ravel()
+    if a.size != 3 or not np.all(np.isfinite(a)):
+        raise StitchVolumeError(
+            f"mip_axis needs 3 finite flags (z, y, x), got {mip_axis!r}",
+            "petakit5d:stitch:badMipAxis",
+        )
+    return (bool(a[0] != 0), bool(a[1] != 0), bool(a[2] != 0))
+
+
 def _edge_function(dsr: bool, stitch_mip, tile_offset: float, edge_artifacts: float) -> str:
     """the edge-erosion function of the tiles (MATLAB code, as MATLAB writes it)"""
     from petakit5d.core.text import sprintf
@@ -711,6 +755,13 @@ def _process_fun_rows(process_fun_path: Any) -> list[list[str]] | None:
     ),
     Param("saveMIP", "@islogical", "Save the z MIP of the result."),
     Param(
+        "mipAxis",
+        "@isnumeric",
+        "Axes (z, y, x) of the result's MIPs with saveMIP (nonzero); y and x made during blending.",
+        convert="flags_yxz",
+        python_only=True,
+    ),
+    Param(
         "tileIdx",
         "@isnumeric",
         "Tile indices (x, y, z, location), one row per tile.",
@@ -822,6 +873,7 @@ def stitch_volume(
     res_level: float = 4,
     border_size: Sequence[int] = (0, 0, 0),
     save_mip: bool = True,
+    mip_axis: Sequence[float] = (1, 0, 0),
     tile_idx: Any = None,
     process_fun_path: Any = "",
     stitch_mip: Any = None,
@@ -847,7 +899,8 @@ def stitch_volume(
     channel's shifts (``is_primary_ch`` False, ``stitch_info_fullpath``), blended by
     ``blend_method`` in batches and published as ``result_path`` (by default
     ``<data>/matlab_stitch/<name>.zarr``, the first tile's name without its last 21
-    characters), with its z MIP in ``MIPs/``. An existing result is kept."""
+    characters), with its z MIP in ``MIPs/`` (``mip_axis``, Python-only: also its y and x MIPs,
+    see ``_blend``). An existing result is kept."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.params import matlab_results
@@ -881,6 +934,7 @@ def stitch_volume(
         result_path = f"{data_path}/matlab_stitch/{fsname_first[:-21]}.zarr"
     n_f = len(tile_fullpaths)
 
+    mip_axis_flags = _mip_axis_flags(mip_axis)
     mip_flags = _stitch_mip_flags(stitch_mip)
     # a 2D (MIP) stitch of fewer than 50 tiles runs in this process
     if mip_flags is not None and n_f < 50:
@@ -1422,6 +1476,7 @@ def stitch_volume(
         pool_size=pool_size,
         blend_weight_degree=blend_weight_degree,
         save_mip=save_mip,
+        mip_axis=mip_axis_flags,
         cluster_mode=cluster_mode,
         parse_cluster=parse_cluster,
         master_compute=master_compute,
@@ -1483,7 +1538,32 @@ def _blend(**k: Any) -> None:
             len(nv_size) == 3
             and nv_size[0] > 1
             and math.prod(nv_size) * data_type_to_byte_number(dtype) / 2**30 < mip_mem / 2
+            and k["mip_axis"][0]
         )
+    # the MIPs of mip_zarr: MATLAB's y, x and z for data over half of the memory (read from the
+    # result, as MATLAB does), and the y and/or x that the Python-only mip_axis asks for. Only
+    # with mip_axis asking for y or x, the tasks save the y, x and z MIPs of their batches for
+    # mip_zarr's slabs, which it merges in this process instead of reading the result again,
+    # when the merge fits its memory (it reads the result if they can't be merged: flags of an
+    # earlier run without them)
+    large_mip = save_mip and not (
+        math.prod(nv_size) * data_type_to_byte_number(dtype) / 2**30 < mip_mem / 2
+    )
+    xy_asked = save_mip and any(k["mip_axis"][1:])
+    xy_mip = xy_asked and not large_mip
+    slab_mbs = None
+    if xy_asked and len(nv_size) == 3 and _isdir(nv_tmp):
+        from petakit5d.io import get_zarr_info
+        from petakit5d.tools.mip import mip_zarr_batch_size
+
+        zi = get_zarr_info(nv_tmp)
+        if _slab_merge_fits(zi.size, k["batch_size"], zi.block_size, zi.dtype):
+            slab_mbs = [int(v) for v in mip_zarr_batch_size(zi.size, zi.block_size, zi.dtype)]
+        else:
+            _print(
+                "The MIPs of the blocks would not fit the memory of the merge, the MIPs are "
+                "computed from the stitched result."
+            )
 
     imdist = list(k["imdist_fullpaths"])
     idx = list(k["imdist_file_idx"])
@@ -1515,6 +1595,7 @@ def _blend(**k: Any) -> None:
                 pool_size=pool,
                 weight_degree=wd,
                 save_mip=fuse_mip,
+                **({} if slab_mbs is None else {"mip_batch_size": slab_mbs}),
             )
         )
     inputs = list(k["per_block_info_fullpaths"])
@@ -1579,8 +1660,10 @@ def _blend(**k: Any) -> None:
     fused = None
     if fuse_mip and _isdir(nv_tmp):
         fused = SB.merge_block_mips(flags, nv_size, dtype)
-    if not debug and _isdir(flag_path):
+    # (the flags with the MIPs of the slabs are removed after mip_zarr has merged them)
+    if not debug and _isdir(flag_path) and slab_mbs is None:
         shutil.rmtree(flag_path)
+    slab_flags = flags if slab_mbs is not None else []
 
     # the MIP from the temporary result: the caller counts the stitching as done once the
     # result exists
@@ -1590,30 +1673,47 @@ def _blend(**k: Any) -> None:
         if not os.path.isdir(mip_path):
             _mkdir_shared(mip_path)
         mip_name = f"{mip_path}{k['nv_fsname']}_MIP_z.tif"
-        if fused is not None:
-            from petakit5d.io import write_tiff
-
-            tmp = f"{mip_name[:-4]}_{get_uuid()}.tif"
-            write_tiff(fused, tmp)
-            os.replace(tmp, mip_name)
-        elif math.prod(nv_size) * byte_num / 2**30 < mip_mem / 2:
-            from petakit5d.tools.mip import save_mip_zarr
-
-            save_mip_zarr(nv_tmp, mip_name, dtype=dtype, axis=(1, 0, 0))
-        else:
+        mip_kw = {
+            "parse_cluster": k["parse_cluster"],
+            "master_compute": k["master_compute"],
+            "job_log_dir": k["job_log_dir"],
+            "mcc_mode": k["mcc_mode"],
+            "config_file": k["config_file"],
+            "block_flag_fullpaths": slab_flags,
+        }
+        # (mip_axis's y and x MIPs and slabs go to the z MIP's folder, named after the result
+        # as it is: an earlier result's are replaced, as its z MIP is)
+        xy_dir = os.path.abspath(mip_path)
+        if xy_asked:
+            _remove_mips(xy_dir, k["nv_fsname"], (1, 1, 1) if large_mip else k["mip_axis"])
+        if large_mip:
             # data greater than half of the memory: the large-file MIPs (cluster)
-            from petakit5d.tools.mip import mip_zarr
+            from petakit5d.tools import mip as TM
 
-            mip_zarr(
-                nv_tmp,
-                axis=(1, 1, 1),
-                parse_cluster=k["parse_cluster"],
-                master_compute=k["master_compute"],
-                job_log_dir=k["job_log_dir"],
-                mcc_mode=k["mcc_mode"],
-                config_file=k["config_file"],
-            )
+            if xy_asked:
+                TM._mip_zarr(nv_tmp, xy_dir, k["nv_fsname"], axis=(1, 1, 1), **mip_kw)
+            else:
+                TM.mip_zarr(nv_tmp, axis=(1, 1, 1), **mip_kw)
+        elif k["mip_axis"][0]:
+            if fused is not None:
+                from petakit5d.io import write_tiff
+
+                tmp = f"{mip_name[:-4]}_{get_uuid()}.tif"
+                write_tiff(fused, tmp)
+                os.replace(tmp, mip_name)
+            else:
+                from petakit5d.tools.mip import save_mip_zarr
+
+                save_mip_zarr(nv_tmp, mip_name, dtype=dtype, axis=(1, 0, 0))
+        if xy_mip:
+            # the y and x MIPs mip_axis asks for, as mip_zarr makes them of the result
+            from petakit5d.tools import mip as TM
+
+            axis = (0, *(int(f) for f in k["mip_axis"][1:]))
+            TM._mip_zarr(nv_tmp, xy_dir, k["nv_fsname"], axis=axis, **mip_kw)
         _print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.")
+    if not debug and _isdir(flag_path):
+        shutil.rmtree(flag_path)
 
     # publish (a result another writer published meanwhile is kept, also for MIP stitching,
     # where MATLAB replaced it)
