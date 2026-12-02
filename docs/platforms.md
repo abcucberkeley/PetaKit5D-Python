@@ -10,7 +10,7 @@ how much, and how the port keeps the results the same. The build flags are in
 | | Linux x86-64 | macOS ARM (Apple silicon) | Windows x86-64 |
 |---|---|---|---|
 | system | glibc 2.28 or newer (the manylinux_2_28 wheels of cpp-tiff and cpp-zarr) | macOS 13 or newer (their macosx_13_0_arm64 wheels) | 64-bit Windows 10 or newer (their win_amd64 wheels) |
-| CI (GitHub Actions) | ubuntu-24.04: gates every push | macos-15: reports, does not gate (see "macOS" below) | windows-2025: gates every push (since 2026-11-14) |
+| CI (GitHub Actions) | ubuntu-24.04: gates every push | macos-15: gates every push (since 2026-12-02; see "macOS" below) | windows-2025: gates every push (since 2026-11-14) |
 | also tested on | the reference cluster (glibc 2.28, AVX-512); a runner-like container (glibc 2.39, AVX2) | an M2 Pro Mac, macOS 13.7 | |
 
 - **Python:** 3.11 or newer (`requires-python`). CI tests 3.12, with the pinned environment on
@@ -360,7 +360,7 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   tests in pytest-xdist workers (`-n 3 --max-worker-restart=2000`), so that a crash ends only its
   worker: with 1.7.3 about 1,100 tests crashed, each restart cost about 8.5 s, and the step took
   from 30 minutes to more than its 110-minute limit, so its results were incomplete and varied
-  from run to run. Those jobs report without gating.
+  from run to run. Those jobs reported without gating.
 - **With pre-release builds of 1.8.0** (2026-11-18 and 19; the releases are later commits,
   cpp-tiff's of 11-29 and cpp-zarr's of 12-01, which adds the output mappings and the fork
   change; the libraries export only their module init and hide their C++ runtime), the crash
@@ -398,7 +398,8 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   thread count is not a cause (Linux gives the pins at 1, 3 and 4 threads). In a trial run of
   the fix (2026-12-01) the four cases and the new NaN tests passed on macos-15, Python 3.12 and
   3.14.
-- **Once the macOS jobs pass with that fix** (a trial run, then dev's), they gate.
+- **The macOS jobs gate since 2026-12-02**, after the fix passed in three trial runs and in dev's
+  run, Python 3.12 and 3.14. They still run the tests in workers.
 
 ## How Windows is tested
 
@@ -500,7 +501,7 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   - **A libgomp without `omp_pause_resource_all`** (GCC 8 or older as the runtime): the build
     warns, the modules still share the runtime, and each forked child warns once
     (`petakit5d:core:forkUnguarded`); its kernels of more than one thread can hang.
-  - **macOS** (measured in the macOS CI jobs, Python 3.12 and 3.14, which don't gate yet): every
+  - **macOS** (measured in the macOS CI jobs, Python 3.12 and 3.14): every
     fork test of tests/platform/test_fork.py passed, the kernels' cases in children included;
     the modules use LLVM's libomp there, whose fork handling is observed, not read. pocketfft's
     pools and the planner lock are guarded as on Linux. cpp-tiff and cpp-zarr each bundle a

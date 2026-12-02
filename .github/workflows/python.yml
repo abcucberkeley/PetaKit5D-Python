@@ -22,12 +22,10 @@ jobs:
   test:
     name: Python ${{ matrix.python }} on ${{ matrix.os }}${{ matrix.toolchain && format(' ({0})', matrix.toolchain) || '' }}
     runs-on: ${{ matrix.os }}
-    # Linux and Windows are the gate (Windows since its first two fully green runs). macOS reports
-    # without failing the workflow: with the cpp-zarr and cpp-tiff 1.8 wheels it no longer
-    # crashes, and 4 of test_kernel_hashes.py's point-detection cases (detection.conv3fast,
-    # fit_mex.fits, locmax3d, prefit_stats), whose NaN bits differed there (ARM's default NaN,
-    # and the compiler's operand where NaNs meet), have their fix; it gates after green runs
-    continue-on-error: ${{ matrix.os == 'macos-15' }}
+    # Every system is the gate: Linux, Windows (since its first two fully green runs, 2026-11-14)
+    # and macOS (since 2026-12-02: with the cpp-zarr and cpp-tiff 1.8 wheels it no longer crashes,
+    # and 4 of test_kernel_hashes.py's point-detection cases, whose NaN bits differed there, have
+    # their fix, green in three trial runs and dev's run on Python 3.12 and 3.14)
     # macOS: the known crash restarts a worker for each of ~1,100 tests, so its suite takes from
     # 30 minutes to more than 120 (both Pythons ran out of 120 on 2026-11-18); a job out of time
     # is cancelled, and the run with it, so its test step has a limit of its own below (a step out
