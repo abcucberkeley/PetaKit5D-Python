@@ -45,7 +45,7 @@ from petakit5d.decon import dataset as D
 from petakit5d.decon import rl
 from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, InPath, Tree
-from petakit5d.testing.compare import compare_trees, scan_tree, tol, tree
+from petakit5d.testing.compare import Masks, compare_trees, scan_tree, tol, tree
 from petakit5d.testing.fft_reference import digests_hold_here
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff, write_zarr_matlab
 
@@ -364,7 +364,25 @@ for _v, _opts in BLOCK_VARIANTS:
         )
 
 
+def case_insensitive(folder) -> bool:
+    """whether the file system of ``folder`` takes a name in another case for the same file
+    (macOS' and Windows' defaults): a file written and looked up in another case"""
+    probe = os.path.join(os.fspath(folder), "CaseProbe_y.tmp")
+    with open(probe, "w"):
+        pass
+    try:
+        return os.path.exists(os.path.join(os.fspath(folder), "caseprobe_Y.tmp"))
+    finally:
+        os.remove(probe)
+
+
 def _check(case, tmp_path):
+    if case.id.startswith("wrapper_case.") and case_insensitive(tmp_path):
+        pytest.skip(
+            "MATLAB's reference holds on a case-sensitive file system: on a case-insensitive one "
+            "the tasks find the wrapper's file under the other case (decon.md DC1; "
+            "test_a_method_in_another_case_finds_the_wrappers_file_on_a_case_insensitive_fs)"
+        )
     if ".exact" in case.id:
         reason = digests_hold_here()
         if reason:
@@ -390,12 +408,23 @@ def _root(tmp_path, name, zarr=False) -> str:
     return str(folder) + "/"
 
 
-def _same_files(a: str, b: str, ignore=()) -> None:
-    """the files under a and b: the same names and, bit for bit, the same contents (voxels,
-    .mat variables but the times, text)"""
-    # (the parameter files hold the folders: the two roots masked)
-    masks = [(r"/(wrapper|lone)/", "/<root>/")]
-    rep = compare_trees(scan_tree(a), scan_tree(b), tree(ignore=[FIGURE, *ignore], masks=masks))
+def _files_report(a: str, b: str, root_a: str, root_b: str, ignore=()):
+    """the comparison of the files under a and b, each side's own root folder masked in every
+    form a path takes in its files (the parameter files hold the folders: forward slashes,
+    backslashes, and backslashes escaped in JSON text; ``Masks.with_paths``)"""
+    return compare_trees(
+        scan_tree(a),
+        scan_tree(b),
+        tree(ignore=[FIGURE, *ignore]),
+        ref_masks=Masks().with_paths(root=root_a),
+        act_masks=Masks().with_paths(root=root_b),
+    )
+
+
+def _same_files(root_a: str, root_b: str, rel: str, ignore=()) -> None:
+    """the files under <root>/<rel> of the two roots: the same names and, bit for bit, the same
+    contents (voxels, .mat variables but the times, text)"""
+    rep = _files_report(root_a + rel, root_b + rel, root_a, root_b, ignore)
     assert rep.ok, str(rep)
 
 
@@ -417,7 +446,7 @@ def test_lone_block_makes_the_wrappers_filters(tmp_path, variant):
     for d, quirks in ((d1, False), (d2, False), (d3, True)):
         run_block(d, FSN + ".zarr", XY, DZ, *BLOCK_BASE, *opts, backend="permissive", quirks=quirks)
     assert os.path.isfile(f"{d2}decon/psfgen/PSF_CamA_{method}.tif")
-    _same_files(d1 + "decon", d2 + "decon")
+    _same_files(d1, d2, "decon")
     # (MATLAB's lone block: RLdecon's own PSF at dz sind(angle), not the wrapper's)
     rep = compare_trees(scan_tree(d1 + "decon"), scan_tree(d3 + "decon"), tree(ignore=[FIGURE]))
     assert not rep.ok
@@ -429,14 +458,14 @@ def test_lone_tasks_match_the_wrapper_run(tmp_path, variant):
     controller and blocks, its in-memory batches) write what the wrapper's run writes, bit for
     bit: RL, OMW with skewed true and false, deconRotate, in-place RL and OMW, in-memory"""
     _, opts, root = variant
-    folders = []
+    roots = []
     for name, lone in (("wrapper", False), ("lone", True)):
         folder = tmp_path / name
         root(folder)
         d = str(folder) + "/"
         run_wrapper(d, "data/", *WRAPPER_BASE, *opts, "uuid", "u0", backend="permissive", lone=lone)
-        folders.append(d + "data/matlab_decon")
-    _same_files(*folders)
+        roots.append(d)
+    _same_files(*roots, "data/matlab_decon")
 
 
 def test_lone_tasks_use_the_wrappers_z_step():
@@ -613,10 +642,10 @@ def test_an_all_zero_psf_goes_on_as_matlabs_lone_task(tmp_path):
         d = _root(tmp_path, name)
         write_tiff(d + "psf/PSF_zero.tif", np.zeros((31, 31, 31), np.uint16))
         _frame(d, psf="psf/PSF_zero.tif", quirks=quirks)
-        roots.append(d + "data/matlab_decon")
-    assert os.path.isfile(roots[1] + "/" + FSN + ".tif")
-    assert not os.path.exists(roots[1] + "/psfgen/PSF_zero_simplified.tif")
-    _same_files(*roots)
+        roots.append(d)
+    assert os.path.isfile(roots[1] + "data/matlab_decon/" + FSN + ".tif")
+    assert not os.path.exists(roots[1] + "data/matlab_decon/psfgen/PSF_zero_simplified.tif")
+    _same_files(*roots, "data/matlab_decon")
 
 
 def test_a_failed_write_leaves_no_temporary_file(tmp_path, monkeypatch):
@@ -644,8 +673,8 @@ def test_a_method_in_another_case_keeps_matlabs_psf(tmp_path):
     for name, quirks in (("wrapper", True), ("lone", False)):
         d = _root(tmp_path, name)
         _frame(d, "RLMethod", "Simplified", quirks=quirks)
-        files[name] = d + "data/matlab_decon"
-    _same_files(files["wrapper"], files["lone"])
+        files[name] = d
+    _same_files(files["wrapper"], files["lone"], "data/matlab_decon")
 
 
 def _flaky_write(monkeypatch):
@@ -702,3 +731,92 @@ def test_a_read_only_psfgen_folder_raises(tmp_path):
         os.chmod(folder, stat.S_IRWXU)
     assert os.listdir(folder) == []
     assert not os.path.exists(d + "data/matlab_decon/" + FSN + ".tif")
+
+
+def test_the_case_probe(tmp_path, monkeypatch):
+    """case_insensitive leaves no file behind and answers what a lookup in another case finds
+    (a case-insensitive file system simulated by a lookup that folds the case)"""
+    import sys
+
+    if sys.platform.startswith("linux"):
+        assert not case_insensitive(tmp_path)
+    assert os.listdir(tmp_path) == []
+    real = os.path.exists
+
+    def folding(p):
+        folder, name = os.path.split(os.fspath(p))
+        return real(p) or any(n.lower() == name.lower() for n in os.listdir(folder or "."))
+
+    monkeypatch.setattr(os.path, "exists", folding)
+    assert case_insensitive(tmp_path)
+    assert os.listdir(tmp_path) == []
+
+
+def test_a_method_in_another_case_finds_the_wrappers_file_on_a_case_insensitive_fs(tmp_path):
+    """the wrapper with 'OMW' writes psfgen/PSF_CamA_OMW.tif (cropped: its crop test is
+    case-sensitive), the task looks for PSF_CamA_omw.tif: on a case-insensitive file system
+    (macOS, Windows; simulated here by a second name for the wrapper's file) that is the
+    wrapper's file, and the port's task deconvolves with it, as MATLAB's would; on a
+    case-sensitive one it makes RLdecon's own PSF (the wrapper_case.* cases)"""
+    import contextlib
+
+    from petakit5d.io import read_tiff
+
+    @contextlib.contextmanager
+    def other_case_name():
+        orig = D._generate_psfs
+
+        def gen(psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid):
+            orig(psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid)
+            folder = f"{paths[0]}/{decon_name}/psfgen/"
+            if not case_insensitive(folder):
+                os.link(
+                    folder + f"PSF_CamA_{method}.tif", folder + f"PSF_CamA_{method.lower()}.tif"
+                )
+
+        D._generate_psfs = gen
+        try:
+            yield
+        finally:
+            D._generate_psfs = orig
+
+    opts = ["RLMethod", "OMW", "wienerAlpha", 0.005, "OTFCumThresh", 0.9, "skewed", False]
+    planes = {}
+    for name, insensitive in (("insensitive", True), ("sensitive", False)):
+        d = _root(tmp_path, name)
+        ctx = other_case_name() if insensitive else contextlib.nullcontext()
+        with ctx:
+            run_wrapper(d, "data/", *WRAPPER_BASE, *opts, backend="permissive", lone=False)
+        g = d + "data/matlab_decon/psfgen/"
+        bp = read_tiff(g + "PSF_CamA_back_projector_alpha_0.005000_otf_cum_thresh_0.900000.tif")
+        planes[name] = (read_tiff(g + "PSF_CamA_OMW.tif").shape[0], bp.shape[0])
+    # (the wrapper's PSF: 16 planes; RLdecon's own: 29)
+    assert planes["insensitive"][1] == planes["insensitive"][0] == 16
+    if not case_insensitive(tmp_path):
+        assert planes["sensitive"] == (16, 29)
+
+
+def test_root_masks_cover_windows_paths(tmp_path):
+    """the comparison masks each side's own root in every form its files hold it: forward
+    slashes, backslashes, and backslashes escaped in JSON text (as on Windows, where a root of
+    backslashes gets '/data/' appended); a difference elsewhere, or another folder, still shows"""
+    import json
+
+    ra, rb = "C:\\Users\\runner\\T\\wrapper", "C:\\Users\\runner\\T\\lone"
+
+    def params(folder, root, x=1, rel="/data/"):
+        os.makedirs(folder, exist_ok=True)
+        pr = {"dataPaths": root + rel, "fwd": root.replace("\\", "/") + "/psf/a.tif", "x": x}
+        with open(os.path.join(folder, "parameters.json"), "w") as f:
+            json.dump(pr, f, indent=2)
+
+    a, b = str(tmp_path / "a"), str(tmp_path / "b")
+    params(a, ra)
+    params(b, rb)
+    assert "\\\\wrapper/data/" in open(os.path.join(a, "parameters.json")).read()
+    assert _files_report(a, b, ra, rb).ok
+    assert not compare_trees(scan_tree(a), scan_tree(b), tree()).ok
+    params(b, rb, x=2)
+    assert not _files_report(a, b, ra, rb).ok
+    params(b, rb.replace("lone", "other"))
+    assert not _files_report(a, b, ra, rb).ok

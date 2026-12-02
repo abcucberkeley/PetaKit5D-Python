@@ -93,10 +93,15 @@ axis), which the port assumes and the user is asked to confirm; neither MATLAB p
 
 **MATLAB's own quirk, kept: the method name's case.** The wrapper names its file with
 `RLMethod` as given and crops by a case-sensitive test; XR_RLdeconFrame3D lowers the name, and
-RLdecon looks for `<psf>_<lower-case method>.tif`. With 'OMW' or 'Simplified' MATLAB's tasks
-never find the wrapper's file on a case-sensitive file system and make their own PSF, in every
-wrapper run (on macOS and Windows the two names are one file). The port keeps that: its tasks
-make the wrapper's PSF only for a method name given in lower case.
+RLdecon looks for `<psf>_<lower-case method>.tif`. The quirk exists only on a case-sensitive file
+system (Linux's): there, with 'OMW' or 'Simplified', MATLAB's tasks never find the wrapper's file
+and make their own PSF, in every wrapper run. On a case-insensitive one (macOS' and Windows'
+defaults) the two names are one file, and MATLAB's tasks and the port's read the wrapper's file
+(for 'OMW' cropped, as the wrapper's crop test is case-sensitive). The port keeps both: its tasks
+make the wrapper's PSF only for a method name given in lower case, and read whatever file the
+file system gives for the lower-case name. The `wrapper_case.*` cases (MATLAB's references come
+from Linux) are skipped where the test folder is case-insensitive; a pytest function checks
+that case with a second name for the wrapper's file.
 
 | Row | Where | MATLAB | The port (default) | Evidence |
 |---|---|---|---|---|
