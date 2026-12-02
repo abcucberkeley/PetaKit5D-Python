@@ -25,9 +25,16 @@ and per-axis values (block, shard and subfolder sizes) are `(z, y, x)`.
   readers read the same `(z, y, x)` array. No OME-Zarr metadata is written (open with the
   user).
 - **Zarr written by MATLAB is still read**: an array with `"order": "F"` is taken as MATLAB's
-  `[ny, nx, nz]` (or `[ny, nx]`) and returned as `(z, y, x)`. `read_zarr(..., axes=...)`
-  (`'auto'`, `'zyx'`, `'yxz'`) overrides the detection. Region writes into such arrays are
-  refused; `write_zarr(..., overwrite=True)` replaces one with a native array.
+  `[ny, nx, nz]` (or `[ny, nx]`) and returned as `(z, y, x)`. So is a Zarr v3 array whose
+  `transpose` codec reverses the axes, at the top of its codecs or inside `sharding_indexed`
+  (cpp-zarr's order F in Zarr v3: its `write_zarr(order='F', zarr_format=3)`, MATLAB's mex with
+  `'zarr_format', 3`, MATLAB's `convertZarrToV3`; MATLAB's `writezarr` writes v2 only, also with
+  `shardSize`); a v3 array of another axis order is refused
+  (`petakit5d:io:unsupportedLayout`; [parity/io.md](../parity/io.md), A2), and must be resaved
+  before a pipeline reads it. As with `"order": "F"`, a `(z, y, x)` array that another writer
+  stored with a reversing transpose is taken as MATLAB's. `read_zarr(..., axes=...)` (`'auto'`,
+  `'zyx'`, `'yxz'`; `read_zarr` only) overrides the detection. Region writes into such
+  arrays are refused; `write_zarr(..., overwrite=True)` replaces one with a native array.
 
 ## What changed on disk (2026-11-12)
 

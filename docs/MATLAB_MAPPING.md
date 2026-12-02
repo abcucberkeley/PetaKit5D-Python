@@ -813,7 +813,7 @@ Read a zarr array, or its box ``input_bbox`` (``(z0, y0, x0, z1, y1, x1)``, 0-ba
 | `filepath` | `filepath` | req |  |  |  | `char` | Zarr array. |
 | `inputBbox` | `input_bbox` | par | bbox | `[]` | `None` | `(1, :) {mustBeNumeric, mustBeFinite}` | Box (z0, y0, x0, z1, y1, x1) to read (None ends: open; empty: all). |
 | `sparseData` | `sparse_data` | par |  | `true` | `True` | `(1, :) {mustBeNumericOrLogical}` | Accepted; results are the same. |
-| `axes` | `axes` | par |  | `'auto'` | `'auto'` |  | Layout of the array: 'auto' (MATLAB's when its order is F), 'zyx' or 'yxz'. (Python only) |
+| `axes` | `axes` | par |  | `'auto'` | `'auto'` |  | Layout of the array: 'auto' (MATLAB's when its chunks are in order F), 'zyx' or 'yxz'. (Python only) |
 | `numThreads` | `num_threads` | par |  | `[]` | `None` |  | Threads (None: the CPUs available). (Python only) |
 | `out` | `out` | par |  | `[]` | `None` |  | Array or ReadBuffer to read into (reused over reads). (Python only) |
 
@@ -1584,7 +1584,7 @@ Write a volume ``(z, y, x)`` or an image ``(y, x)`` as a native zarr array (MATL
 
 ### `writeZarrBlock` -> `petakit5d.io.zarr.write_zarr_block`
 
-Write one chunk of a native zarr array by its chunk index ``(iz, iy, ix)``, 0-based (MATLAB ``writeZarrBlock``, on the array's path instead of a ``blockedImage``); data past the array's edge is cut off. ``level`` and ``mode`` are accepted for compatibility.
+Write one chunk of a native zarr array by its chunk index ``(iz, iy, ix)``, 0-based (MATLAB ``writeZarrBlock``, on the array's path instead of a ``blockedImage``); data past the array's edge is cut off. ``level`` and ``mode`` are accepted for compatibility. A sharded Zarr v3 array's chunk index counts its shards; arrays in MATLAB's layout are not written into.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|

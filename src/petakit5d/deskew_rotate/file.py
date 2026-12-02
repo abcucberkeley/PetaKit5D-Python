@@ -344,7 +344,8 @@ def _turn_pages(vol: np.ndarray, n: int) -> np.ndarray:
 
 
 def _matlab_layout_zarr(path: str) -> bool:
-    """whether ``path`` is a zarr array in MATLAB's layout (``"order": "F"``, ``[ny, nx, nz]``)"""
+    """whether ``path`` is a zarr array in MATLAB's layout (``[ny, nx, nz]``: ``"order": "F"``,
+    or in Zarr v3 a transpose codec reversing the axes)"""
     from petakit5d.io.imagesize import zarr_layout, zarr_meta
     from petakit5d.jobs.files import fileparts
 

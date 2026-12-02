@@ -324,38 +324,24 @@ def check_image_sizes(files: Sequence[str], box: tuple | None) -> None:
         )
 
 
-def _transposes(codecs: Any) -> list:
-    """the orders of the transpose codecs of a Zarr v3 codec list, also inside sharding codecs"""
-    out = []
-    for c in codecs or []:
-        if not isinstance(c, dict):
-            continue
-        cfg = c.get("configuration") or {}
-        if c.get("name") == "transpose":
-            out.append(cfg.get("order"))
-        elif c.get("name") == "sharding_indexed":
-            out += _transposes(cfg.get("codecs"))
-    return out
+_LAYOUT = "petakit5d:imaris:unsupportedLayout"
 
 
-def _refuse_transposed(files: Sequence[str]) -> None:
-    """refuse Zarr v3 arrays in F order (a transpose codec that is not the identity, at the top
-    or inside the sharding codec): the port's readers take every v3 array as
-    (z, y, x) and would give the writer the wrong axes"""
-    from petakit5d.io.imagesize import zarr_meta
+def _layout_refused(f: str, e: Exception) -> ImarisError:
+    return _err(_LAYOUT, f"{f}: {e}")
+
+
+def _check_layouts(files: Sequence[str]) -> None:
+    """refuse zarr arrays whose axes the port does not tell (io's ``ZarrLayoutError``: a Zarr v3
+    array of another axis order than the port's or MATLAB's, or one cpp-zarr does not read),
+    before MATLAB's size check and before anything is made"""
+    from petakit5d.io.imagesize import ZarrLayoutError, zarr_layout, zarr_meta
 
     for f in files:
-        meta = zarr_meta(_expand_home(f))
-        if "dtype" in meta:
-            continue
-        for order in _transposes(meta.get("codecs")):
-            if list(order or []) != list(range(len(order or []))):
-                raise _err(
-                    "petakit5d:imaris:unsupportedLayout",
-                    f"{f} is a Zarr v3 array in F order (the transpose codec {order}); the port "
-                    "does not read the axes of such arrays yet. Resave it as a Zarr v2 array, or "
-                    "convert it with MATLAB.",
-                )
+        try:
+            zarr_layout(zarr_meta(_expand_home(f)))
+        except ZarrLayoutError as e:
+            raise _layout_refused(f, e) from e
 
 
 def _zarr_type_and_axes(path: str) -> tuple[str, str]:
@@ -634,6 +620,7 @@ def imaris_conversion_dataset(
     values = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
+    from petakit5d.io.imagesize import ZarrLayoutError
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
 
@@ -687,9 +674,13 @@ def imaris_conversion_dataset(
             continue
         files = _dataset_files(folders, zarr_file, patterns)
         if zarr_file:
-            _refuse_transposed(files)
-        check_image_sizes(files, box)
-        axes = _types_and_axes(files, zarr_file, box)
+            _check_layouts(files)
+        try:
+            check_image_sizes(files, box)
+            axes = _types_and_axes(files, zarr_file, box)
+        except ZarrLayoutError as e:
+            # (a file that _check_layouts passed and that changed since)
+            raise _err(_LAYOUT, str(e)) from e
         if piw is None:
             piw = _piw()
         try:

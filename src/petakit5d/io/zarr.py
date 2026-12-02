@@ -6,10 +6,14 @@ The port's arrays are native: Zarr v2, shape ``[nz, ny, nx]``, ``"order": "C"``,
 separator; an image is stored as ``[1, ny, nx]``. Data is ``(z, y, x)`` C order and goes to and
 from cpp-zarr without a copy. Boxes are ``(z0, y0, x0, z1, y1, x1)``, 0-based, end-exclusive.
 
-Arrays MATLAB wrote (``"order": "F"``, shape ``[ny, nx, nz]``) are still read: they come back
-as ``(z, y, x)`` through one threaded transpose of each z plane, done in place in the buffer
-cpp-zarr reads into (one volume in memory). ``axes`` overrides the detection. Region writes
-into such arrays are refused (they would mix the layouts).
+Arrays in MATLAB's layout (shape ``[ny, nx, nz]``: ``"order": "F"`` in Zarr v2, as MATLAB's
+writezarr writes them, also with shardSize; in Zarr v3, as cpp-zarr writes order F there or
+MATLAB's convertZarrToV3 converts such an array, a ``transpose`` codec reversing the axes, at the
+top of the codecs or inside ``sharding_indexed``) are still read: they come back as
+``(z, y, x)`` through one threaded transpose of each z plane, done in place in the buffer
+cpp-zarr reads into (one volume in memory). A v3 array of another axis order is refused
+(``imagesize.ZarrLayoutError``). ``axes`` overrides the detection. Region writes into such
+arrays are refused (they would mix the layouts).
 
 As in MATLAB, a new array is created first (``create_zarr``: the ``.zarray`` text, written to
 a temporary name and renamed, as the mex does) and the data is then written into it as a
@@ -457,7 +461,7 @@ def _array_dtype(meta: dict) -> np.dtype:
     Param(
         "axes",
         None,
-        "Layout of the array: 'auto' (MATLAB's when its order is F), 'zyx' or 'yxz'.",
+        "Layout of the array: 'auto' (MATLAB's when its chunks are in order F), 'zyx' or 'yxz'.",
         python_only=True,
     ),
     Param("numThreads", None, "Threads (None: the CPUs available).", python_only=True),
@@ -479,10 +483,13 @@ def read_zarr(
     ``MATLAB:validators:mustBeFinite``), as a ``(z, y, x)`` C-ordered array (MATLAB
     ``readzarr``); one slice comes back as an image ``(y, x)``.
 
-    ``axes``: ``'auto'`` reads an array with ``"order": "F"`` as MATLAB's ``[ny, nx, nz]``
-    (one threaded transposing pass) and others as native ``[nz, ny, nx]`` (no copy); ``'zyx'``
-    or ``'yxz'`` say which it is. ``sparse_data`` only speeds up the mex's reads of all-zero
-    chunks; results are the same, so it is not used.
+    ``axes``: ``'auto'`` reads an array whose chunks are in order F (Zarr v2's ``"order":
+    "F"``, or a v3 ``transpose`` codec reversing the axes, also inside ``sharding_indexed``) as
+    MATLAB's ``[ny, nx, nz]`` (one threaded transposing pass) and others as native ``[nz, ny,
+    nx]`` (no copy); a v3 array of another axis order raises ``ZarrLayoutError``
+    (``petakit5d:io:unsupportedLayout``); ``'zyx'`` or ``'yxz'`` say which it is.
+    ``sparse_data`` only speeds up the mex's reads of all-zero chunks; results are the same, so
+    it is not used.
 
     ``out``: read into this array (the read's shape, or ``(ny, nx)`` for one slice, the
     array's class, writeable and C-contiguous; it is returned) or into a view of a
@@ -558,11 +565,11 @@ def read_zarr_matlab_layout(
     z)`` array in memory, for the kernels that run on that layout (the deskew/rotation's
     ``*_matlab_layout`` functions). Not part of the MATLAB-name API.
 
-    An array MATLAB wrote (``"order": "F"``) is read as it is stored, without ``read_zarr``'s
-    transposing pass and without the pass back; a native array is read and each z plane turned
-    around in place. The bytes are those of ``read_zarr`` with the last two axes swapped.
-    ``out``: a ``ReadBuffer`` or a writeable C-contiguous ``(nz, nx, ny)`` array of the file's
-    class; it is returned (always 3D)."""
+    An array MATLAB wrote (chunks in order F, Zarr v2 or v3) is read as it is stored, without
+    ``read_zarr``'s transposing pass and without the pass back; a native array is read and each
+    z plane turned around in place. The bytes are those of ``read_zarr`` with the last two axes
+    swapped. ``out``: a ``ReadBuffer`` or a writeable C-contiguous ``(nz, nx, ny)`` array of the
+    file's class; it is returned (always 3D)."""
     import cppzarr
 
     from petakit5d.io.imagesize import ReadBuffer
@@ -654,15 +661,20 @@ def _planes_from_matlab(a: np.ndarray, n: int) -> np.ndarray:
 # --- writezarr -----------------------------------------------------------------------------
 
 
-def _region_write(path: str, data: np.ndarray, box, sparse_data: bool, uuid: bool, n: int) -> None:
-    import cppzarr
-
-    meta = zarr_meta(path)
+def _refuse_matlab_layout(path: str, meta: dict) -> None:
+    # region writes go into the port's own (z, y, x) arrays only
     if zarr_layout(meta) == "yxz":
         raise ValueError(
             f"{path} is in MATLAB's layout ([ny, nx, nz], order F): the port writes native "
             "(z, y, x) arrays only; write a new array instead"
         )
+
+
+def _region_write(path: str, data: np.ndarray, box, sparse_data: bool, uuid: bool, n: int) -> None:
+    import cppzarr
+
+    meta = zarr_meta(path)
+    _refuse_matlab_layout(path, meta)
     shape = [int(v) for v in meta["shape"]]
     start, stop = _region(box, shape)
     region = [e - s for s, e in zip(start, stop, strict=True)]
@@ -809,11 +821,19 @@ def write_zarr_block(
 ) -> None:
     """Write one chunk of a native zarr array by its chunk index ``(iz, iy, ix)``, 0-based
     (MATLAB ``writeZarrBlock``, on the array's path instead of a ``blockedImage``); data past
-    the array's edge is cut off. ``level`` and ``mode`` are accepted for compatibility."""
+    the array's edge is cut off. ``level`` and ``mode`` are accepted for compatibility. A
+    sharded Zarr v3 array's chunk index counts its shards; arrays in MATLAB's layout are not
+    written into."""
     del level, mode
     path = path_str(file_path)
     meta = zarr_meta(path)
-    shape, chunks = [int(v) for v in meta["shape"]], [int(v) for v in meta["chunks"]]
+    _refuse_matlab_layout(path, meta)
+    # the chunk grid: v2's chunks, v3's chunk grid (the shards of a sharded array, as the blocks
+    # of MATLAB's blockedImage of its sharded .zarray)
+    grid = (
+        meta["chunks"] if "chunks" in meta else meta["chunk_grid"]["configuration"]["chunk_shape"]
+    )
+    shape, chunks = [int(v) for v in meta["shape"]], [int(v) for v in grid]
     sub = _ints(block_sub, "blockSub")
     sub = [0] * (len(shape) - len(sub)) + sub if len(sub) < len(shape) else sub[: len(shape)]
     a = np.asarray(data)

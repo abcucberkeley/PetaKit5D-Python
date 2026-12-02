@@ -172,13 +172,14 @@ gives the same warning, skips the dataset and converts the others. A MATLAB bug.
 and `timepoints.txt` lists `Folder Names: <a>/,<b>/,/`. The port gives the folders as they are;
 the case `conv.two_folders` masks the `,/` and is otherwise equal.
 
-**Zarr v3 arrays in F order** (a `transpose` codec, at the top or inside the sharding codec; shape
-`[ny nx nz]` for MATLAB's arrays: MATLAB writes them only with `'zarr_format', 3`, as do cpp-zarr's
-`write_zarr(order='F', zarr_format=3)` and zarr-python with a TransposeCodec) are refused
-(`petakit5d:imaris:unsupportedLayout`) before anything is made: the port's readers
-(`io.imagesize.zarr_layout`, and with it `get_image_size` and `read_zarr`) take every v3 array as
-`(z, y, x)`, so the writer would get the wrong axes. MATLAB's wrapper converts them. Resave such
-arrays as Zarr v2 first.
+**Zarr v3 arrays in MATLAB's layout** (shape `[ny nx nz]` with a `transpose` codec reversing the
+axes, at the top or inside the sharding codec: MATLAB writes them only with `'zarr_format', 3` or
+`convertZarrToV3`, cpp-zarr with `write_zarr(order='F', zarr_format=3)`) are converted as MATLAB's
+v2 arrays of the same data, as MATLAB's wrapper converts them: io's layout rule
+([io.md](io.md), A2) gives the writer `input_axes='yxz'` and MATLAB's size check their sizes.
+A Zarr v3 array of another axis order, or one cpp-zarr does not read, is refused
+(`petakit5d:imaris:unsupportedLayout`, from io's `ZarrLayoutError`) before anything is made,
+where MATLAB's wrapper would convert the array of its shape; resave it first.
 
 **Speed** (the gate: no time added to the converter, start-up at most 1 s; 5 interleaved rounds
 on a c24 node, 24 CPUs, 2 channels x 3 time points of 400 x 1024 x 1024 uint16 in `/dev/shm`):

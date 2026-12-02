@@ -56,6 +56,7 @@ _EXPORTS = {
     "get_zarr_info": "imagesize",
     "get_image_bounding_box": "imagesize",
     "ZarrInfo": "imagesize",
+    "ZarrLayoutError": "imagesize",
     "ReadBuffer": "imagesize",
     "read_mat": "matfile",
     "write_mat": "matfile",

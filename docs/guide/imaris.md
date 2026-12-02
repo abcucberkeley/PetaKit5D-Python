@@ -69,8 +69,9 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
 - **Inputs:** TIFF files, MATLAB's Zarr v2 arrays (`[ny nx nz]`, order F) and the port's own
   (`(z, y, x)`, order C, also its sharded Zarr v3 arrays) give the same file. The port tells
   each array's layout from its metadata and passes it to the writer; the arrays of one dataset
-  must have one layout. Zarr v3 arrays in F order (a transpose codec, as MATLAB writes them only
-  with `'zarr_format', 3`) are refused for now: resave them as Zarr v2 first.
+  must have one layout. Zarr v3 arrays in MATLAB's layout (a transpose codec reversing the axes,
+  as MATLAB's mex writes them with `'zarr_format', 3`) are converted as its Zarr v2 arrays; a
+  Zarr v3 array of another axis order is refused: resave it first.
 - **Types:** uint8, uint16, uint32 and single (float32). Other types raise before anything is
   written: convert them to uint16 or single first.
 - **A box** (`input_bbox`) crops every time point and channel, TIFF and zarr alike.
@@ -99,7 +100,7 @@ of them:
 | `petakit5d:imaris:unsupportedType` | an input is not uint8, uint16, uint32 or single |
 | `petakit5d:imaris:typeMismatch` | the inputs of a dataset differ in type |
 | `petakit5d:imaris:mixedLayouts` | a dataset has zarr arrays of both layouts |
-| `petakit5d:imaris:unsupportedLayout` | a Zarr v3 array in F order (a transpose codec) |
+| `petakit5d:imaris:unsupportedLayout` | a Zarr v3 array whose axes the port does not tell (a transpose codec other than the identity and the reversal, or one cpp-zarr does not read) |
 | `petakit5d:imaris:badBbox` | a box the writer cannot crop to (a start below 0, an end not after its start, an open end, a single file smaller than the box) |
 | `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers, `block_size` or `process_block_size` not three whole numbers of at least 1 |
 | `petakit5d:imaris:inputFiles` | the writer's rules for the file set: a pattern without files, a file of two patterns, channels with different numbers of files |

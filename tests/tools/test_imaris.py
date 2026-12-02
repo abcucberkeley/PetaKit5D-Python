@@ -1108,37 +1108,76 @@ def test_every_dataset_is_checked_before_anything_is_made(tmp_path, fake_piw, sp
     assert spy == []
 
 
-@pytest.mark.parametrize("shards", [None, [16, 16, 16]])
-def test_zarr_v3_arrays_in_f_order_are_refused(tmp_path, fake_piw, spy, shards):
-    # Zarr v3 arrays in F order ([ny nx nz] for MATLAB's data, sharded or not) have a transpose
-    # codec, which the port's readers do not take into account: refused before any output, also
-    # before MATLAB's size check misreads their sizes
+def matlab_v3(folder: Path, shards, tag: str, nt: int = 1, shape=(8, 20, 16)) -> None:
+    """MATLAB's (y, x, z) data as cpp-zarr writes it in order F as Zarr v3 (MATLAB's mex with
+    'zarr_format', 3, or convertZarrToV3): a transpose codec reversing the axes, at the top of
+    the codecs or inside the sharding codec"""
     import cppzarr
 
-    d = tmp_path / "v3"
-    d.mkdir()
-    for c, cam in enumerate(CAMS):
-        a = to_matlab(volume((8, 20, 16), "uint16", "v3m", 0, c))
-        cppzarr.write_zarr(
-            str(d / f"{first_name(cam)}.zarr"),
-            np.asfortranarray(a),
-            chunks=[8, 8, 8],
-            order="F",
-            zarr_format=3,
-            shards=shards,
-        )
-    meta = json.loads((d / f"{first_name()}.zarr" / "zarr.json").read_text())
-    assert "transpose" in json.dumps(meta["codecs"])
+    folder.mkdir()
+    for t in range(nt):
+        for c, cam in enumerate(CAMS):
+            a = to_matlab(volume(shape, "uint16", tag, t, c))
+            cppzarr.write_zarr(
+                str(folder / f"{first_name(cam, t)}.zarr"),
+                np.asfortranarray(a),
+                chunks=[8, 8, 8],
+                order="F",
+                zarr_format=3,
+                shards=shards,
+            )
+    meta = json.loads((folder / f"{first_name()}.zarr" / "zarr.json").read_text())
+    codecs = meta["codecs"][0]["configuration"]["codecs"] if shards else meta["codecs"]
+    assert codecs[0] == {"configuration": {"order": [2, 1, 0]}, "name": "transpose"}
+
+
+# what PIW is given, apart from the paths
+PIW_KEYS = ("reader", "voxel_size", "block_size", "input_bbox", "order", "input_axes")
+
+
+@pytest.mark.parametrize("shards", [None, [16, 16, 16]], ids=["v3", "v3Sharded"])
+def test_matlabs_zarr_v3_arrays_are_converted_as_its_v2_arrays(tmp_path, fake_piw, shards):
+    # MATLAB's layout in Zarr v3 (io's rule: the reversing transpose, at the top or inside the
+    # shards): PIW gets what it gets for MATLAB's v2 array of the same data, with a box too (whose
+    # check reads the sizes right)
+    import shutil
+
+    d3 = tmp_path / "v3"
+    matlab_v3(d3, shards, "v3m")
+    d2 = dataset(tmp_path, series("zarr", shape=(8, 20, 16), nt=1, tag="v3m"), "v2")
     for box in ([], [1, 1, 1, 10, 10, 6]):
-        with pytest.raises(imaris.ImarisError, match="transpose codec") as e:
-            conv_matlab(str(d) + "/", *AB, "zarrFile", True, "inputBbox", box, *LOCAL)
-        assert e.value.identifier == "petakit5d:imaris:unsupportedLayout"
-    assert not (d / "imaris").exists() and spy == [] and fake_piw.calls == []
+        got = []
+        for d in (str(d3) + "/", d2):
+            conv_matlab(d, *AB, "zarrFile", True, "inputBbox", box, *LOCAL)
+            (c,) = fake_piw.calls
+            got.append({k: c[k] for k in PIW_KEYS})
+            fake_piw.calls.clear()
+            shutil.rmtree(Path(d) / "imaris")
+        assert got[0] == got[1] and got[0]["input_axes"] == "yxz", box
+    # a box past MATLAB's array: MATLAB's size check, with its sizes
+    with pytest.raises(imaris.ImarisError) as e:
+        conv_matlab(str(d3) + "/", *AB, "zarrFile", True, "inputBbox", [1, 1, 1, 10, 10, 9], *LOCAL)
+    assert e.value.identifier == "XR_imaris_conversion_data_wrapper:sizeMismatch"
 
 
-def identity_transposed_v3(folder: Path, sharded: bool, tag: str) -> None:
-    """the port's (z, y, x) Zarr v3 arrays with an identity transpose codec written into their
-    zarr.json (the port's writer writes none): at the top, or inside the sharding codec"""
+@needs_piw
+@pytest.mark.parametrize("shards", [None, [16, 16, 16]], ids=["v3", "v3Sharded"])
+def test_matlabs_zarr_v3_arrays_convert_as_its_v2_arrays(tmp_path, shards):
+    from petakit5d.testing.content import ims_content
+
+    d3 = tmp_path / "v3"
+    matlab_v3(d3, shards, "v3r", nt=2, shape=SHAPE)
+    d2 = dataset(tmp_path, series("zarr", tag="v3r"), "v2")
+    for box in (None, (1, 2, 3, 15, 30, 25)):
+        kw = {"pixel_sizes": (1.9, 0.7, 0.3), "input_bbox": box, "overwrite": True}
+        z3 = ims_content(convert(str(d3) + "/", "zarr", **kw))
+        z2 = ims_content(convert(d2, "zarr", **kw))
+        assert z3["dsets"] == z2["dsets"] and z3["attrs"] == z2["attrs"], box
+
+
+def transposed_v3(folder: Path, sharded: bool, tag: str, order=(0, 1, 2)) -> None:
+    """the port's (z, y, x) Zarr v3 arrays with a transpose codec of ``order`` written into
+    their zarr.json (the port's writer writes none): at the top, or inside the sharding codec"""
     import cppzarr
 
     folder.mkdir()
@@ -1154,19 +1193,23 @@ def identity_transposed_v3(folder: Path, sharded: bool, tag: str) -> None:
                 shards=[16, 32, 32] if sharded else None,
             )
             meta = json.loads((p / "zarr.json").read_text())
-            identity = {"name": "transpose", "configuration": {"order": [0, 1, 2]}}
+            transpose = {
+                "name": "transpose",
+                "configuration": {"order": order if isinstance(order, str) else list(order)},
+            }
             codecs = meta["codecs"]
             if sharded:
                 (shard,) = [x for x in codecs if x["name"] == "sharding_indexed"]
                 codecs = shard["configuration"]["codecs"]
-            codecs.insert(0, identity)
+            codecs.insert(0, transpose)
             (p / "zarr.json").write_text(json.dumps(meta))
 
 
+@pytest.mark.parametrize("order", [(0, 1, 2), "C"], ids=["identity", "C"])
 @pytest.mark.parametrize("sharded", [False, True])
-def test_an_identity_transpose_is_not_refused(tmp_path, fake_piw, sharded):
+def test_an_identity_transpose_is_not_refused(tmp_path, fake_piw, sharded, order):
     d = tmp_path / "v3i"
-    identity_transposed_v3(d, sharded, "v3i")
+    transposed_v3(d, sharded, "v3i", order)
     conv_matlab(str(d) + "/", *AB, "zarrFile", True, *LOCAL)
     (c,) = fake_piw.calls
     assert (c["reader"], c["input_axes"]) == ("zarr", "zyx")
@@ -1178,11 +1221,40 @@ def test_an_identity_transpose_converts_as_tiff(tmp_path, sharded):
     from petakit5d.testing.content import ims_content
 
     d = tmp_path / "v3i"
-    identity_transposed_v3(d, sharded, "v3c")
+    transposed_v3(d, sharded, "v3c")
     z = convert(str(d) + "/", "zarr", pixel_sizes=(1.9, 0.7, 0.3))
     t = convert(dataset(tmp_path, series("tif", tag="v3c"), "t"), pixel_sizes=(1.9, 0.7, 0.3))
     assert ims_content(z)["dsets"] == ims_content(t)["dsets"]
     assert ims_content(z)["attrs"] == ims_content(t)["attrs"]
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_other_v3_axis_orders_are_refused(tmp_path, fake_piw, spy, sharded):
+    # io refuses a Zarr v3 array of another axis order (row A2): the wrapper's error, before any
+    # output and before MATLAB's size check
+    d = tmp_path / "v3o"
+    transposed_v3(d, sharded, "v3o", (1, 0, 2))
+    for box in ([], [1, 1, 1, 10, 10, 6]):
+        with pytest.raises(imaris.ImarisError, match="transpose codec") as e:
+            conv_matlab(str(d) + "/", *AB, "zarrFile", True, "inputBbox", box, *LOCAL)
+        assert e.value.identifier == "petakit5d:imaris:unsupportedLayout"
+        assert isinstance(e.value.__cause__, ValueError)
+        assert f"{first_name()}.zarr: " in str(e.value)  # (the file named, before the size check)
+    assert not (d / "imaris").exists() and spy == [] and fake_piw.calls == []
+
+
+def test_a_layout_refused_in_the_size_check_is_the_wrappers_error(
+    tmp_path, fake_piw, spy, monkeypatch
+):
+    # (the size check and the type check read the layout too: the same error if a file changed
+    # after the layout check)
+    d = tmp_path / "v3o"
+    transposed_v3(d, False, "v3s", (0, 2, 1))
+    monkeypatch.setattr(imaris, "_check_layouts", lambda files: None)
+    with pytest.raises(imaris.ImarisError) as e:
+        conv_matlab(str(d) + "/", *AB, "zarrFile", True, *LOCAL)
+    assert e.value.identifier == "petakit5d:imaris:unsupportedLayout"
+    assert not (d / "imaris").exists() and spy == []
 
 
 def test_matlab_errors_need_no_extra(tmp_path, monkeypatch, spy):

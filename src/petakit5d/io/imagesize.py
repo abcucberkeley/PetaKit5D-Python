@@ -2,9 +2,10 @@
 
 Ports getImageSize, getImageSizeBatch, getImageDataType, getZarrInfo and
 getImageBoundingBox. Sizes are ``(nz, ny, nx)`` for tiff files and for zarr arrays of both
-layouts (the port's native ``[nz, ny, nx]`` arrays and MATLAB's ``[ny, nx, nz]`` ones, order
-F); data types are MATLAB's class names (``'uint16'``, ``'single'``, ...); boxes are the
-Python API's ``(z0, y0, x0, z1, y1, x1)``, 0-based, end-exclusive.
+layouts (the port's native ``[nz, ny, nx]`` arrays and MATLAB's ``[ny, nx, nz]`` ones: order F
+in Zarr v2, the reversing ``transpose`` codec in Zarr v3); data types are MATLAB's class names
+(``'uint16'``, ``'single'``, ...); boxes are the Python API's ``(z0, y0, x0, z1, y1, x1)``,
+0-based, end-exclusive.
 
 Also the helpers ``tiff.py`` and ``zarr.py`` share: thread counts, file names, the layout of a
 zarr array; and the memory of buffers kept over the files of a loop (``kept_memory``,
@@ -27,6 +28,7 @@ import numpy as np
 __all__ = [
     "ReadBuffer",
     "ZarrInfo",
+    "ZarrLayoutError",
     "get_image_bounding_box",
     "get_image_dtype",
     "get_image_size",
@@ -83,15 +85,134 @@ def zarr_meta(path: str) -> dict:
     raise FileNotFoundError(f"zarr file {path} does not exist (no .zarray or zarr.json)")
 
 
+LAYOUT_ID = "petakit5d:io:unsupportedLayout"
+
+
+class ZarrLayoutError(ValueError):
+    """A Zarr v3 array whose axis order the port cannot tell (``identifier``
+    ``petakit5d:io:unsupportedLayout``): a ``transpose`` codec other than the identity and
+    the reversal, or one where cpp-zarr does not read it."""
+
+    def __init__(self, message: str, identifier: str = LAYOUT_ID):
+        super().__init__(message)
+        self.identifier = identifier
+
+
+def _codec_name(c) -> str | None:
+    # cpp-zarr's extName: a codec is its name, or an object with a "name"
+    if isinstance(c, str):
+        return c
+    if isinstance(c, dict) and isinstance(c.get("name"), str):
+        return c["name"]
+    return None
+
+
+def _codec_config(c) -> dict:
+    cfg = c.get("configuration") if isinstance(c, dict) else None
+    return cfg if isinstance(cfg, dict) else {}
+
+
+def _transpose_axes(codecs, n: int, where: str) -> tuple[list[int] | None, int]:
+    """The leading ``transpose`` codec of a list of Zarr v3 codecs, as cpp-zarr's reader takes
+    it (``parseV3Codecs``): its order (stored axes, slowest first; ``"C"`` and ``"F"`` too), or
+    None without one, and the index of the codec after it. Refused as cpp-zarr refuses: two
+    transposes, an order that is not a permutation of the ``n`` axes, a transpose after the
+    array-to-bytes codec."""
+
+    def refuse(why: str):
+        raise ZarrLayoutError(f"{where}: {why}; cpp-zarr does not read such an array")
+
+    if not isinstance(codecs, list):
+        return None, 0
+    axes, i = None, 0
+    while i < len(codecs) and _codec_name(codecs[i]) == "transpose":
+        if axes is not None:
+            refuse("it has more than one transpose codec")
+        order = _codec_config(codecs[i]).get("order")
+        if order in ("C", "F"):
+            axes = list(range(n)) if order == "C" else list(range(n - 1, -1, -1))
+        elif (
+            isinstance(order, list)
+            and len(order) == n
+            and all(isinstance(v, int) and not isinstance(v, bool) for v in order)
+            and sorted(order) == list(range(n))
+        ):
+            axes = [int(v) for v in order]
+        else:
+            refuse(f"its transpose order {order!r} is not a permutation of its {n} axes")
+        i += 1
+    if any(_codec_name(c) == "transpose" for c in codecs[i:]):
+        # (cpp-zarr: the array-to-bytes codec comes first; anything else there is unsupported)
+        name = _codec_name(codecs[i])
+        if name in ("bytes", "sharding_indexed"):
+            refuse(f"it has a transpose codec after its array-to-bytes codec ({name})")
+        refuse(f"the {name!r} codec is not supported")
+    return axes, i
+
+
+def v3_chunk_order(meta: dict) -> str:
+    """The storage order of a Zarr v3 array's chunks, by cpp-zarr's reader rule: ``'F'`` for a
+    ``transpose`` codec that reverses the axes (MATLAB's layout, as cpp-zarr writes order F),
+    at the top of the codecs or, in a sharded array, at the top of the ``sharding_indexed``
+    codec's inner codecs; ``'C'`` without one or for the identity (and for arrays of one
+    axis). Any other order, a transpose where cpp-zarr does not read it (outside the shards of
+    a sharded array, two of them, after the bytes codec), and shards inside shards raise
+    ``ZarrLayoutError``: the port does not guess which axis is which.
+
+    As with Zarr v2's ``"order": "F"``, the rule takes such an array as MATLAB's ``(y, x, z)``
+    whoever wrote it: a ``(z, y, x)`` array that another writer stored with a reversing
+    transpose (tensorstore's order ``"F"``, a zarr-python ``TransposeCodec``) is read with its
+    axes reversed; ``read_zarr(..., axes='zyx')`` reads it as it is. cpp-zarr's and
+    zarr-python's own v3 defaults add no transpose."""
+    n = len(meta.get("shape") or [])
+    codecs = meta.get("codecs")
+    axes, i = _transpose_axes(codecs, n, "the Zarr v3 array")
+    if isinstance(codecs, list) and i < len(codecs):
+        if _codec_name(codecs[i]) == "sharding_indexed":
+            inner = _codec_config(codecs[i]).get("codecs")
+            if axes is not None:
+                raise ZarrLayoutError(
+                    "the Zarr v3 array: it has a transpose codec outside its shards; cpp-zarr "
+                    "does not read such an array"
+                )
+            axes, j = _transpose_axes(inner, n, "the Zarr v3 array's shards")
+            if isinstance(inner, list) and j < len(inner):
+                if _codec_name(inner[j]) == "sharding_indexed":
+                    raise ZarrLayoutError(
+                        "the Zarr v3 array's shards: it has shards inside shards; cpp-zarr does "
+                        "not read such an array"
+                    )
+    if axes is None or n <= 1 or axes == list(range(n)):
+        return "C"
+    if axes == list(range(n - 1, -1, -1)):
+        return "F"
+    raise ZarrLayoutError(
+        f"the Zarr v3 array has the transpose codec {axes} (shape {list(meta['shape'])}): "
+        "neither the port's (z, y, x) arrays (no transpose) nor MATLAB's (y, x, z) ones (the "
+        "reversing transpose, order F); the port does not tell its axes. read_zarr(..., "
+        "axes='zyx' or 'yxz') reads it if you know them; for the sizes and the pipelines, "
+        "resave it as a (z, y, x) array."
+    )
+
+
 def zarr_layout(meta: dict, axes: str = "auto") -> str:
     """``'zyx'`` (the port's native arrays, shape ``[nz, ny, nx]``) or ``'yxz'`` (MATLAB's,
-    shape ``[ny, nx, nz]``). ``'auto'``: MATLAB's when a Zarr v2 array has ``"order": "F"``."""
+    shape ``[ny, nx, nz]``). ``'auto'``: MATLAB's when a Zarr v2 array has ``"order": "F"``, or
+    a Zarr v3 array's chunks are in order F (``v3_chunk_order``: the reversing ``transpose``
+    codec, at the top or inside ``sharding_indexed``); a v3 array of another axis order raises
+    ``ZarrLayoutError``."""
     if axes not in _AXES:
         raise ValueError(f"axes must be one of {_AXES}, not {axes!r}")
     if axes != "auto":
         return axes
-    v2 = int(meta.get("zarr_format", 2)) == 2 and "dtype" in meta
-    return "yxz" if v2 and meta.get("order") == "F" else "zyx"
+    fmt = int(meta.get("zarr_format", 2))
+    if fmt == 2 and "dtype" in meta:
+        # (an array of one axis is the same in both orders, as cpp-zarr's v3 rule has it)
+        one_axis = len(meta.get("shape") or []) <= 1
+        return "yxz" if meta.get("order") == "F" and not one_axis else "zyx"
+    if fmt == 3:
+        return "yxz" if v3_chunk_order(meta) == "F" else "zyx"
+    return "zyx"
 
 
 def _zyx(v: Sequence[int], layout: str) -> tuple[int, ...]:
@@ -333,7 +454,7 @@ def get_image_size(file_path) -> tuple[int, ...]:
     Tiff: ``(nz, ny, nx)`` (an image has ``nz = 1``), with the slices of an ImageJ stack saved
     in one directory, and the samples as a fourth value for color images:
     ``(nz, ny, nx, c)``. Zarr: the array's shape in ``(z, y, x)``, for native arrays and for
-    MATLAB's (``[ny, nx, nz]``, order F).
+    MATLAB's (``[ny, nx, nz]``: order F in Zarr v2, the reversing transpose codec in v3).
     """
     path = path_str(file_path)
     if is_tiff_name(path):
@@ -421,8 +542,10 @@ _V3_CLASS = {"float64": "double", "float32": "single", "uint16": "uint16", "uint
 def get_zarr_info(file_path) -> ZarrInfo:
     """The ``.zarray`` of a zarr array (MATLAB ``getZarrInfo``); ``dtype`` is the MATLAB
     class of the four types PetaKit5D writes, ``''`` (with a warning) for others. A Zarr v3
-    array (the port's sharded arrays) is described from its ``zarr.json``: ``block_size`` is
-    its shard (chunk grid) shape, ``compressor`` its codecs."""
+    array (the port's sharded arrays, and MATLAB's arrays that cpp-zarr wrote or converted to
+    v3) is described from its ``zarr.json``: ``block_size`` is its shard (chunk grid) shape,
+    ``compressor`` its codecs, ``order`` that of its chunks (``v3_chunk_order``: ``'F'`` for
+    MATLAB's, whose sizes are then read as ``[ny, nx, nz]``)."""
     path = path_str(file_path)
     v2 = os.path.isfile(os.path.join(path, ".zarray"))
     v3 = not v2 and os.path.isfile(os.path.join(path, "zarr.json"))
@@ -435,7 +558,7 @@ def get_zarr_info(file_path) -> ZarrInfo:
         ddtype = str(meta["data_type"])
         dtype = _V3_CLASS.get(ddtype, "")
         chunks = meta["chunk_grid"]["configuration"]["chunk_shape"]
-        order, compressor, filters = "C", meta.get("codecs"), None
+        order, compressor, filters = v3_chunk_order(meta), meta.get("codecs"), None
     else:
         ddtype = meta["dtype"]
         dtype = _ZARR_CLASS.get(ddtype[-2:], "")
