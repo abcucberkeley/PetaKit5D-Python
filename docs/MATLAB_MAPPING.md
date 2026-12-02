@@ -2485,7 +2485,7 @@ Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the 
 | `unitWaitTime` | `unit_wait_time` | par |  | `0.1` | `0.1` | `@isnumeric` | Minutes per tile a local .tmp marker counts as another's. |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; passed on, ignored). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
-| `localWorkerNum` | `local_worker_num` | par |  | `[]` | `None` | `@isnumeric` | Local workers of the frame's tasks without the cluster (None: by the dataset's size). |
+| `localWorkerNum` | `local_worker_num` | par |  | `[]` | `None` | `@isnumeric` | Local workers of the frame's tasks and its tile preparation without the cluster (None: by the dataset's size for the tasks, the preparation's own default for the tiles). |
 
 ### `XR_microscopeAutomaticProcessing` -> `petakit5d.pipeline.automatic.automatic_processing`
 
@@ -3194,8 +3194,9 @@ Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps 
 | `unitWaitTime` | `unit_wait_time` | par |  | `30` | `30` | `@isnumeric` | Not used. |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
-| `localWorkerNum` | `local_worker_num` | par |  | `1` | `1` | `@isnumeric` | Local worker processes without the cluster. |
+| `localWorkerNum` | `local_worker_num` | par |  | `[]` | `None` | `@isnumeric` | Local worker processes without the cluster (None: 1 for the frame's tasks, the tile preparation's own default for the tiles). (default differs from MATLAB: MATLAB's default 1 stands for 'not given' here (None): the frame's tasks then run one at a time as with 1, and the tile preparation sizes its own local pool; a given 1 runs the tiles one at a time too) |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Keep the temporary results and flags. |
+| `localWorkerNumTiles` | `local_worker_num_tiles` | par |  | `true` | `True` |  | localWorkerNum also sets the tile preparation's workers (false: the preparation's own default; the stitching wrapper's own number). (Python only) |
 
 ### `XR_tiffToZarr_wrapper` -> `petakit5d.io.convert.tiff_to_zarr_dataset`
 
@@ -3227,6 +3228,7 @@ Convert the tiff files of datasets (those that match a channel pattern) to zarr 
 | `unitWaitTime` | `unit_wait_time` | par |  | `3` | `3` | `@isnumeric` | Not used. |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
+| `localWorkerNum` | `local_worker_num` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| isnumeric(x)` | Files converted at once without the cluster (None: by the storage, data and CPUs). (Python only) |
 
 ### `XR_two_image_FSC_analysis` -> `petakit5d.tools.fsc.two_image_fsc_analysis`
 

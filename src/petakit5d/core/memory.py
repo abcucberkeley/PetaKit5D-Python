@@ -12,6 +12,11 @@ The same decisions as MATLAB's ``getSystemMemory`` (so both choose the same code
 - Windows: MATLAB's ``memory().MaxPossibleArrayBytes``, taken as the smaller of the available
   commit (physical plus page file) and the physical memory (MATLAB's default array size
   limit). Not compared with MATLAB yet.
+
+``cgroup_memory_limit()`` is not part of that rule: it is the smallest memory limit on this
+process's cgroup path, the mount's root included (a container's own limit), which the job
+framework's local pool takes when lower than ``get_system_memory()`` (outside Slurm MATLAB's
+rule reads the host's ``MemTotal`` in a container); every other caller keeps MATLAB's value.
 """
 
 from __future__ import annotations
@@ -25,7 +30,7 @@ from collections.abc import Callable, Mapping
 
 from petakit5d.core.text import str2double
 
-__all__ = ["get_system_memory", "job_cgroup_memory", "linux_memory"]
+__all__ = ["cgroup_memory_limit", "get_system_memory", "job_cgroup_memory", "linux_memory"]
 
 
 def _read_file(path: str) -> str:
@@ -55,6 +60,34 @@ def _parent(p: str) -> str:
     if i < 0:
         return ""
     return p[:i] or "/"
+
+
+def cgroup_memory_limit(read_file: Callable[[str], str] = _read_file) -> float:
+    """The smallest memory limit (GB) on this process's cgroup path, the mount's root included
+    (where a container sees its own limit); NaN without one (v2 ``max``, v1's huge number)."""
+    try:
+        txt = read_file("/proc/self/cgroup")
+    except OSError:
+        return math.nan
+    m = re.search(r"^\d+:[^:\n]*\bmemory\b[^:\n]*:(\S+)$", txt, re.M)
+    root, limit_name = "/sys/fs/cgroup/memory", "memory.limit_in_bytes"
+    if m is None:
+        m = re.search(r"^0::(\S+)$", txt, re.M)
+        root, limit_name = "/sys/fs/cgroup", "memory.max"
+    if m is None:
+        return math.nan
+    cg, limit = m.group(1), math.inf
+    while True:
+        try:
+            v = str2double(read_file((root + cg).rstrip("/") + "/" + limit_name).strip())
+            if v > 0:
+                limit = min(limit, v)
+        except OSError:
+            pass
+        if cg in ("", "/"):
+            break
+        cg = _parent(cg)
+    return limit / 2**30 if limit < 2**60 else math.nan
 
 
 def job_cgroup_memory(job_id: str, read_file: Callable[[str], str] = _read_file) -> float:

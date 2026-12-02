@@ -34,13 +34,17 @@ jobs.
   resample factor). ``frame_task_string`` writes that string and ``frame_task`` reads it back
   as MATLAB's parser does (``params.literal``) and binds it to ``stitch_volume``'s parameters,
   so the frame gets MATLAB's values in both modes. Without the cluster and with
-  ``local_worker_num`` > 1 the string ends in ``'localWorkerNum',<n>``; in cluster mode without
+  ``local_worker_num`` > 1 (or given: also 1, which MATLAB leaves out) the string ends in
+  ``'localWorkerNum',<n>`` (for the wrapper's own number then ``'localWorkerNumTiles',false``,
+  the port's: the frame's tile preparation takes its own default); in cluster mode without
   ``master_compute`` in ``'masterCompute',false``.
 - **Local mode** (no Slurm, or ``parse_cluster`` False): each volume in turn, here, with
   MATLAB's ``.tmp`` markers (a marker younger than ``unit_wait_time`` minutes per tile is
   another process's volume), up to ``max_trial_num`` tries. ``local_worker_num`` None: 1, or
   for datasets with 32 or more tiles per volume to register or 32 G voxels in all, up to 8 local
-  workers (one per 3 CPUs of this process) for the frame's tasks.
+  workers (one per 3 CPUs of this process) for the frame's tasks; a given number also sets the
+  workers of the frame's tile preparation, which otherwise sizes its own
+  (``io.convert.local_workers``).
 - **Cluster mode**: one single job per volume (``jobs.single``: never waiting, task runners
   from the second volume on, the call's pools ended with it) with ``coordinator_nice``, from
   ``config_file``. A volume of 30 batches or more (unless 2D or MIP with fewer than 50 tiles)
@@ -644,7 +648,9 @@ def _sprintf(fmt: str, *args: Any) -> str:
     Param(
         "localWorkerNum",
         "@isnumeric",
-        "Local workers of the frame's tasks without the cluster (None: by the dataset's size).",
+        "Local workers of the frame's tasks and its tile preparation without the cluster "
+        "(None: by the dataset's size for the tasks, the preparation's own default for the "
+        "tiles).",
     ),
     task="S09",
 )
@@ -856,6 +862,8 @@ def stitch_dataset(
         },
     }
     s["local_worker_num"] = _local_worker_num(local_worker_num, s)
+    # (a given number goes to the frames, also 1: their tile preparation then runs one at a time)
+    s["local_worker_num_given"] = not _empty(local_worker_num)
     loop = _Loop(s, max_trial_num=float(max_trial_num))
     loop.run()
 
@@ -1430,8 +1438,11 @@ class _Loop:
         }
         func_str = frame_task_string(v)
         # (only then, so that the jobs of before the option still run)
-        if not self.cluster and s["local_worker_num"] > 1:
+        if not self.cluster and (s["local_worker_num"] > 1 or s["local_worker_num_given"]):
             func_str = _sprintf("%s,'localWorkerNum',%d)", func_str[:-1], s["local_worker_num"])
+            # (the wrapper's own number is the frame's tasks' only: the tiles take their default)
+            if not s["local_worker_num_given"]:
+                func_str = func_str[:-1] + ",'localWorkerNumTiles',false)"
         # (and masterCompute only when off, as the frame's default is true)
         if self.cluster and not s["master_compute"]:
             func_str = func_str[:-1] + ",'masterCompute',false)"

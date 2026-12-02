@@ -16,6 +16,12 @@ which showed in the per-call overhead of small kernels) and then returned from a
 ``refresh_cpus()`` reads the affinity and the cgroup quota again and replaces the cached value:
 for tests and for a process whose affinity or cgroup changed. Call it before any kernel has
 run, or with ``OMP_PROC_BIND`` unset: after a bound OpenMP region it would read one CPU.
+
+``affinity_cpus()`` is the set of CPUs behind that count (taken at the same time), for code
+that hands out blocks of them, as the job framework's local pool does: the calling thread's
+own mask may have been narrowed to one CPU since. ``limit_cpus(n)`` caps ``available_cpus()``
+of this process at ``n``: a pool worker's share of the CPUs on systems where the pool cannot
+bind the worker to its own CPUs (macOS, Windows).
 """
 
 from __future__ import annotations
@@ -25,7 +31,14 @@ import os
 import re
 import sys
 
-__all__ = ["available_cpus", "cgroup_cpu_limit", "refresh_cpus", "resolve_threads"]
+__all__ = [
+    "affinity_cpus",
+    "available_cpus",
+    "cgroup_cpu_limit",
+    "limit_cpus",
+    "refresh_cpus",
+    "resolve_threads",
+]
 
 
 def _affinity_now() -> int:
@@ -41,13 +54,29 @@ def _affinity_now() -> int:
     return os.cpu_count() or 1
 
 
+def _affinity_set_now() -> tuple[int, ...] | None:
+    if hasattr(os, "sched_getaffinity"):
+        try:
+            return tuple(sorted(os.sched_getaffinity(0)))
+        except OSError:
+            pass
+    return None
+
+
 # taken before any OpenMP region can bind the main thread (see the module's docstring)
 _AFFINITY_AT_IMPORT = _affinity_now()
+_AFFINITY_SET_AT_IMPORT = _affinity_set_now()
 
 
 def _affinity_count() -> int:
     """CPUs in this process's affinity when petakit5d.core was first imported."""
     return _AFFINITY_AT_IMPORT
+
+
+def affinity_cpus() -> tuple[int, ...] | None:
+    """The CPUs of this process's affinity when petakit5d.core was first imported (or at the
+    last ``refresh_cpus``), sorted; None where the system has no affinity (macOS, Windows)."""
+    return _AFFINITY_SET_AT_IMPORT
 
 
 def _read(path: str) -> str | None:
@@ -147,10 +176,20 @@ def refresh_cpus() -> int:
     For tests and for a process whose affinity or cgroup changed; call it before any OpenMP
     region has bound the main thread (see the module's docstring).
     """
-    global _AFFINITY_AT_IMPORT, _AVAILABLE
+    global _AFFINITY_AT_IMPORT, _AFFINITY_SET_AT_IMPORT, _AVAILABLE
     _AFFINITY_AT_IMPORT = _affinity_now()
+    _AFFINITY_SET_AT_IMPORT = _affinity_set_now()
     _AVAILABLE = None
     return available_cpus()
+
+
+def limit_cpus(n: int) -> int:
+    """Cap ``available_cpus()`` of this process at ``n`` (at least 1) and return it: a pool
+    worker's share of the CPUs, which every thread count of the package then follows.
+    ``refresh_cpus`` lifts the cap."""
+    global _AVAILABLE
+    _AVAILABLE = max(1, min(available_cpus(), int(n)))
+    return _AVAILABLE
 
 
 def resolve_threads(n: int | None = None) -> int:

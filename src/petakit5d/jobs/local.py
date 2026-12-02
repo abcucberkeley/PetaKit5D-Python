@@ -7,10 +7,13 @@ interpreter (``sys.executable``) started for the call, with this process's ``sys
 current folder and environment, and runs task records as a cluster job does (by import
 path, with their JSON arguments), one at a time. Each worker gets a share of the CPUs, as
 MATLAB gives each pool worker ``floor(maxNumCompThreads / workers)`` threads: the thread
-variables of OpenMP and the BLAS libraries are set to it and, on Linux, the worker is
-bound to its own block of this process's CPUs, so ``core.threads.available_cpus()`` in a
-task gives that share. A task's output (Python's and the C libraries') is printed with
-the task when it ends, as MATLAB prints a future's diary. A worker restores its current
+variables of OpenMP and the BLAS libraries are set to it, ``core.threads.available_cpus()``
+in a task gives that share on every system (``core.threads.limit_cpus``), and on Linux the
+worker is bound to its own block of the CPUs this process had when the package was imported
+(``core.threads.affinity_cpus``: with ``OMP_PROC_BIND`` the calling thread may since have
+been bound to one CPU, which the workers would otherwise inherit). A task's output (Python's
+and the C libraries') is printed with the task when it ends, as MATLAB prints a future's
+diary. A worker restores its current
 folder, environment and warning filters after each task.
 
 The pool ends with a normal shutdown: each worker's task stream is closed, the worker
@@ -94,7 +97,9 @@ def pool_worker_num(
     """The workers of the local pool, as MATLAB's framework sizes it: ``worker_num``, at most
     ``floor(memory / 2 / (mem_allocate + 2))`` when the task memory (GB) is known (half of
     the memory, a worker taking 2 GB besides its task). ``memory`` is getSystemMemory's
-    (GB; NaN when unknown, which sets no limit, as MATLAB's min ignores NaN)."""
+    (GB; NaN when unknown, which sets no limit, as MATLAB's min ignores NaN), or this
+    process's cgroup memory limit when that is lower (``core.memory.cgroup_memory_limit``: a
+    container's own memory outside Slurm, where getSystemMemory reads the host's)."""
     if mem_allocate is None:
         return worker_num
     if memory is None:
@@ -524,6 +529,13 @@ def _worker_main() -> None:
             os.sched_setaffinity(0, [int(c) for c in cpus.split(",")])
         except (OSError, ValueError):
             pass
+    # the worker's share of the CPUs for every thread count of the package (after the binding:
+    # on Linux its CPUs give the same; elsewhere this is its only limit)
+    share = os.environ.get(ENV_THREADS, "")
+    if share.isdigit():
+        from petakit5d.core import threads
+
+        threads.limit_cpus(int(share))
     # the protocol keeps its own copies of stdin and stdout; tasks read nothing, and what
     # is printed between tasks goes to stderr
     proto_in = os.fdopen(os.dup(0), "rb")
@@ -662,9 +674,16 @@ def _usable_gpu_num() -> int:
 
 
 def _system_memory() -> float:
+    # getSystemMemory (MATLAB's choice, which other callers keep), or the cgroup's memory limit
+    # when lower: outside Slurm that is a container's own memory, where MATLAB's rule reads the
+    # host's, and the pool must fit the container
     from petakit5d.core import memory
 
-    return memory.get_system_memory()
+    mem = memory.get_system_memory()
+    limit = memory.cgroup_memory_limit()
+    if math.isfinite(limit) and (math.isnan(mem) or limit < mem):
+        return limit
+    return mem
 
 
 def _available_cpus() -> int:
@@ -674,12 +693,13 @@ def _available_cpus() -> int:
 
 
 def _affinity() -> list[int] | None:
-    if not hasattr(os, "sched_getaffinity"):
-        return None
-    try:
-        return sorted(os.sched_getaffinity(0))
-    except OSError:
-        return None
+    # the process's CPUs when the package was imported: the calling thread's own mask may have
+    # been narrowed since (libgomp binds the main thread to one CPU with OMP_PROC_BIND), and
+    # the workers, started from this thread, would inherit it
+    from petakit5d.core import threads
+
+    cpus = threads.affinity_cpus()
+    return None if cpus is None else list(cpus)
 
 
 def _python_executable() -> str:

@@ -36,8 +36,12 @@ skip all-zero chunks (MATLAB writes them; the data read back is the same) and al
 each chunk to a temporary file (MATLAB writes a temporary result its call named in place,
 ``uuid`` false), as ``petakit5d.io.zarr`` describes.
 
-A loop over files in one process (the dataset wrapper's local mode, as the stitching's tile
-preparation runs it) runs inside ``keep_read_buffer``: each tiff is read into memory kept from
+The dataset wrapper's local mode can convert several files at once on the job framework's
+local pool (``local_workers``: ``local_worker_num``, or by default one worker per 8 CPUs this
+process may use for files on network storage, where a file's conversion waits on the storage,
+and on local or unknown storage only for 4 GiB or more on 40 CPUs or more; MATLAB converts them
+one after another), with the same results. A loop over files in one process (one worker, and
+the files the pool left) runs inside ``keep_read_buffer``: each tiff is read into memory kept from
 file to file, and a tile function written as MATLAB code writes its result into the volume it
 gets when the volume is the call's own (the edge erosion in place), so the files after the
 first take no new memory and no page faults; the buffer is freed when the loop ends.
@@ -58,7 +62,15 @@ import numpy as np
 from petakit5d.params import Param, register
 
 __all__ = [
+    "LOCAL_POOL_MIN_BYTES",
+    "LOCAL_POOL_MIN_CPUS",
+    "LOCAL_WORKER_CPUS",
+    "NETWORK_FSTYPES",
+    "NETWORK_POOL_MIN_BYTES",
     "ConvertError",
+    "file_system_type",
+    "local_workers",
+    "network_storage",
     "tiff_to_zarr",
     "tiff_to_zarr_dataset",
     "user_function",
@@ -75,6 +87,26 @@ _FLATFIELD_NAMES = ("processFFCorrectionFrame", "flatfield_correct_file")
 _THREADED_BYTES = 1 << 22
 # the read buffer kept over the files of a loop, per thread (keep_read_buffer)
 _KEPT = threading.local()
+# a local loop's workers by default (local_workers): one per this many CPUs (a file's
+# conversion is bound by its storage from about this many threads on), for files on network
+# storage from NETWORK_POOL_MIN_BYTES of data on (the bytes of the files, uncompressed: below
+# it, 2 to 4 small files took 0.06-0.12 s longer on the pool; from 32 MB on it was faster) ...
+LOCAL_WORKER_CPUS = 8
+NETWORK_POOL_MIN_BYTES = 32 * 2**20
+# ... and for files on local or unknown storage only from this much data on this many CPUs: on
+# fast local storage one process uses up to about 24 threads well, and the pool's start (about
+# 0.1-0.25 s) is more than it gains for less
+LOCAL_POOL_MIN_BYTES = 4 * 2**30
+LOCAL_POOL_MIN_CPUS = 40
+# file system types of network storage (Linux's names, /proc/self/mountinfo)
+NETWORK_FSTYPES = frozenset(
+    {
+        "nfs", "nfs4", "cifs", "smb3", "smbfs", "lustre", "gpfs", "beegfs", "ceph",
+        "glusterfs", "afs", "panfs", "wekafs", "fuse.ceph-fuse", "fuse.glusterfs",
+        "fuse.sshfs", "fuse.s3fs", "fuse.gcsfuse", "fuse.rclone", "fuse.juicefs",
+    }
+)  # fmt: skip
+MOUNTINFO = "/proc/self/mountinfo"
 
 
 class ConvertError(RuntimeError):
@@ -215,6 +247,78 @@ def _publish(tmp: str, final: str, kind: str) -> None:
 # ---------------------------------------------------------------------------------------------
 # memory kept over the files of a loop
 # ---------------------------------------------------------------------------------------------
+
+
+def file_system_type(path: str, mountinfo: str | None = None) -> str | None:
+    """The type of the file system that holds ``path`` (the mount point that is the longest
+    prefix of its resolved path, in ``/proc/self/mountinfo``, or ``mountinfo``'s text; of
+    mounts stacked at one point, the last, which is on top); None where it can't be told (no
+    mountinfo: macOS, Windows)."""
+    if mountinfo is None:
+        try:
+            with open(MOUNTINFO, encoding="utf-8", errors="replace") as f:
+                mountinfo = f.read()
+        except OSError:
+            return None
+    import re
+
+    def unescape(t: str) -> str:
+        return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m.group(1), 8)), t)
+
+    real = os.path.realpath(os.fspath(path))
+    best, fstype = -1, None
+    for line in mountinfo.splitlines():
+        # id parent major:minor root mount-point options [optional fields] - type source ...
+        head, sep, tail = line.partition(" - ")
+        fields, rest = head.split(), tail.split()
+        if not sep or len(fields) < 5 or not rest:
+            continue
+        point = unescape(fields[4])
+        inside = real == point or real.startswith(point.rstrip("/") + "/")
+        # (mounts stacked at one point: the later one is on top)
+        if inside and len(point) >= best:
+            best, fstype = len(point), rest[0]
+    return fstype
+
+
+def network_storage(path: str, mountinfo: str | None = None) -> bool | None:
+    """Whether ``path`` is on network storage (``NETWORK_FSTYPES``); None where it can't be
+    told."""
+    fstype = file_system_type(path, mountinfo)
+    return None if fstype is None else fstype in NETWORK_FSTYPES
+
+
+def local_workers(
+    local_worker_num: float | None = None,
+    cpus: int | None = None,
+    work_bytes: float | None = None,
+    network: bool | None = None,
+) -> float:
+    """The workers of a local loop over files (the conversion wrappers' and the stitching's
+    tile preparation without the cluster): ``local_worker_num`` when given; else one per
+    ``LOCAL_WORKER_CPUS`` of the CPUs this process may use (``cpus``; affinity and the cgroup
+    quota, i.e. Slurm's allocation), at least 1, for files on network storage (``network``;
+    from ``NETWORK_POOL_MIN_BYTES`` of data on: ``work_bytes``, the files' bytes uncompressed,
+    None if not known) and for files on local or unknown storage from ``LOCAL_POOL_MIN_BYTES``
+    of data on ``LOCAL_POOL_MIN_CPUS`` or more CPUs; else 1 (the files one after another in
+    this process). The job framework then takes at most one per file to convert and as many as
+    half of the memory holds (``jobs.local.pool_worker_num``), and gives each its share of the
+    CPUs."""
+    if not _empty(local_worker_num):
+        return float(np.asarray(local_worker_num, dtype=np.float64).ravel()[0])
+    if cpus is None:
+        from petakit5d.core.threads import available_cpus
+
+        cpus = available_cpus()
+    cpus = int(cpus)
+    if network:
+        if work_bytes is not None and work_bytes < NETWORK_POOL_MIN_BYTES:
+            return 1.0
+    elif cpus < LOCAL_POOL_MIN_CPUS or (
+        work_bytes is not None and work_bytes < LOCAL_POOL_MIN_BYTES
+    ):
+        return 1.0
+    return float(max(1, cpus // LOCAL_WORKER_CPUS))
 
 
 @contextlib.contextmanager
@@ -826,6 +930,12 @@ def _list(v: Any) -> list[Any]:
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "localWorkerNum",
+        "@(x) isempty(x) || isnumeric(x)",
+        "Files converted at once without the cluster (None: by the storage, data and CPUs).",
+        python_only=True,
+    ),
     task="T01",
 )
 def tiff_to_zarr_dataset(
@@ -854,12 +964,18 @@ def tiff_to_zarr_dataset(
     unit_wait_time: float = 3,
     mcc_mode: bool = False,
     config_file: str = "",
+    local_worker_num: float | None = None,
 ) -> None:
     """Convert the tiff files of datasets (those that match a channel pattern) to zarr
     (``XR_tiffToZarr_wrapper``): ``<data path>/<result_dir_name>/<name>.zarr``, one
     ``tiff_to_zarr`` task per file through the job framework, with per-file flips, per-location
     boxes and per-channel user functions (picked by keywords in the file names).
-    parameters.mat and .json of the call go into each result folder."""
+    parameters.mat and .json of the call go into each result folder.
+
+    Without the cluster the files are converted ``local_worker_num`` at a time on a local pool
+    of processes (by default ``local_workers``' number for the first file's storage, the data
+    and the CPUs; at most one per file and as many as half of the memory holds; 1 or fewer: one
+    after another in this process, as MATLAB does). The results are the same either way."""
     values = {k: v for k, v in locals().items() if k in _T2Z_ARGS}
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.paths import fileparts, matlab_dir, simplify_path
@@ -1046,6 +1162,13 @@ def tiff_to_zarr_dataset(
         "mcc_mode": mcc_mode,
         "config_file": config_file,
     }
+    if not parse_cluster:
+        # locally, several files at once (the framework's local pool) when there is enough data
+        common["local_worker_num"] = local_workers(
+            local_worker_num,
+            work_bytes=n_f * voxels * byte,
+            network=None if not _empty(local_worker_num) else network_storage(tiffs[0]),
+        )
     # locally, the files' reads keep their buffer from file to file
     with keep_read_buffer() if not parse_cluster else contextlib.nullcontext():
         done = framework.run_tasks(

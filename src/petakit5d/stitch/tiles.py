@@ -17,7 +17,11 @@ alternatives picked by their ``keywords``) are MATLAB code of the standard forms
 (``io.convert.user_function``). A tile of one slice is an image ``(y, x)`` for the function,
 as MATLAB has it. Locally, the tiles of both kinds are read into one buffer kept from tile to
 tile (``io.convert.keep_read_buffer``), and a tile function written as MATLAB code runs on the
-tile's own volume in place (the edge erosion): the same results.
+tile's own volume in place (the edge erosion): the same results. Without the cluster the tiles
+of both kinds are prepared several at once on the job framework's local pool
+(``local_worker_num``, or one worker per 8 CPUs of this process: ``io.convert.local_workers``),
+where MATLAB prepares them one after another (by default on network storage, and on local
+storage for much data on many CPUs); the results are the same.
 
 Conventions: arrays ``(z, y, x)``; boxes ``(z0, y0, x0, z1, y1, x1)``, 0-based, end-exclusive
 (rows of boxes: one per tile location); ``block_size`` and ``shard_size`` ``(z, y, x)``;
@@ -382,12 +386,16 @@ def process_tiles(
     cpus_per_task: float = 1,
     mcc_mode: bool = False,
     config_file: str = "",
+    local_worker_num: float | None = None,
 ) -> None:
     """Prepare the tiles of a stitching (stitch_process_tiles): tiff tiles to zarr under
     ``<data>/<result_dir_name>/`` with the processing (the tiff wrapper), or zarr tiles through
     one ``process_zarr_tile`` task each when there is a result folder and something to do (a
     box or a function file). ``input_bbox`` and ``tile_out_bbox``: a box, or one row per tile
-    location (``loc_ids``) when there are several."""
+    location (``loc_ids``) when there are several. Without the cluster the tiles are prepared
+    ``local_worker_num`` at a time on a local pool of processes (None: by the first tile's
+    storage, the data and the CPUs, ``io.convert.local_workers``; MATLAB prepares them one
+    after another), with the same results."""
     from petakit5d.core.paths import fileparts
     from petakit5d.io import convert as C
 
@@ -416,6 +424,7 @@ def process_tiles(
             cpus_per_task=cpus_per_task,
             mcc_mode=mcc_mode,
             config_file=config_file,
+            local_worker_num=local_worker_num,
         )
         return
     if not result_dir_name:
@@ -517,6 +526,17 @@ def process_tiles(
         "mcc_mode": mcc_mode,
         "config_file": config_file,
     }
+    if not parse_cluster:
+        # locally, several tiles at once (the framework's local pool) when there is enough data
+        from petakit5d.core.arrays import data_type_to_byte_number
+        from petakit5d.io import get_image_dtype
+
+        byte = data_type_to_byte_number(get_image_dtype(paths[-1]))
+        common["local_worker_num"] = C.local_workers(
+            local_worker_num,
+            work_bytes=len(paths) * math.prod(s3) * byte,
+            network=None if not _empty(local_worker_num) else C.network_storage(paths[0]),
+        )
     # locally, the tiles' reads keep their buffer from tile to tile
     with C.keep_read_buffer() if not parse_cluster else contextlib.nullcontext():
         done = framework.run_tasks(

@@ -18,6 +18,40 @@ of MATLAB's `generic_computing_frameworks_wrapper`), and takes its parameters:
 framework's parameters, with MATLAB's names and defaults, and its exact behaviour are in
 [jobs.md](../jobs.md).
 
+One step differs from MATLAB's local mode by default: the tiff-to-zarr conversion
+(`io.convert.tiff_to_zarr_dataset`) and the stitching's tile preparation, which converts its
+tiles through it, can run without the cluster on a local pool of one worker process per 8 CPUs
+that the process may use (its CPU affinity and cgroup quota, i.e. a Slurm job's allocation), each
+with its share of the CPUs; MATLAB converts the files one after another. Whether the pool runs
+depends on where the files are, since that decides whether it pays:
+
+- **Network storage** (on Linux, the input files' mount in `/proc/self/mountinfo` is NFS, SMB,
+  Lustre, GPFS, BeeGFS, Ceph, GlusterFS or another type in `io.convert.NETWORK_FSTYPES`): the pool
+  runs from 32 MiB of data on (`NETWORK_POOL_MIN_BYTES`, the files' bytes uncompressed). One
+  file's conversion there waits on the storage at any thread count, so files converted side by
+  side finish sooner (measured on NFS from 50 MB to 7.5 GiB on 16 to 48 CPUs: 0.4 to 0.9 of the
+  time); below 32 MiB, two to four small files took 0.06 to 0.12 s longer on the pool.
+- **Local or unknown storage** (a local disk, tmpfs, or a system without a mount table, such as
+  macOS and Windows): the pool runs only for 4 GiB of data or more (`LOCAL_POOL_MIN_BYTES`, the
+  files' bytes uncompressed) on 40 CPUs or more (`LOCAL_POOL_MIN_CPUS`); otherwise one file after
+  another in this process, as before. On fast local storage one process uses up to about 24
+  threads well, and the pool's start (about 0.1 to 0.25 s) costs more than it gains on fewer
+  CPUs or less data.
+
+The pool takes at most one worker per file and as many as half of the memory holds (each worker
+needs the conversion's memory per file plus 2 GB; the memory is MATLAB's getSystemMemory, or the
+process's cgroup memory limit when that is lower, as in a container). `local_worker_num`
+(`localWorkerNum` of the conversion, the stitching frame and the stitching wrapper) sets the
+number when the user gives it, whatever the storage, size or CPUs; on a node whose memory is
+short, give 1 to convert the files one after another in this process, as MATLAB does. The
+stitching wrapper without `localWorkerNum` picks its own number for large datasets (up to 8
+workers, one per 3 CPUs, for 32 or more tiles per volume to register or 32 G voxels in all, as
+MATLAB's wrapper does for the stitching's tasks); that number is for the stitching's tasks only,
+and the tiles take the default above. The results are the same either way. One thing changes
+for two local callers on the same files (a way to share work without Slurm): the pool writes no
+`.tmp` markers, so both now convert every file (the first result is kept, so the outputs stay
+right; only the work doubles).
+
 ## The configuration file
 
 The cluster configuration is the JSON file MATLAB PetaKit5D uses (a `.mat` file also works). Its

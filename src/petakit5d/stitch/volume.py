@@ -8,7 +8,10 @@ The steps, in MATLAB's order:
    ``<result folder>/tmp/processFunction_<uuid>.mat``;
 2. **tile preparation** (``stitch.tiles.process_tiles``, stitch_process_tiles): tiff tiles to
    zarr through T01's ``tiff_to_zarr_dataset``, zarr tiles that need processing through
-   ``stitch.tiles.process_zarr_tile`` tasks;
+   ``stitch.tiles.process_zarr_tile`` tasks (without the cluster on a local pool: the frame's
+   ``local_worker_num`` when given, 1 one tile at a time, else, and for the stitching
+   wrapper's own number (``local_worker_num_tiles`` false), ``io.convert.local_workers``'s
+   default);
 3. **geometry** (S03's ``geometry.prepare_layout``): coordinates in stitching space, overlaps;
 4. **registration and assignment** of a primary channel (S05's ``assignment.shift_assignment``,
    whose registration tasks are S04's) into ``xcorr/<name>.mat``, or that file if it exists; a
@@ -738,8 +741,23 @@ def _process_fun_rows(process_fun_path: Any) -> list[list[str]] | None:
     Param("unitWaitTime", "@isnumeric", "Not used."),
     Param("mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only)."),
     Param("configFile", "@ischar", "Cluster configuration file."),
-    Param("localWorkerNum", "@isnumeric", "Local worker processes without the cluster."),
+    Param(
+        "localWorkerNum",
+        "@isnumeric",
+        "Local worker processes without the cluster (None: 1 for the frame's tasks, the tile "
+        "preparation's own default for the tiles).",
+        differs="MATLAB's default 1 stands for 'not given' here (None): the frame's tasks then "
+        "run one at a time as with 1, and the tile preparation sizes its own local pool; a "
+        "given 1 runs the tiles one at a time too",
+    ),
     Param("debug", "@islogical", "Keep the temporary results and flags."),
+    Param(
+        "localWorkerNumTiles",
+        None,
+        "localWorkerNum also sets the tile preparation's workers (false: the preparation's own "
+        "default; the stitching wrapper's own number).",
+        python_only=True,
+    ),
     task="S08",
 )
 def stitch_volume(
@@ -819,8 +837,9 @@ def stitch_volume(
     unit_wait_time: float = 30,
     mcc_mode: bool = False,
     config_file: str = "",
-    local_worker_num: float = 1,
+    local_worker_num: float | None = None,
     debug: bool = False,
+    local_worker_num_tiles: bool = True,
 ) -> None:
     """Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps and files
     are in the module's docstring): the tiles (``tile_fullpaths``, at stage ``coordinates``)
@@ -838,6 +857,13 @@ def stitch_volume(
         raise NotImplementedError(
             "saveMultires (a multi-resolution result) is not ported (PLAN.md 4.3)"
         )
+    # (not given: the frame's tasks as with MATLAB's 1; the tile preparation's own default, also
+    # for the stitching wrapper's own number)
+    tile_workers = (
+        None if _empty(local_worker_num) or not local_worker_num_tiles else local_worker_num
+    )
+    if _empty(local_worker_num):
+        local_worker_num = 1
     params = {k: to_plain(v) for k, v in matlab_results(stitch_volume, locals()).items()}
 
     tile_fullpaths = [os.fspath(p) for p in tile_fullpaths]
@@ -1021,6 +1047,8 @@ def stitch_volume(
         big_data=big_stitch_data,
         mcc_mode=mcc_mode,
         config_file=config_file,
+        # (the frame's local workers when given, else the preparation's own number)
+        local_worker_num=tile_workers,
     )
 
     # the processed tiles' sizes (z, y, x)
