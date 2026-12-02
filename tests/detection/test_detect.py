@@ -19,7 +19,7 @@ import numpy as np
 import pytest
 
 from petakit5d.core.arrays import from_matlab, to_matlab
-from petakit5d.core.dtypes import NAN
+from petakit5d.core.dtypes import NAN, x86_nan
 from petakit5d.detection import detect, fit
 from petakit5d.matlabcompat import neighbors, signal
 from petakit5d.testing import oracle, synth
@@ -827,8 +827,9 @@ def test_prefit_statistics_are_the_numpy_expressions():
         eT = (eA - es * k) / np.sqrt((sA * sA + SE * SE) / n)
         u = sA * sA + SE * SE
         edf = (n - 1) * (u * u) / ((sA * sA) * (sA * sA) + (SE * SE) * (SE * SE))
+    # (with x86's NaN where they make one: NumPy's 0 / 0 is the CPU's)
     for got, ref in ((A, eA), (c, ec), (sres, es), (T, eT), (df, edf)):
-        assert got.tobytes() == ref.tobytes()
+        assert got.tobytes() == x86_nan(ref, fg, fu, fu2).tobytes()
 
 
 def _movie(root, frames=3) -> dict:

@@ -24,8 +24,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     # Linux and Windows are the gate (Windows since its first two fully green runs). macOS reports
     # without failing the workflow: with the cpp-zarr and cpp-tiff 1.8 wheels it no longer
-    # crashes, but 4 of test_kernel_hashes.py's point-detection cases (detection.conv3fast,
-    # fit_mex.fits, locmax3d, prefit_stats) give other bits there than on Linux, under study
+    # crashes, and 4 of test_kernel_hashes.py's point-detection cases (detection.conv3fast,
+    # fit_mex.fits, locmax3d, prefit_stats), whose NaN bits differed there (ARM's default NaN,
+    # and the compiler's operand where NaNs meet), have their fix; it gates after green runs
     continue-on-error: ${{ matrix.os == 'macos-15' }}
     # macOS: the known crash restarts a worker for each of ~1,100 tests, so its suite takes from
     # 30 minutes to more than 120 (both Pythons ran out of 120 on 2026-11-18); a job out of time
@@ -200,6 +201,31 @@ jobs:
         run: |
           python -m pip install pytest-xdist
           python -m pytest -v --timeout=900 -n 3 --max-worker-restart=2000
+
+      # macOS, when the tests failed: if test_kernel_hashes.py's pinned cases fail too, every
+      # case's outputs (_kernel_cases.py --save) as an artifact, to measure against Linux's with
+      # _kernel_cases.py --compare
+      - name: Kernel outputs (macOS, on failure)
+        id: kernels
+        if: failure() && runner.os == 'macOS'
+        timeout-minutes: 5
+        env:
+          NPZ: kernels-macos-py${{ matrix.python }}.npz
+        run: |
+          if python -m pytest -q -p no:cacheprovider tests/platform/test_kernel_hashes.py -k pinned_bits; then
+            echo "the pinned kernel cases pass: nothing to upload"
+          else
+            python tests/platform/_kernel_cases.py --save "$NPZ"
+            echo "npz=$NPZ" >> "$GITHUB_OUTPUT"
+          fi
+
+      - if: failure() && steps.kernels.outputs.npz
+        uses: actions/upload-artifact@v7
+        with:
+          name: kernels-macos-py${{ matrix.python }}
+          path: ${{ steps.kernels.outputs.npz }}
+          retention-days: 14
+          overwrite: true
 
   lint:
     name: ruff

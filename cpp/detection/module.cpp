@@ -13,7 +13,16 @@
 // Sums over a window's voxels are MATLAB's (index order up to 43 values, four lanes above), the
 // exponential MATLAB's (fdlibm 5.3, e_exp.c: Sun Microsystems' permissive notice). Every fit runs
 // on one thread in a fixed order, so results do not depend on the thread count.
+// NaN (docs/platforms.md): ARM's default NaN, of an invalid operation (Inf - Inf, 0 * Inf, 0 / 0),
+// has the sign bit clear, x86's (MATLAB's) set. On ARM (PK5D_FP_ARM) locmax3d, prefit_stats and
+// conv3fast write x86's NaN where an output is NaN and no input is: x86-64 gives that NaN to
+// every made NaN of these kernels (their chains negate nothing). conv3fast's values that come out
+// NaN are computed again with x86's NaN for each operation, the sums' operands in GCC 13's x86-64
+// order (measured), so that NaNs of other bits that meet give the reference build's bits too.
+// x86-64 compiles the code it compiled before (there the order is the compiler's). fit_mex's covariance of a singular fit (mexfit.hpp)
+// negates the NaN of 0 * Inf, so its NaNs' signs follow the build's operand order on every system.
 #include <pk5d/common.hpp>
+#include <pk5d/fpexact.hpp>
 
 #include "ad_libm.hpp"
 #include "mexfit.hpp"
@@ -803,7 +812,7 @@ double bind_cr_exp(double x) { return mexfit::cr_exp(x); }
 
 // the lowSNR and 'speedup' detectors' voxel-wise model statistics in one threaded pass, each
 // voxel's arithmetic in the order of the expressions in detect.py (so the results are those of
-// the NumPy expressions): A, c, the residuals' sigma, the t statistic and its degrees of freedom,
+// the NumPy expressions, with x86's NaN where they make one): A, c, the residuals' sigma, the t statistic and its degrees of freedom,
 // from the window sums fg (of the Gaussian times the volume), fu (of the volume), fu2 (of its
 // square). gfac multiplies fg first ('speedup': the normalized kernel's sum; 1 for lowSNR, which
 // skips the product). df's fourth powers are (x x)(x x).
@@ -819,6 +828,12 @@ void bind_prefit_stats(f64_in fg, f64_in fu, f64_in fu2, double gsum, double g2s
     double *PA = A.data(), *PC = c.data(), *PS = sres.data(), *PT = T.data(), *PD = df.data();
     const bool scaled = gfac != 1.0;
     const double denA = g2sum - gsum * gsum / n;
+#ifdef PK5D_FP_ARM
+    // a NaN scalar reaches the outputs that take it with its own bits, which x86 passes on: A, c
+    // and sres take gsum, g2sum, n and gfac; T and df also C11, k_level and sq
+    const bool made_ac = gsum == gsum && g2sum == g2sum && n == n && gfac == gfac;
+    const bool made_td = made_ac && C11 == C11 && k_level == k_level && sq == sq;
+#endif
     nb::gil_scoped_release release;
 #pragma omp parallel for schedule(static) num_threads(num_threads)
     for (i64 i = 0; i < N; i++) {
@@ -843,6 +858,21 @@ void bind_prefit_stats(f64_in fg, f64_in fu, f64_in fu2, double gsum, double g2s
         PT[i] = (a - sr * k_level) / sc;
         const double sA2 = sA * sA, se2 = se * se;
         PD[i] = ((n - 1) * (u * u)) / (sA2 * sA2 + se2 * se2);
+#ifdef PK5D_FP_ARM
+        // the NaN of a voxel without a NaN input is made here: x86's (A and c take fg and fu, the
+        // others fu2 too)
+        if (made_ac) {
+            PA[i] = PK5D_X86_NAN(PA[i], FG[i], FU[i]);
+            PC[i] = PK5D_X86_NAN(PC[i], FG[i], FU[i]);
+            if (FU2[i] == FU2[i]) {
+                PS[i] = PK5D_X86_NAN(PS[i], FG[i], FU[i]);
+                if (made_td) {
+                    PT[i] = PK5D_X86_NAN(PT[i], FG[i], FU[i]);
+                    PD[i] = PK5D_X86_NAN(PD[i], FG[i], FU[i]);
+                }
+            }
+        }
+#endif
     }
 }
 
@@ -883,7 +913,8 @@ void bind_locmax3d(f64_in vol, int hz, int hy, int hx, f64_out out, int num_thre
                         }
                     }
                 }
-            O[i] = v * (is_max ? 1.0 : 0.0);
+            const double m = is_max ? 1.0 : 0.0;
+            O[i] = PK5D_X86_NAN(v * m, v, m);  // +-Inf off a maximum: Inf * 0, MATLAB's NaN
         }
     }
 }
@@ -933,6 +964,29 @@ inline i64 mirror(i64 i, i64 n) {
     return j < n ? j : p - j;
 }
 
+#ifdef PK5D_FP_ARM
+inline bool any_nan(const double *d, i64 n) {
+    bool any = false;
+    for (i64 x = 0; x < n; x++) any |= d[x] != d[x];
+    return any;
+}
+
+// h[0] c + sum_k h[k] (lo(k) + hi(k)) with x86's NaN for each operation, the sums' operands as
+// the x86-64 builds take them: as written along x; along y and z (swapped) hi(k) before lo(k)
+// and the tap's product before the running sum
+template <typename Lo, typename Hi>
+inline double conv_value_x86(const double *h, i64 w, double c, Lo lo, Hi hi, bool swapped) {
+    double acc = pk5d::x86_nans(h[0] * c, h[0], c);
+    for (i64 k = 1; k <= w; k++) {
+        const double a = lo(k), b = hi(k);
+        const double s = swapped ? pk5d::x86_nans(a + b, b, a) : pk5d::x86_nans(a + b, a, b);
+        const double p = pk5d::x86_nans(h[k] * s, h[k], s);
+        acc = swapped ? pk5d::x86_nans(acc + p, p, acc) : pk5d::x86_nans(acc + p, acc, p);
+    }
+    return acc;
+}
+#endif
+
 void bind_conv3fast(f64_in vol, f64_in hy, f64_in hx, f64_in hz, f64_out out, f64_out work, int num_threads) {
     pk5d::check_threads(num_threads);
     if (vol.ndim() != 3) throw std::invalid_argument("vol must be (nz, ny, nx)");
@@ -955,6 +1009,14 @@ void bind_conv3fast(f64_in vol, f64_in hy, f64_in hx, f64_in hz, f64_out out, f6
             for (i64 k = 1; k <= wx; k++) acc = acc + Hx[k] * (v[mirror(x - k, nx)] + v[mirror(x + k, nx)]);
             o[x] = acc;
         }
+#ifdef PK5D_FP_ARM
+        if (any_nan(o, nx))
+            for (i64 x = 0; x < nx; x++)
+                if (o[x] != o[x])
+                    o[x] = conv_value_x86(
+                        Hx, wx, v[x], [&](i64 k) { return v[mirror(x - k, nx)]; },
+                        [&](i64 k) { return v[mirror(x + k, nx)]; }, false);
+#endif
     }
     // y: out -> work
 #pragma omp parallel for schedule(static) num_threads(num_threads)
@@ -968,6 +1030,14 @@ void bind_conv3fast(f64_in vol, f64_in hy, f64_in hx, f64_in hz, f64_out out, f6
             const double h = Hy[k];
             for (i64 x = 0; x < nx; x++) o[x] = o[x] + h * (a[x] + b[x]);
         }
+#ifdef PK5D_FP_ARM
+        if (any_nan(o, nx))
+            for (i64 x = 0; x < nx; x++)
+                if (o[x] != o[x])
+                    o[x] = conv_value_x86(
+                        Hy, wy, c[x], [&](i64 k) { return O[z * plane + mirror(y - k, ny) * nx + x]; },
+                        [&](i64 k) { return O[z * plane + mirror(y + k, ny) * nx + x]; }, true);
+#endif
     }
     // z: work -> out
 #pragma omp parallel for schedule(static) num_threads(num_threads)
@@ -981,6 +1051,14 @@ void bind_conv3fast(f64_in vol, f64_in hy, f64_in hx, f64_in hz, f64_out out, f6
             const double h = Hz[k];
             for (i64 x = 0; x < nx; x++) o[x] = o[x] + h * (a[x] + b[x]);
         }
+#ifdef PK5D_FP_ARM
+        if (any_nan(o, nx))
+            for (i64 x = 0; x < nx; x++)
+                if (o[x] != o[x])
+                    o[x] = conv_value_x86(
+                        Hz, wz, c[x], [&](i64 k) { return T[mirror(z - k, nz) * plane + y * nx + x]; },
+                        [&](i64 k) { return T[mirror(z + k, nz) * plane + y * nx + x]; }, true);
+#endif
     }
 }
 

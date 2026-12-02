@@ -357,7 +357,8 @@ def _prefit_stats(fg, fu, fu2, gsum: float, g2sum: float, n: int, k_level: float
     ``sres = sqrt(RSS / (n - 1))``, ``sigma_A = sqrt(RSS / (n - 3) C11)``,
     ``SE = sres / sqrt(2 (n - 1)) k``, ``T = (A - sres k) / sqrt((sigma_A^2 + SE^2) / n)``,
     ``df = (n - 1) (sigma_A^2 + SE^2)^2 / (sigma_A^4 + SE^4)``); ``gfac`` multiplies ``fg``
-    first (the 'speedup' detector's normalized filter); returns A, c, sres, T, df"""
+    first (the 'speedup' detector's normalized filter); returns A, c, sres, T, df (a NaN these
+    expressions make is x86's, MATLAB's, on every processor)"""
     from petakit5d.core.threads import resolve_threads
     from petakit5d.detection.fit import _ext
 

@@ -139,11 +139,20 @@ with the UCRT where it finds it, and MSVC otherwise:
     (a fused tap's factors') before the running sum's. MATLAB gives these in every probe output
     (NaNs of three kinds and infinities meeting, plain and fused sums, single and double), but
     where its small arrays' sums differ from the port's (Known problems).
+  - the point detection's separable filter (`detect.conv3fast`) on ARM, each value that comes
+    out NaN: the sums' operands in the order GCC 13's x86-64 build takes them (measured: along x
+    as written; along y and z the later voxel before the earlier one and the tap's product before
+    the running sum), so that ARM gives the reference platform's bits (Apple Clang took the sums
+    along y as written). MATLAB's order is not known (a mex without source). x86-64 keeps the
+    compiler's choice: the Windows builds gave GCC's bits in the y pass on the case's form before
+    2026-12-01 (the payload NaN meeting MATLAB's), and on Linux's GCC builds
+    tests/platform/test_nan_rules.py checks that GCC still takes that order (a drift check).
 
   Tests: tests/platform/test_nan_rules.py (a reference of the integral image's passes in
   `core.dtypes`' arithmetic; imwarp's and the deskew kernels' NaNs side by side, on the builds
   that compute the rule; references of the filters' tap programs and tap correlations, the
-  fused ones on x86-64 too), `specials.meeting_nans` and `specials.conv_overlap`.
+  fused ones on x86-64 too; conv3fast's NaNs that meet, against a reference of that order, on
+  ARM), `specials.meeting_nans` and `specials.conv_overlap`.
   **The pinned cases keep NaNs of other bits apart** (no output sees two, except where the
   kernel fixes their order itself: the ordered sums, reduce, the integral image, convn and conv2
   of kernels with Inf or NaN), since a sum's NaN is otherwise the compiler's choice, which
@@ -173,6 +182,10 @@ with the UCRT where it finds it, and MSVC otherwise:
 | the resize kernels' fdlibm pow and cubic kernel (C++ `resize`: `PK5D_X86_NAN`) | 0 / 0, Inf - Inf, Inf * 0 | pow: a negative base with a fractional exponent, (+-1)^(+-Inf); the kernel: \|x\|^3 overflows. Never: the cubic weights take \|x\|^3 of distances of at most 2 | x86's NaN (`specials.resize_pow`, `specials.infinities`) |
 | the stitching distance maps (`stitch.distance`, the products with the box weights) | Inf * 0 | a negative weight degree (the weights' floor is Inf in single) | x86's NaN (tests/platform/test_nan_rules.py; found on ARM by tests/stitch/test_distance.py `slab.wd-1`) |
 | the stitching registration's shift and peak (`stitch.registration`) | 0 / 0 | the slabs that see an axis weigh 0 | x86's NaN (tests/platform/test_nan_rules.py; found on ARM by tests/stitch/test_registration.py `weights.nan.3`, `.6`) |
+| the point detection's local maxima (`detect.locmax3d`, C++ `detection`: `PK5D_X86_NAN`) | Inf * 0 | +-Inf that is no maximum (-Inf, or +Inf beside another +Inf) | x86's NaN (`detection.locmax3d`, tests/platform/test_nan_rules.py) |
+| the point detection's voxel statistics (`detect`'s pre-fit: C++ `detection`'s `prefit_stats`; on ARM an output that is NaN where no input and no scalar it takes is gets x86's NaN) | Inf - Inf, 0 / 0 | infinite window sums; a zero window (T and df) | x86's NaN; an input's NaN passes with its bits (`detection.prefit_stats`, tests/platform/test_nan_rules.py); on ARM a made NaN stays ARM's in an output that also takes a NaN scalar (A, c and sres take gsum, g2sum, n and gfac; T and df also C11, kLevel and the SE's factor) or where it meets an input's NaN (on x86 the compiler's choice there) |
+| the point detection's separable filter (`detect.conv3fast`, C++ `detection`: on ARM a value that comes out NaN computed again with `pk5d::x86_nans`) | Inf * 0, Inf - Inf, and NaNs that meet | data with both infinities within a kernel's reach, or Inf at a zero tap; NaN | x86's NaN (`detection.conv3fast`, tests/platform/test_nan_rules.py); where NaNs of other bits meet, GCC 13's order on ARM (above), the compiler's on x86-64 |
+| the point detection's mex fits' covariance (C++ `detection/mexfit.hpp`, `covariance()`) | 0 * Inf, then negated | a fit whose Jacobian is singular at its result (a zero on R's diagonal; not measured in MATLAB) | NaNs of both signs, which meet in sums: the compiler's choice on every system (Known problems) |
 | decon's ratio `x ./ max(v, eps)`, FFTs of data with Inf | Inf / Inf, Inf * 0, Inf - Inf | the data hold Inf | FFT outputs: recorded (`specials.fft_and_decon`), see the FFT section |
 
   Real microscope data (uint16) hold no Inf or NaN, so outside the feather blending of
@@ -270,7 +283,7 @@ b.npz` measure the difference.
 | Linux x86-64: the cluster (Xeon Gold 6146, AVX-512, glibc 2.28, GCC 13.2), Python 3.12 | 65 | the pins (made there) |
 | Linux x86-64: runner-like container (Ubuntu 24.04, glibc 2.39, GCC 13.3, AVX2), Python 3.12 and 3.14 | 65 | the same bits |
 | macOS ARM (M2 Pro, macOS 13.7, Apple Clang 14, libomp 23), Python 3.12 and 3.14 | 45 | the same bits (before the filters' and the deskew kernels' NaN fix the 2 `specials.*_infinities` cases differed in NaN signs only); `specials.conv_overlap`, `specials.warp_cubic` since its sums are MATLAB's, point detection's cases (`detection.*`, `neighbors.rangesearch`, `signal.*`), `interp.*`, `correlation.*` and `elementary.power_subnormal`, not measured yet |
-| macOS ARM (GitHub's macos-15, 3 CPUs, Apple Clang), the cpp-tiff and cpp-zarr 1.8.0 wheels, Python 3.12 and 3.14 | 68 | 64 the same bits; `detection.conv3fast`, `detection.fit_mex.fits`, `detection.locmax3d` and `detection.prefit_stats` differ (the CI of 2026-12-01; the cause is under study: see "macOS: cpp-tiff and cpp-zarr 1.7.3 and 1.8") |
+| macOS ARM (GitHub's macos-15, 3 CPUs, Apple Clang), the cpp-tiff and cpp-zarr 1.8.0 wheels, Python 3.12 and 3.14 | 68 | 64 the same bits; `detection.conv3fast`, `detection.fit_mex.fits`, `detection.locmax3d` and `detection.prefit_stats` differed in NaN bits only (the CI of 2026-12-01; their fix: see "macOS: cpp-tiff and cpp-zarr 1.7.3 and 1.8") |
 | Windows x86-64 (GitHub's windows-2025, MSVC), Python 3.12 and 3.14 | 45 | the same bits (the CI, measured 2026-11-19: see "How Windows is tested"); `specials.conv_overlap`, `specials.warp_cubic` since its sums are MATLAB's, point detection's cases (`detection.*`, `neighbors.rangesearch`, `signal.*`), `interp.*`, `correlation.*` and `elementary.power_subnormal`, not measured yet |
 | Windows x86-64 (GitHub's windows-2025), MinGW-w64's GCC 12.2 and MSVC, Python 3.12 and 3.14 | 65 | the same bits with both toolchains (the CI of 2026-11-21: all 77 tests of test_kernel_hashes.py passed in each job) |
 | Windows x86-64 (GitHub's windows-2025, AMD EPYC), MinGW-w64's GCC 12.2 with the UCRT's `erf`, `erfc` and `log` in the Anderson-Darling statistics, and MSVC, Python 3.12 and 3.14 | 68 | the same bits with both toolchains; of the 9 recorded cases, 6 give Linux's bits with MinGW-w64 (5 with Python 3.14: `lsq.lsqlin`, NumPy's LAPACK), 2 with MSVC (1); the two Anderson-Darling cases give the same bits with both toolchains (measured 2026-11-21) |
@@ -373,11 +386,19 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   macos-15 runners, 3 CPUs, still in workers): no worker crashed, and 4 tests failed in every
   job, Python 3.12 and 3.14: test_kernel_hashes.py's pinned bits of `detection.conv3fast`,
   `detection.fit_mex.fits`, `detection.locmax3d` and `detection.prefit_stats`, cases added on
-  2026-11-20 that had not run on macOS before (the M2 Pro's results above are older). Their
-  cause is under study (an ARM difference, or one of the thread count: the runners have 3 CPUs,
-  every x86 machine that passes them 4 or more).
-- **Once those cases pass or are recorded,** the macOS jobs run the tests like the others (one
-  process, no workers) and gate.
+  2026-11-20 that had not run on macOS before (the M2 Pro's results above are older). They
+  differed in NaN bits only, every other value, Inf and NaN position being Linux's: Linux gave
+  each of the four macOS digests once its NaNs were rewritten as ARM makes them. ARM's default
+  NaN came from locmax3d's Inf * 0, prefit_stats' Inf - Inf and 0 / 0, conv3fast's Inf - Inf and
+  the mex fits' covariance's 0 * Inf (negated in the next step, so every NaN there had the other
+  sign; Known problems); and where NaNs of other bits meet, conv3fast's sums along y took the
+  other operand (Apple Clang's order is the code's, GCC 13's swapped). The three kernels now
+  write x86's NaN on ARM, conv3fast in GCC's order; the case of conv3fast keeps the payload NaN
+  on a volume of its own, and that of the mex fits pins the covariance's NaNs as one NaN. The
+  thread count is not a cause (Linux gives the pins at 1, 3 and 4 threads). In a trial run of
+  the fix (2026-12-01) the four cases and the new NaN tests passed on macos-15, Python 3.12 and
+  3.14.
+- **Once the macOS jobs pass with that fix** (a trial run, then dev's), they gate.
 
 ## How Windows is tested
 
@@ -428,9 +449,13 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
 
 ## Known problems
 
-- **macOS: 4 point-detection kernel cases** give other bits than Linux on the CI's runners with
-  the 1.8.0 wheels (above, "macOS: cpp-tiff and cpp-zarr 1.7.3 and 1.8"); the macOS jobs don't
-  gate until they are resolved.
+- **The mex fits' covariance of a singular fit** (`fit.fit_gaussian3d_mex`'s `prm_std` and `C`
+  where the Jacobian is singular at the result): its NaNs come from 0 * Inf in the back
+  substitution (a zero on R's diagonal), negated in the next step, so they have both signs, and
+  which one a sum of two takes is the compiler's choice of operand, on every system: an edit near
+  `covariance()` changed it on Linux with the same GCC. The signs carry no information, and
+  MATLAB's values for such fits were never measured (parity row D5 compares the nonlinear fits
+  at 1e-6). `detection.fit_mex.fits` pins the NaNs' places, not their signs.
 - **Forked children: the port's OpenMP kernels hang** in a process made by `fork()` (Linux's
   default start method of `multiprocessing` before Python 3.14, PyTorch's DataLoader workers)
   once the parent ran a parallel region of more than one thread, its own or cpp-zarr's: GNU

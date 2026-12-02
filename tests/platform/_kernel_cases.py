@@ -1072,17 +1072,30 @@ def _mex_inputs():
     return wins, p0, shifted, sig
 
 
+def _one_nan(a) -> np.ndarray:
+    """a copy of float data with every NaN as MATLAB's"""
+    a = np.array(a, dtype=np.float64, copy=True)
+    a[np.isnan(a)] = NAN
+    return a
+
+
 @case("detection.fit_mex.fits")
 def _():
     """the mex's Levenberg-Marquardt fits in every mode the traced runs take (xyzAc, xyzAsrc,
     xyzAsc, and the linear Ac, A, c) from the candidate's start, a start off the voxel and the
-    sigma estimate's sigmas; its exp is correctly rounded (cr_exp), its arithmetic the port's"""
+    sigma estimate's sigmas; its exp is correctly rounded (cr_exp), its arithmetic the port's.
+    The NaNs of prm_std and C count as one NaN (their places stay pinned, and every other
+    value): the covariance of a fit whose Jacobian is singular at the result has NaNs of both
+    signs (0 * Inf, then negated), and which of them a sum of two takes is the compiler's choice
+    of operand, which another build changes on every system (docs/platforms.md)."""
     wins, p0, shifted, sig = _mex_inputs()
     out = []
     for mode in _MEX_MODES:
         starts = (p0, shifted, sig) if "s" in mode else (p0, shifted)
         for p in starts:
-            out.append(_fit_mex(wins, p, mode)[0])
+            r = _fit_mex(wins, p, mode)[0]
+            r[2], r[3] = _one_nan(r[2]), _one_nan(r[3])  # prm_std, C
+            out.append(r)
     return out
 
 
@@ -1128,16 +1141,21 @@ def _():
 def _():
     """estGaussianAmplitude3D's separable filters (mirrored borders, centre-out symmetric sums,
     passes x, y, z): kernels of 1 to 9 taps, a volume of one plane and one of one row, data with
-    MATLAB's NaN and the payload NaN, infinities and signed zeros"""
+    MATLAB's NaN, infinities (Inf - Inf in the sums) and signed zeros, and the payload NaN on a
+    volume of its own (its sums would meet MATLAB's NaN, where the compiler picks the operand)"""
     from petakit5d.detection import detect as D
+    from petakit5d.testing.synth import stable_exp
 
     out = []
-    v = specials(double("c3v", (7, 19, 23), 100.0), payload=True)
+    v = specials(double("c3v", (7, 19, 23), 100.0))
+    w = payload_only(double("c3w", (7, 19, 23), 100.0))
     for n in (1, 3, 5, 7, 9):
         k = np.abs(double(f"c3k{n}", (n,), 1.0))
         k = (k + k[::-1]) / 2  # symmetric, as the Gaussians are
         out.append(D.conv3fast(v, k, k[::-1].copy(), k, num_threads=threads()))
-    g = np.exp(-(np.arange(-4, 5) ** 2) / 4.5)
+        if n in (3, 9):
+            out.append(D.conv3fast(w, k, k[::-1].copy(), k, num_threads=threads()))
+    g = stable_exp(-(np.arange(-4, 5) ** 2) / 4.5)
     out.append(D.conv3fast(double("c3p", (1, 13, 17)), g, g, g[2:7].copy(), num_threads=threads()))
     out.append(D.conv3fast(double("c3r", (5, 1, 17)), g, g, g[2:7].copy(), num_threads=1))
     return out

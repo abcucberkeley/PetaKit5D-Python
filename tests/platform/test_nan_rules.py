@@ -1,6 +1,8 @@
 """NaN bits that must not depend on the CPU: x86's default NaN (sign bit set, MATLAB's NaN)
 for invalid operations, also on ARM, whose default NaN has the sign bit clear."""
 
+import sys
+
 import numpy as np
 import pytest
 
@@ -672,3 +674,205 @@ def test_deskew_meeting_nans_take_the_first_as_written(module, dz, reverse):
             want = np.where(np.isnan(p_only), p_only, q_only)
             assert (np.isnan(p_only) & np.isnan(q_only)).any(), (place, k)
             assert np.array_equal(out.view(np.uint32), want.view(np.uint32)), (place, k)
+
+
+# The point detection's voxel kernels (C++ detection). x86-64 gives MATLAB's NaN to every NaN
+# they make (Inf * 0, Inf - Inf, 0 / 0: their chains negate nothing); on ARM an output that is NaN
+# where no input is gets that NaN, and conv3fast's values that come out NaN are computed again
+# with x86's NaN for each operation, the sums' operands as the x86-64 builds take them (along x
+# as written; along y and z the later voxel before the earlier one and the tap's product before
+# the running sum).
+
+
+def test_locmax3d_invalid_operations_give_matlabs_nan():
+    # -Inf is never a maximum, nor is +Inf beside another +Inf (a tie): Inf * 0; a lone +Inf is a
+    # maximum (Inf * 1), and NaN counts as -1e8 (-0)
+    from petakit5d.detection import detect as D
+
+    v = (np.arange(5 * 9 * 11).reshape(5, 9, 11) % 7).astype(np.float64)
+    v[1, 2, 3] = -np.inf
+    v[3, 4, 5] = v[3, 4, 7] = np.inf
+    v[0, 7, 9] = np.inf
+    v[4, 1, 1] = _P64
+    out = D.locmax3d(v, (3, 5, 3))  # [wy wx wz]: +-2 along x
+    nan = np.isnan(out)
+    assert sorted(map(tuple, np.argwhere(nan).tolist())) == [(1, 2, 3), (3, 4, 5), (3, 4, 7)]
+    assert set(out[nan].view(np.uint64).tolist()) == {_NAN64}
+    assert out[0, 7, 9] == np.inf and _bits(out[4, 1, 1]) == _bits(np.float64(-0.0))
+
+
+def _prefit(fg, fu, fu2, k_level=1.6448536269514722, gfac=1.0):
+    from petakit5d._ext import load
+
+    out = [np.empty(fg.shape) for _ in range(5)]
+    load("detection").prefit_stats(
+        fg, fu, fu2, 54.88, 20.01, 343.0, 0.05, k_level, float(np.sqrt(2.0 * 342)), gfac, *out, 2
+    )
+    return out  # A, c, sres, T, df
+
+
+def test_prefit_stats_nans():
+    # the NaNs made at voxels without a NaN input (infinite window sums: Inf - Inf; a zero
+    # window: 0 / 0) are MATLAB's; an input's NaN reaches the outputs that take that input with
+    # its own bits (A and c take fg and fu, the others fu2 too), and a NaN scalar reaches them
+    # with its bits (k_level: T and df)
+    from petakit5d.testing.synth import CounterRNG
+
+    r = CounterRNG(0, "x23/pfs")
+    shape = (3, 7, 11)
+    fg = np.abs(r.normal(shape)) * 30 + 200
+    fu = np.abs(r.normal(shape)) * 40 + 3000
+    fu2 = np.abs(r.normal(shape)) * 500 + 1e5
+    q64 = np.array([0x7FF8000000000456], np.uint64).view(np.float64)[0]
+    fg[0, 1, 2] = np.inf  # Inf - Inf in the RSS
+    fg[1, 3, 4] = fu[1, 3, 4] = np.inf  # Inf - Inf in A
+    fu[2, 5, 6] = -np.inf
+    fg[0, 6, 10] = fu[0, 6, 10] = fu2[0, 6, 10] = 0.0  # 0 / 0 in T and df
+    fu[1, 1, 1] = _P64  # every output
+    fg[2, 2, 2] = q64  # every output
+    fu2[0, 4, 8] = _S64  # sres, T and df (quieted)
+    rss = [(0, 1, 2), (1, 3, 4), (2, 5, 6)]
+    for name, o, inputs, made in zip(
+        ("A", "c", "sres", "T", "df"),
+        _prefit(fg, fu, fu2),
+        ((fg, fu),) * 2 + ((fg, fu, fu2),) * 3,
+        ([(1, 3, 4)],) * 2 + (rss, rss + [(0, 6, 10)], rss + [(0, 6, 10)]),
+        strict=True,
+    ):
+        want = np.zeros(shape, np.uint64)
+        for a in inputs:
+            nan = np.isnan(a)
+            want[nan] = a.view(np.uint64)[nan] | np.uint64(0x0008000000000000)
+        for at in made:
+            want[at] = _NAN64
+        assert np.array_equal(o.view(np.uint64)[want != 0], want[want != 0]), name
+        assert np.array_equal(np.isnan(o), want != 0), name
+    # a NaN k_level, finite window sums and a zero window: T and df carry its bits; an infinite
+    # window sum's NaN in sres, which k_level does not reach, is MATLAB's
+    fg, fu, fu2 = (np.abs(r.normal(shape)) * 30 + 200 for _ in range(3))
+    fg[0, 0, 0] = fu[0, 0, 0] = fu2[0, 0, 0] = 0.0
+    fg[1, 2, 3] = np.inf
+    A, c, sres, T, df = _prefit(fg, fu, fu2, k_level=float(_P64))
+    assert not np.isnan(A).any() and not np.isnan(c).any()
+    assert np.argwhere(np.isnan(sres)).tolist() == [[1, 2, 3]] and _bits(sres[1, 2, 3]) == _NAN64
+    rest = np.ones(shape, bool)
+    rest[1, 2, 3] = False  # (T and df: the made NaN meets k_level's, the compiler's choice)
+    for o in (T, df):
+        assert set(o.view(np.uint64)[rest].tolist()) == {0x7FF8000000000123}
+    # a NaN gfac ('speedup': it multiplies fg first) reaches every output with its bits
+    for o in _prefit(fg, fu, fu2, gfac=float(_P64)):
+        assert set(o.view(np.uint64).ravel().tolist()) == {0x7FF8000000000123}
+
+
+def _conv_x86_nans(r, a, b):
+    """pk5d::x86_nans: r with x86's NaN for the operands as written (the first NaN of a, b,
+    quieted, else MATLAB's)"""
+    r = np.array(r, dtype=np.float64, copy=True)
+    a = np.ascontiguousarray(np.broadcast_to(np.asarray(a, np.float64), r.shape))
+    b = np.ascontiguousarray(np.broadcast_to(np.asarray(b, np.float64), r.shape))
+    nan, an, bn = np.isnan(r), np.isnan(a), np.isnan(b)
+    q = np.uint64(0x0008000000000000)
+    ru = r.view(np.uint64)
+    ru[nan & ~an & ~bn] = _NAN64
+    ru[nan & bn & ~an] = b.view(np.uint64)[nan & bn & ~an] | q
+    ru[nan & an] = a.view(np.uint64)[nan & an] | q
+    return r
+
+
+def _mirror(i, n):
+    if n == 1:
+        return 0
+    p = 2 * (n - 1)
+    j = i % p
+    return j if j < n else p - j
+
+
+def _conv_pass(src, h, axis, swapped):
+    """one pass of conv3fast (h[0] v(i) + sum_k h[k] (v(i-k) + v(i+k)), mirrored borders) with
+    each operation's NaN as x86's for the operands in this order: as written, or swapped (v(i+k)
+    before v(i-k), the tap's product before the running sum)"""
+    s = np.moveaxis(src, axis, -1)
+    out = np.empty_like(s)
+    n = s.shape[-1]
+    xn = _conv_x86_nans
+    for i in range(n):
+        c = s[..., i]
+        acc = xn(h[0] * c, h[0], c)
+        for k in range(1, len(h)):
+            lo, hi = s[..., _mirror(i - k, n)], s[..., _mirror(i + k, n)]
+            sm = xn(lo + hi, hi, lo) if swapped else xn(lo + hi, lo, hi)
+            p = xn(h[k] * sm, h[k], sm)
+            acc = xn(acc + p, p, acc) if swapped else xn(acc + p, acc, p)
+        out[..., i] = acc
+    return np.moveaxis(out, -1, axis)
+
+
+def _conv_reference(v, hy, hx, hz, order=(False, True, True)):
+    """conv3fast's passes along x, y and z; order: which passes take their sums' operands
+    swapped (the x86-64 builds': x as written, y and z swapped)"""
+    with np.errstate(all="ignore"):
+        t = _conv_pass(v, hx, 2, order[0])
+        t = _conv_pass(t, hy, 1, order[1])
+        return _conv_pass(t, hz, 0, order[2])
+
+
+def _conv_volume(name, shape, frac):
+    """small integers (the sums exact) with MATLAB's NaN, a payload NaN, a signalling one and
+    both infinities, each at a fraction frac of the voxels, so that they meet in every pass"""
+    from petakit5d.testing.synth import CounterRNG
+
+    a = CounterRNG(0, f"x23/{name}").integers(-3, 4, shape).astype(np.float64)
+    u = CounterRNG(0, f"x23/{name}/s").uniform(shape)
+    for j, sv in enumerate((dtypes.NAN, _P64, _S64, np.inf, -np.inf)):
+        a[(u >= frac * j) & (u < frac * (j + 1))] = sv
+    return np.ascontiguousarray(a)
+
+
+_CONV_KERNELS = [np.array([0.5, 0.25, 0.125]), np.array([0.0, 1.5, -0.5, 0.75])]
+
+
+@pytest.mark.parametrize("axis", [0, 1, 2])
+@pytest.mark.parametrize("k", range(len(_CONV_KERNELS)))
+def test_conv3fast_invalid_operations_give_matlabs_nan(axis, k):
+    # +Inf and -Inf within reach of each other along one axis (Inf - Inf), and a zero centre tap
+    # (Inf * 0): every NaN is MATLAB's, in every pass they spread through
+    from petakit5d.detection import detect as D
+    from petakit5d.testing.synth import CounterRNG
+
+    v = CounterRNG(0, "x23/c3i").normal((7, 9, 11)) * 100
+    i = [3, 4, 5]
+    j = list(i)
+    j[axis] += 2
+    v[tuple(i)], v[tuple(j)] = np.inf, -np.inf
+    h = _CONV_KERNELS[k]
+    for nt in (1, 3):
+        _all_x86_nans([D.conv3fast(v, h, h, h, num_threads=nt)])
+
+
+@pytest.mark.parametrize("frac", [0.004, 0.02])
+def test_conv3fast_meeting_nans_take_x86_64s_operands(frac, request):
+    # ARM computes the order; Linux's GCC builds are where it comes from (GCC 13, measured), so
+    # there a compiler that takes other operands shows (a drift check)
+    from petakit5d._ext import load
+    from petakit5d.detection import detect as D
+
+    compiler = load("core").build_info()["compiler"]
+    if dtypes._cpu_nan_is_x86() and not (sys.platform == "linux" and compiler.startswith("gcc ")):
+        request.applymarker(
+            pytest.mark.xfail(
+                strict=False,
+                reason="x86-64's build of conv3fast keeps the compiler's NaN where NaNs meet; "
+                "GCC 13's on Linux is the reference's order (docs/platforms.md)",
+            )
+        )
+
+    v = _conv_volume(f"c3m{frac}", (7, 15, 17), frac)
+    hy, hx, hz = np.array([0.5, 0.25, 0.125]), np.array([0.4, 0.2, 0.0, 0.1]), _CONV_KERNELS[1]
+    want = _conv_reference(v, hy, hx, hz)
+    # the order shows: each pass's operands as written give other NaNs
+    for other in ((True, True, True), (False, False, True), (False, True, False)):
+        alt = _conv_reference(v, hy, hx, hz, other)
+        assert not np.array_equal(alt.view(np.uint64), want.view(np.uint64)), other
+    for nt in (1, 3):
+        got = D.conv3fast(v, hy, hx, hz, num_threads=nt)
+        _assert_same_bits(got, want)
