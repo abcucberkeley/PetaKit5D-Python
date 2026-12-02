@@ -1716,3 +1716,83 @@ def test_default_axis_weight_is_matlabs():
     assert sa.AXIS_WEIGHT == tuple(from_yxz([1, 0.1, 10]))
     assert sa.METHODS == ("local", "global", "grid", "test", "group")
     assert lsq.ROUND_OFFSET == 1e-9
+
+
+# --- the lsq path of small systems ---------------------------------------------------------------
+
+
+def _picked(specs, names):
+    return [(cid, spec) for cid, spec in specs if cid.split(".")[1] in names][::3]
+
+
+_BOTH_PATHS = (
+    [("grid", cid, s) for cid, s in _picked(_grid_specs(), ("tight", "tightfree", "two", "free3d"))]
+    + [("global", cid, s) for cid, s in _picked(_global_specs(), ("tight", "free", "conn"))]
+    + [
+        ("group", cid, s)
+        for cid, s in _group_specs()
+        if cid.split(".")[1] in ("two", "tightinter", "varyboundsperm", "islandsfree", "bigfree")
+    ]
+)
+
+
+@pytest.mark.skipif(
+    not lsq._scipy_checked(), reason="this SciPy is not in lsq.SCIPY_CHECKED: the fast path is off"
+)
+@pytest.mark.parametrize(
+    "method,spec", [(m, s) for m, _, s in _BOTH_PATHS], ids=[c for _, c, _ in _BOTH_PATHS]
+)
+def test_shifts_are_the_same_on_scipys_matrix_objects(monkeypatch, method, spec):
+    """the methods' shifts with their systems on the small-system path (lsq.SMALL) and on SciPy's
+    matrix objects (2 to 420 tiles; bounds, free tiles, separate groups, the group method's
+    equalities): the same bits"""
+    if method == "group":
+        seed, gx, gy, kw = spec
+        p = group_problem(seed, gx, gy, **kw)
+    else:
+        seed, gx, gy, gz, kw = spec
+        p = grid_problem(seed, gx, gy, gz, **kw)
+    assert lsq._fast_ok(), "the fast path is off in this process"
+    lean = []
+    assign = lsq._assign
+    monkeypatch.setattr(
+        lsq,
+        "_assign",
+        lambda S: lean.append((isinstance(S.C, lsq._Lean), S.n <= lsq.SMALL)) or assign(S),
+    )
+    d = _PY[method](p)
+    assert lean and all(a == b for a, b in lean), (
+        "the small-system path did not run where it should"
+    )
+    lean.clear()
+    monkeypatch.setattr(lsq, "SMALL", -1)
+    e = _PY[method](p)
+    assert lean and not any(a for a, _ in lean)
+    assert d.dtype == e.dtype and d.tobytes() == e.tobytes()
+
+
+@pytest.mark.parametrize("seed", range(3))
+def test_differences_are_the_rows_of_their_pairs(seed):
+    """_differences: per pair (i, j) the row v (e_j - e_i), its columns ascending, CSR with sorted
+    columns; a row of weight 0, or of a tile with itself, without entries"""
+    r = _rng(seed, "differences")
+    n = 9
+    m = 14
+    ci = np.floor(r.uniform(m) * n).astype(np.int64)
+    cj = np.floor(r.uniform(m) * n).astype(np.int64)
+    v = np.round(r.uniform(m) * 8.0 - 2.0)
+    v[::5] = 0.0
+    for vals in (v, None):
+        M = sa._differences(ci, cj, n, vals)
+        w = np.ones(m) if vals is None else vals
+        indptr, indices, data = [0], [], []
+        for i, j, x in zip(ci, cj, w, strict=True):
+            if x != 0 and i != j:
+                indices += [min(i, j), max(i, j)]
+                data += [-x, x] if i < j else [x, -x]
+            indptr.append(len(indices))
+        assert M.format == "csr" and M.shape == (m, n) and M.has_canonical_format
+        assert np.array_equal(M.indptr, indptr) and np.array_equal(M.indices, indices)
+        assert M.data.dtype == np.float64 and np.array_equal(M.data, data)
+        assert np.array_equal(np.signbit(M.data), np.signbit(np.array(data, np.float64)))
+    assert sa._differences([], [], n).shape == (0, n)

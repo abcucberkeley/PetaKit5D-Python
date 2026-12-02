@@ -153,20 +153,31 @@ def _differences(ci, cj, n: int, values=None):
     m = ci.size
     v = np.ones(m) if values is None else np.asarray(values, dtype=np.float64).ravel()
     keep = (v != 0) & (ci != cj)
+    idx = np.int32 if max(n, 2 * m) < 2**31 else np.int64
+    lo, hi = np.minimum(ci, cj), np.maximum(ci, cj)
     at_lo = np.where(ci < cj, -v, v)
-    indptr = np.zeros(m + 1, dtype=np.int64)
-    np.cumsum(np.where(keep, 2, 0), out=indptr[1:])
-    indices = np.column_stack([np.minimum(ci, cj), np.maximum(ci, cj)])[keep].ravel()
-    data = np.column_stack([at_lo, -at_lo])[keep].ravel()
+    if keep.all():
+        indptr = np.arange(0, 2 * m + 1, 2, dtype=idx)
+        indices = np.empty(2 * m, idx)
+        indices[0::2], indices[1::2] = lo, hi
+        data = np.empty(2 * m)
+        data[0::2] = at_lo
+        np.negative(at_lo, out=data[1::2])
+    else:
+        indptr = np.zeros(m + 1, dtype=idx)
+        np.cumsum(np.where(keep, 2, 0), out=indptr[1:])
+        indices = np.column_stack([lo, hi])[keep].ravel().astype(idx)
+        data = np.column_stack([at_lo, -at_lo])[keep].ravel()
     return sp.csr_matrix((data, indices, indptr), shape=(m, n))
 
 
 def _bounds_matrix(ni, nj, n: int):
     """``A = [R; -R]`` of the pairs (ni, nj)"""
-    ni = np.asarray(ni, dtype=np.int64)
-    nj = np.asarray(nj, dtype=np.int64)
-    one = np.ones(ni.size)
-    return _differences(np.r_[ni, ni], np.r_[nj, nj], n, np.r_[one, -one])
+    ni = np.asarray(ni, dtype=np.int64).ravel()
+    nj = np.asarray(nj, dtype=np.int64).ravel()
+    one = np.ones(2 * ni.size)
+    one[ni.size :] = -1.0
+    return _differences(np.concatenate([ni, ni]), np.concatenate([nj, nj]), n, one)
 
 
 def _bound_rows(mas: np.ndarray) -> np.ndarray:

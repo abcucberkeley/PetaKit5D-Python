@@ -1630,3 +1630,740 @@ def test_assignment_of_1600_tiles_is_fast():
     t0 = time.perf_counter()
     assign(p, "grid")
     assert time.perf_counter() - t0 < 5.0
+
+
+# --- systems of up to lsq.SMALL variables: SciPy's kernels without its matrix objects ---------
+
+# the tests that need the fast path on: skipped where this SciPy is not a checked release (one
+# test, test_installed_scipy_is_a_checked_release, fails there and says what to do)
+fast_path = pytest.mark.skipif(
+    not lsq._scipy_checked(),
+    reason="this SciPy is not in lsq.SCIPY_CHECKED: the fast path is off (see "
+    "test_installed_scipy_is_a_checked_release)",
+)
+
+
+def test_installed_scipy_is_a_checked_release():
+    """the tripwire for a new SciPy release: the fast path runs only on SciPy releases in
+    lsq.SCIPY_CHECKED"""
+    v = lsq._scipy_version()
+    assert lsq._scipy_checked(), (
+        f"SciPy {v} is not in lsq.SCIPY_CHECKED {lsq.SCIPY_CHECKED}: small systems take SciPy's "
+        "matrix objects (correct, slower). To allow the fast path on it, run the 1,996-result "
+        "battery against the base and the lsq fast-path tests on it, then raise the bound."
+    )
+
+
+def _same(a, b):
+    """the same values bit for bit (arrays, scalars, dicts, lists and results)"""
+    if isinstance(a, lsq.LsqlinResult):
+        a, b = vars(a), vars(b)
+    if isinstance(a, dict):
+        return a.keys() == b.keys() and all(_same(a[k], b[k]) for k in a)
+    if isinstance(a, (list, tuple)):
+        return len(a) == len(b) and all(_same(p, q) for p, q in zip(a, b, strict=True))
+    if isinstance(a, np.ndarray) or isinstance(b, np.ndarray):
+        a, b = np.asarray(a), np.asarray(b)
+        return a.dtype == b.dtype and a.shape == b.shape and a.tobytes() == b.tobytes()
+    if isinstance(a, float):
+        return np.float64(a).tobytes() == np.float64(b).tobytes()
+    return a == b
+
+
+def _three_ways(monkeypatch, fn):
+    """fn() with the threshold as it is, with every system on _Lean matrices and with every
+    system on SciPy's objects"""
+    orig = lsq.SMALL
+    assert lsq._fast_ok(), "the fast path is off in this process"
+    lean = []
+    assign = lsq._assign
+    monkeypatch.setattr(
+        lsq, "_assign", lambda S: lean.append(isinstance(S.C, lsq._Lean)) or assign(S)
+    )
+    out = [fn()]
+    for small in (10**9, -1):
+        monkeypatch.setattr(lsq, "SMALL", small)
+        lean.append(small)
+        out.append(fn())
+    monkeypatch.setattr(lsq, "SMALL", orig)
+    monkeypatch.setattr(lsq, "_assign", assign)
+    i, j = lean.index(10**9), lean.index(-1)
+    assert all(lean[i + 1 : j]), "the forced arm did not run the fast path"
+    assert not any(lean[j + 1 :]), "the objects' arm ran the fast path"
+    return out
+
+
+def _solved(C, d, A, b, Aeq=None, beq=None):
+    info = {}
+    x = lsq.assignment(C, d, A, b, Aeq, beq, info=info)
+    return x, info, lsq.solve(C, d, A, b, Aeq, beq), lsq.solve(C, d, A, b, Aeq, beq, form="sparse")
+
+
+_SMALL_GRIDS = [
+    ("one_pair", (5, 2, 1, 1, {"filt": 0.0})),
+    ("tight_2x2", (109, 2, 2, 1, {"max_off": (5, 5, 2), "off": (12, 12, 4)})),
+    ("conn_4x3", (11, 4, 3, 1, {"filt": 0.0, "max_off": (5, 5, 2), "corners": True})),
+    ("free_3x4", (12, 3, 4, 1, {"filt": 0.3, "free_tiles": 1, "max_off": (9, 9, 3)})),
+    ("bounded_5x4x2", (13, 5, 4, 2, {"filt": 0.2, "free_tiles": 2, "free_bound": (2.0, 60.0)})),
+    ("groups_6x7", (14, 6, 7, 1, {"filt": 0.4, "holes": 3, "two_groups": True})),
+    ("isolated_12x10", (15, 12, 10, 1, {"filt": 0.3, "free_tiles": 2, "isolated": 2})),
+    ("active_3x3", (16, 3, 3, 1, {"filt": 0.5, "max_off": (2, 2, 1), "off": (10, 10, 3)})),
+    ("perm_2d_7x6", (17, 7, 6, 1, {"filt": 0.2, "perm": True, "stitch2d": True})),
+    ("past_threshold_21x20", (18, 21, 20, 1, {"filt": 0.1, "free_tiles": 3})),
+]
+
+
+@fast_path
+@pytest.mark.parametrize("spec", [s for _, s in _SMALL_GRIDS], ids=[n for n, _ in _SMALL_GRIDS])
+def test_small_systems_give_the_bits_of_scipys_objects(monkeypatch, spec):
+    """assignment (x and how it was solved) and solve (x and every flag, dense and sparse form) on
+    the grid method's systems: the same bits on _Lean matrices and on SciPy's objects, below and
+    above the threshold (one pair to 420 tiles; free, bounded and isolated tiles, separate
+    groups, every bound active)"""
+    seed, gx, gy, gz, kw = spec
+    systems, _ = grid_systems(grid_problem(seed, gx, gy, gz, **kw))
+
+    def run():
+        return [_solved(C, d, A, b) for C, d, A, b in systems]
+
+    ref, lean, objects = _three_ways(monkeypatch, run)
+    assert _same(ref, lean) and _same(ref, objects)
+
+
+@fast_path
+@pytest.mark.parametrize("tight", [False, True])
+@pytest.mark.parametrize("seed", range(3))
+def test_small_systems_with_equalities_give_the_same_bits(monkeypatch, seed, tight):
+    """the group method's systems (equality rows, the KKT systems of the interior point and of
+    the active set), columns of right-hand sides, and step 3"""
+    g = group_problem(30 + seed, 4 + 2 * seed, tight=tight)
+    args = (g["C"], g["d"], g["A"], g["b"], g["Aeq"], g["beq"])
+    f = free_group_problem(40 + seed, 6, 4, 3, [1], island=2)
+
+    def run():
+        cols = lsq.assignment(
+            g["C"],
+            np.column_stack([g["d"], 2.0 * g["d"]]),
+            g["A"],
+            g["b"],
+            g["Aeq"],
+            g["beq"],
+        )
+        offsets = lsq.free_group_offsets(f["placed"], f["gid"] - 1, f["ds"], f["dsp"], f["ov"])
+        return _solved(*args), cols, offsets
+
+    ref, lean, objects = _three_ways(monkeypatch, run)
+    assert _same(ref, lean) and _same(ref, objects)
+
+
+@fast_path
+def test_sparse_inputs_with_explicit_zeros_or_unsorted_columns(monkeypatch):
+    """SciPy CSR inputs whose rows have their columns out of order, or an explicit zero in some
+    rows of differences: the dense inputs' solution, on both paths"""
+    import scipy.sparse as sp
+
+    (C, d, A, b), _, _ = grid_systems(grid_problem(21, 4, 3, filt=0.2, max_off=(5, 5, 2)))[0]
+
+    def messy(M, zeros):
+        M = sp.csr_matrix(M)
+        data, ind, ptr = [], [], [0]
+        for i in range(M.shape[0]):
+            cols = list(M.indices[M.indptr[i] : M.indptr[i + 1]])
+            vals = list(M.data[M.indptr[i] : M.indptr[i + 1]])
+            if not zeros:
+                cols, vals = cols[::-1], vals[::-1]
+            elif i % 3 == 0 and len(cols) == 2 and cols[1] - cols[0] > 1:
+                cols.insert(1, cols[0] + 1)
+                vals.insert(1, 0.0)
+            ind += cols
+            data += vals
+            ptr.append(len(ind))
+        out = sp.csr_matrix((data, ind, ptr), shape=M.shape)
+        assert out.has_canonical_format == zeros and out.data.all() != zeros
+        return out
+
+    want = lsq.assignment(C, d, A, b)
+
+    def run():
+        return [
+            (
+                lsq.assignment(messy(C, z), d, messy(A, z), b),
+                lsq.solve(messy(C, z), d, messy(A, z), b).x,
+            )
+            for z in (False, True)
+        ]
+
+    for got in _three_ways(monkeypatch, run):
+        assert all(_same(x, want) and _same(y, want) for x, y in got)
+
+
+def test_shared_steps():
+    """the helpers of both paths: _amax is np.abs(v).max(initial=0.0), _max_step the least
+    -v / dv where dv < 0 (dv of 0, -0 and NaN left out), inf without one"""
+    r = Rand(9)
+    v = r.randn(30)
+    for w in (v, -np.abs(v), np.zeros(0), np.r_[v[:3], np.nan]):
+        assert _same(np.float64(lsq._amax(w)), np.abs(w).max(initial=0.0))
+
+    def ref(s, ds):
+        neg = ds < 0
+        return float(np.min(-s[neg] / ds[neg])) if neg.any() else np.inf
+
+    s, z = np.abs(r.randn(30)) + 0.1, np.abs(r.randn(20)) + 0.1
+    ds, dz = r.randn(30), r.randn(20)
+    ds[::4], dz[::5], ds[1], dz[2] = 0.0, -0.0, np.nan, np.nan
+    for a, b in [(ds, dz), (np.abs(ds), dz), (ds, np.abs(dz)), (np.abs(ds), np.abs(dz))]:
+        assert _same(lsq._max_step(s, a, z, b), min(ref(s, a), ref(z, b)))
+
+
+def _random_csr(seed, m, n, per_row):
+    """a CSR matrix with up to per_row entries in each row, columns not sorted"""
+    import scipy.sparse as sp
+
+    r = Rand(seed)
+    rows, cols = [], []
+    for i in range(m):
+        c = np.unique(r.randi(0, n - 1, per_row).astype(np.int64))
+        rows += [i] * c.size
+        cols += list(c[::-1])  # unsorted
+    indptr = np.r_[0, np.cumsum(np.bincount(rows, minlength=m))].astype(np.int32)
+    return sp.csr_matrix((r.randn(len(rows)), np.array(cols, np.int32), indptr), shape=(m, n))
+
+
+def _arrays(M):
+    """(format, shape, indptr, indices, data) of a SciPy or _Lean matrix (its entries only)"""
+    nnz = int(M.indptr[-1])
+    fmt = M.fmt if isinstance(M, lsq._Lean) else M.format
+    return (
+        fmt,
+        tuple(M.shape),
+        np.asarray(M.indptr, np.int64),
+        np.asarray(M.indices[:nnz], np.int64),
+        M.data[:nnz],
+    )
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_lean_matrices_run_scipys_operations(seed):
+    """each operation of _Lean on matrices with rows of several entries in no order: the same
+    arrays (entries in the same order) and the same products as SciPy's objects"""
+    import scipy.sparse as sp
+
+    r = Rand(seed)
+    A = _random_csr(seed, 9, 7, 4)
+    B = _random_csr(seed + 50, 7, 6, 3)
+    LA, LB = lsq._as_lean(A), lsq._as_lean(B)
+    v7, v9 = r.randn(7), r.randn(9)
+    for got, want in [
+        (LA @ v7, A @ v7),
+        (LA.T @ v9, A.T @ v9),
+        (LA.tocsc() @ v7, A.tocsc() @ v7),
+        (LA.T.tocsr() @ v9, A.T.tocsr() @ v9),
+    ]:
+        assert _same(got, want)
+    for got, want in [
+        (LA @ LB, A @ B),
+        (LA.T @ LA, A.T @ A),
+        ((LA @ LB).tocsc(), (A @ B).tocsc()),
+        (LA.T.tocsr(), A.T.tocsr()),
+        (
+            LA @ LB + lsq._as_lean(_random_csr(seed + 9, 9, 6, 2)),
+            A @ B + _random_csr(seed + 9, 9, 6, 2),
+        ),
+        (2.5 * LA, 2.5 * A),
+        (abs(LA @ LB), abs(A @ B)),
+        (LA[np.array([3, 0, 0, 8])], A[np.array([3, 0, 0, 8])]),
+        (LA[np.arange(9) % 3 == 1], A[np.arange(9) % 3 == 1]),
+        (LA[:, np.arange(7) != 2], A[:, np.arange(7) != 2]),
+        (LA[:, np.array([1, 4, 6])], A[:, np.array([1, 4, 6])]),
+    ]:
+        assert _same(_arrays(got), _arrays(want))
+    assert _same((LA @ LB).max(), (A @ B).max())
+    assert _same((-1.0 * abs(LA)).max(), (-1.0 * abs(A)).max())
+    assert _same(abs(LA @ LB).max(), abs(A @ B).max())
+    # the products' matrices sorted in place by abs, as SciPy's
+    P, LP = A @ B, LA @ LB
+    abs(P), abs(LP)
+    assert _same(_arrays(LP), _arrays(P))
+    # vstack, bmat, diags and identity
+    C = _random_csr(seed + 3, 5, 7, 2)
+    LC = lsq._as_lean(C)
+    assert _same(_arrays(lsq._vstack(LA, LC)), _arrays(sp.vstack([A, C]).tocsr()))
+    H = (A.T @ A).tocsr()
+    blocks = [[H + 1e-3 * sp.identity(7), C.T], [C, -1e-3 * sp.identity(5)]]
+    LH = (LA.T @ LA).tocsr()
+    lblocks = [[LH + 1e-3 * lsq._identity(7, LH), LC.T], [LC, -1e-3 * lsq._identity(5, LH)]]
+    K, LK = sp.bmat(blocks, format="csc"), lsq._bmat(lblocks)
+    K.sum_duplicates()
+    assert _same(_arrays(LK), _arrays(K))
+    D = np.abs(r.randn(7)) + 0.5
+    D[2] = 0.0
+    assert _same(_arrays(LH @ lsq._diags(D, LH)), _arrays(H @ sp.diags(D)))
+    assert _same(_arrays(lsq._diags(D, LH)), _arrays(sp.diags(D).tocsr()))
+    # the factorizations: the same solutions bit for bit
+    for M, LM in [(K, LK), ((H + sp.identity(7)).tocsc(), (LH + lsq._identity(7, LH)).tocsc())]:
+        lu, llu = lsq._splu(M.copy(), symmetric=False), lsq._splu(LM, symmetric=False)
+        rhs = r.randn(M.shape[0])
+        assert _same(llu.solve(rhs), lu.solve(rhs))
+        assert _same(llu.perm_c, lu.perm_c) and _same(llu.perm_r, lu.perm_r)
+
+
+@pytest.mark.parametrize("seed", range(4))
+def test_interior_point_matrix_is_scipys(seed):
+    """_IpmMatrix: (H + Gt @ diags(D) @ G + reg I).tocsr() as SciPy computes it, with Gt's rows
+    of several entries (their order decides the sums), and its factorization; None where an
+    entry of Gt @ diags(D) is 0"""
+    import scipy.sparse as sp
+
+    r = Rand(seed)
+    G = _random_csr(seed, 15, 6, 3)
+    G.sum_duplicates()
+    C = _random_csr(seed + 7, 8, 6, 2)
+    C.sum_duplicates()
+    H = (C.T @ C).tocsr()
+    Gt = G.T.tocsr()
+    LG, LC = lsq._as_lean(G), lsq._as_lean(C)
+    LH, LGt = (LC.T @ LC).tocsr(), LG.T.tocsr()
+    gram = lsq._IpmMatrix(LH, LGt, LG)
+    I_r = sp.identity(6, format="csr")
+    for k in range(3):
+        D = np.abs(r.randn(15)) * 10.0 ** (k - 1)
+        reg = 1e-12 * 10.0 ** (4 * k)
+        want = (H + Gt @ sp.diags(D) @ G + reg * I_r).tocsr()
+        assert _same(_arrays(gram(D, reg)), _arrays(want))
+        rhs = r.randn(6)
+        assert _same(gram.lu(D, reg).solve(rhs), lsq._splu(want).solve(rhs))
+    D[3] = 0.0
+    assert gram(D, 1e-12) is None and gram.lu(D, 1e-12) is None
+
+
+def test_components_and_first_members():
+    """the union-find's groups (numbered by first variable) are connected_components' renumbered;
+    the first members are the lowest index of each group"""
+    import scipy.sparse as sp
+    from scipy.sparse.csgraph import connected_components
+
+    r = Rand(3)
+    for n, m in [(1, 0), (5, 0), (12, 6), (40, 30), (60, 200)]:
+        e = r.randi(0, n - 1, 2 * m).astype(np.int64).reshape(m, 2)
+        got = lsq._components(n, e)
+        _, lab = connected_components(
+            sp.csr_matrix((np.ones(m), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False
+        )
+        first = np.full(lab.max() + 1, n)
+        np.minimum.at(first, lab, np.arange(n))
+        order = np.argsort(first, kind="stable")
+        rank = np.empty_like(order)
+        rank[order] = np.arange(order.size)
+        assert np.array_equal(got, rank[lab])
+        assert np.array_equal(lsq._first_members(got), np.sort(first))
+
+
+def _blas_calls(fn):
+    """the BLAS and LAPACK entry points fn() calls: NumPy's and SciPy's linear algebra functions
+    (a profile of its Python calls) and NumPy's dense products dot, vdot, inner, outer, tensordot,
+    einsum, matmul and kron (wrapped while fn runs). Not seen: the ``@`` operator between dense
+    arrays (the fast path's ``@`` are sparse matrix-vector products)."""
+    names = ("dot", "vdot", "inner", "outer", "tensordot", "einsum", "matmul", "kron")
+    seen = []
+
+    def prof(frame, event, arg):
+        if event == "call":
+            mod = frame.f_globals.get("__name__", "")
+            if mod.startswith(("numpy.linalg", "scipy.linalg")):
+                seen.append(f"{mod}.{frame.f_code.co_name}")
+
+    def counted(name, f):
+        def g(*a, **k):
+            seen.append(f"numpy.{name}")
+            return f(*a, **k)
+
+        return g
+
+    orig = {n: getattr(np, n) for n in names}
+    for n, f in orig.items():
+        setattr(np, n, counted(n, f))
+    sys.setprofile(prof)
+    try:
+        fn()
+    finally:
+        sys.setprofile(None)
+        for n, f in orig.items():
+            setattr(np, n, f)
+    return seen
+
+
+@fast_path
+def test_small_path_calls_no_threaded_code(monkeypatch, tmp_path):
+    """the thread count can't change the fast path's bits: it calls no BLAS or LAPACK (the only
+    threaded code here; SciPy's sparse kernels and SuperLU run on one thread), and a fresh
+    process with 1 and with 8 threads gives the same bytes (the fast path forced, to 420 tiles)"""
+    monkeypatch.setattr(lsq, "SMALL", 10**9)
+    p = grid_problem(5, 4, 3, filt=0.2, max_off=(5, 5, 2), off=(12, 12, 4))
+    g = group_problem(7, 6, tight=True)
+    systems = list(grid_systems(p)[0]) + [(g["C"], g["d"], g["A"], g["b"], g["Aeq"], g["beq"])]
+    assert lsq._fast_ok()
+    assert _blas_calls(lambda: [lsq.assignment(*sy) for sy in systems]) == []
+    # it sees them where they are called
+    assert any(c.endswith(".norm") for c in _blas_calls(lambda: np.linalg.norm(np.ones(3))))
+    assert _blas_calls(
+        lambda: np.dot(np.ones(3), np.ones(3)) + np.matmul(np.ones(3), np.ones(3))
+    ) == [
+        "numpy.dot",
+        "numpy.matmul",
+    ]
+    code = "\n".join(
+        [
+            "import sys, numpy as np",
+            f"sys.path.insert(0, {os.path.dirname(__file__)!r})",
+            "import test_lsq as t",
+            "from petakit5d.matlabcompat import lsq",
+            "lsq.SMALL = 10**9",
+            "out = []",
+            "p = t.grid_problem(5, 4, 3, filt=0.2, max_off=(5, 5, 2), off=(12, 12, 4))",
+            "q = t.grid_problem(18, 21, 20, filt=0.1, free_tiles=3, free_bound=(2.0, 60.0))",
+            "for r in (p, q):",
+            "    out += [lsq.assignment(*s) for s in t.grid_systems(r)[0]]",
+            "assert lsq._GATE == [True]",
+            "np.save(sys.argv[1], np.concatenate(out))",
+        ]
+    )
+    outs = []
+    for n in ("1", "8"):
+        env = dict(os.environ, OMP_NUM_THREADS=n, OPENBLAS_NUM_THREADS=n, MKL_NUM_THREADS=n)
+        f = tmp_path / f"x{n}.npy"
+        subprocess.run([sys.executable, "-c", code, str(f)], env=env, check=True)
+        outs.append(np.load(f))
+    assert outs[0].tobytes() == outs[1].tobytes()
+
+
+# --- the fast path's self-check (private SciPy routines that may change) -----------------------
+
+
+@pytest.fixture
+def fresh_gate(monkeypatch):
+    """a process without a verdict yet (the module's caches as new)"""
+    monkeypatch.setattr(lsq, "_GATE", [])
+    monkeypatch.setattr(lsq, "_SLU", [])
+    return monkeypatch
+
+
+def _solved_both(C, d, A, b, Aeq=None, beq=None):
+    """assignment with its info, and solve (first column)"""
+    info = {}
+    x = lsq.assignment(C, d, A, b, Aeq, beq, info=info)
+    return x, info, lsq.solve(C, d, A, b, Aeq, beq).x
+
+
+def _gate_problems():
+    p = grid_problem(5, 4, 3, filt=0.2, max_off=(5, 5, 2), off=(12, 12, 4))
+    g = group_problem(7, 6, tight=True)
+    return list(grid_systems(p)[0]) + [(g["C"], g["d"], g["A"], g["b"], g["Aeq"], g["beq"])]
+
+
+def _results():
+    return [_solved_both(*s) for s in _gate_problems()]
+
+
+def _general_of(monkeypatch, fn):
+    with monkeypatch.context() as m:
+        m.setattr(lsq, "SMALL", -1)
+        return fn()
+
+
+def _general(monkeypatch):
+    with monkeypatch.context() as m:
+        m.setattr(lsq, "SMALL", -1)
+        return _results()
+
+
+@fast_path
+def test_gate_takes_the_fast_path_with_this_scipy(fresh_gate):
+    calls = []
+    check = lsq._self_check
+    fresh_gate.setattr(lsq, "_self_check", lambda: calls.append(1) or check())
+    out = _results()
+    assert lsq._GATE == [True] and len(calls) == 1  # made once, on the first system
+    _results()
+    assert len(calls) == 1
+    assert _same(out, _general(fresh_gate))
+
+
+def _kernels_module():
+    from scipy.sparse import _sparsetools
+
+    return _sparsetools
+
+
+def _broken(kind, real):
+    """a stand-in for a private routine: missing, raising, or one ulp off in its output"""
+    if kind == "raises":
+
+        def f(*a, **k):
+            raise TypeError("changed signature")
+
+        return f
+
+    def g(*a, **k):
+        r = real(*a, **k)
+        out = a[-1]
+        out[...] = np.nextafter(out, np.inf)  # the output array: one ulp up
+        return r
+
+    return g
+
+
+def _kernels_view(routine, kind):
+    """the fast path's view of SciPy's kernels with one of them missing, raising or one ulp off
+    (SciPy's own objects keep the real one)"""
+    import types
+
+    st = _kernels_module()
+    view = types.SimpleNamespace(**{k: getattr(st, k) for k in dir(st) if not k.startswith("__")})
+    if kind == "missing":
+        delattr(view, routine)
+    else:
+        setattr(view, routine, _broken(kind, getattr(st, routine)))
+    return view
+
+
+@fast_path
+@pytest.mark.parametrize("kind", ["missing", "raises", "bits"])
+@pytest.mark.parametrize("routine", ["csr_matmat", "csr_plus_csr", "csr_tocsc", "csc_matvec"])
+def test_gate_falls_back_for_a_changed_kernel(fresh_gate, kind, routine):
+    """a kernel that is missing, raises or gives other bits: the check chooses SciPy's objects
+    and every result is theirs"""
+    want = _general(fresh_gate)
+    fresh_gate.setattr(lsq, "_ST", [])
+    fresh_gate.setattr(lsq, "_sparsetools_module", lambda: _kernels_view(routine, kind))
+    assert lsq._fast_ok() is False  # the check's own verdict, before any system of the caller's
+    got = _results()
+    assert lsq._GATE == [False]
+    assert _same(got, want)
+
+
+@fast_path
+@pytest.mark.parametrize("kind", ["missing", "raises", "bits"])
+def test_gate_falls_back_for_a_changed_superlu(fresh_gate, kind):
+    """SuperLU's gstrf missing (splu then), raising or factorizing otherwise (both modes)"""
+    want = _general(fresh_gate)
+
+    class Fake:
+        def gstrf(self, n, nnz, data, *a, **k):
+            if kind == "raises":
+                raise TypeError("changed signature")
+            from scipy.sparse.linalg._dsolve import _superlu
+
+            return _superlu.gstrf(n, nnz, data * (1.0 + 2.0**-52), *a, **k)
+
+    fresh_gate.setattr(lsq, "_SLU", [None if kind == "missing" else Fake()])
+    assert lsq._fast_ok() is (kind == "missing")  # the check's own verdict
+    got = _results()
+    if kind == "missing":
+        # splu itself on the same arrays: the fast path's bits, so the check passes
+        assert lsq._GATE == [True]
+    else:
+        assert lsq._GATE == [False]
+    assert _same(got, want)
+
+
+@fast_path
+def test_a_fast_path_error_after_the_check_falls_back(fresh_gate):
+    """a routine that fails only after the check passed: that call and every later one on
+    SciPy's objects, the same results"""
+    want = _general(fresh_gate)
+    assert lsq._fast_ok()
+    fresh_gate.setattr(lsq, "_ST", [_kernels_view("csr_matmat", "raises")])
+    got = _results()
+    assert lsq._GATE == [False]
+    assert _same(got, want)
+    with pytest.raises(lsq.LsqlinError):  # the problem's own errors still reach the caller
+        lsq.lsqlin(
+            np.array([[-1.0, 1.0]]),
+            np.array([0.0]),
+            np.array([[-1.0, 1.0], [1.0, -1.0]]),
+            np.array([-2.0, 1.0]),
+        )
+
+
+# --- round 3: what the check sees, the checked SciPy releases, forks, SciPy's own errors -------
+
+
+def _matmul_kept_sorted(mode):
+    """SciPy's sparse product changed on its side only: a product with a DIA operand ("dia")
+    or every product ("all") returned with sorted columns"""
+    import scipy.sparse as sp
+    from scipy.sparse import _compressed
+
+    orig = _compressed._cs_matrix._matmul_sparse
+
+    def mm(self, other):
+        res = orig(self, other)
+        if sp.issparse(res) and (mode == "all" or getattr(other, "format", None) == "dia"):
+            res.sort_indices()
+        return res
+
+    return _compressed._cs_matrix, "_matmul_sparse", mm
+
+
+def _splu_other_colperm():
+    """splu's default column ordering changed (MMD_ATA for None)"""
+    import scipy.sparse.linalg as sla
+
+    orig = sla.splu
+
+    def splu(A, permc_spec=None, diag_pivot_thresh=None, relax=None, panel_size=None, options=None):
+        o = dict(options or {})
+        if permc_spec is None and "ColPerm" not in o:
+            permc_spec = "MMD_ATA"
+        return orig(A, permc_spec, diag_pivot_thresh, relax, panel_size, o)
+
+    return sla, "splu", splu
+
+
+@fast_path
+@pytest.mark.parametrize("change", ["dia", "all", "colperm"])
+def test_gate_sees_an_order_or_option_change_of_scipy(fresh_gate, change):
+    """SciPy changes that the polish hides in the final bits of small systems (the review's
+    simulations: realistic systems differ under each): the check compares the intermediates and
+    the interior-point matrix, so it turns the fast path off, and results are SciPy's"""
+    assert lsq._self_check() == (True, "")
+    target = _splu_other_colperm() if change == "colperm" else _matmul_kept_sorted(change)
+    fresh_gate.setattr(*target)
+    ok, why = lsq._self_check()
+    assert not ok and "differ" in why
+    want = _general(fresh_gate)
+    assert _same(_results(), want) and lsq._GATE == [False]
+
+
+@pytest.mark.parametrize(
+    "version,checked",
+    [
+        ("1.13.0", True),
+        ("1.18.1", True),
+        ("1.18.0rc1", True),
+        ("1.12.3", False),
+        ("1.19.0", False),
+        ("1.19.0.dev0+1234", False),
+        ("2.0.0", False),
+        ("weird", False),
+    ],
+)
+def test_fast_path_only_on_checked_scipy_releases(fresh_gate, version, checked):
+    """the fast path on SCIPY_CHECKED's releases only (major.minor); others take SciPy's objects
+    without running the check, with SciPy's results"""
+    calls = []
+    check = lsq._self_check
+    fresh_gate.setattr(lsq, "_self_check", lambda: calls.append(1) or check())
+    fresh_gate.setattr(lsq, "_scipy_version", lambda: version)
+    want = _general(fresh_gate)
+    got = _results()
+    assert lsq._GATE == [checked] and len(calls) == int(checked)
+    assert _same(got, want)
+
+
+@fast_path
+def test_singular_least_squares_keeps_the_fast_path(fresh_gate):
+    """SciPy's own error for a singular system (weights that underflow) reaches the caller from
+    both paths, and the fast path stays on"""
+    C = 1e-170 * np.array([[-1.0, 1.0, 0.0], [0.0, -1.0, 1.0]])
+    d = np.array([1e-170, 2e-170])
+    with fresh_gate.context() as m:
+        m.setattr(lsq, "SMALL", -1)
+        with pytest.raises(RuntimeError) as want:
+            lsq.assignment(C, d)
+    assert lsq._fast_ok()
+    with pytest.raises(RuntimeError) as got:
+        lsq.assignment(C, d)
+    assert type(got.value) is type(want.value) and str(got.value) == str(want.value)
+    assert lsq._GATE == [True]
+
+
+def test_ready_checks_the_arrays_not_scipys_flag():
+    """a CSR matrix whose cached canonical flag is stale (its columns edited after SciPy set it):
+    what _csr makes of it (sorted, summed), so the base's results"""
+    import scipy.sparse as sp
+
+    (C, d, A, b), _, _ = grid_systems(grid_problem(21, 4, 3, filt=0.2, max_off=(5, 5, 2)))[0]
+    want = lsq.assignment(C, d, A, b)
+    Cs = sp.csr_matrix(C)
+    assert Cs.has_canonical_format
+    for i in range(Cs.shape[0]):  # columns reversed within each row, the flag left as it was
+        a, z = Cs.indptr[i], Cs.indptr[i + 1]
+        Cs.indices[a:z], Cs.data[a:z] = Cs.indices[a:z][::-1].copy(), Cs.data[a:z][::-1].copy()
+    assert Cs.has_canonical_format  # (stale)
+    assert lsq._ready(Cs) is None
+    assert _same(lsq.assignment(Cs, d, A, b), want)
+
+
+def test_lean_lu_refuses_a_matrix_not_square():
+    import scipy.sparse as sp
+
+    M = lsq._as_lean(sp.csr_matrix(np.eye(3)[:2])).tocsc()
+    with pytest.raises(ValueError):
+        lsq._lean_splu(M, True)
+
+
+@pytest.mark.parametrize("version", ["1.19.0", None])
+@pytest.mark.parametrize("kind", ["raises", "missing"])
+def test_a_changed_canonical_check_kernel_breaks_nothing(fresh_gate, version, kind):
+    """SciPy's csr_has_canonical_format missing or raising, outside the checked releases (version
+    1.19.0) and inside them (the installed one): solve and assignment on CSR and dense inputs,
+    small and large, give SciPy's objects' results (the input check uses NumPy; inside, the
+    self-check turns the fast path off)"""
+    import scipy.sparse as sp
+
+    p = grid_problem(5, 4, 3, filt=0.2, max_off=(5, 5, 2), off=(12, 12, 4))
+    (C, d, A, b), _, _ = grid_systems(p)[0]
+    big, _ = grid_systems(grid_problem(18, 21, 20, filt=0.1, free_tiles=3))
+
+    def run():
+        return [
+            lsq.solve(C, d, A, b).x,
+            lsq.solve(sp.csr_matrix(C), d, sp.csr_matrix(A), b).x,
+            lsq.assignment(sp.csr_matrix(C), d, sp.csr_matrix(A), b),
+            lsq.assignment(*big[0]),
+        ]
+
+    want = _general_of(fresh_gate, run)
+    if version is not None:
+        fresh_gate.setattr(lsq, "_scipy_version", lambda: version)
+    fresh_gate.setattr(lsq, "_ST", [])
+    fresh_gate.setattr(
+        lsq, "_sparsetools_module", lambda: _kernels_view("csr_has_canonical_format", kind)
+    )
+    assert _same(run(), want)
+    assert lsq._GATE == [False]
+
+
+@pytest.mark.parametrize("version", [None, 1.18, b"1.18.1", "v1.18.1", ""])
+def test_a_scipy_version_that_is_not_text_is_not_checked(fresh_gate, version):
+    """a SciPy whose __version__ is missing or not a release's text: not a checked release (no
+    error), SciPy's objects, their results"""
+    import scipy
+
+    want = _general(fresh_gate)
+    if version is None:
+        fresh_gate.delattr(scipy, "__version__")
+    else:
+        fresh_gate.setattr(scipy, "__version__", version)
+    assert lsq._scipy_checked() is False
+    assert _same(_results(), want) and lsq._GATE == [False]
+
+
+def test_ready_takes_canonical_csr_only():
+    """_ready's NumPy check against SciPy's canonical format: sorted columns, no duplicates, no
+    zero entries, a valid indptr"""
+    import scipy.sparse as sp
+
+    good = sp.csr_matrix(np.array([[-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, -2.0, 2.0]]))
+    assert lsq._ready(good) is good
+    for ind, ptr, data in [
+        ([1, 0, 1, 2], [0, 2, 2, 4], [1.0, -1.0, -2.0, 2.0]),  # unsorted
+        ([0, 0, 1, 2], [0, 2, 2, 4], [1.0, -1.0, -2.0, 2.0]),  # duplicate
+        ([0, 1, 1, 2], [0, 2, 2, 4], [1.0, 0.0, -2.0, 2.0]),  # an explicit zero
+    ]:
+        M = sp.csr_matrix(
+            (np.array(data), np.array(ind, np.int32), np.array(ptr, np.int32)), shape=(3, 3)
+        )
+        assert lsq._ready(M) is None

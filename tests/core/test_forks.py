@@ -73,3 +73,51 @@ def test_a_forked_child_gets_new_globals_and_the_parent_keeps_its_own():
     assert status is not None, "the forked child did not end in 60 s (killed)"
     assert os.waitstatus_to_exitcode(status) == 0
     assert mod._LOCK is lock and mod._POOLS is pools
+
+
+def _lsq_fast_path_allowed():
+    from petakit5d.matlabcompat import lsq
+
+    return lsq._scipy_checked()
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this platform")
+@pytest.mark.skipif(not _lsq_fast_path_allowed(), reason="this SciPy is not in lsq.SCIPY_CHECKED")
+def test_a_child_forked_during_lsqs_self_check_runs_its_own():
+    """lsq's self-check lock, held by another thread at the fork (its first small system), is new
+    in the child, which makes its own check and solves (decision 0012's module locks)"""
+    from petakit5d.matlabcompat import lsq
+
+    lsq._GATE.clear()
+    held, release = threading.Event(), threading.Event()
+    check = lsq._self_check
+
+    def slow_check():
+        held.set()
+        release.wait(60)
+        return check()
+
+    lsq._self_check = slow_check
+    t = threading.Thread(target=lsq._fast_ok)
+    t.start()
+    try:
+        assert held.wait(60)
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", DeprecationWarning)  # (fork of a threaded process)
+            pid = os.fork()
+        if pid == 0:
+            code = 3
+            try:
+                lsq._self_check = check
+                x = lsq.assignment([[-1.0, 1.0]], [1.0])
+                code = 0 if x.tolist() == [-0.5, 0.5] and lsq._GATE == [True] else 4
+            finally:
+                os._exit(code)
+        status = _wait(pid, 60)
+    finally:
+        release.set()
+        t.join(60)
+        lsq._self_check = check
+    assert status is not None, "the forked child did not end in 60 s (killed)"
+    assert os.waitstatus_to_exitcode(status) == 0
+    assert lsq._GATE == [True]
