@@ -1,0 +1,45 @@
+{
+ "task": "B01",
+ "classes": {
+  "ImarisConversionTest": {
+   "finished": true,
+   "methods": {
+    "convertsChannelsAndTimePoints": [
+     "pytest:tests/tools/test_imaris.py::test_converts_channels_and_time_points",
+     "oracle:tests/tools/test_imaris.py::conv.tiff.series"
+    ],
+    "converterArgumentsHaveNoSpaces": [
+     "pytest:tests/tools/test_imaris.py::test_piw_gets_the_values_in_zyx",
+     "pytest:tests/tools/test_imaris.py::test_voxel_sizes_go_through_matlabs_text",
+     "oracle:tests/tools/test_imaris.py::conv.values*"
+    ],
+    "voxelSizesAreWritten": [
+     "pytest:tests/tools/test_imaris.py::test_voxel_sizes_are_written",
+     "oracle:tests/tools/test_imaris.py::conv.tiff.series"
+    ],
+    "bboxCropsTheBoxOfTheDefinition": [
+     "pytest:tests/tools/test_imaris.py::test_bbox_crops_the_box_of_the_definition",
+     "oracle:tests/tools/test_imaris.py::conv.zarr.bbox"
+    ],
+    "zarrInput": [
+     "pytest:tests/tools/test_imaris.py::test_zarr_input",
+     "oracle:tests/tools/test_imaris.py::conv.zarr.series"
+    ],
+    "masterComputeIsPassedToTheFramework": [
+     "pytest:tests/tools/test_imaris.py::test_master_compute_is_passed_to_the_framework"
+    ],
+    "filesOfDifferentSizesAreRejected": [
+     "pytest:tests/tools/test_imaris.py::test_files_of_different_sizes_are_rejected",
+     "oracle:tests/tools/test_imaris.py::size.*"
+    ],
+    "bboxOfTiffInputIsRefused": [
+     "pytest:tests/tools/test_imaris.py::test_bbox_of_tiff_input_is_cropped",
+     "oracle:tests/tools/test_imaris.py::bbox.tiff"
+    ],
+    "imageSizeIsNotPaddedToBlocks": [
+     "pytest:tests/tools/test_imaris.py::test_image_size_is_not_padded_to_blocks"
+    ]
+   }
+  }
+ }
+}

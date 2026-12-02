@@ -101,3 +101,91 @@ makes them, and the port with it: the correction refuses modes other than `'vali
 `'same'` and `'full'` (MATLAB's parser, `MATLAB:InputParser:ArgumentFailedValidation`;
 the others cropped against the offsets), and a nonzero `padValue` for large zarr
 files, which are cropped in batches and padded with 0.
+
+## Imaris conversion (`tools.imaris`, proposed 2026-12-01)
+
+The port calls Parallel_Imaris_Writer 1.2.0's Python API (the `imaris` extra), where MATLAB's
+`XR_imaris_conversion_data_wrapper` runs the converter it bundles, 1.1.0, as a command. The
+references are MATLAB's wrapper run with 1.2.0's command line as its `converterPath`, so that
+the port's files can be compared with MATLAB's; MATLAB as shipped is recorded beside them.
+
+**The comparison.** `.ims` files are compared by content (`testing.content.ims_content`, the
+harness's `ims` kind): every group, every attribute, every dataset decoded, the `Data` volumes at
+their true size; the start time (the first input's modification time) masked, the time points
+as offsets from the first, the writer's `Version` left out. Two runs of the same conversion
+write other bytes.
+
+**Equal to MATLAB's wrapper with 1.2.0** (`tests/tools/test_imaris.py`, oracle 45b2bb1): 20
+conversion cases, every file of each (the `.ims`, `timepoints.txt`, `parameters.json` and
+`parameters.mat` by content, `converterPath` left out): TIFF, MATLAB's zarr, a box, MATLAB's
+defaults (three channels), voxel and block sizes that are not short decimals (MATLAB's
+`'%.20f'` text kept), uint8, single and uint32 from TIFF and zarr, time stamps in the names,
+four resolution levels, the patterns' order, `resultDirName` with `overwrite` and `uuid`, an
+existing result, two datasets, a dataset in two folders, a box inside files of two sizes; and
+MATLAB's errors (two size mismatches, a box past the smaller files, two inputParser refusals)
+with their identifiers and messages. The port's `(z, y, x)` zarr gives the same content as
+MATLAB's zarr and TIFF (pytest). The demo's Imaris step: [phase2.md](phase2.md), row 4.
+
+**I1: 1.2.0's file, not 1.1.0's.** Measured against MATLAB as shipped (reference-only cases
+`shipped.*`):
+
+| Input | Attributes that differ | Datasets that differ | What |
+|---|---|---|---|
+| TIFF, 2 time points x 2 channels, 40 x 32 x 20, block size 16 | 22 of 75 | 13 of 13 | 1.1.0 records 48 x 32 x 24 (`size + mod(size, block)` along y and z), with `X`, `Z`, `ExtMax0`, `ExtMax2` to match; its histograms, `ColorRange` (`0.000 1600.000` for `448.438 1600.000`) and thumbnail count the zero padding; channel names `First channel`, `Second channel` for the patterns; `Creator` `TestC`; `LSMEmissionWavelength` `700` and `OtherChannelParameter`, which 1.2.0 leaves out; the second time point 1 s after the first, where 1.2.0 takes the names' `msecAbs` stamps (equal here) |
+| zarr, 2 x 2, 48 x 32 x 32, block size 16 (no padding) | 8 of 75 | 0 of 13 | the names, `Creator`, the placeholders and the time point; voxels, histograms and thumbnail identical |
+| the demo's two time points, 1800 x 1817 x 270, block size 64 | 41 of 108 | 31 of 31 | the padded sizes at all 5 resolution levels, as above; the level-0 voxels identical at the true size |
+
+**I2.** A non-empty `converterPath` is refused (`petakit5d:imaris:converterPath`): the port runs
+no binary, and ignoring a path would convert with another converter than the one asked for.
+
+**I3.** A box with TIFF input is converted. MATLAB refuses it
+(`XR_imaris_conversion_data_wrapper:bboxNeedsZarr`, recorded as `bbox.tiff`) because the bundled
+converter cropped the output of TIFF input but not the TIFF it read; 1.2.0 crops TIFF as zarr
+(the TIFF crop's content equals the zarr crop's, test `test_bbox_of_tiff_input_is_cropped`).
+
+**I4.** MATLAB's bash task ignores the converter's exit status. With a pattern that matches no
+file (recorded as `conv.pattern_without_files`) MATLAB makes the result folder and its
+parameters files, its framework runs the failing converter three times (360 s here) and leaves
+`<name>.tmp`, and the wrapper returns normally; it also makes each dataset's result folder and
+parameters files before it checks the next dataset. The port checks every dataset of the call
+before it makes anything for any of them, and refuses such file sets (`petakit5d:imaris:inputFiles`,
+PIW's message), the types, layouts, boxes and values PIW would refuse (`unsupportedType`,
+`typeMismatch`, `mixedLayouts`, `unsupportedLayout`, `badBbox`, `badValue`). A conversion that fails
+anyway runs once wherever it runs in the calling process (local mode, and on a cluster one dataset
+with `masterCompute`, the defaults, also when that task goes to Slurm because it does not fit
+the master's memory); as Slurm jobs it gets the framework's three tries. The call then raises
+`petakit5d:imaris:notConverted`, naming each missing file and its cause, in local and cluster
+mode alike. It leaves the result folder with its parameters files, and no `.ims`, no
+`timepoints.txt` lines and no framework marker; PIW removes its temporary file (a conversion
+killed from outside can leave PIW's `<name>_<uuid>_<8 hex>.ims` and `.ims.partial`; if only
+the final `timepoints.txt` line or the publish fails after a complete conversion, the finished file
+is removed, and a `timepoints.txt` block may stay).
+
+**I5.** A dataset without matching files among several: MATLAB warns (`Folder ... does not
+contain any file that contains the given channel patterns!`), then passes empty paths to its
+framework, which fails (`MATLAB:fileparts:MustBeChar`, recorded as `conv.no_files`, where that
+dataset is the first). The port
+gives the same warning, skips the dataset and converts the others. A MATLAB bug.
+
+**I6.** A dataset in several folders (a cell inside `dataPaths`): MATLAB's path loop appends
+`'/'` to the dataset's cell as one more folder, so its converter also searches the root folder
+and `timepoints.txt` lists `Folder Names: <a>/,<b>/,/`. The port gives the folders as they are;
+the case `conv.two_folders` masks the `,/` and is otherwise equal.
+
+**Zarr v3 arrays in F order** (a `transpose` codec, at the top or inside the sharding codec; shape
+`[ny nx nz]` for MATLAB's arrays: MATLAB writes them only with `'zarr_format', 3`, as do cpp-zarr's
+`write_zarr(order='F', zarr_format=3)` and zarr-python with a TransposeCodec) are refused
+(`petakit5d:imaris:unsupportedLayout`) before anything is made: the port's readers
+(`io.imagesize.zarr_layout`, and with it `get_image_size` and `read_zarr`) take every v3 array as
+`(z, y, x)`, so the writer would get the wrong axes. MATLAB's wrapper converts them. Resave such
+arrays as Zarr v2 first.
+
+**Speed** (the gate: no time added to the converter, start-up at most 1 s; 5 interleaved rounds
+on a c24 node, 24 CPUs, 2 channels x 3 time points of 400 x 1024 x 1024 uint16 in `/dev/shm`):
+the port 6.24 s, the command line 6.44 s (medians), start-up 0.15 s: met. On the node's disk
+(600 x 1024 x 1024) both were I/O-bound and varied by 3x, and the port was slower in all 5
+rounds (132 to 434 s against 127 to 184 s); not decided there.
+
+**Not compared:** macOS and Windows (no candidate wheel for them; CI runs the conversions once
+1.2.0 is on PyPI), and Parallel_Imaris_Writer's cluster steps (one job per time point and
+channel), which the port does not use yet.

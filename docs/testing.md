@@ -280,6 +280,14 @@ tiff_bytes=False, zarr_chunks='note', text_format=True, masks=[(regex, replaceme
 - **.json** and text files: the text with masks applied (uuids, times, the work folder, the
   host); for JSON, a text difference with equal content is a format problem
   (`text_format=False`: compared by content);
+- **.ims** (Imaris) by content (`testing.content.ims_content`): every group, every attribute as
+  text and every dataset decoded, the `Data` volumes at their true size (`ImageSizeZ/Y/X`) by
+  Parallel_Imaris_Writer's reader, or by h5py with hdf5plugin; HDF5 and the LZ4 filter write the
+  same content with other bytes in each run. The start time (`RecordingDate`, the first input's
+  modification time) is masked, the time points are compared as offsets from the first, and the
+  writer's `Version` is left out. A manifest keeps the content's SHA-256 and every attribute and
+  dataset hash, so a difference is named in CI; the store's files also give the voxel report of
+  a differing volume. Without a decoder the voxels are not decided (the case is skipped);
 - **png** without its time chunks; anything else byte for byte.
 
 ## Making references: `orun.sh` and `python -m petakit5d.testing.oracle`

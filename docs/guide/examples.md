@@ -27,7 +27,7 @@ The Phase 2 examples, in `examples/phase2/`:
 
 | Example | MATLAB demo | What it shows |
 |---|---|---|
-| `demo_useful_tools.py` | demo_useful_tools.m | its Phase 2 steps, on the results of the phase 1 example: the FFT power spectra, the PSF and FSC analyses and the chromatic shift correction; the Bio-Formats conversion (`bioformats_conversion`), not run, as in MATLAB |
+| `demo_useful_tools.py` | demo_useful_tools.m | its Phase 2 steps, on the results of the phase 1 example: the FFT power spectra, the PSF and FSC analyses, the Imaris conversion (with the `imaris` extra) and the chromatic shift correction; the Bio-Formats conversion (`bioformats_conversion`), not run, as in MATLAB |
 | `run_all_demos_for_the_paper.py` | demo_run_all_demos_for_the_paper.m | the paper's nine demos in order with their Phase 2 steps, in one process |
 | `compare_phase2_trees.py` | | compares the outputs of a Python run's Phase 2 steps with a MATLAB run's, step by step |
 
@@ -110,8 +110,8 @@ to the current folder; it runs locally unless you edit it for your cluster
 Steps whose functions are not in the port (or not yet) are skipped, and the example says so:
 the conventional MATLAB tiff reader and the blockedImage and zarr-python readers, the legacy
 separate deskew/rotation (`XR_deskewRotateFrame_old`), the Wiener-Butterworth back projector
-(WBDeconvolution, GPL), the Spark stitching tools, and the Imaris conversion (its port waits for
-the next release of Parallel_Imaris_Writer). The Bio-Formats conversion, which the data tools
+(WBDeconvolution, GPL) and the Spark stitching tools. The Imaris conversion runs with the
+`imaris` extra and is skipped, with the reason, without it. The Bio-Formats conversion, which the data tools
 demo shows after its `return`, is the phase 2 example's `bioformats_conversion`, not run (the
 demo data has no such files). Figures are drawn only with the `figures` extra (the PSF analysis,
 whose results are figures, needs it), the phase flat field only with the `basic` extra.

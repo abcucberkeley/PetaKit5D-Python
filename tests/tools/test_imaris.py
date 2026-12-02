@@ -1,0 +1,1266 @@
+"""The Imaris conversion (petakit5d.tools.imaris, task B01).
+
+Oracle cases against MATLAB's XR_imaris_conversion_data_wrapper run with Parallel_Imaris_Writer
+1.2.0's command line as its converter (``converterPath``, through a launcher that MATLAB's code
+writes): TIFF and MATLAB's zarr series of two channels and time points, a box, MATLAB's
+defaults, voxel and block sizes that are not short decimals, each type PIW writes, time stamps
+in the names, two resolution levels, the patterns' order, the result folder's options, an
+existing result, two datasets, a dataset without files, a dataset in two folders, MATLAB's size
+checks and inputParser's refusals. The .ims files are compared by content (testing.content's
+ims kind). Reference-only cases record MATLAB as shipped (the bundled 1.1.0 converter), MATLAB's
+refusal of a box with TIFF input and a pattern without files.
+
+Then ImarisConversionTest (tests/analysis) in intent, the port's (z, y, x) zarr, the port's own
+errors (each before anything is made), the missing extra, laziness, threads and the libgomp of
+the process. Tests that convert need Parallel_Imaris_Writer (the imaris extra); the others use a
+stand-in that records what PIW is given.
+"""
+
+from __future__ import annotations
+
+import json
+import os
+import subprocess
+import sys
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+from petakit5d.core.arrays import to_matlab
+from petakit5d.testing import oracle, slurm_fake, synth
+from petakit5d.testing.cases import Case, InPath, Tree
+from petakit5d.testing.compare import tree
+from petakit5d.testing.synth import CounterRNG
+from petakit5d.tools import imaris
+
+NO_PIW = (
+    "parallel_imaris_writer is not installed (the imaris extra); GitHub CI skips the conversions "
+    "until Parallel_Imaris_Writer 1.2.0 is on PyPI"
+)
+needs_piw = pytest.mark.skipif(not imaris.imaris_available(), reason=NO_PIW)
+fake_slurm = slurm_fake.fake_slurm  # (the fixture)
+
+# ImarisConversionTest's ImSize [40 32 20] (y, x, z) and PixelSizes [y x z]
+SHAPE = (20, 40, 32)
+PIXEL_SIZES = [0.108, 0.108, 0.2]
+FSN = (
+    "Scan_Iter_{t:04d}_0000_{cam}_ch0_CAM1_stack0000_488nm_0000000msec_{abs:010d}msecAbs_000x_000y_"
+    "000z_0000t"
+)
+CAMS = ("CamA", "CamB")
+LOCAL = ["parseCluster", False, "masterCompute", True, "cpusPerTask", 2]
+ERRORS = (imaris.ImarisError, ValueError, TypeError)
+
+
+# ---------------------------------------------------------------------------------------------
+# data
+# ---------------------------------------------------------------------------------------------
+
+
+def volume(shape, cls, name, t=0, c=0):
+    """a deterministic (z, y, x) volume whose channels and time points have distinct ranges; its
+    first voxel holds the maximum (writeTimeSeries' im(1))"""
+    rng = CounterRNG(0, f"b01/{name}/{t}/{c}")
+    shape = tuple(int(s) for s in shape)
+    if cls == "uint8":
+        a = (20 + 40 * t + 20 * c + rng.integers(0, 15, shape, dtype=np.uint16)).astype(np.uint8)
+        a[0, 0, 0] = 40 + 40 * t + 20 * c
+    elif cls == "single":
+        a = (rng.normal(shape) * 10.0 + 400 + 1000 * t + 500 * c).astype(np.float32)
+        a[0, 0, 0] = np.float32(500 + 1000 * t + 500 * c)
+    else:
+        dt = np.uint32 if cls == "uint32" else np.uint16
+        base = 70000 if cls == "uint32" else 400
+        a = (
+            base
+            + 1000 * t
+            + 500 * c
+            + rng.integers(1, 101, shape, dtype=np.uint16).astype(np.int64)
+        )
+        a = a.astype(dt)
+        a[0, 0, 0] = base + 200 + 1000 * t + 500 * c
+    return np.ascontiguousarray(a)
+
+
+def write(path, vol, fmt, layout="matlab", chunks=(8, 16, 16)):
+    if fmt == "zarr":
+        synth.write_zarr(path, vol, block_size=chunks, layout=layout)
+    else:
+        synth.write_tiff(path, vol)
+
+
+def series(
+    fmt="tif",
+    shape=SHAPE,
+    cls="uint16",
+    nt=2,
+    cams=CAMS,
+    stamps=None,
+    layout="matlab",
+    tag="s",
+    marks=False,
+    extra=None,
+):
+    """a time series of channels (``cams``), as files of MATLAB's names; ``marks``: the three
+    marker voxels of bboxCropsTheBoxOfTheDefinition; ``extra``: more (name, volume) files"""
+
+    def make(folder):
+        folder = Path(folder)
+        for t in range(nt):
+            for c, cam in enumerate(cams):
+                a = volume(shape, cls, tag, t, c)
+                if marks:
+                    a = a.copy()
+                    a[3, 1, 2] = 5000  # the box's first voxel, (z, y, x) of MATLAB's [2 3 4]
+                    a[2, 0, 1] = 6000  # just before it
+                    a[13, 11, 12] = 7000  # just past its end [11 12 13]
+                ab = 106060251 + (stamps[t] if stamps else 0)
+                name = FSN.format(t=t, cam=cam, abs=ab)
+                write(folder / f"{name}.{'zarr' if fmt == 'zarr' else 'tif'}", a, fmt, layout)
+        for name, a in extra or ():
+            write(folder / name, a, fmt, layout)
+
+    return make
+
+
+def first_name(cam="CamA", t=0, stamps=None):
+    return FSN.format(t=t, cam=cam, abs=106060251 + (stamps[t] if stamps else 0))
+
+
+# ---------------------------------------------------------------------------------------------
+# a stand-in for Parallel_Imaris_Writer that records what it is given
+# ---------------------------------------------------------------------------------------------
+
+
+class FakePIW:
+    """records find_input_files and convert_to_ims; the conversion writes a small file"""
+
+    __version__ = "1.2.0"
+
+    def __init__(self):
+        self.calls = []
+
+    def find_input_files(self, folders, channel_patterns, reader=None):
+        folders = [folders] if isinstance(folders, str) else list(folders)
+        exts = (".zarr",) if reader == "zarr" else (".tif", ".tiff")
+        out = []
+        for p in channel_patterns:
+            ch = sorted(
+                f"{f}/{n}"
+                for f in folders
+                for n in os.listdir(f)
+                if n.lower().endswith(exts) and p in n
+            )
+            if not ch:
+                raise FileNotFoundError(
+                    f'Given pattern "{p}" was not found in any of the provided folders.'
+                )
+            out.append(ch)
+        if len({len(c) for c in out}) > 1:
+            raise ValueError("the channels have different numbers of files")
+        return out
+
+    def convert_to_ims(self, file_name, **kw):
+        self.calls.append({"file_name": file_name, **kw})
+        Path(file_name).write_bytes(b"ims")
+
+
+@pytest.fixture
+def fake_piw(monkeypatch):
+    fake = FakePIW()
+    monkeypatch.setattr(imaris, "_piw", lambda: fake)
+    return fake
+
+
+@pytest.fixture
+def spy(monkeypatch):
+    """records run_tasks calls (MATLAB's FrameworkSpyFixture): nothing runs; the outputs are
+    made empty, as done tasks leave them"""
+    from petakit5d.jobs import framework
+
+    calls = []
+
+    def fake(inputs, outputs, tasks, **kw):
+        calls.append({"inputs": list(inputs), "outputs": list(outputs), "tasks": list(tasks), **kw})
+        for o in outputs:
+            Path(o).touch()
+        return [True] * len(tasks)
+
+    monkeypatch.setattr(framework, "run_tasks", fake)
+    return calls
+
+
+def conv_matlab(*args):
+    from petakit5d import matlab
+
+    matlab.XR_imaris_conversion_data_wrapper(*args)
+    return []
+
+
+def dataset(tmp_path, make, name="d"):
+    folder = tmp_path / name
+    folder.mkdir()
+    make(folder)
+    return str(folder) + "/"
+
+
+# ---------------------------------------------------------------------------------------------
+# oracle cases: MATLAB's wrapper with PIW 1.2.0's command line (converterPath: a launcher)
+# ---------------------------------------------------------------------------------------------
+
+# MATLAB's system() puts MATLAB's libraries first in LD_LIBRARY_PATH; the console script's Python
+# (with NumPy) needs the system's libstdc++, so the converter runs through a launcher without it
+LAUNCH = (
+    "f = [tempname, '.sh']; fid = fopen(f, 'w'); "
+    "fprintf(fid, '#!/bin/bash\\nunset LD_LIBRARY_PATH\\nexec parallelimariswriter \"$@\"\\n'); "
+    "fclose(fid); fileattrib(f, '+x'); c = onCleanup(@() delete(f)); "
+)
+CONV_120 = (
+    LAUNCH + "XR_imaris_conversion_data_wrapper(in{1}, in{2 : end}, 'converterPath', f); out = {};"
+)
+CONV_SHIPPED = "XR_imaris_conversion_data_wrapper(in{:}); out = {};"
+TREE = tree(ignore_fields=("converterPath",), text_format=False)
+# MATLAB's -F of a dataset in several folders ends with the root folder '/' (its path loop
+# appends '/' to the dataset's cell as one more folder): masked on both sides
+TREE_FOLDERS = tree(
+    ignore_fields=("converterPath",),
+    text_format=False,
+    masks=[(r"(Folder Names: [^\n]*),/(\n)", r"\1\2")],
+)
+
+
+def conv(cid, make, *args, code=CONV_120, error=False, python=conv_matlab, spec=TREE, more=None):
+    inputs = {"d": Tree(make, "d")}
+    lead = [InPath("d")]
+    if more:
+        inputs.update({k: Tree(m, k) for k, m in more.items()})
+        # one dataset in several folders: a cell inside the cell of datasets
+        lead = [[[InPath("d"), *(InPath(k) for k in more)]]] if spec is TREE_FOLDERS else lead
+    return Case(
+        cid,
+        code=code,
+        nargout=0,
+        args=[*lead, *args, *LOCAL],
+        python=python,
+        inputs=inputs,
+        tree=spec,
+        expect_error=error,
+        py_error=ERRORS,
+        error_message=True,
+    )
+
+
+def two_datasets(cid, make_a, make_b, *args, python=conv_matlab, error=False):
+    return Case(
+        cid,
+        code=CONV_120,
+        nargout=0,
+        args=[[InPath("a"), InPath("b")], *args, *LOCAL],
+        python=python,
+        inputs={"a": Tree(make_a, "a"), "b": Tree(make_b, "b")},
+        tree=TREE,
+        expect_error=error,
+    )
+
+
+AB = ["channelPatterns", ["CamA", "CamB"]]
+STD = [*AB, "pixelSizes", PIXEL_SIZES, "blockSize", [16, 16, 16]]
+DEFAULT_CAMS = ("CamA_ch0", "CamA_ch1", "CamB_ch0")
+
+
+def default_files(folder):
+    # MATLAB's default patterns, one time point (the names hold the patterns)
+    for c, cam in enumerate(DEFAULT_CAMS):
+        name = (
+            f"Scan_Iter_0000_0000_{cam}_CAM1_stack0000_488nm_0000000msec_0106060251msecAbs_000x_"
+            "000y_000z_0000t"
+        )
+        synth.write_tiff(Path(folder) / f"{name}.tif", volume((70, 72, 66), "uint16", "def", 0, c))
+
+
+def existing_result(folder):
+    series("tif", tag="ex")(folder)
+    (Path(folder) / "imaris").mkdir()
+    (Path(folder) / "imaris" / f"{first_name()}.ims").write_bytes(b"an earlier result")
+
+
+def other_result_folder(folder):
+    series("tif", tag="rd")(folder)
+    (Path(folder) / "ims_out").mkdir()
+    (Path(folder) / "ims_out" / "old.txt").write_text("old\n", newline="\n")
+
+
+def odd_size_series(fmt):
+    # a third time point of another size, in both channels
+    ext = "zarr" if fmt == "zarr" else "tif"
+    big = [
+        (
+            f"{first_name(cam, 2)}.{ext}",
+            volume((SHAPE[0] + 4, SHAPE[1], SHAPE[2]), "uint16", "big", 2, c),
+        )
+        for c, cam in enumerate(CAMS)
+    ]
+    return series(fmt, tag="mm", extra=big)
+
+
+STAMPS = [0, 1500, 4250]
+LEVELS = (130, 520, 515)  # large enough for two resolution levels, not multiples of 16
+
+CASES = [
+    conv("conv.tiff.series", series("tif"), *STD),
+    conv("conv.zarr.series", series("zarr"), *STD, "zarrFile", True),
+    conv(
+        "conv.zarr.bbox",
+        series("zarr", nt=1, marks=True, tag="bx"),
+        *STD,
+        "zarrFile",
+        True,
+        "inputBbox",
+        [2, 3, 4, 11, 12, 13],
+    ),
+    conv("conv.defaults", default_files),
+    conv(
+        "conv.values",
+        series("tif", shape=(13, 37, 29), nt=3, cams=("CamA",), tag="va"),
+        "channelPatterns",
+        ["CamA"],
+        "pixelSizes",
+        [0.108, 0.108, 10.5],
+        "blockSize",
+        [8, 8, 128],
+    ),
+    conv(
+        "conv.values.not_short",
+        series("tif", shape=(9, 21, 17), nt=1, tag="ns"),
+        *AB,
+        "pixelSizes",
+        [0.1 + 0.2, 1 / 3, 0.0001234567890123],
+        "blockSize",
+        [5, 7, 3],
+    ),
+    *[
+        conv(
+            f"conv.types.{cls}.{fmt}",
+            series(fmt, shape=(11, 24, 19), cls=cls, tag=f"ty{cls}"),
+            *STD,
+            "zarrFile",
+            fmt == "zarr",
+        )
+        for cls in ("uint8", "single", "uint32")
+        for fmt in ("tif", "zarr")
+    ],
+    conv("conv.stamps", series("tif", nt=3, stamps=STAMPS, tag="st"), *STD),
+    conv(
+        "conv.levels",
+        series("zarr", shape=LEVELS, nt=1, cams=("CamA",), tag="lv"),
+        "channelPatterns",
+        ["CamA"],
+        "zarrFile",
+        True,
+        "blockSize",
+        [64, 64, 64],
+    ),
+    conv("conv.pattern_order", series("tif", tag="po"), "channelPatterns", ["CamB", "CamA"]),
+    conv(
+        "conv.result_dir",
+        other_result_folder,
+        *STD,
+        "resultDirName",
+        "ims_out",
+        "overwrite",
+        True,
+        "uuid",
+        "u1234",
+    ),
+    conv("conv.existing", existing_result, *STD),
+    two_datasets("conv.two_datasets", series("tif", tag="t1"), series("tif", tag="t2"), *STD),
+    # MATLAB warns, then fails in its framework on the dataset without files (an empty input
+    # and output); the port skips that dataset (test_two_datasets_and_one_without_files):
+    # reference only
+    two_datasets(
+        "conv.no_files",
+        series("tif", cams=("CamC",), tag="nf1"),
+        series("tif", tag="nf2"),
+        *STD,
+        python=None,
+        error=True,
+    ),
+    conv(
+        "conv.pattern_without_files",
+        series("tif", tag="pw"),
+        "channelPatterns",
+        ["CamA", "CamB", "CamC"],
+        python=None,
+    ),
+    conv(
+        "conv.two_folders",
+        series("tif", nt=1, tag="f1"),
+        *STD,
+        spec=TREE_FOLDERS,
+        more={"e": series("tif", nt=1, cams=("CamA", "CamB"), tag="f2", stamps=[2000])},
+    ),
+    conv("size.mismatch.error.tiff", odd_size_series("tif"), *AB, error=True),
+    conv("size.mismatch.error.zarr", odd_size_series("zarr"), *AB, "zarrFile", True, error=True),
+    conv(
+        "size.bbox_inside",
+        odd_size_series("zarr"),
+        *AB,
+        "zarrFile",
+        True,
+        "inputBbox",
+        [1, 1, 1, 10, 10, 10],
+    ),
+    conv(
+        "size.bbox_past.error",
+        odd_size_series("zarr"),
+        *AB,
+        "zarrFile",
+        True,
+        "inputBbox",
+        [1, 1, 1, 10, 10, SHAPE[0] + 1],
+        error=True,
+    ),
+    # MATLAB refuses a box with TIFF input (the bundled converter cropped it wrong); the port
+    # converts it (test_bbox_of_tiff_input_is_cropped)
+    conv(
+        "bbox.tiff",
+        series("tif", nt=1, tag="bt"),
+        *AB,
+        "inputBbox",
+        [1, 1, 1, 10, 10, 10],
+        error=True,
+        python=None,
+    ),
+    conv("parse.overwrite.error", series("tif", nt=1, tag="p1"), *AB, "overwrite", 1, error=True),
+    conv(
+        "parse.patterns.error", series("tif", nt=1, tag="p2"), "channelPatterns", "CamA", error=True
+    ),
+    # MATLAB as shipped (the bundled 1.1.0 converter): reference only, for the differences
+    conv("shipped.tiff.series", series("tif"), *STD, code=CONV_SHIPPED, python=None),
+    conv(
+        "shipped.zarr.aligned",
+        series("zarr", shape=(32, 48, 32), tag="al"),
+        *STD,
+        "zarrFile",
+        True,
+        code=CONV_SHIPPED,
+        python=None,
+    ),
+]
+
+
+@oracle.parametrize(CASES)
+def test_matlab(case, tmp_path):
+    if not case.expect_error and not imaris.imaris_available():
+        pytest.skip(NO_PIW)
+    oracle.check(case, tmp_path)
+
+
+# ---------------------------------------------------------------------------------------------
+# ImarisConversionTest in intent
+# ---------------------------------------------------------------------------------------------
+
+
+def convert(path, fmt="tif", **kw):
+    args = {
+        "channel_patterns": ("CamA", "CamB"),
+        "pixel_sizes": (0.2, 0.108, 0.108),
+        "zarr_file": fmt == "zarr",
+        "block_size": (16, 16, 16),
+        "parse_cluster": False,
+        "master_compute": True,
+        "cpus_per_task": 2,
+        **kw,
+    }
+    imaris.imaris_conversion_dataset(path, **args)
+    out = Path(path) / "imaris" / f"{first_name()}.ims"
+    assert out.is_file(), "The Imaris file was not written."
+    return out
+
+
+def attr(f, group, name):
+    from petakit5d.testing.content import _ims_text
+
+    return _ims_text(f[group].attrs[name])
+
+
+@needs_piw
+def test_converts_channels_and_time_points(tmp_path):
+    import h5py
+
+    path = dataset(tmp_path, series("tif", tag="ct"))
+    out = convert(path)
+    with h5py.File(out, "r") as f:
+        for t in range(2):
+            for c in range(2):
+                g = f"/DataSet/ResolutionLevel 0/TimePoint {t}/Channel {c}"
+                assert "Data" in f[g], f"{g} has no Data."
+                # the histogram range covers the channel's intensities
+                assert float(attr(f, g, "HistogramMax")) == 600 + 1000 * t + 500 * c
+        assert int(attr(f, "/DataSetInfo/TimeInfo", "DatasetTimePoints")) == 2
+        assert attr(f, "/DataSetInfo/Channel 0", "Name") == "CamA"
+    pj = json.loads((Path(path) / "imaris" / "parameters.json").read_text())
+    assert pj["pixelSizes"] == [0.108, 0.108, 0.2]
+    assert pj["blockSize"] == [16, 16, 16]
+
+
+@needs_piw
+def test_voxel_sizes_are_written(tmp_path):
+    import h5py
+
+    out = convert(dataset(tmp_path, series("tif", tag="vs")))
+    with h5py.File(out, "r") as f:
+        g = "/DataSetInfo/Image"
+        dims = [float(attr(f, g, q)) for q in "XYZ"]
+        ext = [float(attr(f, g, f"ExtMax{i}")) - float(attr(f, g, f"ExtMin{i}")) for i in range(3)]
+    # Imaris X is the image's y, Y its x, Z its z: [0.108 0.108 0.2]
+    assert np.allclose(np.divide(ext, dims), PIXEL_SIZES, rtol=1e-6)
+    assert dims == [40, 32, 20]
+
+
+def _bundled_gomp(package: str, libs_name: str) -> list[str]:
+    """the libgomp files a package's wheel bundles (``libs_name`` in site-packages), without
+    importing it"""
+    import importlib.util
+
+    try:
+        spec = importlib.util.find_spec(package)
+    except (ImportError, ValueError):
+        return []
+    if spec is None or not spec.origin:
+        return []
+    origin = Path(spec.origin)
+    # (a package's folder, or a single module, sits in site-packages beside <package>.libs)
+    root = origin.parent.parent if spec.submodule_search_locations else origin.parent
+    libs = root / libs_name
+    if not libs.is_dir():
+        return []
+    return sorted(p.name for p in libs.iterdir() if p.name.startswith("libgomp"))
+
+
+def read_volume(path, t=0, c=0):
+    import parallel_imaris_writer as piw
+
+    return piw.read_ims(str(path), 0, t, c, order="C")
+
+
+@needs_piw
+@pytest.mark.parametrize("layout", ["matlab", "native"])
+def test_bbox_crops_the_box_of_the_definition(tmp_path, layout):
+    # inputBbox is 1-based and inclusive, PIW's box 0-based and end-exclusive: the first voxel of
+    # the box holds the crop's maximum; the voxels just before and just past it are larger
+    make = series("zarr", nt=1, marks=True, tag="bx", layout=layout)
+    a = dataset(tmp_path, make, "a")
+    conv_matlab(a, *STD, "zarrFile", True, "inputBbox", [2, 3, 4, 11, 12, 13], *LOCAL)
+    b = dataset(tmp_path, make, "b")
+    convert(b, "zarr", input_bbox=(3, 1, 2, 13, 11, 12))
+    va = read_volume(Path(a) / "imaris" / f"{first_name()}.ims")
+    vb = read_volume(Path(b) / "imaris" / f"{first_name()}.ims")
+    want = volume(SHAPE, "uint16", "bx", 0, 0).copy()
+    want[3, 1, 2] = 5000
+    assert va.shape == (10, 10, 10) and va.max() == 5000 and va[0, 0, 0] == 5000
+    np.testing.assert_array_equal(va, vb)
+    want[2, 0, 1], want[13, 11, 12] = 6000, 7000
+    np.testing.assert_array_equal(va, want[3:13, 1:11, 2:12])
+
+
+@needs_piw
+def test_bbox_of_tiff_input_is_cropped(tmp_path):
+    # MATLAB refuses it (bboxOfTiffInputIsRefused: the bundled converter cropped tiff wrong);
+    # PIW 1.2.0 crops it as zarr input
+    from petakit5d.testing.content import ims_content
+
+    t = dataset(tmp_path, series("tif", nt=1, marks=True, tag="bx"), "t")
+    z = dataset(tmp_path, series("zarr", nt=1, marks=True, tag="bx"), "z")
+    box = (3, 1, 2, 13, 11, 12)
+    ft, fz = convert(t, input_bbox=box), convert(z, "zarr", input_bbox=box)
+    ct, cz = ims_content(ft), ims_content(fz)
+    assert ct["dsets"] == cz["dsets"]
+    assert read_volume(ft)[0, 0, 0] == 5000
+
+
+@needs_piw
+@pytest.mark.parametrize("layout", ["matlab", "native"])
+def test_zarr_input(tmp_path, layout):
+    # both zarr layouts and tiff give the same file; voxel sizes of three values, so that a y/x
+    # (or z) swap on either zarr path shows
+    import h5py
+
+    from petakit5d.testing.content import ims_content, ims_digest
+
+    sizes = (1.9, 0.7, 0.3)  # (dz, dy, dx)
+    z = convert(
+        dataset(tmp_path, series("zarr", layout=layout, tag="zi"), "z"), "zarr", pixel_sizes=sizes
+    )
+    t = convert(dataset(tmp_path, series("tif", tag="zi"), "t"), pixel_sizes=sizes)
+    assert ims_digest(ims_content(z)) == ims_digest(ims_content(t))
+    np.testing.assert_array_equal(read_volume(z, 1, 1), volume(SHAPE, "uint16", "zi", 1, 1))
+    with h5py.File(z, "r") as f:
+        g = "/DataSetInfo/Image"
+        ext = [float(attr(f, g, f"ExtMax{i}")) - float(attr(f, g, f"ExtMin{i}")) for i in range(3)]
+        dims = [float(attr(f, g, q)) for q in "XYZ"]
+    # Imaris X is the image's y (ny 40, dy 0.7), Y its x (nx 32, dx 0.3), Z its z (nz 20, 1.9)
+    assert dims == [40, 32, 20]
+    assert np.allclose(np.divide(ext, dims), [0.7, 0.3, 1.9], rtol=1e-6)
+
+
+@needs_piw
+def test_native_zarr_equals_matlab_zarr_of_the_oracle_cases(tmp_path):
+    # the oracle cases tie MATLAB's zarr (conv.zarr.series, conv.zarr.bbox) to MATLAB's run
+    from petakit5d.testing.content import ims_content
+
+    for tag, kw, args in (
+        ("s", {}, {}),
+        ("bx", {"nt": 1, "marks": True}, {"input_bbox": (3, 1, 2, 13, 11, 12)}),
+    ):
+        args = {**args, "pixel_sizes": (1.9, 0.7, 0.3)}
+        m = convert(dataset(tmp_path, series("zarr", tag=tag, **kw), f"m{tag}"), "zarr", **args)
+        n = convert(
+            dataset(tmp_path, series("zarr", tag=tag, layout="native", **kw), f"n{tag}"),
+            "zarr",
+            **args,
+        )
+        assert ims_content(m) == ims_content(n)
+
+
+@needs_piw
+def test_image_size_is_not_padded_to_blocks(tmp_path):
+    # MATLAB's KnownIssue (the bundled converter padded the size to blocks): PIW 1.2.0 writes the
+    # image's size, and the histogram counts its voxels only
+    import h5py
+
+    out = convert(dataset(tmp_path, series("tif", tag="pd")))
+    with h5py.File(out, "r") as f:
+        g = "/DataSet/ResolutionLevel 0/TimePoint 0/Channel 0"
+        sz = [int(attr(f, g, f"ImageSize{q}")) for q in "XYZ"]
+        assert sz == [40, 32, 20]
+        assert int(np.asarray(f[g + "/Histogram"]).sum()) == 40 * 32 * 20
+
+
+@needs_piw
+def test_creator_and_version_are_pivs(tmp_path):
+    import h5py
+    import parallel_imaris_writer as piw
+
+    out = convert(dataset(tmp_path, series("tif", nt=1, tag="cv")))
+    with h5py.File(out, "r") as f:
+        g = "/DataSetInfo/ImarisDataSet"
+        assert attr(f, g, "Creator") == "parallelimariswriter"
+        assert attr(f, g, "Version") == piw.__version__
+
+
+@needs_piw
+def test_types_convert(tmp_path):
+    for cls in ("uint8", "uint32", "single"):
+        out = convert(dataset(tmp_path, series("tif", shape=(5, 9, 7), cls=cls, tag=cls), cls))
+        v = read_volume(out, 1, 1)
+        np.testing.assert_array_equal(v, volume((5, 9, 7), cls, cls, 1, 1))
+
+
+@needs_piw
+def test_zarr_v3_sharded_input(tmp_path):
+    # the port's sharded arrays are Zarr v3: converted as its other zarr arrays
+    from petakit5d.io import write_zarr
+    from petakit5d.testing.content import ims_content
+
+    d = tmp_path / "v3"
+    d.mkdir()
+    for t in range(2):
+        for c, cam in enumerate(CAMS):
+            write_zarr(
+                volume(SHAPE, "uint16", "v3", t, c),
+                str(d / f"{first_name(cam, t)}.zarr"),
+                block_size=(8, 16, 16),
+                shard_size=(16, 32, 32),
+            )
+    assert (d / f"{first_name()}.zarr" / "zarr.json").is_file()
+    v3 = convert(str(d) + "/", "zarr")
+    t = convert(dataset(tmp_path, series("tif", tag="v3"), "t"))
+    assert ims_content(v3)["dsets"] == ims_content(t)["dsets"]
+
+
+@needs_piw
+def test_a_second_writer_keeps_the_published_result(tmp_path):
+    path = dataset(tmp_path, series("tif", nt=1, tag="sw"))
+    out = convert(path)
+    before = out.read_bytes()
+    # the task of another call finds the result and returns; a task that wrote already keeps it
+    imaris.convert_dataset_to_ims(
+        [path],
+        ["CamA", "CamB"],
+        str(out.parent / f"{first_name()}_other.ims"),
+        str(out),
+        zarr_file=False,
+        pixel_sizes=[0.2, 0.108, 0.108],
+        block_size=[16, 16, 16],
+        input_bbox=None,
+        input_axes="yxz",
+    )
+    assert out.read_bytes() == before
+    assert sorted(p.name for p in out.parent.iterdir()) == [
+        f"{first_name()}.ims",
+        "parameters.json",
+        "parameters.mat",
+        "timepoints.txt",
+    ]
+
+
+@needs_piw
+@pytest.mark.skipif(
+    not os.path.exists("/proc/self/maps"), reason="mapped libraries are read from /proc"
+)
+@pytest.mark.xfail(
+    _bundled_gomp("parallel_imaris_writer", "parallel_imaris_writer.libs")
+    != _bundled_gomp("cppzarr", "cpp_zarr.libs"),
+    strict=True,
+    raises=AssertionError,
+    reason="Parallel_Imaris_Writer's candidate 1.2.0 wheel bundles libgomp-6a29c32d, cpp-tiff's "
+    "and cpp-zarr's 1.8.1 wheels libgomp-e985bcbb: two OpenMP runtimes. PIW's release wheel "
+    "bundles libgomp-e985bcbb (PIW's session), so with 1.2.0 from PyPI this test runs and passes",
+)
+def test_one_openmp_runtime_after_a_conversion(tmp_path):
+    # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux)
+    path = dataset(tmp_path, series("tif", nt=1, tag="gomp"))
+    code = (
+        "import sys, os\n"
+        "import cpptiff, cppzarr\n"
+        "from petakit5d.tools import imaris_conversion_dataset as f\n"
+        "f(sys.argv[1], channel_patterns=('CamA', 'CamB'), parse_cluster=False, cpus_per_task=2)\n"
+        "libs = set()\n"
+        "for line in open('/proc/self/maps'):\n"
+        "    p = line.split(None, 5)\n"
+        "    n = os.path.basename(p[5].strip()) if len(p) == 6 else ''\n"
+        "    if n.startswith(('libgomp', 'libomp', 'libiomp5')):\n"
+        "        libs.add(n)\n"
+        "print(sorted(libs))\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code, path], capture_output=True, text=True, check=True
+    )
+    libs = eval(r.stdout.strip().splitlines()[-1])  # noqa: S307 (our own output)
+    assert len(libs) == 1, libs
+
+
+# ---------------------------------------------------------------------------------------------
+# with the stand-in: what PIW is given, names, files, the framework
+# ---------------------------------------------------------------------------------------------
+
+
+def test_piw_gets_the_values_in_zyx(tmp_path, fake_piw):
+    # converterArgumentsHaveNoSpaces' intent: the values arrive whole and in the right order
+    from petakit5d.core.threads import resolve_threads
+
+    path = dataset(tmp_path, series("tif", tag="na"))
+    conv_matlab(path, *AB, "pixelSizes", [0.108, 0.108, 10.5], "blockSize", [8, 8, 128], *LOCAL)
+    (c,) = fake_piw.calls
+    assert c["voxel_size"] == (10.5, 0.108, 0.108)
+    assert c["block_size"] == (128, 8, 8)
+    assert c["channel_patterns"] == ["CamA", "CamB"]
+    assert c["folders"] == [path]
+    assert (c["order"], c["input_axes"], c["x_on_imaris_x"], c["reader"]) == (
+        "C",
+        "yxz",
+        False,
+        "tiff",
+    )
+    assert c["input_bbox"] is None and c["process_block_size"] is None
+    assert c["num_threads"] == resolve_threads()
+
+
+def test_voxel_sizes_go_through_matlabs_text(tmp_path, fake_piw):
+    # MATLAB passes them as '%.20f,' text: a value that is not a short decimal arrives rounded
+    from petakit5d.core.text import sprintf, str2double
+
+    path = dataset(tmp_path, series("tif", nt=1, tag="tx"))
+    v = 1.2345678901234567e-7
+    conv_matlab(path, *AB, "pixelSizes", [v, 0.1 + 0.2, 1 / 3], *LOCAL)
+    want = tuple(str2double(sprintf("%.20f", x)) for x in (1 / 3, v, 0.1 + 0.2))
+    assert fake_piw.calls[0]["voxel_size"] == want
+    assert want[1] != v
+
+
+def test_zarr_layouts_give_their_axes(tmp_path, fake_piw):
+    for layout, axes in (("matlab", "yxz"), ("native", "zyx")):
+        path = dataset(tmp_path, series("zarr", layout=layout, nt=1, tag="ax"), layout)
+        conv_matlab(path, *AB, "zarrFile", True, "inputBbox", [2, 3, 4, 11, 12, 13], *LOCAL)
+        c = fake_piw.calls[-1]
+        assert (c["reader"], c["input_axes"]) == ("zarr", axes)
+        assert c["input_bbox"] == (3, 1, 2, 13, 11, 12)
+
+
+def test_names_parameters_and_timepoints(tmp_path, fake_piw):
+    path = dataset(tmp_path, series("tif", tag="nm"))
+    conv_matlab(path, *STD, "uuid", "u42", *LOCAL)
+    ims = Path(path) / "imaris"
+    (c,) = fake_piw.calls
+    assert c["file_name"] == f"{ims}/{first_name()}_u42.ims"
+    assert (ims / f"{first_name()}.ims").read_bytes() == b"ims"
+    pj = json.loads((ims / "parameters.json").read_text())
+    assert pj["uuid"] == "u42" and pj["pixelSizes"] == PIXEL_SIZES
+    assert pj["channelPatterns"] == ["CamA", "CamB"] and pj["inputBbox"] == []
+    lines = (ims / "timepoints.txt").read_text().splitlines()
+    assert lines == [
+        f"Folder Names: {path}",
+        "Channel Pattern: CamA",
+        f"{path}/{first_name()}.tif",
+        f"{path}/{first_name(t=1)}.tif",
+        "Channel Pattern: CamB",
+        f"{path}/{first_name('CamB')}.tif",
+        f"{path}/{first_name('CamB', 1)}.tif",
+    ]
+    # an existing result: nothing is converted; the parameters files are written again
+    (ims / "parameters.json").unlink()
+    conv_matlab(path, *STD, *LOCAL)
+    assert len(fake_piw.calls) == 1 and (ims / "parameters.json").is_file()
+    assert len((ims / "timepoints.txt").read_text().splitlines()) == 7
+
+
+def task_args(path, out):
+    return {
+        "folders": [path],
+        "channel_patterns": ["CamA", "CamB"],
+        "tmp_fullpath": str(out.parent / f"{first_name()}_u9.ims"),
+        "out_fullpath": str(out),
+        "zarr_file": False,
+        "pixel_sizes": [0.2, 0.108, 0.108],
+        "block_size": [16, 16, 16],
+        "input_bbox": None,
+        "input_axes": "yxz",
+    }
+
+
+def test_a_task_whose_result_exists_does_nothing(tmp_path, fake_piw):
+    path = dataset(tmp_path, series("tif", nt=1, tag="te"))
+    out = Path(path) / "imaris" / f"{first_name()}.ims"
+    out.parent.mkdir()
+    out.write_bytes(b"published")
+    imaris.convert_dataset_to_ims(**task_args(path, out))
+    assert fake_piw.calls == [] and out.read_bytes() == b"published"
+    assert sorted(p.name for p in out.parent.iterdir()) == [out.name]
+
+
+def test_a_second_writer_keeps_the_first_result(tmp_path, fake_piw, monkeypatch):
+    # another writer publishes while this task converts: its result is kept, this one removed
+    path = dataset(tmp_path, series("tif", nt=1, tag="tw"))
+    out = Path(path) / "imaris" / f"{first_name()}.ims"
+    out.parent.mkdir()
+    convert = fake_piw.convert_to_ims
+
+    def racing(file_name, **kw):
+        convert(file_name, **kw)
+        out.write_bytes(b"the other writer's")
+
+    monkeypatch.setattr(fake_piw, "convert_to_ims", racing)
+    imaris.convert_dataset_to_ims(**task_args(path, out))
+    assert out.read_bytes() == b"the other writer's"
+    assert sorted(p.name for p in out.parent.iterdir()) == [out.name, "timepoints.txt"]
+
+
+def test_overwrite_removes_the_result_folder(tmp_path, fake_piw):
+    path = dataset(tmp_path, series("tif", nt=1, tag="ow"))
+    ims = Path(path) / "imaris"
+    ims.mkdir()
+    (ims / "old.txt").write_text("old")
+    conv_matlab(path, *AB, "overwrite", [True, False], *LOCAL)
+    assert not (ims / "old.txt").exists() and (ims / f"{first_name()}.ims").is_file()
+
+
+def test_master_compute_is_passed_to_the_framework(tmp_path, fake_piw, spy):
+    path = dataset(tmp_path, series("tif", tag="mc"))
+    for mc in (False, True):
+        conv_matlab(path, *AB, "parseCluster", False, "masterCompute", mc, "cpusPerTask", 2)
+        c = spy[-1]
+        assert c["master_compute"] is mc and c["cpus_per_task"] == 2 and c["parse_cluster"] is False
+        assert c["inputs"] == [f"{path}/{first_name()}.tif"]
+        assert c["outputs"] == [f"{path}imaris/{first_name()}.ims"]
+
+
+def test_two_datasets_and_one_without_files(tmp_path, fake_piw, spy):
+    a = dataset(tmp_path, series("tif", cams=("CamC",), tag="a"), "a")
+    b = dataset(tmp_path, series("tif", tag="b"), "b")
+    with pytest.warns(imaris.ImarisWarning, match="does not contain any file") as w:
+        conv_matlab([a, b], *AB, *LOCAL)
+    assert w[0].message.identifier == ""
+    # (the warning names the caller's line, through the MATLAB-name layer too)
+    assert w[0].filename == __file__
+    assert spy[0]["outputs"] == [f"{b}imaris/{first_name()}.ims"]
+    assert not (Path(a) / "imaris").exists()
+
+
+def test_a_dataset_in_two_folders(tmp_path, fake_piw):
+    a = dataset(tmp_path, series("tif", nt=1, tag="a"), "a")
+    b = dataset(tmp_path, series("tif", nt=1, stamps=[2000], tag="b"), "b")
+    conv_matlab([[a, b]], *AB, *LOCAL)
+    assert fake_piw.calls[0]["folders"] == [a, b]
+    assert (Path(a) / "imaris" / f"{first_name()}.ims").is_file()
+    assert not (Path(b) / "imaris").exists()
+    lines = (Path(a) / "imaris" / "timepoints.txt").read_text().splitlines()
+    assert lines[0] == f"Folder Names: {a},{b}"
+    assert lines[2:4] == [f"{a}/{first_name()}.tif", f"{b}/{first_name(stamps=[2000])}.tif"]
+
+
+def test_files_of_different_sizes_are_rejected(tmp_path, fake_piw, spy):
+    path = dataset(tmp_path, odd_size_series("zarr"))
+    with pytest.raises(imaris.ImarisError) as e:
+        conv_matlab(path, *AB, "zarrFile", True, *LOCAL)
+    assert e.value.identifier == "XR_imaris_conversion_data_wrapper:sizeMismatch"
+    assert f"{path}{first_name(t=2)}.zarr: [40 32 24]" in str(e.value)
+    assert spy == [] and not (Path(path) / "imaris").exists()
+    # a box inside all of them
+    conv_matlab(path, *AB, "zarrFile", True, "inputBbox", [1, 1, 1, 10, 10, 10], *LOCAL)
+    assert len(spy) == 1
+    # a box past the smaller files (and an open end)
+    for end in (SHAPE[0] + 1, np.inf):
+        with pytest.raises(imaris.ImarisError, match="does not contain inputBbox") as e:
+            conv_matlab(path, *AB, "zarrFile", True, "inputBbox", [1, 1, 1, 10, 10, end], *LOCAL)
+        assert e.value.identifier == "XR_imaris_conversion_data_wrapper:sizeMismatch"
+
+
+def port_error(tmp_path, name, make, *args, fmt="tif", **kw):
+    n = len(list(tmp_path.glob(f"{name}*")))
+    path = dataset(tmp_path, make, f"{name}{n}")
+    with pytest.raises(imaris.ImarisError) as e:
+        if kw:
+            imaris.imaris_conversion_dataset(
+                path,
+                channel_patterns=("CamA", "CamB"),
+                zarr_file=fmt == "zarr",
+                parse_cluster=False,
+                **kw,
+            )
+        else:
+            conv_matlab(path, *AB, "zarrFile", fmt == "zarr", *args, *LOCAL)
+    assert e.value.identifier == f"petakit5d:imaris:{name}", e.value
+    assert not (Path(path) / "imaris").exists(), "A result folder was made."
+    return str(e.value)
+
+
+def test_the_ports_errors_come_before_any_output(tmp_path, fake_piw, spy):
+    s = series("tif", nt=1, shape=(4, 6, 5), tag="er")
+    port_error(tmp_path, "converterPath", s, "converterPath", "/opt/converter")
+    i16 = [(f"{first_name(c)}.tif", np.zeros((4, 6, 5), np.int16)) for c in CAMS]
+    msg = port_error(tmp_path, "unsupportedType", series("tif", nt=0, extra=i16))
+    assert "int16" in msg and "uint16 or single" in msg
+    mixed = [
+        (f"{first_name()}.tif", np.zeros((4, 6, 5), np.uint8)),
+        (f"{first_name('CamB')}.tif", np.zeros((4, 6, 5), np.uint16)),
+    ]
+    port_error(tmp_path, "typeMismatch", series("tif", nt=0, extra=mixed))
+
+    def layouts(folder):
+        synth.write_zarr(
+            Path(folder) / f"{first_name()}.zarr", np.zeros((4, 6, 5), np.uint16), layout="matlab"
+        )
+        synth.write_zarr(
+            Path(folder) / f"{first_name('CamB')}.zarr",
+            np.zeros((4, 6, 5), np.uint16),
+            layout="native",
+        )
+
+    port_error(tmp_path, "mixedLayouts", layouts, fmt="zarr")
+    # a start of 0 (MATLAB's form), an end before its start, an open end with one file
+    port_error(tmp_path, "badBbox", s, "inputBbox", [0, 1, 1, 3, 3, 3])
+    port_error(tmp_path, "badBbox", s, "inputBbox", [3, 1, 1, 2, 3, 3])
+    one = series("tif", nt=1, cams=("CamA",), shape=(4, 6, 5), tag="one")
+    port_error(tmp_path, "badBbox", one, "inputBbox", [1, 1, 1, 7, 3, 3])
+    port_error(tmp_path, "badValue", s, "pixelSizes", [0.1, -0.1, 0.2])
+    port_error(tmp_path, "badValue", s, "blockSize", [8, 0, 8])
+    port_error(tmp_path, "badValue", s, process_block_size=(2, 2.5, 2))
+    unequal = series(
+        "tif",
+        nt=1,
+        tag="uq",
+        shape=(4, 6, 5),
+        extra=[(f"{first_name(t=1)}.tif", np.zeros((4, 6, 5), np.uint16))],
+    )
+    msg = port_error(tmp_path, "inputFiles", unequal)
+    assert "different numbers of files" in msg
+    assert spy == [] and fake_piw.calls == []
+
+
+def test_a_pattern_without_files_is_refused(tmp_path, fake_piw):
+    # MATLAB makes the folder and the parameters files, then the converter fails and MATLAB
+    # returns normally (conv.pattern_without_files); the port refuses it before
+    path = dataset(tmp_path, series("tif", nt=1, tag="pw"), "inputFiles")
+    with pytest.raises(imaris.ImarisError, match='pattern "CamC"') as e:
+        conv_matlab(path, "channelPatterns", ["CamA", "CamB", "CamC"], *LOCAL)
+    assert e.value.identifier == "petakit5d:imaris:inputFiles"
+    assert not (Path(path) / "imaris").exists()
+
+
+def test_a_failed_conversion_raises_once_and_leaves_no_markers(tmp_path, fake_piw, monkeypatch):
+    # local mode: the conversion runs once, the wrapper raises with PIW's message, and neither
+    # the framework's marker, timepoints.txt nor the task's error file is left
+    def broken(file_name, **kw):
+        fake_piw.calls.append({"file_name": file_name, **kw})
+        raise RuntimeError("a truncated chunk")
+
+    monkeypatch.setattr(fake_piw, "convert_to_ims", broken)
+    path = dataset(tmp_path, series("tif", nt=1, tag="fc"))
+    with pytest.raises(imaris.ImarisError, match="a truncated chunk") as e:
+        conv_matlab(path, *AB, *LOCAL)
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert len(fake_piw.calls) == 1
+    assert sorted(p.name for p in (Path(path) / "imaris").iterdir()) == [
+        "parameters.json",
+        "parameters.mat",
+    ]
+
+
+@pytest.fixture
+def cluster_here(fake_slurm, monkeypatch):
+    """a fake Slurm on PATH, this process not counted as a Slurm job (the master's memory check),
+    and the cluster loop's clock virtual (its pauses take no time)"""
+    from petakit5d.jobs import cluster
+    from petakit5d.testing.slurm_fake import SLURM_JOB_VARIABLES
+
+    for name in SLURM_JOB_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    now = [1000.0]
+
+    def sleep(seconds):
+        now[0] += seconds + 0.01
+
+    monkeypatch.setattr(cluster, "_clock", lambda: now[0])
+    monkeypatch.setattr(cluster, "_sleep", sleep)
+    return fake_slurm
+
+
+def failing(fake):
+    def broken(file_name, **kw):
+        fake.calls.append({"file_name": file_name, **kw})
+        raise RuntimeError("a truncated chunk")
+
+    return broken
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
+def test_one_dataset_on_a_cluster_converts_once_in_this_process(
+    tmp_path, fake_piw, monkeypatch, cluster_here
+):
+    # the defaults on a cluster (parseCluster, masterCompute): one dataset runs in this process,
+    # once, and a failure raises without a job
+    monkeypatch.setattr(fake_piw, "convert_to_ims", failing(fake_piw))
+    path = dataset(tmp_path, series("tif", nt=1, tag="oc"))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    with pytest.raises(imaris.ImarisError, match="a truncated chunk") as e:
+        conv_matlab(path, *AB, "jobLogDir", str(logs))
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert len(fake_piw.calls) == 1 and cluster_here.call_count("sbatch") == 0
+    assert sorted(p.name for p in (Path(path) / "imaris").iterdir()) == [
+        "parameters.json",
+        "parameters.mat",
+    ]
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
+def test_jobs_that_leave_no_file_make_the_wrapper_raise(tmp_path, fake_piw, cluster_here):
+    # cluster mode through the framework's own loop: the fake Slurm's jobs run nothing, so the
+    # two datasets' files are missing after the jobs' tries; the call raises, and leaves no
+    # marker
+    a = dataset(tmp_path, series("tif", nt=1, tag="ja"), "a")
+    b = dataset(tmp_path, series("tif", nt=1, tag="jb"), "b")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"maxTrialNum": 1}))
+    with pytest.raises(imaris.ImarisError, match="2 of 2 Imaris files were not written") as e:
+        conv_matlab(
+            [a, b],
+            *AB,
+            "masterCompute",
+            False,
+            "jobLogDir",
+            str(logs),
+            "configFile",
+            str(config),
+        )
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert cluster_here.call_count("sbatch") >= 1 and fake_piw.calls == []
+    for d in (a, b):
+        assert sorted(p.name for p in (Path(d) / "imaris").iterdir()) == [
+            "parameters.json",
+            "parameters.mat",
+        ]
+
+
+def test_a_done_flag_without_its_file_raises(tmp_path, fake_piw, monkeypatch):
+    # the framework counts a task whose input vanished as done; the .ims must exist too
+    from petakit5d.jobs import framework
+
+    monkeypatch.setattr(framework, "run_tasks", lambda i, o, t, **kw: [True] * len(t))
+    path = dataset(tmp_path, series("tif", nt=1, tag="dn"))
+    with pytest.raises(imaris.ImarisError, match="1 of 1 Imaris files were not written") as e:
+        conv_matlab(path, *AB, *LOCAL)
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+
+
+def test_every_dataset_is_checked_before_anything_is_made(tmp_path, fake_piw, spy):
+    good = dataset(tmp_path, series("tif", nt=1, shape=(4, 6, 5), tag="gd"), "good")
+    i16 = [(f"{first_name(c)}.tif", np.zeros((4, 6, 5), np.int16)) for c in CAMS]
+    bad = dataset(tmp_path, series("tif", nt=0, extra=i16), "bad")
+    with pytest.raises(imaris.ImarisError) as e:
+        conv_matlab([good, bad], *AB, *LOCAL)
+    assert e.value.identifier == "petakit5d:imaris:unsupportedType"
+    assert not (Path(good) / "imaris").exists() and not (Path(bad) / "imaris").exists()
+    assert spy == []
+
+
+@pytest.mark.parametrize("shards", [None, [16, 16, 16]])
+def test_zarr_v3_arrays_in_f_order_are_refused(tmp_path, fake_piw, spy, shards):
+    # Zarr v3 arrays in F order ([ny nx nz] for MATLAB's data, sharded or not) have a transpose
+    # codec, which the port's readers do not take into account: refused before any output, also
+    # before MATLAB's size check misreads their sizes
+    import cppzarr
+
+    d = tmp_path / "v3"
+    d.mkdir()
+    for c, cam in enumerate(CAMS):
+        a = to_matlab(volume((8, 20, 16), "uint16", "v3m", 0, c))
+        cppzarr.write_zarr(
+            str(d / f"{first_name(cam)}.zarr"),
+            np.asfortranarray(a),
+            chunks=[8, 8, 8],
+            order="F",
+            zarr_format=3,
+            shards=shards,
+        )
+    meta = json.loads((d / f"{first_name()}.zarr" / "zarr.json").read_text())
+    assert "transpose" in json.dumps(meta["codecs"])
+    for box in ([], [1, 1, 1, 10, 10, 6]):
+        with pytest.raises(imaris.ImarisError, match="transpose codec") as e:
+            conv_matlab(str(d) + "/", *AB, "zarrFile", True, "inputBbox", box, *LOCAL)
+        assert e.value.identifier == "petakit5d:imaris:unsupportedLayout"
+    assert not (d / "imaris").exists() and spy == [] and fake_piw.calls == []
+
+
+def identity_transposed_v3(folder: Path, sharded: bool, tag: str) -> None:
+    """the port's (z, y, x) Zarr v3 arrays with an identity transpose codec written into their
+    zarr.json (the port's writer writes none): at the top, or inside the sharding codec"""
+    import cppzarr
+
+    folder.mkdir()
+    for t in range(2):
+        for c, cam in enumerate(CAMS):
+            p = folder / f"{first_name(cam, t)}.zarr"
+            cppzarr.write_zarr(
+                str(p),
+                volume(SHAPE, "uint16", tag, t, c),
+                chunks=[8, 16, 16],
+                order="C",
+                zarr_format=3,
+                shards=[16, 32, 32] if sharded else None,
+            )
+            meta = json.loads((p / "zarr.json").read_text())
+            identity = {"name": "transpose", "configuration": {"order": [0, 1, 2]}}
+            codecs = meta["codecs"]
+            if sharded:
+                (shard,) = [x for x in codecs if x["name"] == "sharding_indexed"]
+                codecs = shard["configuration"]["codecs"]
+            codecs.insert(0, identity)
+            (p / "zarr.json").write_text(json.dumps(meta))
+
+
+@pytest.mark.parametrize("sharded", [False, True])
+def test_an_identity_transpose_is_not_refused(tmp_path, fake_piw, sharded):
+    d = tmp_path / "v3i"
+    identity_transposed_v3(d, sharded, "v3i")
+    conv_matlab(str(d) + "/", *AB, "zarrFile", True, *LOCAL)
+    (c,) = fake_piw.calls
+    assert (c["reader"], c["input_axes"]) == ("zarr", "zyx")
+
+
+@needs_piw
+@pytest.mark.parametrize("sharded", [False, True])
+def test_an_identity_transpose_converts_as_tiff(tmp_path, sharded):
+    from petakit5d.testing.content import ims_content
+
+    d = tmp_path / "v3i"
+    identity_transposed_v3(d, sharded, "v3c")
+    z = convert(str(d) + "/", "zarr", pixel_sizes=(1.9, 0.7, 0.3))
+    t = convert(dataset(tmp_path, series("tif", tag="v3c"), "t"), pixel_sizes=(1.9, 0.7, 0.3))
+    assert ims_content(z)["dsets"] == ims_content(t)["dsets"]
+    assert ims_content(z)["attrs"] == ims_content(t)["attrs"]
+
+
+def test_matlab_errors_need_no_extra(tmp_path, monkeypatch, spy):
+    # MATLAB's checks come before PIW is imported
+    monkeypatch.setitem(sys.modules, "parallel_imaris_writer", None)
+    path = dataset(tmp_path, odd_size_series("tif"))
+    with pytest.raises(imaris.ImarisError) as e:
+        conv_matlab(path, *AB, *LOCAL)
+    assert e.value.identifier == "XR_imaris_conversion_data_wrapper:sizeMismatch"
+
+
+def test_the_missing_extra_says_how_to_install_it(tmp_path, monkeypatch, spy):
+    monkeypatch.setitem(sys.modules, "parallel_imaris_writer", None)
+    assert not imaris.imaris_available()
+    path = dataset(tmp_path, series("tif", nt=1, shape=(4, 6, 5), tag="mx"))
+    with pytest.raises(ImportError, match=r'pip install "petakit5d\[imaris\]"'):
+        conv_matlab(path, *AB, *LOCAL)
+    assert not (Path(path) / "imaris").exists() and spy == []
+
+
+def test_an_older_piw_is_refused(monkeypatch):
+    import types
+
+    old = types.ModuleType("parallel_imaris_writer")
+    old.__version__ = "1.1.0"
+    monkeypatch.setitem(sys.modules, "parallel_imaris_writer", old)
+    with pytest.raises(ImportError, match=r"1\.2\.0 or newer \(found 1\.1\.0\)"):
+        imaris._piw()
+    assert imaris._version("1.2.0rc1") == (1, 2, 0) and imaris._version("2.0") == (2, 0)
+
+
+def test_importing_the_module_imports_neither_piw_nor_h5py():
+    code = (
+        "import sys\n"
+        "import petakit5d.tools\n"
+        "import petakit5d.tools.imaris\n"
+        "from petakit5d.tools import imaris_conversion_dataset, imaris_available\n"
+        "imaris_available()\n"
+        "print([m for m in ('parallel_imaris_writer', 'h5py') if sys.modules.get(m) is not None])\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code], capture_output=True, text=True, check=True)
+    assert r.stdout.strip() == "[]"
+
+
+def test_registration():
+    from petakit5d.params.registry import REGISTRY
+
+    spec = REGISTRY.find("XR_imaris_conversion_data_wrapper")
+    assert spec.python_name == "petakit5d.tools.imaris.imaris_conversion_dataset"
+    assert spec.param("cpusPerTask").default == 24
+    assert spec.param("processBlockSize").python_only
+    kw = spec.bind_matlab(
+        [
+            "d",
+            "pixelSizes",
+            [0.108, 0.108, 0.2],
+            "blockSize",
+            [8, 16, 32],
+            "inputBbox",
+            [2, 3, 4, 11, 12, 13],
+        ]
+    )
+    assert kw["pixel_sizes"] == (0.2, 0.108, 0.108)
+    assert kw["block_size"] == (32, 8, 16)
+    assert kw["input_bbox"] == (3, 1, 2, 13, 11, 12)
+
+
+def test_matlab_size_check_prints_matlabs_sizes(tmp_path):
+    path = dataset(tmp_path, odd_size_series("tif"))
+    files = [f"{path}{first_name()}.tif", f"{path}{first_name(t=2)}.tif"]
+    with pytest.raises(imaris.ImarisError, match=r"\[40 32 20\].*\[40 32 24\]"):
+        imaris.check_image_sizes(files, None)
+    with pytest.raises(imaris.ImarisError, match=r"inputBbox \[1 1 1 10 10 21\]"):
+        imaris.check_image_sizes(files, (0, 0, 0, 21, 10, 10))
+    imaris.check_image_sizes(files, (0, 0, 0, 20, 40, 32))
+    imaris.check_image_sizes(files[:1], None)
+
+
+def test_volume_is_the_matlab_form_of_the_case_data():
+    # the inputs' (z, y, x) volumes are MATLAB's [40 32 20] images
+    assert to_matlab(volume(SHAPE, "uint16", "s")).shape == (40, 32, 20)

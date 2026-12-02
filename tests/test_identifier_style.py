@@ -120,6 +120,9 @@ MATLAB_COPIED = {
         "XR_stitching_frame_zarr_dev_v1:stitchedSize",
         "XR_stitching_frame_zarr_dev_v1:tileSizes",
     ),
+    "microscopeDataProcessing/tools/Imaris/XR_imaris_conversion_data_wrapper.m": (
+        "XR_imaris_conversion_data_wrapper:sizeMismatch",
+    ),
     "microscopeDataProcessing/tools/MIP/mex/max_pooling_3d_mex.cpp": (
         "mat:dataTypeError",
         "pooling:inputError",

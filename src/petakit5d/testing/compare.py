@@ -2759,6 +2759,8 @@ def file_kind(rel: str, is_dir: bool = False) -> str:
         return "png"
     if ext == ".pdf":
         return "pdf"
+    if ext == ".ims":
+        return "ims"
     if ext in TEXT_EXT:
         return "text"
     return "bytes"
@@ -3116,6 +3118,29 @@ class _Side:
 
         return self._get("materr", check)
 
+    def ims(self) -> dict | None:
+        """an Imaris file's content (testing.content.ims_content: groups, attributes, datasets
+        decoded), from the file or the manifest's descriptor; None: not an HDF5 file"""
+        if not self.has_file:
+            if self.d("unreadable"):
+                return None
+            return {
+                "sha": self.d("sha"),
+                "attrs": self.d("attrs", {}),
+                "dsets": self.d("dsets", {}),
+                "undecided": False,
+            }
+
+        def load():
+            from petakit5d.testing.content import ims_content, ims_digest
+
+            c = ims_content(self.it.path)
+            if c is not None:
+                c["sha"] = ims_digest(c)
+            return c
+
+        return self._get("ims", load)
+
     def zarr_meta(self) -> dict[str, str]:
         if not self.has_file:
             return self.d("meta", {})
@@ -3174,6 +3199,17 @@ class _Side:
             d["sha"] = self.png_sha()
         elif k == "pdf":
             d["sha"] = self.pdf_sha()
+        elif k == "ims":
+            c = self.ims()
+            if c is None:
+                d["sha"], d["unreadable"] = self.sha(), "not an HDF5 file"
+            elif c["undecided"]:
+                raise RuntimeError(
+                    f"{self.it.rel}: the .ims voxels cannot be decoded here "
+                    "(parallel_imaris_writer or hdf5plugin is needed to describe it)"
+                )
+            else:
+                d["sha"], d["attrs"], d["dsets"] = c["sha"], c["attrs"], c["dsets"]
         elif k == "bytes":
             d["sha"] = self.sha()
         return d
@@ -3373,6 +3409,9 @@ def _cmp_file(r: _Side, a: _Side, vspec: Spec, spec: TreeSpec, path: str, rep: R
         else:
             rep.add(path, "text", _text_diff(rt, at))
         return
+    if rk == "ims":
+        _cmp_ims(r, a, vspec, path, rep)
+        return
     if rk == "png":
         if r.png_sha() != a.png_sha():
             rep.add(path, "bytes", "png content differs (time stamps not compared)")
@@ -3383,6 +3422,60 @@ def _cmp_file(r: _Side, a: _Side, vspec: Spec, spec: TreeSpec, path: str, rep: R
         return
     if r.sha() != a.sha():
         rep.add(path, "bytes", f"bytes differ: MATLAB {r.sha()[:16]}, Python {a.sha()[:16]}")
+
+
+def _cmp_ims(r: _Side, a: _Side, vspec: Spec, path: str, rep: Report) -> None:
+    """two Imaris files by content (testing.content.ims_content): attributes, groups and every
+    dataset decoded; differing Data volumes compared value by value when both files are here"""
+    rc, ac = r.ims(), a.ims()
+    if rc is None or ac is None:
+        if rc is None and ac is None:
+            if r.sha() != a.sha():
+                rep.add(path, "bytes", "neither file is an HDF5 file; the bytes differ")
+            return
+        who = "MATLAB's" if rc is None else "Python's"
+        rep.add(path, "ims", f"{who} file is not an HDF5 file; the other's is")
+        return
+    if rc["undecided"] or ac["undecided"]:
+        rep.undecide(
+            path,
+            "the .ims voxels need parallel_imaris_writer (the imaris extra) or hdf5plugin to be "
+            "decoded",
+        )
+        return
+    if rc["sha"] == ac["sha"]:
+        return
+    rows = []
+    ra, aa = rc["attrs"], ac["attrs"]
+    for k in sorted(set(ra) | set(aa)):
+        if ra.get(k) != aa.get(k):
+            rv = "absent" if k not in ra else repr(ra[k])[:80]
+            av = "absent" if k not in aa else repr(aa[k])[:80]
+            rows.append(f"attribute {k}: MATLAB {rv}, Python {av}")
+    rd, ad = rc["dsets"], ac["dsets"]
+    data_diffs = []
+    for k in sorted(set(rd) | set(ad)):
+        if rd.get(k) != ad.get(k):
+            if k not in rd or k not in ad:
+                rows.append(f"dataset {k}: {'only Python' if k not in rd else 'only MATLAB'}")
+                continue
+            (rs, rt, _), (as_, at, _) = rd[k], ad[k]
+            rows.append(
+                f"dataset {k}: MATLAB {rt} {rs}, Python {at} {as_}"
+                + (" (values differ)" if (rs, rt) == (as_, at) else "")
+            )
+            if re.search(r"/Channel \d+/Data$", k):
+                data_diffs.append(k)
+    if not rows:
+        rows.append("the groups differ")
+    rep.add(path, "ims", f"{len(rows)} difference(s) in content", *rows[:12])
+    if r.has_file and a.has_file:
+        from petakit5d.testing.content import ims_volume
+
+        for k in data_diffs[:2]:
+            rv, av = ims_volume(r.it.path, k), ims_volume(a.it.path, k)
+            if rv is not None and av is not None:
+                _cmp(_array_from_numpy(rv), _array_from_numpy(av), vspec, f"{path}{k}", rep)
 
 
 def _cmp_zarr_meta(

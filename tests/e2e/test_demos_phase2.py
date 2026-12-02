@@ -117,6 +117,7 @@ TOOLS = (
     "fft_spectrum_dataset",
     "psf_analysis_dataset",
     "fsc_analysis_dataset",
+    "imaris_conversion_dataset",
     "chromatic_shift_correction_dataset",
 )
 
@@ -134,7 +135,7 @@ def demo_data(monkeypatch, tmp_path):
 
 @pytest.fixture
 def spied_tools(monkeypatch):
-    """the four tools replaced by recorders: [(name, args, kwargs)]"""
+    """the five tools replaced by recorders: [(name, args, kwargs)]"""
     import petakit5d.tools as tools
 
     calls = []
@@ -209,6 +210,18 @@ def expected_calls(dp: str) -> list:
             },
         ),
         (
+            "imaris_conversion_dataset",
+            ([dp + "matlab_decon_omw/DSR_for_useful_tools/"],),
+            {
+                "result_dir_name": "imaris",
+                "channel_patterns": ["000x_003y_000z"],
+                "pixel_sizes": (0.108, 0.108, 0.108),
+                "zarr_file": True,
+                "block_size": (64, 64, 64),
+                **jobs,
+            },
+        ),
+        (
             "chromatic_shift_correction_dataset",
             ([dp],),
             {
@@ -241,10 +254,13 @@ def expected_calls(dp: str) -> list:
 
 
 def test_useful_tools_steps_have_the_demos_parameters(phase2, demo_data, spied_tools, monkeypatch):
-    """the four steps, in the demo's order, with MATLAB's values in Python's form"""
+    """the five steps, in the demo's order, with MATLAB's values in Python's form"""
     import _common
 
+    import petakit5d.tools as tools
+
     monkeypatch.setattr(_common, "figures_available", lambda: True)
+    monkeypatch.setattr(tools, "imaris_available", lambda: True)
     phase2("demo_useful_tools").main()
     assert spied_tools == expected_calls(demo_data)
 
@@ -254,12 +270,15 @@ def test_useful_tools_leaves_out_the_psf_analysis_without_matplotlib(
 ):
     import _common
 
+    import petakit5d.tools as tools
+
     monkeypatch.setattr(_common, "figures_available", lambda: False)
+    monkeypatch.setattr(tools, "imaris_available", lambda: False)
     phase2("demo_useful_tools").main()
-    assert [c[0] for c in spied_tools] == [TOOLS[0], TOOLS[2], TOOLS[3]]
+    assert [c[0] for c in spied_tools] == [TOOLS[0], TOOLS[2], TOOLS[4]]
     out = capsys.readouterr().out
     assert "PSF analysis: skipped (matplotlib is not installed" in out
-    assert "Imaris converter: skipped" in out
+    assert "Imaris converter: skipped (parallel_imaris_writer is not installed" in out
 
 
 def test_useful_tools_needs_the_phase1_results(phase2, demo_data, spied_tools):
@@ -329,7 +348,9 @@ def test_compare_rules(phase2):
         "figures of the phase 1 steps"
     )
     assert cmp.step_of(c + "Cropped/a.tif") is None
-    assert "Imaris" in cmp.pending(c + "matlab_decon_omw/DSR_for_useful_tools/imaris/a.ims")
+    assert cmp.step_of(c + "matlab_decon_omw/DSR_for_useful_tools/imaris/a.ims")[1] == (
+        "Imaris converter"
+    )
     assert "F6" in cmp.pending(c + "x/figures/a.fig")
     assert not cmp.pending(fft + "parameters.mat")
 
@@ -397,6 +418,9 @@ def _write_trees(root: Path, side: str, *, fft_mip, tile, flat, points, fsc, png
     (fft / "MIPs").mkdir(parents=True)
     write_tiff(fft_mip, str(fft / "MIPs" / "a_MIP_z.tif"))
     (fft / "a.zarr").write_bytes(b"")
+    imaris = cell / "matlab_decon_omw" / "DSR_for_useful_tools" / "imaris"
+    imaris.mkdir(parents=True)
+    (imaris / "a.ims").write_bytes(b"not hdf5")
     (cell / "Chromatic_Shift_Corrected").mkdir()
     write_tiff(tile, str(cell / "Chromatic_Shift_Corrected" / "a.tif"))
     fsc_dir = cell / "matlab_decon_omw_debug" / f"{TILE_B}_debug"
@@ -410,9 +434,6 @@ def _write_trees(root: Path, side: str, *, fft_mip, tile, flat, points, fsc, png
         (fsc_dir / "figures" / "fsc_res_vs_thetas_Iter_0002_decon.png").write_bytes(side.encode())
     if fig:
         (fsc_dir / "figures" / "fsc_x.fig").write_bytes(b"MATLAB 5.0 MAT-file")
-        imaris = cell / "matlab_decon_omw" / "DSR_for_useful_tools" / "imaris"
-        imaris.mkdir(parents=True)
-        (imaris / "a.ims").write_bytes(b"hdf5")
     ff = other / "Phase" / "ff_corrected_1"
     (ff / "BaSiC_flatfield").mkdir(parents=True)
     write_tiff(flat[0], str(ff / "t.tif"))
@@ -467,9 +488,8 @@ def test_compare_equal_trees(phase2, trees):
     assert (fft["matlab"], fft["identical"], fft["differing"]) == (2, 2, [])
     fsc_step = res["steps"]["useful_tools: FSC analysis"]
     assert (fsc_step["identical"], fsc_step["figures"]) == (1, 1)
-    # the Imaris output and MATLAB's .fig are listed, not compared; the phase 1 output is left
-    # to the phase 1 tool
-    assert sorted(len(v) for v in res["not_compared"].values()) == [1, 1]
+    # MATLAB's .fig is listed, not compared; the phase 1 output is left to the phase 1 tool
+    assert sorted(len(v) for v in res["not_compared"].values()) == [1]
     assert "outputs of phase 1 steps (examples/phase1/compare_demo_trees.py): 1" in text
 
 

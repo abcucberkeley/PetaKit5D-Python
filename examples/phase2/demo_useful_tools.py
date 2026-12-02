@@ -1,6 +1,7 @@
 """The Phase 2 steps of the data tools demo (MATLAB: ``demos/demo_useful_tools.m``): the FFT
-power spectra, the PSF analysis, the Fourier shell correlation (FSC) analysis and the chromatic
-shift correction, in the demo's order; one function per step, with the demo's parameters.
+power spectra, the PSF analysis, the Fourier shell correlation (FSC) analysis, the Imaris
+converter and the chromatic shift correction, in the demo's order; one function per step, with
+the demo's parameters.
 
 The demo's other steps are ``examples/phase1/demo_useful_tools.py``: run it first, on the same
 data (``PETAKIT5D_DEMO_DATA``). The FFT spectra take its deskewed decon results
@@ -8,14 +9,15 @@ data (``PETAKIT5D_DEMO_DATA``). The FFT spectra take its deskewed decon results
 results (``matlab_decon_omw_debug/``). These steps read nothing that the later steps of either
 example write, so running them after the whole phase 1 example gives MATLAB's results.
 
-Left out: the Imaris converter (``XR_imaris_conversion_data_wrapper`` is not ported yet: it waits
-for the next release of the converter, Parallel_Imaris_Writer). The Bio-Formats conversion,
+The Imaris converter needs Parallel_Imaris_Writer (the ``imaris`` extra) and is left out without
+it. The Bio-Formats conversion,
 which MATLAB's demo shows after its ``return`` (no demo images for it), is
 ``bioformats_conversion`` below, not run, as in MATLAB. The PSF analysis needs matplotlib (the
 ``figures`` extra: its results are figures) and is left out without it; the FSC analysis then
 writes no figures. Results: ``matlab_decon_omw/DS_for_useful_tools/FFT/``,
-``PSF/DS/PSFAnalysis/``, ``matlab_decon_omw_debug/<tile>_debug/FSCs/`` (and ``figures/``) and
-``Chromatic_Shift_Corrected/`` in the dataset folder.
+``PSF/DS/PSFAnalysis/``, ``matlab_decon_omw_debug/<tile>_debug/FSCs/`` (and ``figures/``),
+``matlab_decon_omw/DSR_for_useful_tools/imaris/`` and ``Chromatic_Shift_Corrected/`` in the
+dataset folder.
 """
 
 from __future__ import annotations
@@ -117,6 +119,28 @@ def fsc_analysis(data_path: str) -> None:
     )
 
 
+def imaris_conversion(data_path: str) -> None:
+    """the deskewed and rotated time series of one tile (zarr) as one Imaris file, in
+    ``DSR_for_useful_tools/imaris/``"""
+    from petakit5d.tools import imaris_conversion_dataset
+
+    imaris_conversion_dataset(
+        [data_path + "matlab_decon_omw/DSR_for_useful_tools/"],
+        result_dir_name="imaris",
+        # the demo data has several tiles: only one tile's time series
+        channel_patterns=["000x_003y_000z"],
+        # (dz, dy, dx)
+        pixel_sizes=(0.108, 0.108, 0.108),
+        zarr_file=True,
+        block_size=(64, 64, 64),
+        parse_cluster=False,
+        master_compute=True,
+        cpus_per_task=24,
+        mcc_mode=False,
+        config_file="",
+    )
+
+
 def chromatic_shift_correction(data_path: str) -> None:
     """the CamB tiles shifted onto the CamA tiles by a given offset, both cropped to their
     overlap ('valid'), in ``Chromatic_Shift_Corrected/``"""
@@ -193,11 +217,13 @@ def main() -> None:
         steps.skip("PSF analysis", "matplotlib is not installed (the figures extra)")
     with steps("FSC analysis"):
         fsc_analysis(data_path)
-    steps.skip(
-        "Imaris converter",
-        "XR_imaris_conversion_data_wrapper is not ported yet: it waits for the next release of "
-        "Parallel_Imaris_Writer",
-    )
+    from petakit5d.tools import imaris_available
+
+    if imaris_available():
+        with steps("Imaris converter"):
+            imaris_conversion(data_path)
+    else:
+        steps.skip("Imaris converter", "parallel_imaris_writer is not installed (the imaris extra)")
     with steps("chromatic shift correction"):
         chromatic_shift_correction(data_path)
     steps.skip("Bio-Formats conversion", "after the demo's return: bioformats_conversion()")

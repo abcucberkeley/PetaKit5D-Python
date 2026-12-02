@@ -1,0 +1,131 @@
+# The Imaris conversion
+
+`petakit5d.tools.imaris_conversion_dataset` (MATLAB's `XR_imaris_conversion_data_wrapper`)
+converts each dataset (a folder of TIFF files or zarr arrays) to one Imaris file. It calls
+Parallel_Imaris_Writer's Python API, where MATLAB runs the converter's command line.
+
+## Install
+
+The conversion needs Parallel_Imaris_Writer 1.2.0 or newer, the `imaris` extra:
+
+```
+pip install "petakit5d[imaris]"
+```
+
+Without it the rest of the package works; the conversion raises an `ImportError` with this line
+before it makes anything. `petakit5d.tools.imaris_available()` tells whether it is installed,
+without importing it.
+
+## The call
+
+```python
+from petakit5d.tools import imaris_conversion_dataset
+
+imaris_conversion_dataset(
+    "/mnt/projects/embryo_2024/DSR/",
+    channel_patterns=("CamA_ch0", "CamB_ch0"),
+    pixel_sizes=(0.2, 0.108, 0.108),  # (dz, dy, dx) in um
+    block_size=(64, 64, 64),
+    parse_cluster=False,
+)
+```
+
+The same call by MATLAB's names and values:
+
+```python
+from petakit5d import matlab
+
+matlab.XR_imaris_conversion_data_wrapper(
+    "/mnt/projects/embryo_2024/DSR/",
+    "channelPatterns",
+    ["CamA_ch0", "CamB_ch0"],
+    "pixelSizes",
+    [0.108, 0.108, 0.2],  # [y x z]
+    "parseCluster",
+    False,
+)
+```
+
+and from the command line ([cli.md](../cli.md)):
+
+```
+pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
+    --channel-patterns '["CamA_ch0", "CamB_ch0"]' --parse-cluster false
+```
+
+- **The files:** in each folder the `.tif` files (or `.zarr` arrays with `zarr_file=True`) whose
+  names contain a channel pattern. Each pattern is one channel, in the order given; its files,
+  sorted by full path (in a dataset of several folders, by folder path first), are the time
+  points. The time between time points comes from the
+  `<n>msecAbs` part of the names.
+- **The result:** `<folder>/<result_dir_name>/<name>.ims` (`imaris` by default), named after the
+  first file, with `parameters.json`, `parameters.mat` and `timepoints.txt`, as MATLAB writes
+  them. A list of folders is a list of datasets; a list inside the list is one dataset in
+  several folders (its file goes into the first). An existing result is kept, unless
+  `overwrite=True` removes the result folder first.
+- **Axes:** `pixel_sizes`, `block_size` and `process_block_size` are (z, y, x), `input_bbox`
+  is (z0, y0, x0, z1, y1, x1), 0-based, end excluded. Imaris X is the image's y and Imaris Y its
+  x, Imaris Z its z, as Parallel_Imaris_Writer's command line writes them.
+- **Inputs:** TIFF files, MATLAB's Zarr v2 arrays (`[ny nx nz]`, order F) and the port's own
+  (`(z, y, x)`, order C, also its sharded Zarr v3 arrays) give the same file. The port tells
+  each array's layout from its metadata and passes it to the writer; the arrays of one dataset
+  must have one layout. Zarr v3 arrays in F order (a transpose codec, as MATLAB writes them only
+  with `'zarr_format', 3`) are refused for now: resave them as Zarr v2 first.
+- **Types:** uint8, uint16, uint32 and single (float32). Other types raise before anything is
+  written: convert them to uint16 or single first.
+- **A box** (`input_bbox`) crops every time point and channel, TIFF and zarr alike.
+
+## Memory, threads and the cluster
+
+- One dataset is one task of the job framework ([cluster.md](cluster.md)): in local mode the
+  datasets one after another; on a cluster one job per dataset with `cpus_per_task` CPUs, except
+  that a single dataset with `master_compute` (the default) is converted in the calling process.
+  The conversion uses the CPUs the process may run on.
+- The writer holds one time point of one channel at a time, plus compressed blocks waiting to
+  be written. `process_block_size` (Python only) bounds the voxels of a time point held at once
+  (TIFF files only along z), for data whose time points do not fit the job's memory.
+- Writing one file from many jobs (Parallel_Imaris_Writer's cluster steps, one job per time
+  point and channel) is not part of this function yet.
+
+## Errors
+
+Every dataset of the call is checked first; these are raised before anything is made for any
+of them:
+
+| Identifier | When |
+|---|---|
+| `XR_imaris_conversion_data_wrapper:sizeMismatch` | MATLAB's: the files of a dataset differ in size, or do not all contain `input_bbox` |
+| `petakit5d:imaris:converterPath` | `converter_path` is not empty: the port runs no converter binary |
+| `petakit5d:imaris:unsupportedType` | an input is not uint8, uint16, uint32 or single |
+| `petakit5d:imaris:typeMismatch` | the inputs of a dataset differ in type |
+| `petakit5d:imaris:mixedLayouts` | a dataset has zarr arrays of both layouts |
+| `petakit5d:imaris:unsupportedLayout` | a Zarr v3 array in F order (a transpose codec) |
+| `petakit5d:imaris:badBbox` | a box the writer cannot crop to (a start below 0, an end not after its start, an open end, a single file smaller than the box) |
+| `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers, `block_size` or `process_block_size` not three whole numbers of at least 1 |
+| `petakit5d:imaris:inputFiles` | the writer's rules for the file set: a pattern without files, a file of two patterns, channels with different numbers of files |
+
+A folder without any matching file gives MATLAB's warning and is skipped.
+
+A conversion that fails anyway (a truncated chunk, a full disk) runs once wherever it runs in the
+calling process (local mode, and on a cluster a single dataset with `master_compute`); as Slurm
+jobs it gets the framework's three tries. The call then raises `petakit5d:imaris:notConverted`, naming
+each `.ims` that was not written and its cause, in local and cluster mode alike. The result folder
+keeps its `parameters.json` and `parameters.mat`; there is no `.ims` and no new `timepoints.txt`
+line, and the writer removes its temporary file. A conversion killed from outside (a job's time
+limit) can leave the writer's `<name>_<uuid>_<8 hex>.ims` and `.ims.partial`: remove them before
+converting again. If only the last steps fail after a complete conversion (appending to
+`timepoints.txt`, publishing the file), the finished file is removed, and a `timepoints.txt` block
+may stay. In cluster mode the Slurm check makes the job log folder (`<data path>/job_logs` when
+`job_log_dir` does not exist) before the datasets are checked, as MATLAB does.
+
+## What differs from MATLAB
+
+MATLAB's wrapper runs the converter it bundles, Parallel_Imaris_Writer 1.1.0. The port's file is
+1.2.0's, which MATLAB's wrapper also writes when it is given 1.2.0's command line as its
+`converterPath`; the port's files equal those. Against the bundled converter's files the voxels
+are the same, but 1.2.0 records the image's true size (1.1.0 padded it to the blocks, and its
+histograms and thumbnail counted the padding), names the channels after their patterns, takes the
+time points from the file names and the start from the first file, and writes its own creator and
+version. MATLAB refuses a box with TIFF input, which the bundled converter cropped wrong; the port
+converts it. Details: [../parity/tools.md](../parity/tools.md), "Imaris conversion", and
+[../migration.md](../migration.md).

@@ -9,6 +9,11 @@ order, fill value; and its attributes), not the compressed chunk bytes. Two libr
 write the same data with other bytes give files of the same content; a voxel or a tag of their
 own differs.
 
+An Imaris file's content (``ims_content``) is its groups, its attributes as text (the run's start
+time and the time points' offsets normalised, the writer's version left out) and its datasets
+decoded, the ``Data`` volumes at their true size: HDF5 and the LZ4 filter write the same content
+with other bytes in each run.
+
 Used by the case keys of file inputs (``cases.File``, ``cases.Tree``) and by the comparison of
 the tiff files a call writes (``compare.compare_trees``, the manifests' tiff descriptors).
 """
@@ -18,6 +23,7 @@ from __future__ import annotations
 import hashlib
 import json
 import os
+import re
 import struct
 from pathlib import Path
 from typing import Any
@@ -404,3 +410,175 @@ def zarr_digest(path: str | os.PathLike) -> str | None:
         raise
     except Exception:  # not a zarr the readers take: the caller uses the bytes
         return None
+
+
+# ---------------------------------------------------------------------------------------------
+# Imaris (.ims)
+# ---------------------------------------------------------------------------------------------
+
+IMS_SUFFIX = ".ims"
+# attributes that depend on the run, not on the inputs and options: the start time (the first
+# input's modification time) and the time points (normalised), and the writer's version (left out)
+_IMS_START = "/DataSetInfo/Image/RecordingDate"
+_IMS_TIME = re.compile(r"/DataSetInfo/TimeInfo/TimePoint(\d+)$")
+_IMS_VERSION = "/DataSetInfo/ImarisDataSet/Version"
+_IMS_STAMP = re.compile(r"(\d{4})-(\d\d)-(\d\d) (\d\d):(\d\d):(\d\d)(?:\.(\d{1,3}))?")
+_IMS_DATA = re.compile(r"/DataSet/ResolutionLevel (\d+)/TimePoint (\d+)/Channel (\d+)/Data$")
+
+
+def is_ims_name(name: str | os.PathLike) -> bool:
+    return os.fspath(name).lower().endswith(IMS_SUFFIX)
+
+
+def _ims_text(v: Any) -> str:
+    """an attribute as text: Imaris writes text as arrays of single characters"""
+    a = np.asarray(v)
+    if a.dtype.kind == "S" and a.ndim <= 1:
+        return b"".join(a.reshape(-1).tolist()).decode("latin-1")
+    if a.dtype.kind in "SU" and a.ndim == 0:
+        return a.item().decode("latin-1") if a.dtype.kind == "S" else str(a.item())
+    return _canon(a.tolist())
+
+
+def _ims_ms(text: str) -> int | None:
+    import datetime
+
+    m = _IMS_STAMP.fullmatch(text.strip())
+    if m is None:
+        return None
+    y, mo, d, h, mi, s = (int(x) for x in m.groups()[:6])
+    ms = int((m.group(7) or "0").ljust(3, "0"))
+    t = datetime.datetime(y, mo, d, h, mi, s, tzinfo=datetime.UTC)
+    return int(t.timestamp()) * 1000 + ms
+
+
+def _ims_normalise(attrs: dict[str, str]) -> dict[str, str]:
+    """the run's start time masked, each time point as its offset from the first in ms, and the
+    writer's version left out"""
+    out = {k: v for k, v in attrs.items() if k != _IMS_VERSION}
+    if _IMS_START in out:
+        out[_IMS_START] = "<start>"
+    times = {k: _ims_ms(v) for k, v in out.items() if _IMS_TIME.search(k)}
+    t1 = next((v for k, v in times.items() if k.endswith("/TimePoint1")), None)
+    for k, v in times.items():
+        out[k] = "<time>" if v is None or t1 is None else f"<start>+{v - t1}ms"
+    return out
+
+
+def _ims_decoder():
+    """a function (path, level, t, c, (Z, Y, X)) -> the volume as (Z, Y, X) (Imaris' axes, at its
+    true size), or None when neither Parallel_Imaris_Writer nor hdf5plugin is importable"""
+    try:
+        import parallel_imaris_writer as piw
+    except ImportError:
+        piw = None
+    if piw is not None:
+
+        def by_piw(path, level, t, c, size):
+            # read_ims gives the image's (z, y, x); Imaris X is the image's y (PIW's default)
+            a = piw.read_ims(os.fspath(path), level, t, c, order="C", num_threads=1)
+            return np.ascontiguousarray(np.swapaxes(a, 1, 2))
+
+        return by_piw
+    try:
+        import hdf5plugin  # noqa: F401 (registers the LZ4 filter with h5py)
+    except ImportError:
+        return None
+    return ims_data_h5py
+
+
+def ims_data_h5py(path, level: int, t: int, c: int, size) -> np.ndarray:
+    """a ``Data`` dataset read with h5py (its LZ4 filter from hdf5plugin), at its true size
+    (Z, Y, X)"""
+    import h5py
+    import hdf5plugin  # noqa: F401
+
+    with h5py.File(os.fspath(path), "r") as f:
+        d = f[f"/DataSet/ResolutionLevel {level}/TimePoint {t}/Channel {c}/Data"]
+        return np.ascontiguousarray(d[: size[0], : size[1], : size[2]])
+
+
+def _ims_hash(a: np.ndarray) -> str:
+    le = np.ascontiguousarray(a, dtype=a.dtype.newbyteorder("<"))
+    h = hashlib.sha256(f"pk2:imsdata:{a.dtype.name}:{list(a.shape)}:".encode())
+    h.update(memoryview(le).cast("B"))
+    return h.hexdigest()
+
+
+def ims_content(path: str | os.PathLike, decode: bool = True) -> dict | None:
+    """an Imaris file's content, without the bytes HDF5 and the LZ4 filter happen to write:
+
+    ``groups`` (every group's path, sorted), ``attrs`` (``{"<object path>/<name>": text}``, the
+    start time and the time points normalised, the writer's version left out) and ``dsets``
+    (``{path: [shape, dtype, sha256 of the values]}``; each ``Data`` volume at its true size,
+    ``ImageSizeZ, Y, X`` of its group, in (Z, Y, X), decoded by Parallel_Imaris_Writer or by h5py
+    with hdf5plugin; its hash None when neither is there, and ``undecided`` True). None when the
+    file is not an HDF5 file."""
+    import h5py
+
+    decoder = _ims_decoder() if decode else None
+    groups: list[str] = []
+    attrs: dict[str, str] = {}
+    dsets: dict[str, list] = {}
+    datas: list[tuple[str, h5py.Dataset]] = []
+    try:
+        with h5py.File(os.fspath(path), "r") as f:
+            for k, v in f.attrs.items():
+                attrs[f"/{k}"] = _ims_text(v)
+
+            def visit(name, obj):
+                p = "/" + name
+                for k, v in obj.attrs.items():
+                    attrs[f"{p}/{k}"] = _ims_text(v)
+                if isinstance(obj, h5py.Group):
+                    groups.append(p)
+                elif _IMS_DATA.search(p):
+                    datas.append((p, obj))
+                else:
+                    a = obj[()]
+                    dsets[p] = [list(a.shape), a.dtype.name, _ims_hash(np.asarray(a))]
+
+            f.visititems(visit)
+            for p, obj in datas:
+                size = [int(_ims_text(obj.parent.attrs[f"ImageSize{q}"])) for q in "ZYX"]
+                dsets[p] = [size, obj.dtype.name, None]
+    except OSError:
+        return None
+    undecided = False
+    for p, _ in datas:
+        if decoder is None:
+            undecided = True
+            continue
+        level, t, c = (int(x) for x in _IMS_DATA.search(p).groups())
+        a = decoder(path, level, t, c, dsets[p][0])
+        dsets[p][2] = _ims_hash(a)
+    return {
+        "groups": sorted(groups),
+        "attrs": dict(sorted(_ims_normalise(attrs).items())),
+        "dsets": dict(sorted(dsets.items())),
+        "undecided": undecided,
+    }
+
+
+def ims_digest(content: dict) -> str | None:
+    """SHA-256 of an ``ims_content`` (None while its voxels are undecided)"""
+    if content is None or content.get("undecided"):
+        return None
+    c = {k: content[k] for k in ("groups", "attrs", "dsets")}
+    return _sha("pk2:ims:", _canon(c))
+
+
+def ims_volume(path: str | os.PathLike, data_path: str) -> np.ndarray | None:
+    """one ``Data`` volume of an ``.ims`` as (Z, Y, X) at its true size, or None without a
+    decoder"""
+    import h5py
+
+    decoder = _ims_decoder()
+    if decoder is None:
+        return None
+    m = _IMS_DATA.search(data_path)
+    with h5py.File(os.fspath(path), "r") as f:
+        g = f[data_path.rsplit("/", 1)[0]]
+        size = [int(_ims_text(g.attrs[f"ImageSize{q}"])) for q in "ZYX"]
+    level, t, c = (int(x) for x in m.groups())
+    return decoder(path, level, t, c, size)

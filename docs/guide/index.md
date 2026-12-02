@@ -5,7 +5,8 @@ conversions and tools, the microscope pipeline and the cluster job framework, wi
 results and MATLAB's files on disk. This guide covers:
 
 - [install.md](install.md): the base package, the optional extras (`figures`, `n5`, `formats`,
-  `basic`), the GPU packages, and the CPU FFT backends with FFTW's GPL note;
+  `basic`, `imaris`), the GPU packages, and the CPU FFT backends with FFTW's GPL note;
+- [imaris.md](imaris.md): the Imaris conversion (the `imaris` extra);
 - [examples.md](examples.md): the Python versions of the MATLAB demos, and how to run them on
   the demo datasets;
 - [cluster.md](cluster.md): running on a Slurm cluster with a cluster configuration file;

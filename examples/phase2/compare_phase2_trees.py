@@ -49,6 +49,7 @@ STEPS = [
     (_C + r"matlab_decon_omw/DS_for_useful_tools/FFT/", "useful_tools", "FFT analysis"),
     (_C + r"PSF/DS/", "useful_tools", "PSF analysis"),
     (_C + r"matlab_decon_omw_debug/[^/]+_debug/(FSCs|figures)/", "useful_tools", "FSC analysis"),
+    (_C + r"matlab_decon_omw/DSR_for_useful_tools/imaris/", "useful_tools", "Imaris converter"),
     (_C + r"Chromatic_Shift_Corrected/", "useful_tools", "chromatic shift correction"),
     (_O + r"Phase/ff_corrected_1/", "phase_and_2photon_stitching", "phase flat field"),
     (r".*\.png$", "", "figures of the phase 1 steps"),
@@ -56,11 +57,6 @@ STEPS = [
 
 # MATLAB outputs that are not compared: (regex, reason)
 PENDING = [
-    (
-        _C + r"matlab_decon_omw/DSR_for_useful_tools/imaris/",
-        "the Imaris converter: XR_imaris_conversion_data_wrapper is not ported yet (it waits for "
-        "the next release of Parallel_Imaris_Writer)",
-    ),
     (r".*\.fig$", "MATLAB figure files: the port writes .png only (parity row F6)"),
 ]
 

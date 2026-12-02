@@ -51,7 +51,6 @@ functions):
 | | Why | Instead |
 |---|---|---|
 | point detection, tracking, lifetime analysis, SIM reconstruction | later phases | MATLAB |
-| the Imaris conversion (`XR_imaris_conversion_data_wrapper`) | planned (Phase 2, a wrapper of the Parallel_Imaris_Writer binary) | MATLAB, or the binary |
 | the Wiener-Butterworth back projector of demo_RL_deconvolution (`BackProjector`) | WBDeconvolution is GPL | OMW (`RLMethod 'omw'`) |
 | the Java and Spark stitching wrappers, the cudaDecon and cppDecon wrappers | external tools | the tools themselves |
 | legacy code without callers (`XR_stitching_frame_v1`, `XR_deskewRotateFrame_old`, ...) | not used | the current functions |
@@ -118,8 +117,8 @@ pk5d mcc-shim /opt/PetaKit5D-GUI/PetaKit5D/mcc/linux/run_mccMaster.sh
 3. For the GUI, do the same for `linux_with_jvm/run_mccMaster.sh`, which it uses for the OTF mask
    figures, the FSC analysis and the PSF analysis.
 
-Nothing in the GUI changes; its jobs now run in Python. Functions that are not ported (the
-Imaris conversion, SIM reconstruction) give MATLAB's "The parser for function ... does not
+Nothing in the GUI changes; its jobs now run in Python. Functions that are not ported (SIM
+reconstruction) give MATLAB's "The parser for function ... does not
 exist!" error with the reason: keep the original launcher for them. On Windows the GUI starts
 `mcc/windows/mccMaster.exe` without a Runtime folder: a copy of the `pk5d-master.exe` console
 script under that name has the same convention (not tested yet). The full grammar and the
@@ -161,6 +160,7 @@ deliberate choices or follow from the language:
 | figures | `.png` and `.fig` | `.png` only, with the `figures` extra | |
 | tiff in the `'libtiff'` and `'imwrite'` modes, and uncompressed | classic TIFF through `saveastiff` | cpp-tiff's BigTIFF; the voxels and tags are the same | both read either |
 | job logs | `Matlab command:` | `Python command:` | |
+| Imaris files (`XR_imaris_conversion_data_wrapper`) | the bundled converter's (Parallel_Imaris_Writer 1.1.0): the size padded to the blocks, placeholder channel names | Parallel_Imaris_Writer 1.2.0's, with the `imaris` extra: the image's true size, the channels named after their patterns, the time points from the file names; `converterPath` is not taken; every dataset is checked before anything is made, and a conversion that fails makes the call raise (`petakit5d:imaris:notConverted`) where MATLAB's returns without a file; Zarr v3 arrays in F order (a transpose codec) are refused | Imaris reads both; the voxels are the same ([parity/tools.md](parity/tools.md), Imaris conversion) |
 
 **Mixing MATLAB and Python stages** on the same data: tiff passes between them unchanged; zarr
 and N5 written by one are read by the other with their axes in another order. A dataset that
