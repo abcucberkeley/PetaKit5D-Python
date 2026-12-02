@@ -41,8 +41,10 @@ keep MATLAB's form in this layer. The snake_case API takes the Python forms inst
 Functions that MATLAB takes as code text (a tile processing function in a `.mat` or `.txt`
 file, `processFunPath`) are read, not evaluated: the standard forms (the edge erosion
 `erodeVolumeBy2DProjection`, the flat-field correction `processFFCorrectionFrame`, their
-composition and constant offsets) are recognized; anything else needs a Python function, given
-as `"package.module:function"`. The generic framework's tasks are Python functions or bash
+composition and constant offsets, and the dark subtraction
+`@(x)uint16(max(single(x)-single(imread('dark.tif')),0)+1)` with its class functions, `max`,
+`min` and arithmetic) are recognized ([guide/tile_functions.md](guide/tile_functions.md));
+anything else needs a Python function, given as `"package.module:function"`. The generic framework's tasks are Python functions or bash
 commands, not MATLAB code strings.
 
 Not ported in Phase 1 (also in the mapping table's "Not ported" list where they are MATLAB

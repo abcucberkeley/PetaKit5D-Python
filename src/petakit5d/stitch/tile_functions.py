@@ -5,9 +5,11 @@ MATLAB keeps a tile's processing function as MATLAB code in a function file (``u
 ``.mat`` file, or the first line of a ``.txt`` file): the stitching's frame writes
 ``@(x)erodeVolumeBy2DProjection(x,<n>)`` (skewed space with a tile offset:
 ``@(x)erodeVolumeBy2DProjection(x+<offset>,<n>)``) for its edge erosion, and users write the
-flat-field correction and its composition with the erosion, as the demos do::
+flat-field correction and its composition with the erosion, as the demos do, or subtract a
+camera's dark image::
 
     @(x)erodeVolumeBy2DProjection(processFFCorrectionFrame(x,'ff.tif','bg.tif',1,0.4,false),1)
+    @(x)uint16(max(single(x)-single(imread('dark.tif')),0)+1)
 
 MATLAB runs such code with ``str2func``. The port never evaluates code: ``parse_tile_function``
 reads these standard forms with a small parser and builds the function from the port's own
@@ -19,13 +21,38 @@ functions. The forms read (whitespace anywhere, any variable name)::
            | processFFCorrectionFrame(EXPR, LSImage, BackgroundImage, constOffset
                                       [, LowerLimit [, removeFFImBackground [, LSRescale
                                       [, castDataType]]]])
-           | EXPR + n | EXPR - n | n + EXPR | n - EXPR | (EXPR)
+           | uint8(EXPR) | uint16(EXPR) | single(EXPR) | double(EXPR)
+           | max(EXPR, n) | min(EXPR, n)
+           | imread(file)
+           | EXPR + n | EXPR - n | n + EXPR | n - EXPR | EXPR + EXPR | EXPR - EXPR | (EXPR)
 
 with constants ``n`` and arguments of MATLAB's literal forms: numbers (``1``, ``-2.5``,
 ``.4``, ``4.000000e-01``, ``0000000001``, sums and differences of them), texts in ``'...'``
-or ``"..."`` (doubled quotes inside), ``true``, ``false`` and ``[]``. ``+`` and ``-`` follow
-MATLAB's classes: an integer volume rounds (half away from zero) and saturates, a single
-volume stays single. Any other code raises ``NotImplementedError`` (identifier
+or ``"..."`` (doubled quotes inside), ``true``, ``false`` and ``[]``.
+``erodeVolumeBy2DProjection`` and ``processFFCorrectionFrame`` take the volume (or something
+made of it) first and constants after it; the class functions take any array (the volume, an
+image or what is made of them); ``max`` and ``min`` take an array and then a number;
+``imread`` takes a file name; ``+`` and ``-`` take any two operands; the whole function must
+use the volume. Everything follows MATLAB's classes and rules:
+
+- ``+`` and ``-``: an integer result rounds (half away from zero) and saturates, single with
+  double is single, integers of two classes or an integer with a single or a double array
+  raise ``MATLAB:mixedClasses``; two arrays expand as MATLAB's implicit expansion does (a
+  (y, x) image along z: the port's arrays are (z, y, x)), other sizes raise
+  ``MATLAB:sizeDimensionsMustMatch``; NaN results are MATLAB's (x86's) on every platform;
+- the class functions: MATLAB's rounding (``uint16`` of a single array: ``floor(|x| + 0.5)``
+  in single) and saturation, NaN to 0;
+- ``max`` and ``min`` with a number: the array's class, NaN left out (``max(NaN, 0)`` is 0, a
+  NaN number gives the array), compared with the number in double (a tie of 0 and -0 keeps
+  the array's value);
+- ``imread`` of a tiff (``.tif``, ``.tiff``): its first page, in the file's class (MATLAB's
+  errors ``MATLAB:imagesci:imread:fileDoesNotExist`` for a missing file and
+  ``MATLAB:imagesci:imread:fileFormat`` for a file that is not a tiff). A relative name is
+  relative to the current folder (MATLAB also searches its path). The image is read at the
+  function's first call and kept for its later calls; the stitching and the conversion parse
+  the function for each tile, so they read it for each tile, as MATLAB does.
+
+Any other code raises ``NotImplementedError`` (identifier
 ``petakit5d:convert:matlabCodeFunction``); a function of the user's own is given as a Python
 function instead (``io.convert.user_function``: ``'package.module:function'`` or a record of
 its arguments, also in the function files).
@@ -37,6 +64,7 @@ the first and last ``esize`` rows along y are set to 0.
 
 from __future__ import annotations
 
+import math
 import re
 from collections.abc import Callable, Sequence
 from typing import Any
@@ -176,70 +204,127 @@ def _each(chunks: list[tuple[int, int]], fn) -> None:
 
 
 # ---------------------------------------------------------------------------------------------
-# MATLAB's volume + double and volume - double
+# element-wise steps: + and - (with a constant or an array), class functions, max and min
 # ---------------------------------------------------------------------------------------------
+
+_CASTS = ("uint8", "uint16", "single", "double")
+_EXTREMA = ("max", "min")
+_SIZES = "Arrays have incompatible sizes for this operation."
+_MIXED = "Integers can only be combined with integers of the same class, or scalar doubles."
+_QUIET = {4: np.uint32(0x00400000), 8: np.uint64(0x0008000000000000)}
+_UINT = {4: np.uint32, 8: np.uint64}
 
 
 def _arith(vol: np.ndarray, op: str, d: float, num_first: bool) -> np.ndarray:
     """MATLAB's ``vol + d``, ``vol - d``, ``d + vol`` or ``d - vol`` for a double scalar ``d``
-    (``core.dtypes``' rules), as a new array, by z ranges in threads"""
+    (``core.dtypes``' rules), as a new array"""
     from petakit5d.core import dtypes
 
-    vol = np.asarray(vol)
     if vol.dtype == np.float32 and float(np.float32(d)) == d:
         # single with a double that single holds: rounding the double sum to single is the
         # single sum (both operands single; double has more than 2 * 24 + 1 bits)
         ufunc = np.add if op == "+" else np.subtract
         s = np.float32(d)
-        if vol.ndim < 3:
-            return ufunc(s, vol) if num_first else ufunc(vol, s)
-        res = np.empty_like(vol)
-
-        def part32(a: int, b: int) -> None:
-            if num_first:
-                ufunc(s, vol[a:b], out=res[a:b])
-            else:
-                ufunc(vol[a:b], s, out=res[a:b])
-
-        _each(_chunks(vol.shape[0], vol.nbytes, None), part32)
-        return res
-    f = dtypes.plus if op == "+" else dtypes.minus
-    if vol.ndim < 3 or vol.dtype.kind not in "iuf" or vol.dtype.itemsize == 8:
-        return np.asarray(f(d, vol) if num_first else f(vol, d))
-    res = np.empty_like(vol)
-    if vol.dtype.kind in "iu" and d == int(d) and abs(d) < 2**40:
+        return ufunc(s, vol) if num_first else ufunc(vol, s)
+    whole = math.isfinite(d) and d == int(d) and abs(d) < 2**40
+    if vol.dtype.kind in "iu" and vol.dtype.itemsize < 8 and whole:
         # integers up to 32 bits and a whole d: the exact sum in int64, saturated
         info = np.iinfo(vol.dtype)
         k = int(d)
+        w = vol.astype(np.int64)
+        if op == "+":
+            w += k
+        elif num_first:
+            np.subtract(k, w, out=w)
+        else:
+            w -= k
+        np.clip(w, info.min, info.max, out=w)
+        return w.astype(vol.dtype)
+    f = dtypes.plus if op == "+" else dtypes.minus
+    return np.asarray(f(d, vol) if num_first else f(vol, d))
 
-        def part(a: int, b: int) -> None:
-            w = vol[a:b].astype(np.int64)
-            if op == "+":
-                w += k
-            elif num_first:
-                np.subtract(k, w, out=w)
-            else:
-                w -= k
-            np.clip(w, info.min, info.max, out=w)
-            res[a:b] = w
 
+def _binary(op: str, a: np.ndarray, b: np.ndarray) -> np.ndarray:
+    """MATLAB's ``a + b`` or ``a - b`` of two arrays, with MATLAB's implicit expansion (NumPy's
+    broadcasting in the (z, y, x) layout: a (y, x) image along z) and classes"""
+    from petakit5d.core import dtypes
+
+    try:
+        np.broadcast_shapes(a.shape, b.shape)
+    except ValueError:
+        raise TileFunctionError(_SIZES, "MATLAB:sizeDimensionsMustMatch") from None
+    try:
+        dtypes.result_class(a, b)
+    except TypeError:
+        raise TileFunctionError(_MIXED, "MATLAB:mixedClasses") from None
+    ufunc = np.add if op == "+" else np.subtract
+    if a.dtype != b.dtype or a.dtype not in (np.float32, np.float64):
+        return np.asarray((dtypes.plus if op == "+" else dtypes.minus)(a, b))
+    with np.errstate(invalid="ignore"):
+        r = ufunc(a, b)
+    nr = np.isnan(r)
+    if nr.any():
+        # x86's NaN, as MATLAB has it on every platform: the first NaN operand, quieted; the
+        # default NaN (sign bit set) for Inf - Inf
+        n = a.dtype.itemsize
+        ua, ub = (np.broadcast_to(o, r.shape).view(_UINT[n]) for o in (a, b))
+        na = np.isnan(np.broadcast_to(a, r.shape))
+        nb = np.isnan(np.broadcast_to(b, r.shape)) & ~na
+        u = r.view(_UINT[n])
+        u[nr] = np.asarray(dtypes.NAN, a.dtype).view(_UINT[n])
+        u[na] = ua[na] | _QUIET[n]
+        u[nb] = ub[nb] | _QUIET[n]
+    return r
+
+
+def _extremum(v: np.ndarray, name: str, n: float) -> np.ndarray:
+    """MATLAB's ``max(v, n)`` or ``min(v, n)`` for a double scalar ``n``: the class of ``v``,
+    NaN left out (the result is ``n`` there); on a tie (0 and -0) ``v``'s value, as MATLAB"""
+    from petakit5d.core import dtypes
+
+    if v.dtype.kind == "b":
+        v = v.astype(np.float64)
+    if math.isnan(n):
+        # (MATLAB leaves the NaN operand out)
+        return np.array(v, copy=True)
+    if v.dtype.kind in "iu":
+        # (comparing in double and converting equals converting n first: the rounding is
+        # monotonic and keeps the integers)
+        c = np.asarray(dtypes.cast(n, dtypes.matlab_class(v))).astype(v.dtype)
+        return (np.maximum if name == "max" else np.minimum)(v, c)
+    c = v.dtype.type(n)
+    # (MATLAB compares with n in double: a tie, 0 and -0, keeps v; NaN compares false; where n
+    # is not c, v equal to c is on n's side of it, so v keeps only on the other side)
+    if float(c) == n or (n < float(c)) == (name == "max"):
+        keep = np.greater_equal(v, c) if name == "max" else np.less_equal(v, c)
     else:
+        keep = np.greater(v, c) if name == "max" else np.less(v, c)
+    return np.where(keep, v, c)
 
-        def part(a: int, b: int) -> None:
-            res[a:b] = f(d, vol[a:b]) if num_first else f(vol[a:b], d)
 
-    # (dtypes works in double: z ranges of at most about 32 MB of doubles)
-    n = max(1, min(vol.shape[0], vol.size * 8 // (1 << 25)))
-    edges = np.linspace(0, vol.shape[0], n + 1).astype(int)
-    ranges = [(int(a), int(b)) for a, b in zip(edges[:-1], edges[1:], strict=True) if b > a]
-    from concurrent.futures import ThreadPoolExecutor
+def _imread(path: str) -> np.ndarray:
+    """MATLAB's ``imread`` of a tiff: its first page, in the file's class"""
+    import os
 
-    from petakit5d.core.threads import available_cpus
+    from petakit5d.io import read_tiff
 
-    with ThreadPoolExecutor(max(1, min(available_cpus(), len(ranges)))) as ex:
-        for fut in [ex.submit(part, a, b) for a, b in ranges]:
-            fut.result()
-    return res
+    if not os.path.isfile(path):
+        raise TileFunctionError(
+            f'Unable to find file "{path}".', "MATLAB:imagesci:imread:fileDoesNotExist"
+        )
+    try:
+        im = np.asarray(read_tiff(path, range=(0, 1)))
+    except (ValueError, RuntimeError):
+        raise TileFunctionError(
+            "Unable to determine the file format.", "MATLAB:imagesci:imread:fileFormat"
+        ) from None
+    if im.ndim != 2:
+        err = NotImplementedError(
+            f"imread('{path}'): the port reads tiffs of one channel in tile functions"
+        )
+        err.identifier = UNSUPPORTED_ID  # type: ignore[attr-defined]
+        raise err
+    return im
 
 
 # ---------------------------------------------------------------------------------------------
@@ -253,7 +338,8 @@ _TOKEN = re.compile(
     r"|(?P<char>'(?:[^']|'')*')"
     r"|(?P<str>\"(?:[^\"]|\"\")*\")"
     r"|(?P<op>[@(),+\-\[\]])"
-    r")"
+    r")",
+    re.ASCII,
 )
 
 # the functions read, with the number of their arguments (first: the volume)
@@ -295,9 +381,29 @@ def _tokens(text: str) -> list[tuple[str, Any]]:
     return out
 
 
+def _children(node: tuple) -> list[tuple]:
+    kind = node[0]
+    if kind == "call":
+        return [node[2][0]]
+    if kind in ("arith", "cast", "ext"):
+        return [node[2]]
+    if kind == "bin":
+        return [node[2], node[3]]
+    return []
+
+
+def _has_var(node: tuple) -> bool:
+    return node[0] == "var" or any(_has_var(c) for c in _children(node))
+
+
+def _count_var(node: tuple) -> int:
+    return int(node[0] == "var") + sum(_count_var(c) for c in _children(node))
+
+
 class _Parser:
-    """recursive descent over the tokens; nodes are tuples:
-    ('var',), ('const', value), ('call', name, [nodes]), ('arith', op, vol node, d, num_first)"""
+    """recursive descent over the tokens; nodes are tuples: ('var',), ('const', value),
+    ('call', name, [nodes]), ('arith', op, node, d, num_first), ('bin', op, node, node),
+    ('cast', class, node), ('ext', 'max' or 'min', node, n), ('image', path)"""
 
     def __init__(self, tokens: list[tuple[str, Any]]):
         self.t = tokens
@@ -323,7 +429,7 @@ class _Parser:
         node = self.expr()
         if self.peek() is not None:
             raise _Unsupported(f"unexpected {self.t[self.i][1]!r}")
-        if node[0] == "const":
+        if not _has_var(node):
             raise _Unsupported("a function of no volume")
         return self.var, node
 
@@ -342,7 +448,7 @@ class _Parser:
             return ("arith", op, a, self.number(b), False)
         if a[0] == "const" and b[0] != "const":
             return ("arith", op, b, self.number(a), True)
-        raise _Unsupported("arithmetic of two volumes")
+        return ("bin", op, a, b)
 
     @staticmethod
     def number(node: tuple) -> float:
@@ -360,6 +466,35 @@ class _Parser:
             v = self.number(node)
             return ("const", -v if op == "-" else v)
         return self.primary()
+
+    def arguments(self) -> list[tuple]:
+        self.take("(")
+        args = [self.expr()]
+        while self.peek() == ",":
+            self.take(",")
+            args.append(self.expr())
+        self.take(")")
+        return args
+
+    def builtin(self, name: str, args: list[tuple]) -> tuple:
+        """imread('<tiff>'), a class function of an array, max or min of an array and a number
+        (other forms of these functions: unsupported)"""
+        if name == "imread":
+            if len(args) != 1 or args[0][0] != "const" or not isinstance(args[0][1], str):
+                raise _Unsupported("imread of other than a file name")
+            if not args[0][1].lower().endswith((".tif", ".tiff")):
+                raise _Unsupported("imread of other than a tiff")
+            return ("image", args[0][1])
+        if len(args) != (1 if name in _CASTS else 2) or args[0][0] == "const":
+            raise _Unsupported(
+                f"{name} of other than "
+                + ("an array" if name in _CASTS else "an array and a number")
+            )
+        if name in _CASTS:
+            return ("cast", name, args[0])
+        if args[1][0] != "const":
+            raise _Unsupported(f"{name} of two arrays")
+        return ("ext", name, args[0], self.number(args[1]))
 
     def primary(self) -> tuple:
         kind = self.peek()
@@ -384,31 +519,138 @@ class _Parser:
                 return ("var",)
             if name in ("true", "false") and self.peek() != "(":
                 return ("const", name == "true")
+            if name in _CASTS or name in _EXTREMA or name == "imread":
+                return self.builtin(name, self.arguments())
             if name not in _FUNCTIONS:
                 raise _Unsupported(f"the function {name}")
-            self.take("(")
-            args = [self.expr()]
-            while self.peek() == ",":
-                self.take(",")
-                args.append(self.expr())
-            self.take(")")
-            if args[0][0] == "const" or any(a[0] != "const" for a in args[1:]):
+            args = self.arguments()
+            if not _has_var(args[0]) or any(a[0] != "const" for a in args[1:]):
                 raise _Unsupported(f"{name} of other than a volume and constants")
             return ("call", name, args)
         raise _Unsupported(f"unexpected {self.t[self.i][1]!r}" if kind else "an empty body")
 
 
-def _evaluate(node: tuple, x: np.ndarray, owned: bool) -> tuple[np.ndarray, bool]:
-    """the node's volume, and whether it is a new array (which later steps may overwrite)"""
+# ---------------------------------------------------------------------------------------------
+# evaluation
+# ---------------------------------------------------------------------------------------------
+
+_ELEMENTWISE = ("arith", "bin", "cast", "ext")
+_BLOCK = 1 << 22  # elements of a z range of the element-wise steps
+
+
+class _Fixed:
+    """the values of the parts without the volume (the images read and what is made of them),
+    computed at the function's first call and kept for its later calls"""
+
+    def __init__(self) -> None:
+        import threading
+
+        self.values: dict[int, np.ndarray] = {}
+        self.lock = threading.RLock()
+
+    def __call__(self, node: tuple) -> np.ndarray:
+        with self.lock:
+            v = self.values.get(id(node))
+            if v is None:
+                if node[0] == "image":
+                    v = _imread(node[1])
+                else:
+                    leaves: list[tuple] = []
+                    _leaves(node, leaves)
+                    v = np.asarray(_block(node, {id(n): self(n) for n in leaves}, np.size))
+                v.flags.writeable = False
+                self.values[id(node)] = v
+            return v
+
+
+def _leaves(node: tuple, out: list[tuple]) -> None:
+    """the operands of an element-wise node computed whole: the volume, the calls, the parts
+    without the volume"""
+    for c in _children(node):
+        if c[0] in _ELEMENTWISE and (_has_var(c) or not _has_var(node)):
+            _leaves(c, out)
+        elif c[0] != "const":
+            out.append(c)
+
+
+def _block(node: tuple, vals: dict[int, np.ndarray], full: Callable[[np.ndarray], int]) -> Any:
+    """an element-wise node on (blocks of) its operands; full(a): the number of elements of
+    the whole array a block stands for (MATLAB's class functions round scalars otherwise)"""
+    v = vals.get(id(node))
+    if v is not None:
+        return v
+    kind = node[0]
+    if kind == "arith":
+        return _arith(_block(node[2], vals, full), node[1], node[3], node[4])
+    if kind == "bin":
+        return _binary(node[1], _block(node[2], vals, full), _block(node[3], vals, full))
+    if kind == "ext":
+        return _extremum(_block(node[2], vals, full), node[1], node[3])
+    from petakit5d.core import dtypes
+
+    a = _block(node[2], vals, full)
+    return np.asarray(dtypes.to_class(a, node[1], scalar_fast=full(a) >= 2))
+
+
+def _elementwise(node: tuple, x: np.ndarray, owned: bool, fixed: _Fixed) -> np.ndarray:
+    """an element-wise node of the volume, by z ranges in threads (the operands without the
+    volume are images (y, x), expanded along z)"""
+    leaves: list[tuple] = []
+    _leaves(node, leaves)
+    vals = {id(n): _evaluate(n, x, owned, fixed)[0] for n in leaves}
+    vols = [id(n) for n in leaves if _has_var(n)]
+    nz = vals[vols[0]].shape[0] if vals[vols[0]].ndim == 3 else 0
+    if (
+        nz == 0
+        or any(vals[k].ndim != 3 or vals[k].shape[0] != nz for k in vols)
+        or any(v.ndim > 2 for k, v in vals.items() if k not in vols)
+    ):
+        return np.asarray(_block(node, vals, np.size))
+    plane = max(int(np.prod(v.shape[-2:])) for v in vals.values())
+    # (z ranges of at most about 32 MB of doubles, the widest temporary)
+    step = max(1, _BLOCK // max(1, plane))
+    ranges = [(a, min(a + step, nz)) for a in range(0, nz, step)]
+
+    def full(a: np.ndarray) -> int:
+        return a.size // a.shape[0] * nz if a.ndim == 3 and a.shape[0] else a.size
+
+    def run(a: int, b: int) -> np.ndarray:
+        sub = {k: (v[a:b] if k in vols else v) for k, v in vals.items()}
+        return np.asarray(_block(node, sub, full))
+
+    first = run(*ranges[0])
+    out = np.empty((nz, *first.shape[1:]), first.dtype)
+    out[ranges[0][0] : ranges[0][1]] = first
+    if len(ranges) > 1:
+        from petakit5d.core.threads import available_cpus
+
+        def part(a: int, b: int) -> None:
+            out[a:b] = run(a, b)
+
+        rest = ranges[1:]
+        if available_cpus() == 1:
+            for a, b in rest:
+                part(a, b)
+        else:
+            from concurrent.futures import ThreadPoolExecutor
+
+            with ThreadPoolExecutor(min(available_cpus(), len(rest))) as ex:
+                for f in [ex.submit(part, a, b) for a, b in rest]:
+                    f.result()
+    return out
+
+
+def _evaluate(node: tuple, x: np.ndarray, owned: bool, fixed: _Fixed) -> tuple[np.ndarray, bool]:
+    """the node's array, and whether it is a new array (which later steps may overwrite)"""
     kind = node[0]
     if kind == "var":
         return x, owned
-    if kind == "arith":
-        _, op, sub, d, num_first = node
-        v, _ = _evaluate(sub, x, owned)
-        return _arith(v, op, d, num_first), True
+    if not _has_var(node):
+        return fixed(node), False
+    if kind in _ELEMENTWISE:
+        return _elementwise(node, x, owned, fixed), True
     _, name, args = node
-    v, own = _evaluate(args[0], x, owned)
+    v, own = _evaluate(args[0], x, owned, fixed)
     consts = [a[1] for a in args[1:]]
     if name == "erodeVolumeBy2DProjection":
         esize = consts[0]
@@ -429,7 +671,9 @@ def _unsupported(text: str, why: str) -> NotImplementedError:
     err = NotImplementedError(
         f"MATLAB code as a tile function ({text!r}) is not one of the forms the port reads "
         f"({why}): @(x) with x, erodeVolumeBy2DProjection(...), processFFCorrectionFrame(...), "
-        "+ and - of constants; give a Python function ('package.module:function') instead"
+        "uint8, uint16, single and double of an array, max and min of an array and a number, "
+        "imread of a tiff, + and - of constants and arrays; give a Python function "
+        "('package.module:function') instead"
     )
     err.identifier = UNSUPPORTED_ID  # type: ignore[attr-defined]
     return err
@@ -439,7 +683,8 @@ def parse_tile_function(text: str) -> Callable[[np.ndarray], np.ndarray]:
     """The function of a tile function written as MATLAB code (the forms in the module's
     docstring), on (z, y, x) volumes or (y, x) images. Raises ``NotImplementedError`` (with
     ``identifier``) for other code; errors MATLAB raises only when it runs the function are
-    raised when it runs here too.
+    raised when it runs here too. The images it reads (``imread``) are read at its first call
+    and kept for the later ones.
 
     The function takes ``owned=True`` from a caller that gives the volume up: the edge erosion
     of the volume itself then writes into it (if it is C-contiguous and writeable) instead of
@@ -449,6 +694,8 @@ def parse_tile_function(text: str) -> Callable[[np.ndarray], np.ndarray]:
         _, node = _Parser(_tokens(src.strip())).function()
     except _Unsupported as why:
         raise _unsupported(src, str(why)) from None
+    except RecursionError:
+        raise _unsupported(src, "nested too deeply") from None
     for name, args in _calls(node):
         lo, hi = _FUNCTIONS[name]
         if not lo <= len(args) <= hi:
@@ -456,9 +703,12 @@ def parse_tile_function(text: str) -> Callable[[np.ndarray], np.ndarray]:
                 f"{'Too many' if len(args) > hi else 'Not enough'} input arguments.",
                 "MATLAB:TooManyInputs" if len(args) > hi else "MATLAB:minrhs",
             )
+    fixed = _Fixed()
+    # (a volume used twice is never overwritten)
+    single_use = _count_var(node) == 1
 
     def tile_function(vol: np.ndarray, *, owned: bool = False) -> np.ndarray:
-        return _evaluate(node, np.asarray(vol), owned)[0]
+        return _evaluate(node, np.asarray(vol), owned and single_use, fixed)[0]
 
     tile_function.matlab_code = src  # type: ignore[attr-defined]
     tile_function.in_place = True  # type: ignore[attr-defined]
@@ -466,8 +716,5 @@ def parse_tile_function(text: str) -> Callable[[np.ndarray], np.ndarray]:
 
 
 def _calls(node: tuple) -> Sequence[tuple[str, list]]:
-    if node[0] == "call":
-        return [(node[1], node[2]), *_calls(node[2][0])]
-    if node[0] == "arith":
-        return _calls(node[2])
-    return []
+    own = [(node[1], node[2])] if node[0] == "call" else []
+    return [*own, *(c for ch in _children(node) for c in _calls(ch))]

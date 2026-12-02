@@ -503,7 +503,7 @@ def test_standard_forms_are_read(text):
         "@(x) single(x) / 3",
         "@(x) x(:, end : -1 : 1, :)",
         "@(x) x * 2",
-        "@(x) x + x",
+        "@(x) x .* x",
         "@(x) -x",
         "@(x) x'",
         "@(x) 3",
