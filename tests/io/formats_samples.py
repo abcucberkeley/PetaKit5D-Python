@@ -107,7 +107,16 @@ def _download(
             raise SampleError(f"{url}: other bytes than listed (SHA-256 {sha})")
         if size is None and got >= limit:
             raise SampleError(f"{url}: more than {NOTICE_MAX} bytes for a notice")
-        os.replace(tmp, dst)
+        try:
+            os.replace(tmp, dst)
+        except PermissionError:
+            # Windows refuses to replace a file another filler placed first while a reader has
+            # it open (a check of its SHA-256); that file is the same one if it is right
+            if not dst.is_file() or (
+                size is not None
+                and (dst.stat().st_size != size or (sha is not None and _sha256(dst) != sha))
+            ):
+                raise
     finally:
         tmp.unlink(missing_ok=True)
 
