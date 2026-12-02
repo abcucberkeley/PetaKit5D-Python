@@ -19,6 +19,7 @@ import hashlib
 import http.client
 import os
 import sys
+import time
 import urllib.error
 import urllib.request
 import uuid
@@ -70,6 +71,18 @@ class ShortDownload(OSError):
     """the server ended the body before the listed size (as when offline: retried next run)"""
 
 
+def _windows_retry(fn, tries: int = 50, wait: float = 0.1):
+    """fn(), tried again while Windows refuses a file that another filler is replacing or
+    reading (PermissionError), for up to tries * wait seconds; elsewhere fn() once"""
+    for i in range(tries):
+        try:
+            return fn()
+        except PermissionError:
+            if os.name != "nt" or i == tries - 1:
+                raise
+            time.sleep(wait)
+
+
 def _sha256(p: Path) -> str:
     h = hashlib.sha256()
     with open(p, "rb") as f:
@@ -107,16 +120,20 @@ def _download(
             raise SampleError(f"{url}: other bytes than listed (SHA-256 {sha})")
         if size is None and got >= limit:
             raise SampleError(f"{url}: more than {NOTICE_MAX} bytes for a notice")
-        try:
-            os.replace(tmp, dst)
-        except PermissionError:
-            # Windows refuses to replace a file another filler placed first while a reader has
-            # it open (a check of its SHA-256); that file is the same one if it is right
-            if not dst.is_file() or (
-                size is not None
-                and (dst.stat().st_size != size or (sha is not None and _sha256(dst) != sha))
-            ):
-                raise
+
+        def place() -> None:
+            try:
+                os.replace(tmp, dst)
+            except PermissionError:
+                # Windows refuses to replace a file another filler placed first while a reader has
+                # it open (a check of its SHA-256); that file is the same one if it is right
+                if not dst.is_file() or (
+                    size is not None
+                    and (dst.stat().st_size != size or (sha is not None and _sha256(dst) != sha))
+                ):
+                    raise
+
+        _windows_retry(place)
     finally:
         tmp.unlink(missing_ok=True)
 
@@ -138,7 +155,7 @@ def ensure(folder: str | os.PathLike, timeout: float = 120.0) -> list[str]:
             p.parent.mkdir(parents=True, exist_ok=True)
             _download(BASE + rel, p, size, sha, partial, timeout)
             fetched.append(f"{sub}/{p.name}")
-        elif p.stat().st_size != size or _sha256(p) != sha:
+        elif p.stat().st_size != size or _windows_retry(lambda q=p: _sha256(q)) != sha:
             raise SampleError(f"{p}: other bytes than {BASE + rel} (SHA-256 {sha}); delete it")
         others = sorted(set(os.listdir(p.parent)) - {p.name})
         if others:
