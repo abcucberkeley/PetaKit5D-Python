@@ -211,6 +211,54 @@ CASES += [
         python=mhist.hist,
     ),
 ]
+
+
+def nbins_power_calls() -> list:
+    """counts one double below a power of two (MATLAB takes the power with data, rounds down
+    without), two doubles below and one below other whole numbers (rounded down); one bin of a
+    range that overflows (release review 2 of task Y06)"""
+    y = [1.0, 2.0, 3.0, 7.5, -4.0]
+    calls = []
+    for p in (1.0, 2.0, 4.0, 16.0, 64.0):
+        below = float(np.nextafter(p, 0.0))
+        calls.append((y, below))
+        if p > 1:  # (with fewer than one bin MATLAB raises)
+            calls += [([], below), (y, float(np.nextafter(below, 0.0)))]
+    for w in (3.0, 5.0, 10.0):
+        calls.append((y, float(np.nextafter(w, 0.0))))
+    calls += [([-1e308, 1e308, 0.0], 1.0), ([np.inf, -np.inf, 5.0], 1.0)]
+    return calls
+
+
+CASES.append(
+    Case(
+        "hist.nbins.powers",
+        code=LOOP,
+        args=[In("c")],
+        python=_nbins_loop,
+        py_args=[nbins_power_calls()],
+        inputs={
+            "c": Value(
+                lambda: mcell(
+                    *[
+                        mcell(np.asarray(y, dtype=np.float64)[None, :], nb)
+                        for y, nb in nbins_power_calls()
+                    ]
+                )
+            )
+        },
+    )
+)
+CASES += [
+    Case(
+        f"hist.nbins.empty_{cls}",
+        matlab="hist",
+        args=[mtyped(np.zeros((1, 0)), cls), 3.0],
+        py_args=[np.zeros(0, dtype=cls), 3.0],
+        python=mhist.hist,
+    )
+    for cls in ("int8", "uint16", "int64")
+]
 CASES.append(
     Case(
         "hist.nbins.kernel_pin",  # the bin-count sub-case of the kernel pin hist.hist
@@ -227,7 +275,7 @@ CASES += [
         f"hist.error.{name}",
         matlab="hist",
         args=[y, x],
-        py_args=[np.asarray(y.data).ravel() if hasattr(y, "mclass") else y, x],
+        py_args=[np.asarray(v.data).ravel() if hasattr(v, "mclass") else v for v in (y, x)],
         python=mhist.hist,
         expect_error=ident,
         py_error=mhist.HistError,
@@ -242,6 +290,12 @@ CASES += [
         ("centers_inf", [0.0, 1.0], [1.0, np.inf], "MATLAB:histc:InvalidInput"),
         ("centers_nan", [0.0, 1.0], [1.0, np.nan], "MATLAB:histc:InvalidInput"),
         ("centers_descending", [0.0, 1.0, 2.5], [3.0, 2.0, 1.0], "MATLAB:histc:InvalidInput"),
+        (
+            "int32_centers",
+            [0.0, 1.0, 2.5],
+            mtyped([1, 2, 3], "int32"),
+            "MATLAB:eps:invalidClassName",
+        ),
     )
 ]
 CASES += [
@@ -312,3 +366,11 @@ def test_steps_on_the_products_edges():
         with pytest.raises(NotImplementedError):
             mhist.hist(y, nb)
     assert mhist.hist([0.0, 1.7e308], 2.0).tolist() == [1, 1]
+
+
+def test_subnormal_widths_are_refused():
+    """3 of 308 probed subnormal bin widths differ from the product rule: refused"""
+    for y, nb in (([-5e-324, 5e-324], 4.0), ([-5e-324, 5e-324], 5.0), ([0.0, 3e-308], 4.0)):
+        with pytest.raises(NotImplementedError):
+            mhist.hist(y, nb)
+    assert mhist.hist([0.0, 1e-300], 4.0).tolist() == [1, 0, 0, 1]

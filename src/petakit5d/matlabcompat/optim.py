@@ -39,8 +39,10 @@ fit) can turn a different step into a different local minimum (rows L1 to L4 the
 Starting values where the objective is undefined (NaN or Inf) raise MATLAB's
 ``optimlib:commonMsgs:UsrObjUndefAtX0``. A start outside the bounds is first moved inside them
 as MATLAB moves it (``_start_inside``); with a lower bound above its upper one MATLAB returns the
-start at once with exit flag -2 (no infeasible point is evaluated), and so does the port (its
-resnorm and optimality NaN, which MATLAB's outputs there were not measured).
+start at once with exit flag -2 (no infeasible point is evaluated), and so does the port
+(MATLAB's resnorm and residual are empty there: the port's resnorm and optimality are NaN, its
+residual empty). NaN bounds, a lower bound of +Inf and an upper bound of -Inf raise MATLAB's
+``optimlib:checkbounds`` errors first.
 The arithmetic is written out (left-to-right sums, closed-form 2 x 2 eigenvalues, Gaussian
 elimination), so the results do not depend on the BLAS, the CPU or the thread count.
 """
@@ -357,6 +359,14 @@ def lsqnonlin(
     )
     tol_opt = tol_fun if tol_opt is None else tol_opt
     max_fun_evals = 100 * n if max_fun_evals is None else int(max_fun_evals)
+    # the bounds themselves first, then whether they cross (measured; the order among the
+    # three checks of the bounds was not)
+    if np.isnan(lb).any() or np.isnan(ub).any():
+        raise LsqnonlinError("optimlib:checkbounds:NanBounds", "a bound is NaN")
+    if np.any(lb == np.inf):
+        raise LsqnonlinError("optimlib:checkbounds:PlusInfLb", "a lower bound is +Inf")
+    if np.any(ub == -np.inf):
+        raise LsqnonlinError("optimlib:checkbounds:MinusInfUb", "an upper bound is -Inf")
     if np.any(lb > ub):
         # MATLAB returns at once (measured): the start as it is, exit flag -2, no evaluation
         return LsqResult(

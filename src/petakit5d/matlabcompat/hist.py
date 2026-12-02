@@ -10,7 +10,8 @@ the oracle cases of ``tests/matlabcompat/test_hist.py``); the first and last bin
 (``-Inf`` and ``Inf`` count there); NaN is left out. A vector gives a row of counts (double), a
 matrix one column of counts per column (an ``n x numel(x)`` result in MATLAB's layout:
 ``P[i - 1, j - 1] = N(i, j)``). Integer and logical data count as their values with centers;
-with a bin count, integer data are MATLAB's ``MATLAB:mixedClasses``.
+with a bin count, integer data are MATLAB's ``MATLAB:mixedClasses`` (empty integer data give
+zeros); integer centers ``MATLAB:eps:invalidClassName``.
 """
 
 from __future__ import annotations
@@ -64,9 +65,9 @@ def hist(y, x, *, matlab_layout: bool = False) -> np.ndarray:
     if c.size == 1:
         if matrix:
             raise NotImplementedError("hist of a matrix with a bin count is not ported")
-        if a.dtype.kind in "iu":
-            # MATLAB's arithmetic of an integer class with the double limits (measured: int8,
-            # uint8, int32)
+        if a.dtype.kind in "iu" and a.size:
+            # MATLAB's arithmetic of an integer class with the double limits (measured: int8 to
+            # int64, uint8, uint16); empty integer data give zeros
             raise HistError(
                 "Integers can only be combined with integers of the same class, or scalar doubles.",
                 "MATLAB:mixedClasses",
@@ -75,10 +76,13 @@ def hist(y, x, *, matlab_layout: bool = False) -> np.ndarray:
             raise NotImplementedError("hist of single data with a bin count is not ported")
         a = a.astype(np.float64).ravel()
         raw = float(c[0])
-        n = _nbins(raw)
+        n = _nbins(raw, a.size > 0)
         if n == 0:
             return np.zeros(0)
         return _counts(a, _nbins_edges(a, raw, n), n)
+    if xa.dtype.kind in "iu":
+        # (measured: int32 centers)
+        raise HistError("hist: integer bin centers", "MATLAB:eps:invalidClassName")
     mid = _edges(c)
     if not np.all(np.isfinite(mid)) or np.any(np.diff(mid) < 0):
         # edges that are not finite (infinite or NaN centers, a distance that overflows) or that
@@ -102,14 +106,24 @@ class HistError(ValueError):
         self.identifier = identifier
 
 
-def _nbins(v: float) -> int:
-    """a bin count as MATLAB's hist takes it (measured): rounded down (2.5 gives 2 bins); 0 gives
-    no bins; Inf is ``MATLAB:pmaxsize``; other counts below 1 (0.5, -1, -Inf) and NaN are
+def _power_below(v: float) -> bool:
+    """v is the double just below a power of two (0.9999999999999999, 1.9999999999999998, ...)"""
+    up = math.nextafter(v, math.inf)
+    return up >= 1 and math.frexp(up)[0] == 0.5 and up != math.floor(v)
+
+
+def _nbins(v: float, data: bool = True) -> int:
+    """a bin count as MATLAB's hist takes it (measured): rounded down (2.5 gives 2 bins), but with
+    data the double just below a power of two counts as the power (measured at 1, 2, 4, 16 and
+    2^20; two doubles below, or one below 3, 5, 7, 10, 100 or 1000, rounds down); 0 gives no
+    bins; Inf is ``MATLAB:pmaxsize``; other counts below 1 (0.5, -1, -Inf) and NaN are
     ``MATLAB:badsubscript``"""
     if v == np.inf:
         raise HistError("hist: Maximum variable size allowed is exceeded.", "MATLAB:pmaxsize")
     if v == 0:
         return 0
+    if data and _power_below(v):
+        return int(math.nextafter(v, math.inf))
     if not v >= 1:
         raise HistError(f"hist: {v!r} bins", "MATLAB:badsubscript")
     return int(np.floor(v))
@@ -121,19 +135,30 @@ def _nbins_edges(y: np.ndarray, raw: float, n: int) -> np.ndarray:
     ``v - floor(raw/2) - 1/2`` and ``v + ceil(raw/2) - 1/2`` (the count as given); the edges
     ``min + (k*(max - min))/n`` for k = 1 .. n-1 (the product first), each plus its ``eps`` (a
     value on an edge counts in the lower bin, as with centers). Data without a finite value: no
-    bounds (-Inf counts in the first bin, Inf in the last). Where ``(n-1)*(max - min)``
-    overflows MATLAB's rule was not found: ``NotImplementedError``. MATLAB's second output, the
+    bounds (-Inf counts in the first bin, Inf in the last); one bin likewise. Where
+    ``(n-1)*(max - min)`` overflows, or the width ``(max - min)/n`` is subnormal, MATLAB's rule
+    was not found: ``NotImplementedError``. MATLAB's second output, the
     centers, is not reproduced bit for bit (it is not ported)."""
     f = y[np.isfinite(y)]
-    if f.size == 0:
+    if f.size == 0 or n == 1:
+        # no finite value, or one bin: no edge to place
         return np.full(n - 1, np.inf)
     lo, hi = float(f.min()), float(f.max())
     if lo == hi:
+        if _power_below(raw):
+            # the constant data's limits from such a count were not measured
+            raise NotImplementedError("hist of constant data with a count just below a power of 2")
         lo = lo - math.floor(raw / 2) - 0.5
         hi = hi + math.ceil(raw / 2) - 0.5
     with np.errstate(over="ignore", invalid="ignore"):
         d = hi - lo
         if not np.isfinite(d * (n - 1)):
             raise NotImplementedError("hist with a bin count of data whose range overflows")
+        if d / n < _REALMIN:
+            # subnormal bin widths: MATLAB's edges differ from the product rule (3 of 308 probed)
+            raise NotImplementedError("hist with a bin count of a subnormal bin width")
         e = lo + (np.arange(1, n, dtype=np.float64) * d) / n
     return _bounds(e)
+
+
+_REALMIN = 2.2250738585072014e-308

@@ -843,12 +843,13 @@ def test_an_error_case_needs_the_ports_exception(tmp_path, ident):
     for kw, exc, ok in (
         ({}, bug, False),
         ({}, ValueError("no identifier"), False),
-        ({}, _PortError("the port's error"), True),
+        ({}, _PortError("the port's error"), bool(ident)),
         ({"py_error": ValueError}, bug, False),
         ({"py_error": AttributeError}, bug, True),
         ({"py_error": Exception}, bug, False),
         ({"py_error": (BaseException,)}, bug, False),
-        ({"py_error": Exception}, _PortError("the port's error"), True),
+        ({"py_error": Exception}, _PortError("the port's error"), bool(ident)),
+        ({"py_error": ValueError}, _PortError("named: the class decides"), True),
         ({"py_error": ValueError}, _PortError("the port's error"), True),
     ):
         c = Case(

@@ -38,6 +38,7 @@ a conversion runs, so importing the registry stays light.
 
 from __future__ import annotations
 
+import math
 from collections.abc import Callable
 from typing import Any
 
@@ -192,7 +193,7 @@ def _map_numbers(f: Callable[[Any], Any]) -> Callable:
 
 def _int(v: Any) -> int:
     f = float(v)
-    if f != int(f):
+    if not math.isfinite(f) or f != int(f):
         raise ValueError(f"an index must be an integer, got {v!r}")
     return int(f)
 

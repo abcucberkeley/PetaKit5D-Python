@@ -32,6 +32,7 @@ import pytest
 from petakit5d import fft as P
 from petakit5d.decon import dataset as D
 from petakit5d.decon import rl
+from petakit5d.decon.dataset import DeconDatasetError
 from petakit5d.jobs import config, single
 from petakit5d.jobs import files as jfiles
 from petakit5d.testing import oracle, slurm_fake
@@ -237,6 +238,7 @@ def wrapper_cases(
     base=BASE,
     single=False,
     expect_error=False,
+    py_error=None,
     backends=BACKENDS,
     device="cpu",
 ):
@@ -253,6 +255,7 @@ def wrapper_cases(
                 py_kwargs={"backend": be},
                 inputs={"root": Tree(root or make_root(), "root")},
                 expect_error=expect_error,
+                py_error=py_error,
                 tree=wrapper_tree(single) if be == "permissive" else tree(ignore=[FIGURE]),
             )
         )
@@ -421,7 +424,12 @@ CASES += wrapper_cases(
 CASES += wrapper_cases("gpu.rl", ["GPUJob", True], root=make_root(n_t=2), device="gpu:A100")
 CASES += wrapper_cases("gpu.omw", [*_OMW, "GPUJob", True], root=_NOISY, device="gpu:A100")
 # errors
-CASES += wrapper_cases("error.missing_psf", ["psfFullpaths", ["psf/none.tif"]], expect_error=True)
+CASES += wrapper_cases(
+    "error.missing_psf",
+    ["psfFullpaths", ["psf/none.tif"]],
+    expect_error=True,
+    py_error=DeconDatasetError,
+)
 
 
 def _gpu_name() -> str:

@@ -184,11 +184,16 @@ CROSSED_CODE = (
     "catch err, out1(i, :) = NaN; out2(i) = NaN; out3(i) = NaN; out4(i) = NaN; "
     "out5{i} = err.identifier; end; end; out = {out1, out2, out3, out4, out5};"
 )
+_I, _N = np.inf, np.nan
+# crossed bounds; then bounds MATLAB rejects first: NaN, a lower bound of +Inf, an upper of -Inf
 CROSSED = [
-    np.array([[0.5, 0.5], [2.0, 0.5], [0.5, 0.5]]),
-    np.array([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0]]),
-    np.array([[0.0, 1.0], [0.0, 1.0], [-1.0, 1.0]]),
-]
+    np.array([[0.5, 0.5], [2.0, 0.5], [0.5, 0.5], [0.5, 0.5], [0.5, 0.5], [0.5, 0.5],
+              [0.5, 0.5], [0.5, 0.5]]),
+    np.array([[1.0, 0.0], [1.0, 0.0], [0.0, 1.0], [0.0, 0.0], [_N, 0.0], [0.0, 0.0],
+              [_I, _I], [-_I, -_I]]),
+    np.array([[0.0, 1.0], [0.0, 1.0], [-1.0, 1.0], [0.0, -_I], [1.0, 1.0], [0.0, _N],
+              [_I, _I], [-_I, -_I]]),
+]  # fmt: skip
 
 
 def _crossed(X0, LB, UB):

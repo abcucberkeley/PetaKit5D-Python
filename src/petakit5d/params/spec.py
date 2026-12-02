@@ -1200,7 +1200,8 @@ class FunctionSpec:
         out = {}
         for k, a in given.items():
             p = by_py[k]
-            a = text_paths(a)
+            # (an int beyond the doubles is MATLAB's Inf: the check sees it, the function gets it)
+            a = _v.huge_as_inf(text_paths(a))
             p.check(_as_matlab_sees(p, a), self.matlab_name)
             a = normalize(a)
             # (a kind's canonical Python form: a class_name's NumPy type as its class name)
@@ -1326,7 +1327,9 @@ class FunctionSpec:
             # (no registered optional argument has an arguments-block declaration; one would be
             # converted as MATLAB's arguments block does)
             at = len(args) - len(rest) + 1
-            given[p.py] = a if p.declaration is None else p.take(a, self.matlab_name, at)
+            given[p.py] = (
+                _v.huge_as_inf(a) if p.declaration is None else p.take(a, self.matlab_name, at)
+            )
             rest = rest[1:]
         i = 0
         while i < len(rest):

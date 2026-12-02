@@ -30,6 +30,7 @@ from petakit5d import fft as P
 from petakit5d.decon import file as FR
 from petakit5d.decon import rl
 from petakit5d.decon import rl_file as F
+from petakit5d.decon.file import DeconFileError
 from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, InPath, Tree, Work
 from petakit5d.testing.compare import tol, tree
@@ -241,6 +242,7 @@ def frame_cases(
     base=BASE,
     single=False,
     expect_error=False,
+    py_error=None,
     backends=BACKENDS,
     device="cpu",
     here=False,
@@ -258,6 +260,7 @@ def frame_cases(
                 py_kwargs={"backend": be},
                 inputs={"root": Tree(root or make_root(), "root")},
                 expect_error=expect_error,
+                py_error=py_error,
                 tree=frame_tree(single) if be == "permissive" else tree(ignore=[FIGURE]),
             )
         )
@@ -356,11 +359,14 @@ CASES += frame_cases(
     device="gpu:A100",
 )
 # errors
-CASES += frame_cases("error.no_psf", ["PSFfile", ""], base=BASE[2:], expect_error=True)
+CASES += frame_cases(
+    "error.no_psf", ["PSFfile", ""], base=BASE[2:], expect_error=True, py_error=DeconFileError
+)
 CASES += frame_cases(
     "error.nothing_to_save",
     ["save3Dstack", [False, False, False], "mipAxis", [0, 0, 0]],
     expect_error=True,
+    py_error=DeconFileError,
 )
 CASES += frame_cases(
     "error.gpu_job_without_gpu", ["GPUJob", True], expect_error="decon:noUsableGPU"

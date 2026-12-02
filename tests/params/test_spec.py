@@ -445,3 +445,45 @@ def test_an_int_beyond_the_doubles_is_inf_for_every_registered_check():
                         odd.append((fs.matlab_name, p.matlab, repr(v)[:20], how, repr(e)[:60]))
     assert n > 10000 and taken > 100
     assert not odd, odd[:10]
+
+
+def test_the_binders_give_a_huge_int_as_inf():
+    """the snake_case wrappers' binder and MATLAB-style optional positionals: an int beyond the
+    doubles reaches the function as MATLAB's Inf, or the registry's error is raised (every
+    name-value parameter of the functions without required arguments; the first optional
+    positional of those with at most one)"""
+    from petakit5d.params import REGISTRY
+    from petakit5d.params import values as V
+
+    REGISTRY.load_all()
+    odd, bound, opt = [], 0, 0
+    for fs in REGISTRY.specs():
+        nreq = sum(p.kind == "required" for p in fs.params)
+        first = next((p for p in fs.params if p.kind == "optional"), None)
+        if nreq <= 1 and first is not None and first.declaration is None:
+            try:
+                got = fs.bind_matlab([1.0] * nreq + [10**400])
+            except (MatlabArgumentError, TypeError, ValueError):
+                got = None
+            if got is not None:
+                opt += 1
+                if V._huge(got.get(first.py)):
+                    odd.append((fs.matlab_name, first.py, "bind_matlab optional gives the int"))
+        if nreq:
+            continue
+        for p in fs.params:
+            if p.kind != "parameter" or p.python_only:
+                continue
+            for v in (10**400, [1, -(10**400)]):
+                try:
+                    got = fs.bind_python((), {p.py: v})
+                except MatlabArgumentError:
+                    continue
+                except Exception as e:  # noqa: BLE001
+                    odd.append((fs.matlab_name, p.py, "bind_python", repr(e)[:60]))
+                    continue
+                bound += 1
+                if V._huge(got.get(p.py)):
+                    odd.append((fs.matlab_name, p.py, "bind_python gives the int"))
+    assert bound >= 30 and opt >= 3, (bound, opt)
+    assert not odd, odd[:10]

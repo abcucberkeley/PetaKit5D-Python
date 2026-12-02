@@ -30,6 +30,7 @@ from petakit5d.core.dtypes import NAN
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, File, InPath, Tree, Work
 from petakit5d.testing.synth import CounterRNG
+from petakit5d.tools.crop import CropError
 
 NANB = [2, 3, 1, math.nan, 30, 8]  # MATLAB's [ymin xmin zmin ymax xmax zmax], ymax NaN
 NANZ = [2, 3, 1, 35, 30, math.nan]  # zmax NaN
@@ -100,7 +101,7 @@ def _named(name):
     return f
 
 
-def file_case(cid, name, out, *args, error=False):
+def file_case(cid, name, out, *args, error=False, kind=None):
     """``name(<im.tif>, <out>, args...)`` (out None: no output path)"""
     a = [InPath("im")] + ([Work(out)] if out else []) + list(args)
     return Case(
@@ -111,12 +112,13 @@ def file_case(cid, name, out, *args, error=False):
         python=_named(name),
         inputs={"im": File(tif_file(cid), "im.tif")},
         expect_error=error,
+        py_error=kind,
         files=None if not error else False,
         error_message=bool(error),
     )
 
 
-def zarr_case(cid, name, out, *args, error=False):
+def zarr_case(cid, name, out, *args, error=False, kind=None):
     """``name(<d>/im.zarr, <out>, args...)``"""
     a = [InPath("d")] + ([Work(out)] if out else []) + list(args)
     return Case(
@@ -127,12 +129,13 @@ def zarr_case(cid, name, out, *args, error=False):
         python=_in_zarr(name),
         inputs={"d": Tree(zarr_tree(cid), "d")},
         expect_error=error,
+        py_error=kind,
         files=None if not error else False,
         error_message=bool(error),
     )
 
 
-def ds_case(cid, name, make, *args, error=False):
+def ds_case(cid, name, make, *args, error=False, kind=None):
     """``name(<d>, args...)``: a dataset function on a folder"""
     return Case(
         cid,
@@ -142,6 +145,7 @@ def ds_case(cid, name, make, *args, error=False):
         python=_named(name),
         inputs={"d": Tree(make, "d")},
         expect_error=error,
+        py_error=kind,
         files=None if not error else False,
         error_message=bool(error),
     )
@@ -172,7 +176,10 @@ def _crop_cases():
             "crop_frame.large.nan_end_pad", c, "c.zarr", NANB, "pad", True, *large, *LOCAL,
             error=NONANINF,
         ),
-        zarr_case("crop_frame.large.inf_end", c, "c.zarr", INFB, *large, *LOCAL, error=True),
+        zarr_case(
+            "crop_frame.large.inf_end", c, "c.zarr", INFB, *large, *LOCAL, error=True,
+            kind=CropError,
+        ),
         zarr_case(
             "crop_frame.large.inf_end_pad", c, "c.zarr", INFB, "pad", True, *large, *LOCAL,
             error=True,
@@ -194,7 +201,7 @@ def _crop_cases():
         ),
         ds_case(
             "crop_dataset.moving.inf_end", d, tif_dataset("mi", 3), INFB, "cropType",
-            "moving", "lastStartCoords", [6, 5, 3], *ONE, *LOCAL, error=True,
+            "moving", "lastStartCoords", [6, 5, 3], *ONE, *LOCAL, error=True, kind=CropError,
         ),
         # center: the start is NaN (or -Inf)
         ds_case(

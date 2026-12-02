@@ -592,6 +592,16 @@ def compare_case(case: Case, ref: Reference, res: PyResult) -> Report:
                     "name the exception classes the case expects in py_error",
                     *tail,
                 )
+            elif not named and not rid and pid:
+                # MATLAB's error without an identifier: the port's has none either (its errors
+                # that stand for such MATLAB errors carry ''); another one is another error
+                rep.add(
+                    "error",
+                    "identifier",
+                    f"MATLAB raised an error without an identifier; Python raised "
+                    f"{type(res.error).__name__} {pid!r}: {res.error}",
+                    "name the exception classes the case expects in py_error",
+                )
             if by_id and pid is not None and pid != rid:
                 rep.add("error", "identifier", f"MATLAB {rid!r}, Python {pid!r}")
             elif case.error_text == "withheld" and pid is None:

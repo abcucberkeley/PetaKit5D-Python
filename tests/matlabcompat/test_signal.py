@@ -212,3 +212,8 @@ def test_the_switch_is_at_sqrt_eps_of_the_largest_magnitude(a):
     for b in (a + s * big * 1.001, a - s * big * 1.001):
         e = signal.histcounts_edges([a, b], 5)
         assert e[-1] - e[0] < 0.25, (a, b)
+
+
+def test_a_range_that_overflows_is_refused():
+    with pytest.raises(NotImplementedError):
+        signal.histcounts(np.array([-1e308, 1e308]), 5)

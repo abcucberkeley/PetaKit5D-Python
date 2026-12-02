@@ -72,6 +72,9 @@ def histcounts_edges(x, nbins: int) -> np.ndarray:
     xmin, xmax = float(v.min()), float(v.max())
     if xmax - xmin <= max(_SQRT_EPS * max(abs(xmin), abs(xmax)), _REALMIN):
         return _constant_edges(xmin, xmax, nbins)
+    if not math.isfinite(xmax - xmin):
+        # a range that overflows (MATLAB gives min:(max/n - min/n):max there; not measured further)
+        raise NotImplementedError("histcounts of data whose range overflows is not ported")
     raw = (xmax - xmin) / nbins
     p = _pow10(math.floor(math.log10(raw)))
     u = p * math.floor(raw / p)
