@@ -70,6 +70,28 @@ def libgomp_mapped() -> list[str]:
         return []
 
 
+def settle(limit: float = 2.0) -> None:
+    """wait (Linux, at most ``limit`` s) until the process's thread count has not changed for 50 ms:
+    the teams of threads that just ended are gone. For the scenarios that are not about forks
+    right after such an end (where the unwinder takes the loader's lock, a fork then can give the
+    child a held copy of it, a race the package narrows but can't close: decision 0012)"""
+    end = time.monotonic() + limit
+    last, since = threads_now(), time.monotonic()
+    while last is not None and time.monotonic() < end:
+        time.sleep(0.005)
+        now = threads_now()
+        if now != last:
+            last, since = now, time.monotonic()
+        elif time.monotonic() - since >= 0.05:
+            return
+
+
+# the residual race's rounds (T5e, the hand-off): a round's child is waited for at most this long
+# (healthy rounds take milliseconds), and a scenario stops after this many hung rounds
+ROUND_LIMIT = 10.0
+MAX_HUNG_ROUNDS = 5
+
+
 def _innermost(path: str) -> str:
     try:
         with open(path) as f:
@@ -336,6 +358,7 @@ def scenario_threads() -> dict:
     t.start()
     t.join(deadline())
     out["other_thread"] = got[0] if got else "the thread did not end"
+    settle()
 
     # forks while another thread runs kernels, reads and transforms
     want = digest(io.read_zarr(ARGS["zarr_matlab"], num_threads=4))
@@ -375,6 +398,7 @@ def scenario_threads() -> dict:
         stop.set()
         t.join(deadline())
     out["busy"] = {"forks": forks, "errors": errors, "rounds": rounds[0], "ended": not t.is_alive()}
+    settle()
 
     # a child that computes and forks a grandchild
     # (the child waits for its grandchild's deadline: it gets twice the time)
@@ -402,9 +426,9 @@ def scenario_thread_exit_fork() -> dict:
         t = threading.Thread(target=pt, args=(8,))
         t.start()
         t.join(deadline())
-        r = in_child(lambda: [pt(4), in_child(lambda: pt(2))], 2 * deadline())
+        r = in_child(lambda: [pt(4), in_child(lambda: pt(2), ROUND_LIMIT)], 2 * ROUND_LIMIT)
         rounds.append(r)
-        if sum("hang" in json.dumps(x) for x in rounds) >= 3:
+        if sum("hang" in json.dumps(x) for x in rounds) >= MAX_HUNG_ROUNDS:
             break
     return {"rounds": rounds}
 
@@ -509,9 +533,11 @@ def scenario_handoff() -> dict:
         t = threading.Thread(target=worker, args=(rng.uniform(0.0055, 0.0075),))
         t.start()
         told.wait(deadline())
-        rounds.append(in_child(lambda: [pt(4), in_child(lambda: pt(2))], 2 * deadline()))
+        rounds.append(
+            in_child(lambda: [pt(4), in_child(lambda: pt(2), ROUND_LIMIT)], 2 * ROUND_LIMIT)
+        )
         t.join(deadline())
-        if sum("hang" in json.dumps(x) for x in rounds) >= 3:
+        if sum("hang" in json.dumps(x) for x in rounds) >= MAX_HUNG_ROUNDS:
             break
     return {"rounds": rounds}
 

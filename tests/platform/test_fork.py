@@ -240,6 +240,30 @@ def test_a_child_that_computes_and_forks(threads):
     assert threads["grandchild"] == {"result": [4, {"result": [2, 4]}]}
 
 
+# T5e and the hand-off exercise a race the package narrows but can't close where the unwinder
+# takes the loader's lock (decision 0012): a few of their 150 rounds can hang on a correct build.
+# Measured on the cluster (Rocky 8, a c24 node, 8 CPUs, a test-suite subset looping beside them,
+# 40 runs each): T5e 8 hung rounds in 6,000 (at most 2 in a run), the hand-off 2 in 6,000 (at
+# most 1); a build without the wait about the same (T5e 6, the hand-off 0); on idle CPUs 0 in
+# 3,000 each, and without the wait a hang in 2 of 3 runs of 60. So under load these tests can't
+# tell the wait from no wait. They hold a correct build to at most 4 hung rounds of 150 (at the
+# loaded rate, 5 or more in about 3 of 10^6 runs) and catch what makes most rounds hang (no
+# release, a release in the wrong place); a hung round costs at most 20 s (ROUND_LIMIT).
+RESIDUAL_ROUNDS, RESIDUAL_HANGS_ALLOWED = 150, 4
+
+
+def _check_residual_race(r: dict) -> None:
+    rounds = r["rounds"]
+    hung = [x for x in rounds if "hang" in json.dumps(x)]
+    wrong = [x for x in rounds if x != {"result": [4, {"result": 2}]} and x not in hung]
+    assert not wrong, f"{len(wrong)} of {len(rounds)} rounds gave other results: {wrong[:3]}"
+    assert len(hung) <= RESIDUAL_HANGS_ALLOWED, (
+        f"{len(hung)} of {len(rounds)} rounds hung (at most {RESIDUAL_HANGS_ALLOWED} allowed; "
+        f"stopped at 5): {hung[:3]}"
+    )
+    assert len(rounds) == RESIDUAL_ROUNDS
+
+
 def test_forks_right_after_a_thread_with_a_team_ended(files):
     """the ended thread's workers may hold the loader's lock at the fork (they unwind as they
     end); the prepare handler waits while the thread count changes, so that the child's own
@@ -247,10 +271,7 @@ def test_forks_right_after_a_thread_with_a_team_ended(files):
     lock (glibc before 2.35, or a libgcc without _dl_find_object: the cluster's Rocky 8, not
     GitHub's Ubuntu runners), and it narrows the race, not closes it (decision 0012)"""
     _skip_unguarded()
-    r = probe("thread_exit_fork", files, timeout=6 * DEADLINE + 300)
-    bad = [x for x in r["rounds"] if x != {"result": [4, {"result": 2}]}]
-    assert not bad, f"{len(bad)} of {len(r['rounds'])} rounds (stopped at 3 hung): {bad[:3]}"
-    assert len(r["rounds"]) == 150
+    _check_residual_race(probe("thread_exit_fork", files, timeout=1200))
 
 
 @pytest.mark.skipif(not LINUX, reason="dl_iterate_phdr through ctypes: glibc's")
@@ -273,10 +294,7 @@ def test_forks_while_an_ending_thread_hands_back_the_interpreter_lock(files):
     Like T5e it can fail only where the unwinder takes the loader's lock (the cluster's Rocky 8,
     not GitHub's Ubuntu runners)"""
     _skip_unguarded()
-    r = probe("handoff", files, timeout=6 * DEADLINE + 300)
-    bad = [x for x in r["rounds"] if x != {"result": [4, {"result": 2}]}]
-    assert not bad, f"{len(bad)} of {len(r['rounds'])} rounds (stopped at 3 hung): {bad[:3]}"
-    assert len(r["rounds"]) == 150
+    _check_residual_race(probe("handoff", files, timeout=1200))
 
 
 @pytest.mark.skipif(not LINUX, reason="glibc's forkpty, a fork through ctypes")
