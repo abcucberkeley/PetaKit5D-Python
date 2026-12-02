@@ -1,7 +1,9 @@
 // petakit5d._ext.core: what the build did (compiler, flags, OpenMP) and checks that the
-// kernels compute as intended (no fused multiply-adds, subnormals kept, thread counts).
+// kernels compute as intended (no fused multiply-adds, subnormals kept, thread counts), and the
+// OpenMP team guard for fork() (pk5d/fork.hpp), installed when the module loads.
 // The element-wise primitives of ops/ (K08) register into this module (PK5D_BINDINGS).
 #include <pk5d/common.hpp>
+#include <pk5d/fork.hpp>
 
 #include <nanobind/stl/string.h>
 
@@ -144,6 +146,31 @@ NB_MODULE(core, m) {
           "True if a * b + c was compiled as a fused multiply-add (it must not be).");
     m.def("subnormals_flushed", &subnormals_flushed,
           "True if subnormal numbers are flushed to zero in this thread (they must not be).");
+    m.def("fork_guard", []() {
+        const pk5d::fork::GuardState s = pk5d::fork::team_guard_state();
+        nb::dict d;
+#ifdef PK5D_OPENMP_LIBGOMP
+        d["needed"] = true;
+#else
+        d["needed"] = false;
+#endif
+        d["built"] = s.built;
+        d["installed"] = s.installed;
+        d["stale"] = s.stale;
+        d["released"] = s.released;
+        d["skipped"] = s.skipped;
+        return d;
+    }, "The OpenMP team guard for fork(): needed (GNU libgomp on Linux), built, installed, "
+       "stale (the first thread's team may be a parent's and is kept), and the forks it released "
+       "a team before and skipped.");
+    m.def("_fork_before", []() {
+        nb::gil_scoped_release release;
+        pk5d::fork::release_before_fork();
+    }, "Release this thread's OpenMP team before its fork, without the interpreter lock (the "
+       "package's before-fork hook; the prepare handler releases again and waits).");
+    m.def("_fork_guard_clear", &pk5d::fork::clear_stale,
+          "Clear the stale mark (the process had no OpenMP runtime at its start).");
 
     pk5d::run_bindings(m);
+    pk5d::fork::install_team_guard();
 }

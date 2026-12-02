@@ -42,13 +42,13 @@ the boundary are ``(z, y, x)``.
 from __future__ import annotations
 
 import math
-import os
 import threading
 from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 
+from petakit5d.core.forks import renew_in_child
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -174,19 +174,9 @@ def _is_single(dtype) -> bool:
 
 _POOLS: dict[int, Any] = {}
 _POOL_LOCK = threading.Lock()
-
-
-def _forget_pools() -> None:
-    """after a fork, in the child: the parent's pools (their threads are not copied; a kept
-    executor would take work that no thread runs) and lock are dropped, new ones made on use
-    (the C++ kernels' OpenMP pools are left to the package-wide fork handling)"""
-    global _POOL_LOCK
-    _POOLS.clear()
-    _POOL_LOCK = threading.Lock()
-
-
-if hasattr(os, "register_at_fork"):  # (POSIX)
-    os.register_at_fork(after_in_child=_forget_pools)
+# (a forked child has none of the pools' threads, and a kept executor would take work that no
+# thread runs: new pools and lock there, made on use; docs/decisions/0012-fork.md)
+renew_in_child(globals(), _POOLS=dict, _POOL_LOCK=threading.Lock)
 
 
 def _pool(nt: int):

@@ -63,6 +63,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.forks import renew_in_child
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -689,6 +690,7 @@ def crop_psf_to_data(psf, data_shape: Sequence[int]) -> np.ndarray:
 _CACHE_SIZE = 4
 _CACHE: list[tuple[str, tuple[int, int], np.ndarray]] = []  # the most recent first
 _CACHE_LOCK = threading.Lock()
+renew_in_child(globals(), _CACHE_LOCK=threading.Lock)  # (another thread may hold it at a fork)
 
 
 def clear_read_cache() -> None:

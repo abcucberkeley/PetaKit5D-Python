@@ -769,7 +769,7 @@ template <typename T> class concurrent_queue
   {
     std::queue<T> q_;
     std::mutex mut_;
-    std::atomic<size_t> size_;
+    std::atomic<size_t> size_{0};  // (initialized here: PetaKit5D)
     using lock_t = std::lock_guard<std::mutex>;
 
   public:
@@ -877,8 +877,8 @@ class thread_pool
     concurrent_queue<std::function<void()>> overflow_work_;
     std::mutex mut_;
     std::vector<worker, aligned_allocator<worker>> workers_;
-    std::atomic<bool> shutdown_;
-    std::atomic<size_t> unscheduled_tasks_;
+    std::atomic<bool> shutdown_{false};  // (initialized here: PetaKit5D)
+    std::atomic<size_t> unscheduled_tasks_{0};
     using lock_t = std::lock_guard<std::mutex>;
 
     void create_threads()

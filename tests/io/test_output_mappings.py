@@ -289,10 +289,10 @@ def _kernel_and_pickle(held: _Held, work: str) -> None:
 
 
 def _child(k: int) -> list[str]:
-    """a forked pool's task: the inherited arrays, a write into one of them, new reads (of
-    native arrays: a MATLAB-layout read runs the port's own OpenMP kernel, and GNU libgomp's
-    parallel regions hang in a child forked after the parent ran one, cpp-zarr's included);
-    the child compares its reads itself and returns its errors"""
+    """a forked pool's task: the inherited arrays, a write into one of them, new reads (also of
+    a MATLAB-layout array, which runs the port's own OpenMP kernel in the child: the package
+    guards forks, docs/decisions/0012-fork.md); the child compares its reads itself and returns
+    its errors"""
     held, work = _FORK_STATE
     errors = []
     for what, a, want in held.items:
@@ -300,7 +300,7 @@ def _child(k: int) -> list[str]:
             errors.append(f"child {k}: inherited {what} differs")
     held.items[k % len(held.items)][1][..., :3] = 0
     readers = _readers(work)
-    for n in ("mid_a", "mid_c", "sparse", "big"):
+    for n in ("mid_a", "mid_c", "mid_m", "sparse", "big"):
         a = readers["port_library"](n)
         b = readers["port"](n)
         s0, e0 = _span(a)

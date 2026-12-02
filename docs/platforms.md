@@ -456,13 +456,60 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   `covariance()` changed it on Linux with the same GCC. The signs carry no information, and
   MATLAB's values for such fits were never measured (parity row D5 compares the nonlinear fits
   at 1e-6). `detection.fit_mex.fits` pins the NaNs' places, not their signs.
-- **Forked children: the port's OpenMP kernels hang** in a process made by `fork()` (Linux's
-  default start method of `multiprocessing` before Python 3.14, PyTorch's DataLoader workers)
-  once the parent ran a parallel region of more than one thread, its own or cpp-zarr's: GNU
-  libgomp keeps the forking thread's team, whose threads the child does not have. cpp-zarr's own
-  reads and writes work there (since 1.8.0 it runs its regions on a new thread in such a child);
-  the port's kernels of more than one thread do not yet. Use the `spawn` or `forkserver` start
-  method for pools that run the package.
+- **Forked children** (`fork()`: Linux's default start method of `multiprocessing` before Python
+  3.14, PyTorch's DataLoader workers) **work on Linux**
+  ([decisions/0012](decisions/0012-fork.md)): before every fork the package releases the forking
+  thread's OpenMP team (GNU libgomp keeps it, and a child's region of more than one thread waited
+  for its missing threads), waits for pocketfft's transforms in flight (a child makes its own
+  pool at its first transform that needs one) and holds the FFT planner lock. The child's
+  kernels run with the threads they ask for and give the parent's bits; cpp-tiff's reads and
+  writes work there too, through the same release, while the modules share its runtime.
+  - **The cost of a fork:** the package's hook releases the team with Python's interpreter lock
+    dropped, so with another Python thread busy the fork waits about one switch interval (5 ms)
+    to get it back. Then, holding the interpreter lock, the fork waits briefly (from 0.2 ms,
+    about 10 ms at most) while threads of the process are ending, and for native FFTs in flight
+    on other threads (seconds for a large volume); every other Python thread waits with it.
+    Python threads starting and ending around the fork lengthen the wait a little.
+  What remains:
+  - **A fork right after threads that ran OpenMP regions ended**, where the unwinder takes the
+    loader's lock (glibc before 2.35, or a libgcc without `_dl_find_object`: RHEL 8 and 9,
+    conda-forge): their teams' workers unwind through that lock as they end, and a child forked
+    in that instant gets a held copy, which nothing releases; it then hangs at its next fork,
+    C++ exception or module load. The wait narrows the race, it doesn't close it (measured on
+    such a system: 0 hangs in 3,000 forks right after one such thread ended, 0 in 3,000 while
+    one ended handing the interpreter lock back to the forking thread, 0 in 600 right after four
+    ended at once on busy CPUs).
+  - **A fork that skips Python's fork hooks while it holds the interpreter lock**
+    (`subprocess` with `user=`, `group=` or `extra_groups=`, a fork through ctypes), beside
+    another thread inside `dl_iterate_phdr` with a Python callback (threadpoolctl's scan of the
+    loaded libraries), where the unwinder takes the loader's lock: the release then runs with
+    the interpreter lock held, and the parent can deadlock.
+  - **A process forked without exec while the modules' OpenMP runtime was already loaded**, by
+    its parent (cpp-zarr's or cpp-tiff's regions there) or by itself before it imported the
+    package: if the parent had a team on the forking thread, the process's first thread keeps
+    it, and it can't be released. Kernels of more than one thread then hang on that thread, and
+    in children forked from that thread, as before this handling (they run on other threads, and
+    with one thread). A warning says so once per process (`petakit5d:core:forkedBeforeImport`).
+    When the parent maps no such runtime (the process loaded it itself), the package knows that
+    no team came and clears the mark. Import `petakit5d` before cpp-zarr and cpp-tiff in every
+    process, and before forking, or use `spawn` or `forkserver`.
+  - **Two OpenMP runtimes** (`PK5D_OPENMP_SHARE=OFF`, or I/O wheels with another libgomp,
+    decision 0008): the release covers the modules' runtime only; cpp-tiff's calls in a child
+    hang after the parent's cpp-tiff regions (cpp-tiff has no fork handling of its own; cpp-zarr's
+    calls work, it runs them on a new thread in a child).
+  - **A libgomp without `omp_pause_resource_all`** (GCC 8 or older as the runtime): the build
+    warns, the modules still share the runtime, and each forked child warns once
+    (`petakit5d:core:forkUnguarded`); its kernels of more than one thread can hang.
+  - **macOS** (measured in the macOS CI jobs, Python 3.12 and 3.14, which don't gate yet): every
+    fork test of tests/platform/test_fork.py passed, the kernels' cases in children included;
+    the modules use LLVM's libomp there, whose fork handling is observed, not read. pocketfft's
+    pools and the planner lock are guarded as on Linux. cpp-tiff and cpp-zarr each bundle a
+    libgomp of their own on macOS, which the package can't release: `io.read_tiff` and
+    `io.write_tiff` with more than one thread hang in a forked child after the parent's tiff
+    calls of more than one thread on the forking thread (not tested there). Windows has no
+    `fork`.
+  - Python 3.12 and later warn (`DeprecationWarning`) at a fork of a process with threads,
+    such as cpp-zarr's I/O threads: Python's warning, not the package's.
 - **x86-64: where NaNs of other bits meet, the filters' one-value plain sums and the deskew
   kernels' AVX2 build** give the compiler's choice of operand, not MATLAB's (the counts above):
   the filters along x on imfilter's sparse path (13 of 159 NaNs measured), and every deskew

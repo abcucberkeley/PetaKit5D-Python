@@ -7,6 +7,10 @@ works below; their notices follow, as their licenses require.
 
 The CPU FFTs' default backend, bundled in `cpp/fft/third_party/pocketfft`. Its license (BSD
 3-Clause) is `cpp/fft/third_party/pocketfft/LICENSE.md`, which is included with the package.
+One change to the bundled `pocketfft_hdronly.h`: the thread pool's and its queue's
+`std::atomic` members (`shutdown_`, `unscheduled_tasks_`, `size_`) have initializers, which
+C++17 does not give them by default; a forked child makes its pool anew in the same storage
+(docs/decisions/0012-fork.md).
 
 ## normxcorr3 (Daniel Eaton)
 

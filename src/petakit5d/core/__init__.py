@@ -16,6 +16,7 @@ Submodules, each importable on its own (``from petakit5d.core import bbox``):
 - ``ids``: ``get_uuid``, ``get_hostname``
 - ``threads``: CPUs this process may use, per-call thread counts
 - ``memory``: ``getSystemMemory`` (cgroup v1 and v2, Slurm, macOS, Windows)
+- ``forks``: thread pools and locks of a module made anew in a forked child, ``ForkWarning``
 
 Importing ``petakit5d.core`` loads none of them; names below load their module on first use.
 """
@@ -103,6 +104,8 @@ _EXPORTS = {
     "available_cpus": "threads",
     "resolve_threads": "threads",
     "get_system_memory": "memory",
+    "renew_in_child": "forks",
+    "ForkWarning": "forks",
 }
 
 _SUBMODULES = (
@@ -118,6 +121,7 @@ _SUBMODULES = (
     "ids",
     "threads",
     "memory",
+    "forks",
 )
 
 __all__ = sorted(_EXPORTS) + list(_SUBMODULES)

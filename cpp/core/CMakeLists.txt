@@ -11,3 +11,11 @@ target_compile_definitions(pk5d_ext_core PRIVATE
   "PK5D_BUILD_CONFIG=\"$<CONFIG>\""
   "PK5D_OPENMP_DESC=\"${PK5D_OPENMP_DESC}\""
   "PK5D_OPENMP_SHARED=\"${PK5D_OPENMP_SHARED}\"")
+# the fork guard (pk5d/fork.hpp): where the runtime is GNU libgomp, and built where it has
+# omp_pause_resource_all (cmake/Pk5dOpenMP.cmake)
+if(PK5D_OPENMP_LIBGOMP)
+  target_compile_definitions(pk5d_ext_core PRIVATE PK5D_OPENMP_LIBGOMP)
+endif()
+if(PK5D_OPENMP_PAUSE)
+  target_compile_definitions(pk5d_ext_core PRIVATE PK5D_OPENMP_PAUSE)
+endif()

@@ -55,6 +55,8 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from petakit5d.core.forks import renew_in_child
+
 __all__ = [
     "MemoryNeed",
     "clear_otf_cache",
@@ -886,6 +888,15 @@ _staging: list[Any] = []
 _staging_lock = threading.Lock()
 _pool: Any = None
 _workers = 1
+# a forked child: new locks (another thread may hold one at the fork) and a new copy pool (the
+# parent's has no threads there); CUDA itself does not work in a forked child
+renew_in_child(
+    globals(),
+    _modules_lock=threading.Lock,
+    _CACHE_LOCK=threading.Lock,
+    _staging_lock=threading.Lock,
+    _pool=lambda: None,
+)
 
 
 def _buffers() -> tuple[list[np.ndarray], list[int], Any]:

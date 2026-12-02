@@ -7,6 +7,7 @@
 #include <stdexcept>
 
 #include "own.h"
+#include "pk5d/fork.hpp"
 
 #ifdef _WIN32
 #ifndef NOMINMAX
@@ -132,8 +133,12 @@ void own::set_default_backend(int id) {
     default_id() = id;
 }
 
+// held across fork() (pk5d/fork.hpp): a plan being made on another thread at the fork would leave the child's copy
+// locked
 std::mutex& own::planner_lock() {
     static std::mutex m;
+    static const bool held = pk5d::fork::hold_across_fork<&own::planner_lock>();
+    (void)held;
     return m;
 }
 

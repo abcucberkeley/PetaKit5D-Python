@@ -75,6 +75,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from petakit5d.core.forks import renew_in_child
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -127,6 +128,8 @@ def _threads(threads: int | None) -> int:
 
 _POOLS: dict[int, ThreadPoolExecutor] = {}
 _POOLS_LOCK = threading.Lock()
+# (a forked child has none of the pools' threads: new pools there)
+renew_in_child(globals(), _POOLS=dict, _POOLS_LOCK=threading.Lock)
 
 
 def _pool(k: int) -> ThreadPoolExecutor:

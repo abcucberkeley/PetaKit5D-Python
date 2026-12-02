@@ -19,7 +19,10 @@ cpp-zarr and cpp-tiff 1.7.3, the modules built with GCC 13.2.
 - **The symbol versions fit.** The modules call 16 OpenMP entry points, of the versions GOMP_1.0,
   GOMP_4.0, GOMP_4.5, OMP_1.0 and OMP_2.0 (built with GCC 13.2, 13.3 and 14.2). The wheels'
   libgomp defines every one of them with its version; its version nodes go up to GOMP_5.0 and
-  OMP_5.0, those of GCC 13's libgomp to GOMP_5.1.1 and OMP_5.2.
+  OMP_5.0, those of GCC 13's libgomp to GOMP_5.1.1 and OMP_5.2. Since 2026-12-01 core also calls
+  `omp_pause_resource_all` (OMP_5.0), the fork guard of decision 0012, where the runtime has it
+  (a test of its own, `cmake/pk5d_openmp_pause.cpp`; the sharing probe is unchanged, so a
+  runtime without it is still shared and the guard is left out).
 
 ## Decision
 

@@ -6,7 +6,11 @@ import importlib
 import threading
 from types import ModuleType
 
+from petakit5d.core.forks import renew_in_child
+
 _lock = threading.Lock()
+# (a thread importing CuPy at a fork would leave the child's copy held: its CPU fallback would wait)
+renew_in_child(globals(), _lock=threading.Lock)
 _state: tuple[ModuleType | None, str] | None = None
 
 

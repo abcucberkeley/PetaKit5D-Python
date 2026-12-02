@@ -7,9 +7,15 @@ use (``petakit5d.io``, ``petakit5d.deskew_rotate``, ...).
 It sets one variable of the process's environment, before anything loads an OpenMP runtime:
 ``GOMP_SPINCOUNT=100000``, unless ``GOMP_SPINCOUNT`` or ``OMP_WAIT_POLICY`` is set already, and
 notes that it did in ``PETAKIT5D_GOMP_SPINCOUNT`` (``docs/decisions/0007-openmp-spin.md``).
+
+On Linux it also prepares forked children (``docs/decisions/0012-fork.md``): it notes whether the
+process was made by ``fork()`` without exec and with an OpenMP runtime already loaded (one read of
+``/proc/self/stat``), and loads ``petakit5d._ext.core``, whose handler releases the forking
+thread's OpenMP team, before every ``os.fork()`` (``os.register_at_fork``).
 """
 
 import os as _os
+import sys as _sys
 
 from petakit5d._version import __version__
 
@@ -49,6 +55,69 @@ def _without_openmp_spin(environ) -> dict:
 
 
 _set_openmp_spin()
+
+# --- fork() (Linux: GNU libgomp keeps the forking thread's team, whose threads a child lacks) ---
+# The start of the process: its pid, and if it was made by fork() without exec, the names of
+# the libgomp files mapped then (an OpenMP runtime that came with the fork, maybe with a
+# parent's team on the first thread) and its parent's pid. petakit5d._ext.load reads it when
+# core first loads.
+_FORK_START: tuple[int, frozenset[str], int] = (0, frozenset(), 0)
+
+
+def _libgomp_mapped(pid: int | str = "self") -> frozenset[str]:
+    """the names of the libgomp files a process maps (OSError where /proc can't be read)"""
+    with open(f"/proc/{pid}/maps", "rb") as f:
+        names = {_os.path.basename(line.split()[-1]) for line in f if b"libgomp" in line}
+    return frozenset(n.decode() for n in names if n.startswith(b"libgomp"))
+
+
+def _process_start() -> tuple[int, frozenset[str], int]:
+    """this process's pid, and if it was forked without exec the libgomp files mapped now and its
+    parent's pid (an empty set and 0 otherwise, and where /proc can't be read)"""
+    pid = _os.getpid()
+    try:
+        with open("/proc/self/stat", "rb") as f:
+            stat = f.read()
+        # (PF_FORKNOEXEC, 0x40: the flags, field 9, the 7th after the name in brackets)
+        if not int(stat[stat.rindex(b")") + 2 :].split()[6]) & 0x40:
+            return pid, frozenset(), 0
+        return pid, _libgomp_mapped(), _os.getppid()
+    except (OSError, ValueError, IndexError):
+        return pid, frozenset(), 0
+
+
+def _load_fork_guard() -> None:
+    """before a fork: core loaded, so that its handler releases the forking thread's OpenMP team
+    whoever made it (the port's kernels, cpp-zarr, cpp-tiff), and every child inherits it; the
+    release done here, without the interpreter lock (a thread holding the loader's lock may need
+    it to finish, while the released workers wait for that lock)"""
+    core = _sys.modules.get("petakit5d._ext.core")
+    try:
+        if core is None:
+            from petakit5d._ext import load
+
+            core = load("core")
+        before = getattr(core, "_fork_before", None)
+        if before is not None:
+            before()
+    except Exception:  # noqa: BLE001 (not built, or not loadable: nothing to guard)
+        pass
+
+
+def _after_fork_in_child() -> None:
+    global _FORK_START
+    core = _sys.modules.get("petakit5d._ext.core")
+    if core is None:
+        _FORK_START = _process_start()
+        return
+    from petakit5d._ext import _in_forked_child
+
+    _in_forked_child(core)
+
+
+if _sys.platform.startswith("linux") and hasattr(_os, "register_at_fork"):
+    _FORK_START = _process_start()
+    _os.register_at_fork(before=_load_fork_guard, after_in_child=_after_fork_in_child)
 
 
 def __getattr__(name: str):

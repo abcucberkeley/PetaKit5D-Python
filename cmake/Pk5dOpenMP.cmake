@@ -5,6 +5,11 @@
 #   PK5D_OPENMP_RPATH    the runtime's folder when it is not a system folder (Linux, macOS), or empty
 #   PK5D_OPENMP_SHARED   the SONAME of the I/O packages' libgomp when the modules share it (Linux),
 #                        "off" when PK5D_OPENMP_SHARE is OFF, else empty
+#   PK5D_OPENMP_LIBGOMP  TRUE when the runtime is GNU libgomp on Linux, whose teams a forked child
+#                        does not get (docs/decisions/0012-fork.md)
+#   PK5D_OPENMP_PAUSE    TRUE when that runtime has omp_pause_resource_all, so that core's fork
+#                        guard is built (pk5d_openmp_pause.cpp); without it the modules still share
+#                        the runtime, and forked children are not guarded
 #
 # Linux and GCC anywhere: -fopenmp, libgomp (FindOpenMP); on Linux the cpp-zarr/cpp-tiff wheels'
 #   libgomp when they are installed (PK5D_OPENMP_SHARE, below).
@@ -38,6 +43,8 @@ set(PK5D_OPENMP_DESC "none")
 set(PK5D_OPENMP_RUNTIME "")
 set(PK5D_OPENMP_RPATH "")
 set(PK5D_OPENMP_SHARED "")
+set(PK5D_OPENMP_LIBGOMP FALSE)
+set(PK5D_OPENMP_PAUSE FALSE)
 set(PK5D_READELF "")
 set(_pk5d_openmp_dir "${CMAKE_CURRENT_LIST_DIR}")
 
@@ -278,6 +285,9 @@ else()
       install(FILES "${PK5D_EXT_OUTPUT_DIR}/${PK5D_OPENMP_SHARED}" DESTINATION petakit5d/_ext)
       set(PK5D_OPENMP_RPATH "$ORIGIN")
       string(APPEND PK5D_OPENMP_DESC ", runtime ${PK5D_OPENMP_SHARED} (${_pk5d_shared_from}'s)")
+      set(PK5D_OPENMP_LIBGOMP TRUE)
+      separate_arguments(_pk5d_pause_flags NATIVE_COMMAND "${OpenMP_CXX_FLAGS}")
+      set(_pk5d_pause_libs "${PK5D_EXT_OUTPUT_DIR}/${PK5D_OPENMP_SHARED}" ${_pk5d_omp_other_libs})
     else()
       target_link_libraries(pk5d_openmp INTERFACE OpenMP::OpenMP_C OpenMP::OpenMP_CXX)
       if(WIN32 AND CMAKE_CXX_COMPILER_ID STREQUAL "GNU")
@@ -298,6 +308,26 @@ else()
         if(NOT _dir MATCHES "^/(usr/)?lib(32|64)?(/[a-z0-9_]+-linux-gnu)?$")
           set(PK5D_OPENMP_RPATH "${_dir}")
         endif()
+      endif()
+      if(CMAKE_SYSTEM_NAME STREQUAL "Linux" AND _pk5d_omp_lib MATCHES "gomp[^/]*$")
+        set(PK5D_OPENMP_LIBGOMP TRUE)
+        set(_pk5d_pause_flags "")
+        set(_pk5d_pause_libs OpenMP::OpenMP_CXX)
+      endif()
+    endif()
+    # the fork guard needs omp_pause_resource_all in the runtime the modules link
+    if(PK5D_OPENMP_LIBGOMP)
+      try_compile(PK5D_OPENMP_PAUSE SOURCES "${_pk5d_openmp_dir}/pk5d_openmp_pause.cpp"
+                  COMPILE_DEFINITIONS ${_pk5d_pause_flags}
+                  LINK_LIBRARIES ${_pk5d_pause_libs}
+                  CXX_STANDARD 17
+                  NO_CACHE)
+      if(PK5D_OPENMP_PAUSE)
+        message(STATUS "petakit5d OpenMP: the fork guard is built (omp_pause_resource_all)")
+      else()
+        message(WARNING "petakit5d OpenMP: the runtime has no omp_pause_resource_all (GCC 8 or "
+                        "older): forked children of a process that ran parallel regions can hang "
+                        "in the kernels (docs/decisions/0012-fork.md)")
       endif()
     endif()
   endif()

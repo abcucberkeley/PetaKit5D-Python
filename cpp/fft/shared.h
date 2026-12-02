@@ -8,10 +8,20 @@
 #include <nanobind/stl/string.h>
 #include <nanobind/stl/vector.h>
 
+#include <chrono>
 #include <cstdint>
 #include <exception>
+#include <mutex>
+#include <stdexcept>
 #include <string>
+#include <thread>
 #include <vector>
+
+#ifdef _WIN32
+#include <io.h>
+#else
+#include <unistd.h>
+#endif
 
 #include "backend.h"
 
@@ -27,7 +37,9 @@ inline void attach_to_fft_module() {
 
 // _fft_state_id(): the identity of the FFT state the module uses; _fft_cached_plan(be, prec, kind, n,
 // howmany): the cached plan (as an integer); _fft_plan_lengths(be, lengths): MATLAB's four plans of each length,
-// single and double precision, 4 lines per execute, made without the interpreter lock (the errors, if any)
+// single and double precision, 4 lines per execute, made without the interpreter lock (the errors, if any);
+// _fft_hold_planner(ms, fd): holds the planner lock for ms milliseconds without the interpreter lock, and writes a
+// byte to the file descriptor fd (when >= 0) once it holds it (tests/platform/test_fork.py)
 inline void def_shared_state_hooks(nanobind::module_& m) {
     namespace nb = nanobind;
     m.def("_fft_state_id", [] { return reinterpret_cast<std::uintptr_t>(&state()); });
@@ -53,6 +65,19 @@ inline void def_shared_state_hooks(nanobind::module_& m) {
         }
         return errors;
     });
+    m.def("_fft_hold_planner", [](int ms, int fd) {
+        nb::gil_scoped_release g;
+        std::lock_guard<std::mutex> lock(planner_lock());
+        if (fd >= 0) {
+            const char one = 1;
+#ifdef _WIN32
+            if (_write(fd, &one, 1) != 1) throw std::runtime_error("cannot write to the file descriptor");
+#else
+            if (write(fd, &one, 1) != 1) throw std::runtime_error("cannot write to the file descriptor");
+#endif
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(ms));
+    }, nb::arg("ms"), nb::arg("fd") = -1);
 }
 
 }  // namespace pk5d::fft

@@ -55,11 +55,11 @@ MATLAB R2024b on Linux x86-64 (GPU: an A100).
   chunk's `try`), and the port's (case `frame.odd_one_chunk`). Signed integer data: the
   background subtraction sets negative values to 0, as for the other classes (`recon.int16`).
 - Forked processes (`multiprocessing`'s fork start method, after the parent reconstructed): the
-  reconstruction's Python thread pools are made again in the child, so they do not wait for
-  threads the child does not have. The C++ kernels' OpenMP thread pools have the same problem in
-  every module of the package (a forked child that calls them with more than one thread hangs);
-  the package-wide fork handling covers them, not this page's fix. Until then use the spawn or
-  forkserver start method.
+  reconstruction's Python thread pools are made again in the child
+  (`petakit5d.core.forks.renew_in_child`), so they do not wait for threads the child does not
+  have; the C++ kernels' OpenMP teams and pocketfft's pools are guarded across the fork by the
+  package ([decisions/0012](../decisions/0012-fork.md)). `sim_psf_to_otf` and `sim_recon_volume`
+  give the parent's results in a fork pool (tests/platform/test_fork.py).
 - sim3D's reconstruction is not the original 2020 workflow's: by default each order is
   Wiener-filtered by its own OTF (`wVer` 1; the original: by the sum of the shifted OTFs, `wVer`
   0), the OTF is interpolated linearly (the original: cubic) and the masks are moved by a rounded

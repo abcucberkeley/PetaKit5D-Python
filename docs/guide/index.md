@@ -93,6 +93,16 @@ Some functions take two parameters MATLAB doesn't have (marked Python-only in `p
 `num_threads`, the threads of the call, and `out`, an array to reuse for the result where a
 function is called frame after frame.
 
+Process pools (`multiprocessing`, `concurrent.futures.ProcessPoolExecutor`) can use the `fork`
+start method (Linux's default before Python 3.14) on Linux: the workers' kernels, reads and writes
+run as in the parent ([decisions/0012](../decisions/0012-fork.md); macOS and the limits:
+[platforms.md](../platforms.md#known-problems)). Import `petakit5d` before cpp-zarr and cpp-tiff in
+every process, and before the pool starts its workers: a process forked while their OpenMP
+runtime was loaded can't use a team that came with the fork on its first thread, nor can its own
+children forked from that thread, and it says so once (`petakit5d:core:forkedBeforeImport`).
+Each worker's calls default to all the CPUs of the process, so pass `num_threads` (workers times
+threads at most the CPUs). A fork waits for native FFTs that other threads are running.
+
 ## Errors and warnings
 
 Where MATLAB raises an error or gives a warning, the port raises a Python exception or gives a

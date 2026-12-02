@@ -1331,3 +1331,37 @@ def test_the_matlab_names_take_and_give_matlabs_arrays():
     for a, r in zip(out, ref, strict=True):
         assert a.shape == to_matlab(r).shape
         assert np.asarray(a).tobytes(order="F") == to_matlab(r).tobytes(order="F")
+
+
+def _par_in_forked_child() -> None:
+    out = np.zeros(1 << 20, np.float32)
+
+    def fn(lo, hi):
+        out[lo:hi] = 1.0
+
+    B._par(fn, out.size, 4, chunk=1 << 16)
+    os._exit(0 if out.all() else 3)
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="no fork on this platform")
+def test_the_thread_pools_work_in_a_forked_child():
+    """a child forked after the parent's pools started their threads gets new pools (a kept
+    executor has no threads in the child: its work never ran, the child hung;
+    docs/decisions/0012-fork.md)"""
+    import multiprocessing
+    import threading
+    import warnings
+
+    barrier = threading.Barrier(4)
+    B._par(lambda lo, hi: barrier.wait(30), 4, 4, chunk=1)  # (all 4 threads must start to pass)
+    assert len(B._POOLS[4]._threads) == 4
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)  # (fork of a threaded process)
+        p = multiprocessing.get_context("fork").Process(target=_par_in_forked_child)
+        p.start()
+    p.join(60)
+    if p.is_alive():
+        p.kill()
+        p.join()
+        pytest.fail("the forked child hung in the back projector's thread pool")
+    assert p.exitcode == 0

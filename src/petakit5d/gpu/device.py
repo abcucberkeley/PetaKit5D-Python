@@ -24,6 +24,7 @@ import warnings
 from collections.abc import Mapping
 from typing import NamedTuple
 
+from petakit5d.core.forks import renew_in_child
 from petakit5d.gpu._cupy import GPUUnavailableError, cupy_or_none, import_cupy
 
 __all__ = [
@@ -46,6 +47,7 @@ _COMPUTE_MODE_PROHIBITED = 2
 
 _lock = threading.Lock()
 _count: GPUCount | None = None
+renew_in_child(globals(), _lock=threading.Lock)  # (another thread may hold it at a fork)
 
 
 class NoUsableGPUError(GPUUnavailableError):

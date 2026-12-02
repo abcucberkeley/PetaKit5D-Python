@@ -85,6 +85,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.forks import renew_in_child
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -336,6 +337,7 @@ def _pow_positive(x: np.ndarray, y: float) -> np.ndarray:
 _LOCK = threading.Lock()
 _WINDOW: dict[int, np.ndarray] = {}
 _SHELLS: dict[tuple, tuple] = {}
+renew_in_child(globals(), _LOCK=threading.Lock)  # (another thread may hold it at a fork)
 
 
 def _window(n: int) -> np.ndarray:

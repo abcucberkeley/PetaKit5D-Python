@@ -2217,6 +2217,9 @@ EXEMPT_BINDINGS = {
     "core.affinity_cpu_count": "machine information",
     "core.build_info": "build information",
     "core.fma_contracted": "a build check (tests/test_smoke.py)",
+    "core.fork_guard": "the fork guard's state (tests/platform/test_fork.py)",
+    "core._fork_guard_clear": "the fork guard's state (tests/platform/test_fork.py)",
+    "core._fork_before": "the fork guard's release (tests/platform/test_fork.py)",
     "core.omp_max_threads": "machine information",
     "core.omp_num_procs": "machine information",
     "core.ops_team_cpus": "thread placement",
@@ -2241,6 +2244,7 @@ EXEMPT_BINDINGS = {
 for _g in ("decon", "fft", "xcorr"):
     for _n in ("_fft_cached_plan", "_fft_plan_lengths", "_fft_state_id"):
         EXEMPT_BINDINGS[f"{_g}.{_n}"] = "the FFT plan cache"
+    EXEMPT_BINDINGS[f"{_g}._fft_hold_planner"] = "the planner lock (tests/platform/test_fork.py)"
 EXEMPT_BINDINGS["fft._shared_state"] = "the FFT state shared by the modules"
 
 # matlabcompat functions that compute no data or need none here, with the reason
