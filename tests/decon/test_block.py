@@ -220,8 +220,8 @@ def test_overlapped_loop_keeps_masked_batches_mips_and_the_task_psf(tmp_path, mo
         assert a.shape == b.shape, k
         for x, y in zip(a.reshape(-1), b.reshape(-1), strict=True):
             same_bits(x, y)
-    made = os.listdir(os.path.join(str(tmp_path / "seq"), "psfgen"))
-    assert made and made == os.listdir(os.path.join(str(tmp_path / "ovl"), "psfgen"))
+    made = sorted(os.listdir(os.path.join(str(tmp_path / "seq"), "psfgen")))
+    assert made and made == sorted(os.listdir(os.path.join(str(tmp_path / "ovl"), "psfgen")))
     for name in made:
         p = os.path.join("psfgen", name)
         with open(os.path.join(str(tmp_path / "seq"), p), "rb") as f1:
@@ -326,6 +326,45 @@ def test_a_failure_fails_the_task_as_the_sequential_loop(tmp_path, monkeypatch, 
     same_bits(outs["ovl"], outs["seq"])
 
 
+def test_a_failed_write_behind_is_attached_to_the_next_decons_error(tmp_path, monkeypatch):
+    # the write of batch 3 (0-based) fails while batch 4 is deconvolved, and that decon fails
+    # too: the task fails with the decon's error, the write's attached (a note and its context);
+    # the sequential loop stops at the write
+    from petakit5d import io
+
+    _, regions = _boxes(LAYOUTS["yx"])
+    real_w, real_d = io.write_zarr, L._rl_batch
+    n = []
+
+    def w(data, path, *a, **k):
+        if list(k.get("bbox") or []) == regions[3]:
+            raise Boom("write 3")
+        return real_w(data, path, *a, **k)
+
+    def d(*a, **k):
+        n.append(1)
+        if len(n) == 5:
+            raise Boom("decon 4")
+        return real_d(*a, **k)
+
+    for name, overlap in (("seq", None), ("ovl", (1, 1))):
+        s = _setup(str(tmp_path / name))
+        n.clear()
+        with monkeypatch.context() as m:
+            m.setattr(io, "write_zarr", w)
+            m.setattr(L, "_rl_batch", d)
+            with pytest.raises(Boom) as e:
+                _run(s, "yx", overlap=overlap, monkeypatch=m)
+        _no_io_threads()
+        if overlap is None:
+            assert str(e.value) == "write 3" and not getattr(e.value, "__notes__", None)
+            continue
+        assert str(e.value) == "decon 4"
+        assert isinstance(e.value.__context__, Boom) and str(e.value.__context__) == "write 3"
+        notes = getattr(e.value, "__notes__", [])
+        assert len(notes) == 1 and "batch 4" in notes[0] and "write 3" in notes[0], notes
+
+
 def test_a_failed_read_ahead_waits_for_the_write_behind(tmp_path, monkeypatch):
     # the batch before the failed read is written, even when its write is slower than the read
     from petakit5d import io
@@ -399,7 +438,7 @@ def test_one_batch_ahead_and_one_behind(tmp_path, monkeypatch):
     s = _setup(str(tmp_path / "ovl"))
     inputs, regions = _boxes(LAYOUTS["zyx"])
     lock = threading.Lock()
-    ev = {"decon_started": 0, "writes_done": 0}
+    ev = {"decon_started": 0, "decon_ended": 0, "writes_done": 0}
     bad = []
     real_r, real_w, real_d = io.read_zarr, io.write_zarr, L._rl_batch
 
@@ -407,7 +446,7 @@ def test_one_batch_ahead_and_one_behind(tmp_path, monkeypatch):
         if path.endswith("in.zarr"):
             j = inputs.index(list(k["input_bbox"]))
             with lock:
-                if j > ev["decon_started"] + 1:
+                if ev["decon_ended"] < j - 1:
                     bad.append(("read", j, dict(ev)))
             time.sleep(0.02)
         return real_r(path, *a, **k)
@@ -424,7 +463,10 @@ def test_one_batch_ahead_and_one_behind(tmp_path, monkeypatch):
             if ev["writes_done"] < j - 1:
                 bad.append(("decon", j, dict(ev)))
             ev["decon_started"] += 1
-        return real_d(*a, **k)
+        out = real_d(*a, **k)
+        with lock:
+            ev["decon_ended"] += 1
+        return out
 
     monkeypatch.setattr(io, "read_zarr", r)
     monkeypatch.setattr(io, "write_zarr", w)
@@ -446,12 +488,25 @@ def test_io_threads_split_the_tasks_cpus(monkeypatch):
 
 
 def test_reads_and_writes_use_their_threads(tmp_path, monkeypatch):
-    # the overlapped loop's reads ahead use the reader's threads and its writes the writer's;
-    # the sequential loop's use all the task's CPUs
+    # the overlapped loop's reads ahead (with their mask reads) use the reader's threads and its
+    # writes (with their block MIPs) the writer's; the sequential loop's use all the task's CPUs
     from petakit5d import io
+    from petakit5d.tools import mip
 
     seen = []
-    real_r, real_w = io.read_zarr, io.write_zarr
+    real_r, real_w, real_m, real_e = io.read_zarr, io.write_zarr, mip.block_mips, L.masks_empty
+
+    def m(*a, **k):
+        seen.append(("mips", threading.current_thread().name, k.get("num_threads")))
+        return real_m(*a, **k)
+
+    def e(*a, **k):
+        seen.append(("masks", threading.current_thread().name, k.get("num_threads")))
+        return real_e(*a, **k)
+
+    monkeypatch.setattr(mip, "block_mips", m)
+    monkeypatch.setattr(L, "masks_empty", e)
+    kw = {"mip_batch_size": (16, 16, 16)}
 
     def r(path, *a, **k):
         if path.endswith("in.zarr"):
@@ -464,18 +519,25 @@ def test_reads_and_writes_use_their_threads(tmp_path, monkeypatch):
 
     monkeypatch.setattr(io, "read_zarr", r)
     monkeypatch.setattr(io, "write_zarr", w)
-    _run(_setup(str(tmp_path / "seq")), "z", monkeypatch=monkeypatch)
-    assert {(k, n) for k, _, n in seen} == {("read", None), ("write", None)}
+    _run(_setup(str(tmp_path / "seq"), mask_zeros=[]), "z", monkeypatch=monkeypatch, **kw)
+    assert {(k, n) for k, _, n in seen} == {(k, None) for k in ("read", "write", "mips", "masks")}
     seen.clear()
-    _run(_setup(str(tmp_path / "ovl")), "z", overlap=(3, 2), monkeypatch=monkeypatch)
+    _run(
+        _setup(str(tmp_path / "ovl"), mask_zeros=[]),
+        "z",
+        overlap=(3, 2),
+        monkeypatch=monkeypatch,
+        **kw,
+    )
     for kind, name, n in seen:
-        if kind == "write":
-            assert name.startswith("pk5d-decon-write") and n == 2
+        if kind in ("write", "mips"):
+            assert name.startswith("pk5d-decon-write") and n == 2, (kind, name, n)
         elif name.startswith("pk5d-decon-read"):
-            assert n == 3
+            assert n == 3, (kind, name, n)
         else:  # the first batch, read before anything runs beside it
-            assert n is None
-    assert [k for k, _, _ in seen].count("read") == 3
+            assert n is None, (kind, name, n)
+    kinds = [k for k, _, _ in seen]
+    assert kinds.count("read") == kinds.count("masks") == kinds.count("mips") == 3
 
 
 def test_a_cpu_task_with_overlap_still_stops_once_its_flag_exists(tmp_path, monkeypatch):

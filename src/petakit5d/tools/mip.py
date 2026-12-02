@@ -610,7 +610,12 @@ def _range_max_parts(a: np.ndarray, p: int, starts: list[int]) -> np.ndarray:
 
 
 def block_mips(
-    block: np.ndarray, box: Sequence[int], mip_batch_size: Sequence[int], dtype: str
+    block: np.ndarray,
+    box: Sequence[int],
+    mip_batch_size: Sequence[int],
+    dtype: str,
+    *,
+    num_threads: int | None = None,
 ) -> list[np.ndarray]:
     """``MIP_zarr_block_mips``: the MIPs ``[z, y, x]`` of a block written to the region ``box``
     of a zarr, for MIP slabs with batches of ``mip_batch_size`` (``(z, y, x)``): along each
@@ -618,7 +623,7 @@ def block_mips(
     element per batch it overlaps along the axis), cast to the zarr's class ``dtype`` as the
     writer casts the block (rounded and saturated, which keeps the order of values). The
     classes ``range_max_3d`` takes get the three in one pass over the block
-    (``range_max_3d_axes``), the same values."""
+    (``range_max_3d_axes``, on ``num_threads`` threads; None: all the CPUs), the same values."""
     a = _vol3(np.ascontiguousarray(block))
     b = _ints(box)
     bs = _ints(mip_batch_size)
@@ -629,7 +634,7 @@ def block_mips(
     if a.dtype in _RANGE_DTYPES:
         from petakit5d.kernels.mip import range_max_3d_axes
 
-        mips = list(range_max_3d_axes(a, starts))
+        mips = list(range_max_3d_axes(a, starts, num_threads=num_threads))
     else:
         mips = [_range_max_parts(a, p, starts[p]) for p in range(3)]
     return [_cast(m, dtype) for m in mips]

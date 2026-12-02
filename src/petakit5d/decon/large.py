@@ -274,13 +274,16 @@ def mask_boxes(region: Sequence[int]) -> list[tuple[int, ...]]:
     return [(0, y0, x0, 1, y1, x1), (0, x0, z0, 1, x1, z1), (0, y0, z0, 1, y1, z1)]
 
 
-def masks_empty(mask_fullpaths: Sequence[str], region: Sequence[int]) -> bool:
+def masks_empty(
+    mask_fullpaths: Sequence[str], region: Sequence[int], *, num_threads: int | None = None
+) -> bool:
     """whether a batch's region has no nonzero value in one of the 2D masks (it is then not
-    deconvolved), the masks read in MATLAB's order (xy, xz, yz) until one is empty"""
+    deconvolved), the masks read in MATLAB's order (xy, xz, yz) until one is empty (on
+    ``num_threads`` threads; None: all the CPUs)"""
     from petakit5d import io
 
     for path, box in zip(mask_fullpaths[:3], mask_boxes(region), strict=False):
-        m = io.read_zarr(os.fspath(path), input_bbox=box)
+        m = io.read_zarr(os.fspath(path), input_bbox=box, num_threads=num_threads)
         if not np.any(m != 0):
             return True
     return False

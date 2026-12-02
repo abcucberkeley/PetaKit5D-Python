@@ -19,15 +19,22 @@ As RLdecon_for_zarr_block.m at the oracle commit:
 - every fifth batch of a CPU task looks for its flag, and stops if another job made it.
 
 **Overlap.** A GPU task with two or more batches and CPUs reads the next batch (on a reader
-thread) and writes the batch before (on a writer thread) while the GPU deconvolves a batch; the
-task's CPUs are split between the two (``_overlap_threads``), and the batch's decon runs on the
-task's thread as before. At most one batch is read ahead (into the second of two read buffers)
-and one written behind; the writes are in the batches' order, one at a time, and a batch's write
-must have ended before the next is handed to the writer, so a failed write fails the task before
-any later batch is written. A failed read, decon or write fails the task with its error after
-the other thread's read or write has ended, the flag unwritten, as in the sequential loop. The
-outputs are those of the sequential loop (the same decon of the same data): a CPU task, whose
-decon uses all its CPUs, keeps that loop.
+thread) and writes the batch before (on a writer thread) while the GPU deconvolves a batch, and
+the batch's decon runs on the task's thread as before. The reader's reads and mask reads and the
+writer's writes and block MIPs share the task's CPUs (``_overlap_threads``: the reader the larger
+half). This is a split of the I/O, not a cap on the process: the GPU decon's own host work beside
+them (its copies, with up to 4 threads of ``rl_gpu``'s copy pool) runs on the task's thread, so
+the process can run a few more threads than it has CPUs while a batch's data move to and from the
+GPU. At most one batch is read ahead (into the second of two read buffers) and one written
+behind; the writes are in the batches' order, one at a time, and a batch's write must have ended
+before the next is handed to the writer, so a failed write fails the task before any later batch
+is written. A failed read, decon or write fails the task with its error after the other thread's
+read or write has ended, the flag unwritten, as in the sequential loop; a write that failed
+beside it is attached to that error (a note and its context). A read or write that has started
+is waited for, also after a failure: a read that hangs on the storage holds the failed task until
+it returns, as it would hold the sequential loop's next read. The outputs are those of the
+sequential loop (the same decon of the same data): a CPU task, whose decon uses all its CPUs,
+keeps that loop.
 
 With ``psf_gen``, a batch's RLdecon that finds no generated PSF
 ``<result folder>/psfgen/<psf>_<method>.tif`` (the decon wrapper's) makes it as the wrapper does
@@ -268,15 +275,16 @@ def decon_zarr_block(
     # one buffer for the batches' reads, two when the next batch is read during a decon
     bufs = [ReadBuffer() for _ in range(1 if io_threads is None else 2)]
 
-    def is_empty(i: int) -> bool:
-        return bool(masks) and masks_empty(masks, [int(v) for v in out_boxes[i]])
+    def is_empty(i: int, nt: int | None) -> bool:
+        ob = [int(v) for v in out_boxes[i]]
+        return bool(masks) and masks_empty(masks, ob, num_threads=nt)
 
     def read(i: int, nt: int | None) -> np.ndarray:
         ib = [int(v) for v in in_boxes[i]]
         return read_zarr(zarr_fullpath, input_bbox=ib, out=bufs[i % len(bufs)], num_threads=nt)
 
     def read_ahead(i: int, nt: int) -> tuple[bool, np.ndarray | None]:
-        if is_empty(i):
+        if is_empty(i, nt):
             return True, None
         return False, read(i, nt)
 
@@ -284,7 +292,7 @@ def decon_zarr_block(
         ob = [int(v) for v in out_boxes[i]]
         write_zarr(out, decon_fullpath, bbox=ob, create=False, num_threads=nt)
         if mbs is not None:
-            mips[i] = block_mips(out, ob, mbs, dtype)
+            mips[i] = block_mips(out, ob, mbs, dtype, num_threads=nt)
         done[i] = True
 
     reader = writer = None
@@ -296,24 +304,25 @@ def decon_zarr_block(
     rt, wt = io_threads if io_threads is not None else (None, None)
     ahead = None  # (batch, future) of the read ahead
     behind = None  # future of the write behind
+    behind_bi = 0  # (its batch number)
     try:
         for i, bi in enumerate(inds):
             print(f"Process Batch {bi + 1}... ", end="", flush=True)
             tb = time.perf_counter()
             in_batch = None
+            # (all the CPUs, unless a write is still running)
+            nt = rt if behind is not None and not behind.done() else None
             if ahead is not None and ahead[0] == i:
                 empty, in_batch = ahead[1].result()
                 ahead = None
             else:
-                empty = is_empty(i)
+                empty = is_empty(i, nt)
             ob = [int(v) for v in out_boxes[i]]
             if empty:
                 out = np.zeros(tuple(ob[q + 3] - ob[q] for q in range(3)), dtype=ndtype)
             else:
                 if in_batch is None:
-                    # (all the CPUs, unless a write is still running)
-                    busy = behind is not None and not behind.done()
-                    in_batch = read(i, rt if busy else None)
+                    in_batch = read(i, nt)
                 # the next batch is read while this one is deconvolved
                 if reader is not None and i + 1 < n_b:
                     ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
@@ -340,7 +349,7 @@ def decon_zarr_block(
                 # the batch before is written first (a failed write fails the task here)
                 if behind is not None:
                     behind.result()
-                behind = writer.submit(write, i, out, wt)
+                behind, behind_bi = writer.submit(write, i, out, wt), bi
             del out
             print(f"Elapsed time is {time.perf_counter() - tb:f} seconds.", flush=True)
             # the task may have been finished by another job: look for the flag every five
@@ -349,6 +358,16 @@ def decon_zarr_block(
                 break
         if behind is not None:
             behind.result()
+    except BaseException as err:
+        # a write behind that failed too is not lost: it is attached to the error that stops the
+        # task (the sequential loop would have stopped at the write)
+        if behind is not None:
+            werr = None if behind.cancelled() else behind.exception()
+            if werr is not None and werr is not err:
+                err.add_note(f"The write of batch {behind_bi + 1} before it failed too: {werr!r}")
+                if err.__context__ is None:
+                    err.__context__ = werr
+        raise
     finally:
         # the threads end with their read or write (one that the error made useless included);
         # a write handed over is done, as the sequential loop has written the batch before
