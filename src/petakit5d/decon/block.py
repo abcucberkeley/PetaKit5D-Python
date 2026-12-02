@@ -18,6 +18,17 @@ As RLdecon_for_zarr_block.m at the oracle commit:
   result in its class;
 - every fifth batch of a CPU task looks for its flag, and stops if another job made it.
 
+**Overlap.** A GPU task with two or more batches and CPUs reads the next batch (on a reader
+thread) and writes the batch before (on a writer thread) while the GPU deconvolves a batch; the
+task's CPUs are split between the two (``_overlap_threads``), and the batch's decon runs on the
+task's thread as before. At most one batch is read ahead (into the second of two read buffers)
+and one written behind; the writes are in the batches' order, one at a time, and a batch's write
+must have ended before the next is handed to the writer, so a failed write fails the task before
+any later batch is written. A failed read, decon or write fails the task with its error after
+the other thread's read or write has ended, the flag unwritten, as in the sequential loop. The
+outputs are those of the sequential loop (the same decon of the same data): a CPU task, whose
+decon uses all its CPUs, keeps that loop.
+
 With ``psf_gen``, a batch's RLdecon that finds no generated PSF
 ``<result folder>/psfgen/<psf>_<method>.tif`` (the decon wrapper's) makes it as the wrapper does
 (``rl_file.rl_decon_file``'s ``task_psf``: ``dz`` as the z step), so the block's PSF and OMW back
@@ -64,6 +75,20 @@ def _save_time_flag(flag: str, t: float) -> None:
     tmp = f"{flag[:-4]}_{get_uuid()}.mat"
     write_mat(tmp, {"t": float(t)}, version="7")
     os.replace(tmp, flag)
+
+
+def _overlap_threads(use_gpu: bool) -> tuple[int, int] | None:
+    """The thread counts (reader, writer) of a loop that reads the next batch and writes the one
+    before during a decon, or None for the sequential loop. On a GPU the task's CPUs wait for
+    the GPU, and are split between the reader and the writer (the reader, whose batches carry
+    the border, gets the larger half); on the CPU the decon uses them all, and so does each read
+    and write between two decons."""
+    from petakit5d.core.threads import resolve_threads
+
+    n = resolve_threads(None)
+    if not use_gpu or n < 2:
+        return None
+    return n - n // 2, n // 2
 
 
 @register(
@@ -235,48 +260,104 @@ def decon_zarr_block(
         "task_psf": not matlab_quirks,
     }
 
-    mips: list[list[np.ndarray]] = []
-    done = [False] * len(inds)
-    # (one buffer for the batches' reads; a batch is deconvolved before the next is read)
-    buf = ReadBuffer()
-    for i, bi in enumerate(inds):
-        print(f"Process Batch {bi + 1}... ", end="", flush=True)
-        tb = time.perf_counter()
+    n_b = len(inds)
+    mips: list[list[np.ndarray] | None] = [None] * n_b
+    done = [False] * n_b
+    # the overlapped loop's reader and writer threads (None: MATLAB's sequential loop)
+    io_threads = _overlap_threads(bool(use_gpu)) if n_b > 1 else None
+    # one buffer for the batches' reads, two when the next batch is read during a decon
+    bufs = [ReadBuffer() for _ in range(1 if io_threads is None else 2)]
+
+    def is_empty(i: int) -> bool:
+        return bool(masks) and masks_empty(masks, [int(v) for v in out_boxes[i]])
+
+    def read(i: int, nt: int | None) -> np.ndarray:
         ib = [int(v) for v in in_boxes[i]]
+        return read_zarr(zarr_fullpath, input_bbox=ib, out=bufs[i % len(bufs)], num_threads=nt)
+
+    def read_ahead(i: int, nt: int) -> tuple[bool, np.ndarray | None]:
+        if is_empty(i):
+            return True, None
+        return False, read(i, nt)
+
+    def write(i: int, out: np.ndarray, nt: int | None) -> None:
         ob = [int(v) for v in out_boxes[i]]
-        if masks and masks_empty(masks, ob):
-            out = np.zeros(tuple(ob[q + 3] - ob[q] for q in range(3)), dtype=ndtype)
-            write_zarr(out, decon_fullpath, bbox=ob, create=False)
-            if mbs is not None:
-                mips.append(block_mips(out, ob, mbs, dtype))
-            del out
-            done[i] = True
-            print(f"Elapsed time is {time.perf_counter() - tb:f} seconds.", flush=True)
-            continue
-        in_batch = read_zarr(zarr_fullpath, input_bbox=ib, out=buf)
-        out = _rl_batch(
-            in_batch,
-            decon_fullpath,
-            psf_fullpath,
-            xy_pixel_size,
-            dz,
-            dz_psf,
-            _local_box(ob, ib),
-            kw,
-        )
-        del in_batch
-        out = np.asarray(out)
-        write_zarr(out, decon_fullpath, bbox=ob, create=False)
+        write_zarr(out, decon_fullpath, bbox=ob, create=False, num_threads=nt)
         if mbs is not None:
-            mips.append(block_mips(out, ob, mbs, dtype))
-        del out
+            mips[i] = block_mips(out, ob, mbs, dtype)
         done[i] = True
-        print(f"Elapsed time is {time.perf_counter() - tb:f} seconds.", flush=True)
-        # the task may have been finished by another job: look for the flag every five
-        # batches (not on GPUs)
-        if not use_gpu and (i + 1) % 5 == 0 and exist(flag_fullname):
-            break
-    buf.release()
+
+    reader = writer = None
+    if io_threads is not None:
+        from concurrent.futures import ThreadPoolExecutor
+
+        reader = ThreadPoolExecutor(1, thread_name_prefix="pk5d-decon-read")
+        writer = ThreadPoolExecutor(1, thread_name_prefix="pk5d-decon-write")
+    rt, wt = io_threads if io_threads is not None else (None, None)
+    ahead = None  # (batch, future) of the read ahead
+    behind = None  # future of the write behind
+    try:
+        for i, bi in enumerate(inds):
+            print(f"Process Batch {bi + 1}... ", end="", flush=True)
+            tb = time.perf_counter()
+            in_batch = None
+            if ahead is not None and ahead[0] == i:
+                empty, in_batch = ahead[1].result()
+                ahead = None
+            else:
+                empty = is_empty(i)
+            ob = [int(v) for v in out_boxes[i]]
+            if empty:
+                out = np.zeros(tuple(ob[q + 3] - ob[q] for q in range(3)), dtype=ndtype)
+            else:
+                if in_batch is None:
+                    # (all the CPUs, unless a write is still running)
+                    busy = behind is not None and not behind.done()
+                    in_batch = read(i, rt if busy else None)
+                # the next batch is read while this one is deconvolved
+                if reader is not None and i + 1 < n_b:
+                    ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
+                ib = [int(v) for v in in_boxes[i]]
+                out = _rl_batch(
+                    in_batch,
+                    decon_fullpath,
+                    psf_fullpath,
+                    xy_pixel_size,
+                    dz,
+                    dz_psf,
+                    _local_box(ob, ib),
+                    kw,
+                )
+                out = np.asarray(out)
+                # a result on the read buffer would be written from a copy: the buffer gets the
+                # batch after next while it is written
+                if writer is not None and np.may_share_memory(out, in_batch):
+                    out = out.copy()
+                del in_batch
+            if writer is None:
+                write(i, out, None)
+            else:
+                # the batch before is written first (a failed write fails the task here)
+                if behind is not None:
+                    behind.result()
+                behind = writer.submit(write, i, out, wt)
+            del out
+            print(f"Elapsed time is {time.perf_counter() - tb:f} seconds.", flush=True)
+            # the task may have been finished by another job: look for the flag every five
+            # batches (not on GPUs, not after a batch outside the masks)
+            if not empty and not use_gpu and (i + 1) % 5 == 0 and exist(flag_fullname):
+                break
+        if behind is not None:
+            behind.result()
+    finally:
+        # the threads end with their read or write (one that the error made useless included);
+        # a write handed over is done, as the sequential loop has written the batch before
+        if reader is not None:
+            reader.shutdown(wait=True, cancel_futures=True)
+        if writer is not None:
+            writer.shutdown(wait=True)
+        for b in bufs:
+            b.release()
 
     if all(done):
         t = time.perf_counter() - t0
