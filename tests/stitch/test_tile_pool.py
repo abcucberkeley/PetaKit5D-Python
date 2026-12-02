@@ -1,8 +1,9 @@
 """The tile preparation's local pool: without the cluster, the tiff conversion
 (``io.convert.tiff_to_zarr_dataset``) and the stitching's tile preparation
 (``stitch.tiles.process_tiles``) convert several files at once on the job framework's local pool,
-``local_worker_num`` at a time or by default one worker per 8 CPUs for ``LOCAL_POOL_MIN_BYTES``
-of data or more (``io.convert.local_workers``). MATLAB converts them one after another; the
+``local_worker_num`` at a time or by default, for files on network storage, one worker per 4 CPUs
+from 48 CPUs on and per 8 below, and per 8 CPUs for ``LOCAL_POOL_MIN_BYTES`` of data or more on
+local or unknown storage (``io.convert.local_workers``). MATLAB converts them one after another; the
 results are the same.
 
 The default's sizing and its gate on the data's size; the pool's zarr arrays equal the
@@ -45,10 +46,11 @@ def big_memory(monkeypatch):
 
 @pytest.fixture
 def ungated(monkeypatch):
-    """the default pool also for the tests' small files on any storage and CPUs"""
+    """the default pool also for the tests' small files on any storage and CPUs, sized as for
+    local storage (one worker per LOCAL_WORKER_CPUS) wherever the tests' folder is"""
+    monkeypatch.setattr(convert, "network_storage", lambda path, mountinfo=None: False)
     monkeypatch.setattr(convert, "LOCAL_POOL_MIN_BYTES", 0)
     monkeypatch.setattr(convert, "LOCAL_POOL_MIN_CPUS", 0)
-    monkeypatch.setattr(convert, "NETWORK_POOL_MIN_BYTES", 0)
 
 
 def _vol(shape, name):
@@ -114,11 +116,11 @@ def _same(got, want):
 
 @pytest.mark.parametrize(
     ("cpus", "want"),
-    [(1, 1), (2, 1), (7, 1), (8, 1), (15, 1), (16, 2), (23, 2), (24, 3), (47, 5), (48, 6),
-     (128, 16)],
+    [(1, 1), (2, 1), (7, 1), (8, 1), (15, 1), (16, 2), (23, 2), (24, 3), (47, 5), (48, 12),
+     (49, 12), (52, 13), (128, 32)],
 )  # fmt: skip
-def test_default_is_one_worker_per_8_cpus(cpus, want):
-    # (files on network storage)
+def test_default_on_network_storage_is_one_worker_per_4_cpus_from_48_and_per_8_below(cpus, want):
+    assert (convert.NETWORK_WORKER_CPUS, convert.NETWORK_WORKER_MIN_CPUS) == (4, 48)
     assert convert.local_workers(None, cpus, network=True) == want
     assert convert.local_workers([], cpus, network=True) == want
     assert convert.local_workers(np.zeros((0,)), cpus, network=True) == want
@@ -126,9 +128,11 @@ def test_default_is_one_worker_per_8_cpus(cpus, want):
 
 def test_default_takes_the_cpus_this_process_may_use(monkeypatch):
     monkeypatch.setattr(threads, "available_cpus", lambda: 48)
-    assert convert.local_workers(network=True) == 6
+    assert convert.local_workers(network=True) == 12
     monkeypatch.setattr(threads, "available_cpus", lambda: 4)
     assert convert.local_workers(network=True) == 1
+    monkeypatch.setattr(threads, "available_cpus", lambda: 48)
+    assert convert.local_workers(work_bytes=convert.LOCAL_POOL_MIN_BYTES, network=False) == 6
 
 
 @pytest.mark.parametrize(("given", "want"), [(4, 4), (1, 1), (2.5, 2.5), ([3], 3), (0, 0)])
@@ -151,7 +155,7 @@ def test_network_storage_pools_from_its_floor():
 @pytest.mark.parametrize("network", [False, None])
 def test_local_or_unknown_storage_pools_only_much_data_on_many_cpus(network):
     gate, cpus = convert.LOCAL_POOL_MIN_BYTES, convert.LOCAL_POOL_MIN_CPUS
-    assert (gate, cpus) == (4 * 2**30, 40)
+    assert (gate, cpus, convert.LOCAL_WORKER_CPUS) == (4 * 2**30, 40, 8)
     assert convert.local_workers(None, 48, work_bytes=gate, network=network) == 6
     assert convert.local_workers(None, 40, work_bytes=gate, network=network) == 5
     assert convert.local_workers(None, 48, work_bytes=None, network=network) == 6
@@ -241,7 +245,7 @@ def mounts(tmp_path, monkeypatch):
 @posix_paths
 @pytest.mark.parametrize(
     ("fstype", "floor", "want"),
-    [("nfs", 0, 6), ("nfs", None, 1), ("tmpfs", 0, 1), ("ext4", None, 1)],
+    [("nfs", 0, 12), ("nfs", None, 1), ("tmpfs", 0, 1), ("ext4", None, 1)],
 )
 def test_the_default_follows_the_input_files_storage(
     tmp_path, monkeypatch, mounts, fstype, floor, want

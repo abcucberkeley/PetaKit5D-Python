@@ -20,17 +20,24 @@ framework's parameters, with MATLAB's names and defaults, and its exact behaviou
 
 One step differs from MATLAB's local mode by default: the tiff-to-zarr conversion
 (`io.convert.tiff_to_zarr_dataset`) and the stitching's tile preparation, which converts its
-tiles through it, can run without the cluster on a local pool of one worker process per 8 CPUs
-that the process may use (its CPU affinity and cgroup quota, i.e. a Slurm job's allocation), each
-with its share of the CPUs; MATLAB converts the files one after another. Whether the pool runs
+tiles through it, can run without the cluster on a local pool of worker processes, each with its
+share of the CPUs that the process may use (its CPU affinity and cgroup quota, i.e. a Slurm job's
+allocation): for files on network storage one per 4 of those CPUs from 48 on and one per 8
+below, and one per 8 for files on local or unknown storage. MATLAB converts the files one after
+another. Whether the pool runs
 depends on where the files are, since that decides whether it pays:
 
 - **Network storage** (on Linux, the input files' mount in `/proc/self/mountinfo` is NFS, SMB,
   Lustre, GPFS, BeeGFS, Ceph, GlusterFS or another type in `io.convert.NETWORK_FSTYPES`): the pool
   runs from 32 MiB of data on (`NETWORK_POOL_MIN_BYTES`, the files' bytes uncompressed). One
   file's conversion there waits on the storage at any thread count, so files converted side by
-  side finish sooner (measured on NFS from 50 MB to 7.5 GiB on 16 to 48 CPUs: 0.4 to 0.9 of the
-  time); below 32 MiB, two to four small files took 0.06 to 0.12 s longer on the pool.
+  side finish sooner (measured with one worker per 8 CPUs on NFS from 50 MB to 7.5 GiB on 16 to
+  48 CPUs: 0.4 to 0.9 of the time); below 32 MiB, two to four small files took 0.06 to 0.12 s
+  longer on the pool. One worker per 4 CPUs (`NETWORK_WORKER_CPUS`) from 48 CPUs on
+  (`NETWORK_WORKER_MIN_CPUS`): on 48 CPUs with 12 tiles per channel on two network storages,
+  12 workers of 4 threads converted in 0.85-0.86 and 0.93-0.95 of the time of 6 workers of 8,
+  while 3, 4 and 8 workers were as fast or slower; fewer CPUs and other tile counts were not
+  measured, so below 48 CPUs the pool keeps one worker per 8.
 - **Local or unknown storage** (a local disk, tmpfs, or a system without a mount table, such as
   macOS and Windows): the pool runs only for 4 GiB of data or more (`LOCAL_POOL_MIN_BYTES`, the
   files' bytes uncompressed) on 40 CPUs or more (`LOCAL_POOL_MIN_CPUS`); otherwise one file after

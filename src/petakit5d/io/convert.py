@@ -37,14 +37,16 @@ each chunk to a temporary file (MATLAB writes a temporary result its call named 
 ``uuid`` false), as ``petakit5d.io.zarr`` describes.
 
 The dataset wrapper's local mode can convert several files at once on the job framework's
-local pool (``local_workers``: ``local_worker_num``, or by default one worker per 8 CPUs this
-process may use for files on network storage, where a file's conversion waits on the storage,
-and on local or unknown storage only for 4 GiB or more on 40 CPUs or more; MATLAB converts them
-one after another), with the same results. A loop over files in one process (one worker, and
-the files the pool left) runs inside ``keep_read_buffer``: each tiff is read into memory kept from
-file to file, and a tile function written as MATLAB code writes its result into the volume it
-gets when the volume is the call's own (the edge erosion in place), so the files after the
-first take no new memory and no page faults; the buffer is freed when the loop ends.
+local pool (``local_workers``: ``local_worker_num``, or by default for files on network storage,
+where a file's conversion waits on the storage, from 32 MiB of data on, one worker per 4 CPUs
+this process may use from 48 CPUs on and one per 8 below, and on local or unknown storage one
+per 8 CPUs only for 4 GiB or more on 40 CPUs or more; MATLAB converts them one after another),
+with the same results. A loop over files in one
+process (one worker, and the files the pool left) runs inside ``keep_read_buffer``: each tiff is
+read into memory kept from file to file, and a tile function written as MATLAB code writes its
+result into the volume it gets when the volume is the call's own (the edge erosion in place), so
+the files after the first take no new memory and no page faults; the buffer is freed when the
+loop ends.
 """
 
 from __future__ import annotations
@@ -67,6 +69,8 @@ __all__ = [
     "LOCAL_WORKER_CPUS",
     "NETWORK_FSTYPES",
     "NETWORK_POOL_MIN_BYTES",
+    "NETWORK_WORKER_CPUS",
+    "NETWORK_WORKER_MIN_CPUS",
     "ConvertError",
     "file_system_type",
     "local_workers",
@@ -87,15 +91,21 @@ _FLATFIELD_NAMES = ("processFFCorrectionFrame", "flatfield_correct_file")
 _THREADED_BYTES = 1 << 22
 # the read buffer kept over the files of a loop, per thread (keep_read_buffer)
 _KEPT = threading.local()
-# a local loop's workers by default (local_workers): one per this many CPUs (a file's
-# conversion is bound by its storage from about this many threads on), for files on network
-# storage from NETWORK_POOL_MIN_BYTES of data on (the bytes of the files, uncompressed: below
-# it, 2 to 4 small files took 0.06-0.12 s longer on the pool; from 32 MB on it was faster) ...
-LOCAL_WORKER_CPUS = 8
+# a local loop's workers by default (local_workers): for files on network storage one per
+# NETWORK_WORKER_CPUS CPUs from NETWORK_WORKER_MIN_CPUS CPUs on (a file's conversion there is
+# bound by its storage: on 48 CPUs with 12 tiles per channel on two network storages, 12 workers
+# of 4 threads converted in 0.85-0.86 and 0.93-0.95 of the time of 6 of 8, while 3, 4 and 8
+# workers were as fast or slower; fewer CPUs and other tile counts were not measured) and one per
+# LOCAL_WORKER_CPUS below, from NETWORK_POOL_MIN_BYTES of data on (the bytes of the files,
+# uncompressed; measured with one worker per 8 CPUs: below it, 2 to 4 small files took
+# 0.06-0.12 s longer on the pool; from 32 MB on it was faster) ...
+NETWORK_WORKER_CPUS = 4
+NETWORK_WORKER_MIN_CPUS = 48
 NETWORK_POOL_MIN_BYTES = 32 * 2**20
-# ... and for files on local or unknown storage only from this much data on this many CPUs: on
-# fast local storage one process uses up to about 24 threads well, and the pool's start (about
-# 0.1-0.25 s) is more than it gains for less
+# ... and for files on local or unknown storage one per LOCAL_WORKER_CPUS CPUs, only from this
+# much data on this many CPUs: on fast local storage one process uses up to about 24 threads
+# well, and the pool's start (about 0.1-0.25 s) is more than it gains for less
+LOCAL_WORKER_CPUS = 8
 LOCAL_POOL_MIN_BYTES = 4 * 2**30
 LOCAL_POOL_MIN_CPUS = 40
 # file system types of network storage (Linux's names, /proc/self/mountinfo)
@@ -295,15 +305,16 @@ def local_workers(
     network: bool | None = None,
 ) -> float:
     """The workers of a local loop over files (the conversion wrappers' and the stitching's
-    tile preparation without the cluster): ``local_worker_num`` when given; else one per
-    ``LOCAL_WORKER_CPUS`` of the CPUs this process may use (``cpus``; affinity and the cgroup
-    quota, i.e. Slurm's allocation), at least 1, for files on network storage (``network``;
-    from ``NETWORK_POOL_MIN_BYTES`` of data on: ``work_bytes``, the files' bytes uncompressed,
-    None if not known) and for files on local or unknown storage from ``LOCAL_POOL_MIN_BYTES``
-    of data on ``LOCAL_POOL_MIN_CPUS`` or more CPUs; else 1 (the files one after another in
-    this process). The job framework then takes at most one per file to convert and as many as
-    half of the memory holds (``jobs.local.pool_worker_num``), and gives each its share of the
-    CPUs."""
+    tile preparation without the cluster): ``local_worker_num`` when given; else, at least 1,
+    for files on network storage (``network``; from ``NETWORK_POOL_MIN_BYTES`` of data on:
+    ``work_bytes``, the files' bytes uncompressed, None if not known) one per
+    ``NETWORK_WORKER_CPUS`` of the CPUs this process may use (``cpus``; affinity and the cgroup
+    quota, i.e. Slurm's allocation) from ``NETWORK_WORKER_MIN_CPUS`` CPUs on and one per
+    ``LOCAL_WORKER_CPUS`` below, and one per ``LOCAL_WORKER_CPUS`` for files on local or unknown
+    storage from ``LOCAL_POOL_MIN_BYTES`` of data on ``LOCAL_POOL_MIN_CPUS`` or more CPUs; else 1
+    (the files one after another in this process). The job framework then takes at most one per
+    file to convert and as many as half of the memory holds (``jobs.local.pool_worker_num``), and
+    gives each its share of the CPUs."""
     if not _empty(local_worker_num):
         return float(np.asarray(local_worker_num, dtype=np.float64).ravel()[0])
     if cpus is None:
@@ -318,7 +329,8 @@ def local_workers(
         work_bytes is not None and work_bytes < LOCAL_POOL_MIN_BYTES
     ):
         return 1.0
-    return float(max(1, cpus // LOCAL_WORKER_CPUS))
+    per = NETWORK_WORKER_CPUS if network and cpus >= NETWORK_WORKER_MIN_CPUS else LOCAL_WORKER_CPUS
+    return float(max(1, cpus // per))
 
 
 @contextlib.contextmanager
