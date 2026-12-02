@@ -908,6 +908,7 @@ Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): s
 | `psfGen` | `psf_gen` | par |  | `true` | `True` | `@islogical` | Generate the PSF (psf_gen) or use it as it is. |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | uuid of the temporary names. |
 | `overlapFcn` | `overlap_fcn` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| isa(x, 'function_handle')` | Function run on the CPU while the GPU deconvolves; its output is returned. |
+| `task_psf` | `task_psf` | par |  | `false` | `False` |  | Without the generated PSF psfgen/<psf>_<RLMethod>.tif, make it as the decon wrapper does (at dz) instead of RLdecon's own at dz sind(SkewAngle); the decon tasks set it (decon.md DC1). (Python only) |
 
 ### `RLdecon_for_zarr_block` -> `petakit5d.decon.block.decon_zarr_block`
 
@@ -947,6 +948,7 @@ Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): s
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call. |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
 | `psfGen` | `psf_gen` | par |  | `true` | `True` | `@islogical` | Generate the PSF (psf_gen) or use it as it is. |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF for a block without the decon wrapper's generated PSF file: RLdecon's own at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1). (Python only) |
 
 ### `RLdecon_large_in_memory` -> `petakit5d.decon.large.decon_large_in_memory`
 
@@ -996,6 +998,7 @@ Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): 
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Accepted; not used (the batches run without debug). |
 | `psfGen` | `psf_gen` | par |  | `true` | `True` | `@islogical` | Generate the PSF (psf_gen) or use it as it is. |
 | `useGPU` | `use_gpu` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| islogical(x)` | True: on a GPU (an error if none is usable); False: the CPU; None: a GPU if usable. |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF for batches without the decon wrapper's generated PSF file: RLdecon's own at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1). (Python only) |
 
 ### `RLdecon_large_in_place` -> `petakit5d.decon.large.decon_large_in_place`
 
@@ -1040,6 +1043,7 @@ Deconvolve a large zarr file in blocks, each written into the result (RLdecon_la
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file (CPU blocks, MIPs). |
 | `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the GPU blocks. |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF for blocks without the decon wrapper's generated PSF file: RLdecon's own at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1). (Python only) |
 
 ### `Rotate3D_data_wrapper` -> `petakit5d.sim.dataset.rotate_3d_dataset`
 
@@ -2919,6 +2923,7 @@ Deconvolve each file of a job (XR_RLdeconFrame3D): see the module. Sizes and MIP
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | Compiled mode (large files). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster config file (large files). |
 | `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | GPU cluster config file (large files). |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF for a task without the decon wrapper's generated PSF file: RLdecon's own at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1). (Python only) |
 
 ### `XR_rotate_PSF` -> `petakit5d.decon.psf.rotate_psf`
 

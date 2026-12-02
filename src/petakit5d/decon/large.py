@@ -13,7 +13,11 @@ is the batch's): the batches, their borders and their order are MATLAB's.
   the angle's sign kept) and cropped to its support (for every method), and written as
   ``<decon folder>/psfgen/<psf name>.tif`` if that is missing; the raw PSF without ``psf_gen``.
   The border is ``round((size + 10) / 2)`` per axis, at least ``edge_erosion + 1`` with an
-  erosion. RLdecon generates the PSF for its decon again, per batch, with ``dz sind(|angle|)``.
+  erosion. The PSF of the decon is the wrapper's generated PSF
+  ``<decon folder>/psfgen/<psf name>_<method>.tif``, which the first batch's RLdecon makes as the
+  decon wrapper makes it if it is missing (``rl_file.rl_decon_file``'s ``task_psf``). MATLAB's
+  RLdecon generates its own instead, per batch, with ``dz sind(|angle|)``; ``matlab_quirks``
+  keeps that (parity row DC1).
 - **In memory** (``decon_large_in_memory``): the file (tiff or zarr) is read whole (flipped in z
   with ``flip_zstack``); batches of ``batch_size`` (the block size is the batch size), not of
   the same size (``same_batch_size`` false), in MATLAB's order (y fastest, then x, then z); each
@@ -474,6 +478,13 @@ def _rl_batch(
         "@(x) isempty(x) || islogical(x)",
         "True: on a GPU (an error if none is usable); False: the CPU; None: a GPU if usable.",
     ),
+    Param(
+        "matlab_quirks",
+        None,
+        "MATLAB's PSF for batches without the decon wrapper's generated PSF file: RLdecon's own at "
+        "dz sind(SkewAngle) instead of the wrapper's (decon.md DC1).",
+        python_only=True,
+    ),
     task="R07",
 )
 def decon_large_in_memory(
@@ -520,6 +531,7 @@ def decon_large_in_memory(
     debug=False,
     psf_gen=True,
     use_gpu=None,
+    matlab_quirks: bool = False,
 ) -> None:
     """Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): see the
     module. Sizes are (z, y, x)."""
@@ -618,6 +630,7 @@ def decon_large_in_memory(
         "use_gpu": use_gpu,
         "psf_gen": bool(psf_gen),
         "edge_erosion": _num(erosion),
+        "task_psf": not matlab_quirks,
     }
     n = in_boxes.shape[0]
     done = [False] * n
@@ -823,6 +836,13 @@ def in_place_controller_resources(
     ),
     Param("configFile", "@ischar", "Cluster configuration file (CPU blocks, MIPs)."),
     Param("GPUConfigFile", "@ischar", "Cluster configuration file of the GPU blocks."),
+    Param(
+        "matlab_quirks",
+        None,
+        "MATLAB's PSF for blocks without the decon wrapper's generated PSF file: RLdecon's own at "
+        "dz sind(SkewAngle) instead of the wrapper's (decon.md DC1).",
+        python_only=True,
+    ),
     task="R07",
 )
 def decon_large_in_place(
@@ -864,6 +884,7 @@ def decon_large_in_place(
     mcc_mode=False,
     config_file="",
     gpu_config_file="",
+    matlab_quirks: bool = False,
 ) -> None:
     """Deconvolve a large zarr file in blocks, each written into the result (RLdecon_large_in_
     place): see the module. Sizes are (z, y, x)."""
@@ -999,6 +1020,7 @@ def decon_large_in_place(
                     psf_gen=bool(psf_gen),
                     mip_batch_size=mbs,
                     **values,
+                    **({"matlab_quirks": True} if matlab_quirks else {}),
                 )
             )
         inputs = [frame] * num_tasks

@@ -11,8 +11,11 @@ flipZstack, the options, the default background, and Deskew and Rotate (the batc
 deconvolved: Deskew sets the border PSF's z step); the
 in-place decon (through MATLAB's local job framework) with the same options, a deskewed PSF
 border, an existing result and options that change on their way through MATLAB's task strings;
-the block task with useGPU on a node without a GPU and on the CPU. Each runs on both CPU FFT
-backends (``.exact``: MATLAB's bits; ``.permissive``: decision record 0006).
+the block task with useGPU on a node without a GPU and on the CPU. The in-memory and in-place
+calls run on the port's side with ``matlab_quirks`` (MATLAB's batches and blocks make their own
+PSF without the wrapper's psfgen file, parity row DC1; tests/decon/test_task_psf.py has the
+port's), but for psfGen false and an existing result, which run in the default mode. Each runs
+on both CPU FFT backends (``.exact``: MATLAB's bits; ``.permissive``: decision record 0006).
 
 The pytest functions port DeconWrapperTest's large-file methods (and DeconFunctionTest's
 gpuBlockTaskWithoutUsableGPUErrors) in intent, through ``decon_file`` (XR_RLdeconFrame3D) and
@@ -202,24 +205,26 @@ def _rooted(opts, d: str) -> list:
     return out
 
 
-def p_mem(d, frame_fn, psf_fn, out_fn, xy, dz, *opts, backend):
+def p_mem(d, frame_fn, psf_fn, out_fn, xy, dz, *opts, backend, quirks=True):
     from petakit5d import matlab
 
+    # (quirks: MATLAB's batches and blocks make their own PSF without the wrapper's file, DC1)
     rl.clear_otf_cache()
     with P.using(backend):
         matlab.RLdecon_large_in_memory(
-            d + frame_fn, d + psf_fn, d + out_fn, xy, dz, *_rooted(opts, d)
+            d + frame_fn, d + psf_fn, d + out_fn, xy, dz, *_rooted(opts, d), matlab_quirks=quirks
         )
     return []
 
 
-def p_place(d, frame_fn, psf_fn, decon_dir, xy, dz, *opts, backend):
+def p_place(d, frame_fn, psf_fn, decon_dir, xy, dz, *opts, backend, quirks=True):
     from petakit5d import matlab
 
+    # (quirks: MATLAB's batches and blocks make their own PSF without the wrapper's file, DC1)
     rl.clear_otf_cache()
     with P.using(backend):
         matlab.RLdecon_large_in_place(
-            d + frame_fn, xy, dz, d + decon_dir, d + psf_fn, *_rooted(opts, d)
+            d + frame_fn, xy, dz, d + decon_dir, d + psf_fn, *_rooted(opts, d), matlab_quirks=quirks
         )
     return []
 
@@ -311,6 +316,7 @@ def _cases(
     expect_error=False,
     backends=BACKENDS,
     device="cpu",
+    quirks=True,
 ):
     if kind == "mem":
         code, python, defaults = _MEM_CODE, p_mem, MEM_BASE
@@ -333,7 +339,7 @@ def _cases(
                 args=[InPath("root"), *out, XY, DZ, *(defaults if base is None else base), *opts],
                 nargout=0,
                 python=python,
-                py_kwargs={"backend": be},
+                py_kwargs={"backend": be, "quirks": quirks},
                 inputs={"root": Tree(root or MEM_ROOT, "root")},
                 expect_error=expect_error,
                 tree=large_tree(single) if be == "permissive" else tree(ignore=[FIGURE]),
@@ -381,7 +387,8 @@ CASES += _cases(
     ],
     root=MASK_ROOT,
 )
-CASES += _cases("mem.psfgen_false", "mem", ["psfGen", False])
+# (psfGen false, an existing result: the port's default mode gives MATLAB's files)
+CASES += _cases("mem.psfgen_false", "mem", ["psfGen", False], quirks=False)
 CASES += _cases("mem.flip", "mem", ["flipZstack", True, "EdgeErosion", 2])
 CASES += _cases(
     "mem.options", "mem", ["dampFactor", 1.2, "scaleFactor", 2, "deconOffset", 5, "fixIter", False]
@@ -416,7 +423,7 @@ CASES += _cases(
     base=_without(PLACE_BASE, "dzPSF"),
     root=ZARR_ROOT,
 )
-CASES += _cases("place.psfgen_false", "place", ["psfGen", False], root=ZARR_ROOT)
+CASES += _cases("place.psfgen_false", "place", ["psfGen", False], root=ZARR_ROOT, quirks=False)
 CASES += _cases("place.flip_ignored", "place", ["flipZstack", True], root=ZARR_ROOT)
 # (the blocks get 1.234568 and 2.5 through MATLAB's '%d' of the task string)
 CASES += _cases(
@@ -425,7 +432,7 @@ CASES += _cases(
     ["dampFactor", 1.2345678901, "scaleFactor", 2.5, "deconOffset", 3],
     root=ZARR_ROOT,
 )
-CASES += _cases("place.existing", "place", [], root=EXISTING_ROOT)
+CASES += _cases("place.existing", "place", [], root=EXISTING_ROOT, quirks=False)
 CASES += _cases("place.one_batch", "place", ["batchSize", [64, 64, 64]], root=ZARR_ROOT)
 # --- the block task: a GPU job's block without a usable GPU fails; on the CPU it runs
 _BLOCK_BASE = ["Background", BG, "dzPSF", DZ, "DeconIter", 2, "psfGen", False]

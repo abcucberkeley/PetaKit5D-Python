@@ -9,7 +9,10 @@ psfGen with a generated PSF of an earlier file, the eroded mask of the first tim
 replaced) and the erosion in the decon, flipZstack, an all-zero frame, several files, a missing
 file, OMW, the rotation without deskew (the wrapper's deconRotate), deskew and rotation, zarr
 and single results, the default background, the method's case, a GPU job without a usable GPU,
-and MATLAB's errors. Each runs on both CPU FFT backends (``.exact``: MATLAB's bits;
+and MATLAB's errors, all in the port's default mode (with ``dzPSF`` = ``dz`` the PSF that the
+port's task makes as the decon wrapper does, parity row DC1, is the PSF that MATLAB's task makes
+for itself: psf_gen_new resamples only for a coarser data step; tests/decon/test_task_psf.py has
+the other steps). Each runs on both CPU FFT backends (``.exact``: MATLAB's bits;
 ``.permissive``: decision record 0006).
 
 The pytest functions port DeconFrameTest's methods in intent: the GPU job's read-ahead, its CPU

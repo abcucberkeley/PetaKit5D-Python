@@ -62,3 +62,70 @@ projector (pocketfft's and SciPy's double transforms agree on it within 3.5e-13)
   computation lands near exact arithmetic, and so as far from MATLAB's CPU result as that result
   is from exact arithmetic. The exact backend gives MATLAB's bits, at 3.0 times the default
   backend's time per iteration (24 threads).
+
+## A task that starts without the wrapper's generated PSF (DC1; proposed by Y14, 2026-12-02)
+
+**What MATLAB does.** XR_decon_data_wrapper generates each PSF once, before its tasks, at the
+data's z step `dz` (`psf_gen_new(psf, dzPSF, dz, 1.5, 'masked')`, cropped to its support for
+methods other than OMW), whatever `skewed` and `deconRotate` (the wrapper has no deskew option),
+and writes it as `<result folder>/psfgen/<psf>_<RLMethod>.tif`. The RLdecon of its tasks
+(XR_RLdeconFrame3D, the in-memory batches of RLdecon_large_in_memory, the in-place blocks of
+RLdecon_for_zarr_block) reads that file. A task that starts without it (a job run alone, a file
+removed, or a direct call of one of these functions from a script or the command line) generates
+its own in MATLAB, at RLdecon's z step `dz sind(|SkewAngle|)` (RLdecon has no `objectiveScan`
+from these callers), and an OMW back projector from it, saved under the name the wrapper's tasks
+load (its name holds the OMW parameters, not the PSF), so later tasks load it too.
+XR_RLdeconFrame3D also saves its own PSF (cropped to the data) under the wrapper's PSF name; the
+in-memory batches and the in-place blocks generate it again in every batch.
+
+**When the two differ.** psf_gen_new resamples only when the data's step is coarser than the
+PSF's (`dz_data > dzPSF`), to `round(nz dzPSF / dz_data)` planes. With `dz <= dzPSF` neither the
+wrapper (`dz`) nor RLdecon (`dz sind(|angle|)`, smaller) resamples, and a lone task's PSF is the
+wrapper's bit for bit (only the extra psfgen file differs); with `dz > dzPSF` the wrapper
+resamples and RLdecon resamples less or not at all, so the plane counts differ (unless they round
+alike). Settings such as dz 0.25 um with dzPSF 0.1 um are in scope; `tests/decon/test_task_psf.py`'s
+dz 0.2 with dzPSF 0.1 gives 16 planes from the wrapper against 29 from RLdecon's step.
+
+**Why the wrapper's step, and the condition for the user to confirm.** `dz` as it is is the
+right step if the PSF is measured with the same scan as the data (both steps then along the same
+axis), which the port assumes and the user is asked to confirm; neither MATLAB path consults
+`skewed`, and the wrapper, the path every production run takes, uses `dz` as it is.
+
+**MATLAB's own quirk, kept: the method name's case.** The wrapper names its file with
+`RLMethod` as given and crops by a case-sensitive test; XR_RLdeconFrame3D lowers the name, and
+RLdecon looks for `<psf>_<lower-case method>.tif`. With 'OMW' or 'Simplified' MATLAB's tasks
+never find the wrapper's file on a case-sensitive file system and make their own PSF, in every
+wrapper run (on macOS and Windows the two names are one file). The port keeps that: its tasks
+make the wrapper's PSF only for a method name given in lower case.
+
+| Row | Where | MATLAB | The port (default) | Evidence |
+|---|---|---|---|---|
+| DC1 | `decon_file` (XR_RLdeconFrame3D), `decon_large_in_memory`, `decon_large_in_place`, `decon_zarr_block` with `psf_gen`, without `psfgen/<psf>_<method>.tif`: a job run alone, after the file was removed, or a direct call (scripts, the command line) | RLdecon's own PSF at `dz sind(\|angle\|)`, and the back projector, OTF and mask made from it | where RLdecon would generate its own, it first makes the wrapper's file with the wrapper's own function (`rl_decon_file`'s `task_psf`, `rl_file.make_task_psf`, `wrapper_psf`; a temporary name, never replacing a file that is there) and reads it, so its PSF, back projector and result are the wrapper's run's. A method name not in lower case keeps MATLAB's (above). `matlab_quirks=True` (`'matlab_quirks', true` in the MATLAB-name layer) gives MATLAB's everywhere. `rl_decon_file` (RLdecon called directly) is unchanged | cases `wrapper.*` of `tests/decon/test_task_psf.py`: MATLAB's wrapper (RL with a resampled PSF, OMW with `skewed` true and false, deconRotate, in-place RL and OMW with `skewed` true and false, in-memory) against the port's wrapper whose tasks start without the file, bit for bit on the exact backend; `wrapper_case.*` (whole runs with 'OMW' and 'Simplified', default mode) bit for bit; `lone_block.*` (RL, OMW with `skewed` true and false): MATLAB's lone block against the port's with `matlab_quirks`; the frame cases of `test_file.py` and `mem.psfgen_false`, `place.psfgen_false`, `place.existing` in the default mode, the other in-memory and in-place cases with `matlab_quirks`; the pytest functions |
+
+**The choice for the user:**
+- (a) MATLAB's behaviour everywhere: lone tasks and direct calls make RLdecon's own PSF (the port
+  with `matlab_quirks` as its default);
+- (b) as built: lone tasks and direct calls make the wrapper's PSF, MATLAB's case quirk kept, so
+  every normal wrapper run is MATLAB's bit for bit;
+- (c) the tasks always use the wrapper's PSF, also for a method name not in lower case (they
+  would look for the wrapper's file under the name as given): whole wrapper runs with such a name
+  then differ from MATLAB's.
+
+**Side effects of the default** (each tested): the task's PSF is made where RLdecon would make
+its own, so a call that RLdecon skips (every result there) or refuses (an unknown method; a block
+or batch with a method name not in lower case) makes no file, as MATLAB's; a PSF the wrapper's
+generation fails on (all zero) leaves no file, and RLdecon's own path goes on as MATLAB's lone
+task does (it prints the error and uses the raw PSF); a write or rename of the task's file that
+fails (a full disk, a read-only folder) raises, so the task fails rather than deconvolving with
+RLdecon's own PSF. A lone task or direct call writes
+`psfgen/<psf>_<method>.tif` where MATLAB's in-memory batches and in-place blocks write none, and
+the frame task's file is the wrapper's (not cropped to the data); the wrapper's run rewrites it
+anyway. A lone in-place controller on a cluster leaves the file to its blocks, so blocks that
+start at once may each generate the PSF before one of them publishes it (the same PSF; a time
+cost only).
+
+Not covered: a task gets `dz` and `dzPSF` through the wrapper's function string (`%.10f`); since
+the PSF depends on the steps only through `dz > dzPSF` and `round(nz dzPSF / dz)`, the rounding can
+change a task-made PSF only at an exact rounding tie of that plane count. The in-place and
+in-memory controllers' border PSF with `Deskew` (only a direct call sets it) keeps MATLAB's
+`dz sind(SkewAngle)`.

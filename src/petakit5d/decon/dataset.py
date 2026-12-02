@@ -683,10 +683,10 @@ def _hann_text(v: Any) -> str:
 
 
 def _generate_psfs(psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid) -> None:
-    """the generated PSFs of each dataset (psfgen/<psf>_<RLMethod>.tif)"""
+    """the generated PSFs of each dataset (psfgen/<psf>_<RLMethod>.tif; the tasks make a missing
+    one with the same function, rl_file.make_task_psf)"""
     from petakit5d.core.paths import fileparts
-    from petakit5d.decon.psf import crop_psf_support
-    from petakit5d.decon.psf import psf_gen as gen
+    from petakit5d.decon.rl_file import wrapper_psf
 
     for fn in psfs:
         if not _exist(fn):
@@ -695,9 +695,7 @@ def _generate_psfs(psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid) -
             continue
         print(f"PSF generation for {fn} ...", flush=True)
         fsn = fileparts(fn)[1]
-        psf = gen(_read_single(fn), dz_psf, dz, 1.5, "masked")
-        if method != "omw":
-            psf = crop_psf_support(psf)
+        psf = wrapper_psf(_read_single(fn), dz_psf, dz, method)
         for data_path in paths:
             final = f"{data_path}/{decon_name}/psfgen/{fsn}_{method}.tif"
             _write_psfgen(psf, final, f"{data_path}/{decon_name}/psfgen/{fsn}_{uuid}.tif")

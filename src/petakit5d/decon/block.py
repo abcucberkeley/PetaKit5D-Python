@@ -18,6 +18,13 @@ As RLdecon_for_zarr_block.m at the oracle commit:
   result in its class;
 - every fifth batch of a CPU task looks for its flag, and stops if another job made it.
 
+With ``psf_gen``, a batch's RLdecon that finds no generated PSF
+``<result folder>/psfgen/<psf>_<method>.tif`` (the decon wrapper's) makes it as the wrapper does
+(``rl_file.rl_decon_file``'s ``task_psf``: ``dz`` as the z step), so the block's PSF and OMW back
+projector are the wrapper's. MATLAB's block generates RLdecon's own PSF at ``dz sind(angle)`` in
+every batch instead (and an OMW back projector from it under the wrapper's name);
+``matlab_quirks`` keeps that (parity row DC1).
+
 Batch numbers are 0-based (the flag names keep MATLAB's 1-based numbers), boxes are ours
 (``(z0, y0, x0, z1, y1, x1)``, 0-based, end-exclusive). ``flip_zstack`` and ``fix_iter`` are
 taken and not used, as in MATLAB.
@@ -110,6 +117,13 @@ def _save_time_flag(flag: str, t: float) -> None:
     Param("uuid", "@ischar", "Id of the call."),
     Param("debug", "@islogical", "Not used."),
     Param("psfGen", "@islogical", "Generate the PSF (psf_gen) or use it as it is."),
+    Param(
+        "matlab_quirks",
+        None,
+        "MATLAB's PSF for a block without the decon wrapper's generated PSF file: RLdecon's own "
+        "at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1).",
+        python_only=True,
+    ),
     task="R07",
 )
 def decon_zarr_block(
@@ -146,6 +160,7 @@ def decon_zarr_block(
     uuid: str = "",
     debug: bool = False,
     psf_gen: bool = True,
+    matlab_quirks: bool = False,
 ) -> list[bool] | None:
     """``RLdecon_for_zarr_block``: deconvolve the batches of a large zarr file into the result
     zarr and write the task's flag (see the module). Returns the batches' done flags (None if
@@ -217,6 +232,7 @@ def decon_zarr_block(
         "edge_erosion": edge_erosion,
         "use_gpu": bool(use_gpu),
         "psf_gen": bool(psf_gen),
+        "task_psf": not matlab_quirks,
     }
 
     mips: list[list[np.ndarray]] = []
