@@ -182,8 +182,8 @@ def _py_text(v, text, _d):
 
 
 def _not_a_tiff(folder) -> None:
-    with open(os.path.join(folder, "bad.tif"), "w") as f:
-        f.write("not a tiff\n")
+    with open(os.path.join(folder, "bad.tif"), "wb") as f:  # the same bytes on Windows
+        f.write(b"not a tiff\n")
 
 
 def text_case(cid, text, vol, error=False, tree=_darks):
