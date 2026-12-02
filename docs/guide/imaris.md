@@ -63,6 +63,9 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
   them. A list of folders is a list of datasets; a list inside the list is one dataset in
   several folders (its file goes into the first). An existing result is kept, unless
   `overwrite=True` removes the result folder first.
+  On Windows the folders are used with `/` for `\` (as MATLAB's wrapper does), so the result's
+  paths, `timepoints.txt` and the messages show them that way; `parameters.json` keeps them
+  as given.
 - **Axes:** `pixel_sizes`, `block_size` and `process_block_size` are (z, y, x), `input_bbox`
   is (z0, y0, x0, z1, y1, x1), 0-based, end excluded. Imaris X is the image's y and Imaris Y its
   x, Imaris Z its z, as Parallel_Imaris_Writer's command line writes them.

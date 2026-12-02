@@ -205,6 +205,12 @@ def dataset(tmp_path, make, name="d"):
     return str(folder) + "/"
 
 
+def mp(path) -> str:
+    """a path as the wrapper gives it: on Windows with '/' (MATLAB's strrep(dataPath, '\\', '/')
+    on PC), elsewhere as it is"""
+    return str(path).replace("\\", "/") if os.name == "nt" else str(path)
+
+
 # ---------------------------------------------------------------------------------------------
 # oracle cases: MATLAB's wrapper with PIW 1.2.0's command line (converterPath: a launcher)
 # ---------------------------------------------------------------------------------------------
@@ -757,7 +763,7 @@ def test_piw_gets_the_values_in_zyx(tmp_path, fake_piw):
     assert c["voxel_size"] == (10.5, 0.108, 0.108)
     assert c["block_size"] == (128, 8, 8)
     assert c["channel_patterns"] == ["CamA", "CamB"]
-    assert c["folders"] == [path]
+    assert c["folders"] == [mp(path)]
     assert (c["order"], c["input_axes"], c["x_on_imaris_x"], c["reader"]) == (
         "C",
         "yxz",
@@ -794,20 +800,21 @@ def test_names_parameters_and_timepoints(tmp_path, fake_piw):
     conv_matlab(path, *STD, "uuid", "u42", *LOCAL)
     ims = Path(path) / "imaris"
     (c,) = fake_piw.calls
-    assert c["file_name"] == f"{ims}/{first_name()}_u42.ims"
+    assert c["file_name"] == f"{mp(ims)}/{first_name()}_u42.ims"
     assert (ims / f"{first_name()}.ims").read_bytes() == b"ims"
     pj = json.loads((ims / "parameters.json").read_text())
     assert pj["uuid"] == "u42" and pj["pixelSizes"] == PIXEL_SIZES
     assert pj["channelPatterns"] == ["CamA", "CamB"] and pj["inputBbox"] == []
     lines = (ims / "timepoints.txt").read_text().splitlines()
+    p = mp(path)
     assert lines == [
-        f"Folder Names: {path}",
+        f"Folder Names: {p}",
         "Channel Pattern: CamA",
-        f"{path}/{first_name()}.tif",
-        f"{path}/{first_name(t=1)}.tif",
+        f"{p}/{first_name()}.tif",
+        f"{p}/{first_name(t=1)}.tif",
         "Channel Pattern: CamB",
-        f"{path}/{first_name('CamB')}.tif",
-        f"{path}/{first_name('CamB', 1)}.tif",
+        f"{p}/{first_name('CamB')}.tif",
+        f"{p}/{first_name('CamB', 1)}.tif",
     ]
     # an existing result: nothing is converted; the parameters files are written again
     (ims / "parameters.json").unlink()
@@ -872,8 +879,8 @@ def test_master_compute_is_passed_to_the_framework(tmp_path, fake_piw, spy):
         conv_matlab(path, *AB, "parseCluster", False, "masterCompute", mc, "cpusPerTask", 2)
         c = spy[-1]
         assert c["master_compute"] is mc and c["cpus_per_task"] == 2 and c["parse_cluster"] is False
-        assert c["inputs"] == [f"{path}/{first_name()}.tif"]
-        assert c["outputs"] == [f"{path}imaris/{first_name()}.ims"]
+        assert c["inputs"] == [f"{mp(path)}/{first_name()}.tif"]
+        assert c["outputs"] == [f"{mp(path)}imaris/{first_name()}.ims"]
 
 
 def test_two_datasets_and_one_without_files(tmp_path, fake_piw, spy):
@@ -884,7 +891,7 @@ def test_two_datasets_and_one_without_files(tmp_path, fake_piw, spy):
     assert w[0].message.identifier == ""
     # (the warning names the caller's line, through the MATLAB-name layer too)
     assert w[0].filename == __file__
-    assert spy[0]["outputs"] == [f"{b}imaris/{first_name()}.ims"]
+    assert spy[0]["outputs"] == [f"{mp(b)}imaris/{first_name()}.ims"]
     assert not (Path(a) / "imaris").exists()
 
 
@@ -892,12 +899,15 @@ def test_a_dataset_in_two_folders(tmp_path, fake_piw):
     a = dataset(tmp_path, series("tif", nt=1, tag="a"), "a")
     b = dataset(tmp_path, series("tif", nt=1, stamps=[2000], tag="b"), "b")
     conv_matlab([[a, b]], *AB, *LOCAL)
-    assert fake_piw.calls[0]["folders"] == [a, b]
+    assert fake_piw.calls[0]["folders"] == [mp(a), mp(b)]
     assert (Path(a) / "imaris" / f"{first_name()}.ims").is_file()
     assert not (Path(b) / "imaris").exists()
     lines = (Path(a) / "imaris" / "timepoints.txt").read_text().splitlines()
-    assert lines[0] == f"Folder Names: {a},{b}"
-    assert lines[2:4] == [f"{a}/{first_name()}.tif", f"{b}/{first_name(stamps=[2000])}.tif"]
+    assert lines[0] == f"Folder Names: {mp(a)},{mp(b)}"
+    assert lines[2:4] == [
+        f"{mp(a)}/{first_name()}.tif",
+        f"{mp(b)}/{first_name(stamps=[2000])}.tif",
+    ]
 
 
 def test_files_of_different_sizes_are_rejected(tmp_path, fake_piw, spy):
@@ -905,7 +915,7 @@ def test_files_of_different_sizes_are_rejected(tmp_path, fake_piw, spy):
     with pytest.raises(imaris.ImarisError) as e:
         conv_matlab(path, *AB, "zarrFile", True, *LOCAL)
     assert e.value.identifier == "XR_imaris_conversion_data_wrapper:sizeMismatch"
-    assert f"{path}{first_name(t=2)}.zarr: [40 32 24]" in str(e.value)
+    assert f"{mp(path)}{first_name(t=2)}.zarr: [40 32 24]" in str(e.value)
     assert spy == [] and not (Path(path) / "imaris").exists()
     # a box inside all of them
     conv_matlab(path, *AB, "zarrFile", True, "inputBbox", [1, 1, 1, 10, 10, 10], *LOCAL)
