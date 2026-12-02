@@ -433,6 +433,8 @@ case (a changed case is one changed line); older layouts are read too.
 | `PETAKIT5D_ORACLE_REPORT_DIR` | write a JSON report of every compared case there |
 | `PETAKIT5D_ORACLE_HARNESS` | the MATLAB side (default `tests/oracle_matlab`) |
 | `PETAKIT5D_ORACLE_TEST_STORE` | the harness's own tests make their private stores there (to test on network storage) |
+| `PETAKIT5D_FORMATS_SAMPLES` | the folder of the ND2 and CZI sample files (`tests/io/formats_samples.py`); missing files are fetched into it |
+| `PETAKIT5D_IO1_CROSS_DIR` | finished binding-matrix folders (`<run>/results.json`), checked besides the golden store's |
 
 The MAT-file tests that need MATLAB (`tests/io/test_matfile.py`: `test_matlab_reads`,
 `test_matlab_reads_by_name`, `test_matlab_loads` and `test_matlab_ascii`) read MATLAB's side
@@ -446,6 +448,34 @@ bytes, needs a new reference: `orun.sh tests/io/test_matfile.py`, then `orun.sh 
 tests fail on the cluster until it exists. The bytes also follow the libraries behind
 `write_mat` (zlib's deflate stream in `-v7`, h5py's and HDF5's file layout in `-v7.3`): a new
 h5py, HDF5 or zlib in the lock can give other bytes and needs a new reference too.
+
+The binding matrix (`tests/io/bindings/test_mex_cross.py`: the cpp-tiff and cpp-zarr packages
+against the mex PetaKit5D uses, each side writing every case and reading the other's files)
+also reads MATLAB's side from the golden store, so it runs in the cluster suites and skips in
+GitHub's CI. That side is one oracle case, `io_cross.mex`: `cross_driver.py prepare` makes the
+inputs and the packages' files (the case's `Tree` input), and in one MATLAB session
+`pkpy_io_cross` (`tests/io/bindings/matlab`) runs `io1_cross_mex` on them and returns its
+checks and the files the mex wrote (by reference where they equal a file of the same path
+already there: the packages', or the mex's own for its one-thread and `writetiff` files). The
+tests put that folder together again, run `cross_driver.py check` on it, and require every
+check to pass or to be a known gap that still shows. Its key holds the packages' bytes and the
+versions of cpp-tiff, cpp-zarr and numpy (the input's `manifest.json`), so a bump of any of
+them, or a package that writes other bytes, needs a new reference: `orun.sh
+tests/io/bindings/test_mex_cross.py`, then `orun.sh -M` (about 0.45 GB in the store each; the
+tests fail until it exists, naming the versions). The matrix of more than 4 GB
+(`cross_driver.py prepare --big`) is not a case; a finished folder of it, prepared and checked
+with the installed packages, can be checked with `PETAKIT5D_IO1_CROSS_DIR`.
+
+The ND2 and CZI cases (`tests/io/test_bioformats.py`) run MATLAB's Bio-Formats wrapper on four
+public sample files (Bio-Formats' sample images, CC BY 4.0, 84 MB; not in the repository):
+`tests/io/formats_samples.py` lists their URLs and SHA-256. `PETAKIT5D_FORMATS_SAMPLES` names
+their folder; files missing there are fetched into it (`python tests/io/formats_samples.py
+<folder>` fills one by hand), each placed only once its size and SHA-256 are right, a placed
+file with other bytes fails, and the tests skip with the reason when the fetch fails offline.
+Their references are in the manifest, so they run wherever the variable is set and the
+`formats` extra (nd2, czifile, imagecodecs) is installed; without either they skip, naming
+which is missing. The cluster verify runs install the extra and set the variable to a filled
+folder; GitHub's CI does neither.
 
 Two tests read MATLAB's sources from the oracle tree and skip without it, so they run in the
 cluster suites, not in GitHub's CI: the check that the MATLAB identifiers the port copies are in

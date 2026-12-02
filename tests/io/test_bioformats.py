@@ -2,18 +2,22 @@
 
 MATLAB has no tests of XR_bioformats_to_tiff_or_zarr_wrapper. The oracle cases run MATLAB's
 wrapper (bfopen, as a black box) and the port's on public sample files (Bio-Formats' sample
-images, CC BY 4.0), named by ``PETAKIT5D_FORMATS_SAMPLES`` (a folder with ``positions/`` (an ND2
-of 5 positions and 2 channels), ``timeseries/`` (an ND2 of 50 time points and 2 channels),
+images, CC BY 4.0; formats_samples.py lists them with their SHA-256): ``positions/`` (an ND2 of
+5 positions and 2 channels), ``timeseries/`` (an ND2 of 50 time points and 2 channels),
 ``scenes/`` (a CZI of 3 channels and 21 z slices) and ``single/`` (a legacy ND2, BF007.nd2,
-where the readers differ: bfopen gives 3 planes, nd2 one plane of other values; not a case,
-see test_sample_files)); they skip without it, and the Python side needs the formats extra.
-Then the plane order, the channel dealing, the names, tiff and zarr results, existing results,
-and the errors, on stand-in readers.
+where the readers differ: bfopen gives 3 planes, nd2 one plane of other values; not a case, see
+test_sample_files). ``PETAKIT5D_FORMATS_SAMPLES`` names their folder; files missing there are
+fetched into it (the tests skip, naming the reason, when that fails offline). Without the
+variable, and without the formats extra (nd2, czifile), those tests skip; the references are in
+the manifest, so they need no golden store. Then the plane order, the channel dealing, the
+names, tiff and zarr results, existing results, and the errors, on stand-in readers.
 """
 
 from __future__ import annotations
 
 import os
+import sys
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -23,7 +27,10 @@ from petakit5d.io import read_tiff, read_zarr
 from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, Data, InPath
 
-SAMPLES = "PETAKIT5D_FORMATS_SAMPLES"
+sys.path.insert(0, str(Path(__file__).parent))
+import formats_samples as fs  # noqa: E402
+
+SAMPLES = fs.ENV
 try:
     import czifile  # noqa: F401
     import nd2  # noqa: F401
@@ -76,12 +83,25 @@ CASES = [
 ]
 
 
-@oracle.parametrize(CASES)
-def test_matlab(case, tmp_path):
-    if not os.environ.get(SAMPLES):
-        pytest.skip(f"{SAMPLES} (the sample files) is not set")
+@pytest.fixture(scope="module")
+def samples() -> Path:
+    """the sample files' folder (PETAKIT5D_FORMATS_SAMPLES), filled and checked"""
     if not HAS_READERS:
         pytest.skip("nd2 and czifile (the formats extra) are missing")
+    root = os.environ.get(SAMPLES)
+    if not root:
+        pytest.skip(f"{SAMPLES} (the sample files' folder; formats_samples.py) is not set")
+    try:
+        fs.ensure(root)
+    except fs.SampleError as e:
+        pytest.fail(str(e), pytrace=False)
+    except OSError as e:
+        pytest.skip(f"the sample files could not be fetched into {SAMPLES}: {e}")
+    return Path(root)
+
+
+@oracle.parametrize(CASES)
+def test_matlab(case, tmp_path, samples):
     oracle.check(case, tmp_path)
 
 
@@ -213,17 +233,121 @@ def test_matlab_name_converts_the_block_size(tmp_path, fake_reader):
     assert get_zarr_info(str(d / "r" / "one_ch0.zarr")).block_size == (2, 4, 5)
 
 
-@pytest.mark.skipif(not HAS_READERS, reason="nd2 and czifile (the formats extra) are missing")
-def test_sample_files():
-    root = os.environ.get(SAMPLES)
-    if not root:
-        pytest.skip(f"{SAMPLES} (the sample files) is not set")
-    (pos,) = os.listdir(f"{root}/positions")
-    series = list(bf.read_series(f"{root}/positions/{pos}"))
+def test_sample_files(samples):
+    series = list(bf.read_series(str(fs.path("positions"))))
     assert [s.shape for s in series] == [(2, 1040, 1392)] * 5
-    (czi,) = os.listdir(f"{root}/scenes")
-    (scene,) = bf.read_series(f"{root}/scenes/{czi}")
+    (scene,) = bf.read_series(str(fs.path("scenes")))
     assert scene.shape == (63, 512, 672)
     # a legacy ND2 where nd2 and Bio-Formats differ: nd2 reads one plane (bfopen three)
-    (single,) = bf.read_series(f"{root}/single/BF007.nd2")
+    (single,) = bf.read_series(str(fs.path("single")))
     assert single.shape == (1, 156, 164)
+
+
+# ---------------------------------------------------------------------------------------------
+# fetching the sample files (formats_samples), against a local server
+# ---------------------------------------------------------------------------------------------
+
+GOOD = bytes(range(256)) * 40
+
+
+@pytest.fixture
+def server(monkeypatch):
+    """a local HTTP server; ``routes[path] = (body, Content-Length or None, status)``"""
+    import hashlib
+    import http.server
+    import threading
+
+    routes: dict[str, tuple[bytes, int | None, int]] = {}
+
+    class Handler(http.server.BaseHTTPRequestHandler):
+        def do_GET(self):
+            body, length, status = routes.get(self.path, (b"", None, 404))
+            self.send_response(status)
+            self.send_header("Content-Length", str(len(body) if length is None else length))
+            self.end_headers()
+            self.wfile.write(body)
+            self.close_connection = True
+
+        def log_message(self, *args):
+            pass
+
+    httpd = http.server.ThreadingHTTPServer(("127.0.0.1", 0), Handler)
+    t = threading.Thread(target=httpd.serve_forever, daemon=True)
+    t.start()
+    monkeypatch.setenv("no_proxy", "127.0.0.1")
+    monkeypatch.setenv("NO_PROXY", "127.0.0.1")
+    monkeypatch.setattr(fs, "BASE", f"http://127.0.0.1:{httpd.server_port}/")
+    sha = hashlib.sha256(GOOD).hexdigest()
+    monkeypatch.setattr(fs, "FILES", {"single": ("x/a.nd2", len(GOOD), sha)})
+    monkeypatch.setattr(fs, "NOTICES", {"COPYING": "x/COPYING"})
+    routes["/x/a.nd2"] = (GOOD, None, 200)
+    routes["/x/COPYING"] = (b"license", None, 200)
+    yield routes
+    httpd.shutdown()
+    httpd.server_close()
+
+
+def _partial_left(folder):
+    p = folder / fs.PARTIAL
+    return sorted(os.listdir(p)) if p.is_dir() else []
+
+
+def test_fetch_places_checked_files_only(tmp_path, server):
+    assert fs.ensure(tmp_path, timeout=10) == ["single/a.nd2", "COPYING"]
+    assert (tmp_path / "single" / "a.nd2").read_bytes() == GOOD
+    assert (tmp_path / "COPYING").read_bytes() == b"license"
+    assert _partial_left(tmp_path) == []
+    assert fs.ensure(tmp_path, timeout=10) == []  # a cache: nothing fetched again
+
+
+def test_fetch_cut_short_leaves_no_file(tmp_path, server):
+    server["/x/a.nd2"] = (GOOD[:1000], len(GOOD), 200)  # the body ends early
+    with pytest.raises(OSError, match="1000 of|IncompleteRead"):  # a skip in the tests
+        fs.ensure(tmp_path, timeout=10)
+    assert not (tmp_path / "single" / "a.nd2").exists()
+    assert _partial_left(tmp_path) == []
+    server["/x/a.nd2"] = (GOOD, None, 200)  # the next run fetches it
+    assert fs.ensure(tmp_path, timeout=10)[0] == "single/a.nd2"
+
+
+def test_fetch_of_other_bytes_fails_and_leaves_no_file(tmp_path, server):
+    server["/x/a.nd2"] = (bytes(len(GOOD)), None, 200)  # an error page of the same length
+    with pytest.raises(fs.SampleError, match="other bytes"):
+        fs.ensure(tmp_path, timeout=10)
+    assert not (tmp_path / "single" / "a.nd2").exists()
+    server["/x/a.nd2"] = (GOOD + b"x", None, 200)  # longer than listed
+    with pytest.raises(fs.SampleError, match="other bytes"):
+        fs.ensure(tmp_path, timeout=10)
+    assert not (tmp_path / "single" / "a.nd2").exists()
+    assert _partial_left(tmp_path) == []
+    server["/x/a.nd2"] = (b"gone", None, 404)
+    with pytest.raises(fs.SampleError, match="HTTP 404"):
+        fs.ensure(tmp_path, timeout=10)
+
+
+def test_fetch_ignores_leftovers_and_fills_at_once(tmp_path, server):
+    from concurrent.futures import ThreadPoolExecutor
+
+    (tmp_path / fs.PARTIAL).mkdir()
+    (tmp_path / fs.PARTIAL / "a.nd2_killedrun").write_bytes(GOOD[:10])  # a killed fill's
+    with ThreadPoolExecutor(4) as ex:
+        list(ex.map(lambda _: fs.ensure(tmp_path, timeout=10), range(4)))
+    assert os.listdir(tmp_path / "single") == ["a.nd2"]
+    assert (tmp_path / "single" / "a.nd2").read_bytes() == GOOD
+
+
+def test_a_placed_file_of_other_bytes_fails(tmp_path, server):
+    (tmp_path / "single").mkdir()
+    (tmp_path / "single" / "a.nd2").write_bytes(bytes(len(GOOD)))
+    with pytest.raises(fs.SampleError, match="delete it"):
+        fs.ensure(tmp_path, timeout=10)
+    (tmp_path / "single" / "a.nd2").write_bytes(GOOD)
+    (tmp_path / "single" / "b.txt").write_bytes(b"")
+    with pytest.raises(fs.SampleError, match="other files too"):
+        fs.ensure(tmp_path, timeout=10)
+
+
+def test_missing_notices_only_warn(tmp_path, server):
+    server["/x/COPYING"] = (b"", None, 404)
+    with pytest.warns(UserWarning, match="COPYING could not be fetched"):
+        assert fs.ensure(tmp_path, timeout=10) == ["single/a.nd2"]

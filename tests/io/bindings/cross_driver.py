@@ -92,7 +92,9 @@ def _py_regions(fn, regs):
         cppzarr.write_zarr(str(fn), d, [b[0] - 1, b[1] - 1, b[2] - 1], [b[3], b[4], b[5]])
 
 
-def prepare(folder, big=False):
+def prepare(folder, big=False, subs=("py", "py1", "pydirect"), inputs=True, timing_file=True):
+    """the inputs (inputs/, manifest.json) and the packages' files of the subfolders subs (py:
+    default threads, py1: one thread, pydirect: tiff written from (y, x, z) directly)"""
     import cppzarr
 
     folder = Path(folder)
@@ -101,37 +103,40 @@ def prepare(folder, big=False):
         cases = [c for c in cases if not c.get("big")]
     else:
         cases = [c for c in cases if c.get("big")]
-    ic.manifest_write(folder, cases)
+    if inputs:
+        ic.manifest_write(folder, cases)
     timing = {}
     for c in cases:
         t0 = time.perf_counter()
         name = c["name"]
         data = ic.make_data(c["dtype"], c["shape"], c["pattern"], ic.seed_of(name))
-        ic.write_raw(folder / "inputs" / (name + ".bin"), data)
+        if inputs:
+            ic.write_raw(folder / "inputs" / (name + ".bin"), data)
         if c["kind"] == "tiff":
             for sub, fn_write, th in (
                 ("py", ic.tiff_write_yxz, None),
                 ("py1", ic.tiff_write_yxz, 1),
                 ("pydirect", ic.tiff_write_yxz_direct, None),
             ):
-                if c.get("big") and sub == "py1":
+                if (c.get("big") and sub == "py1") or sub not in subs:
                     continue
                 (folder / sub).mkdir(exist_ok=True)
                 fn_write(folder / sub / (name + ".tif"), data, c["compression"], th)
         else:
+            regions = c["writer"] in ("regions", "convert")
+            if regions and inputs:
+                regs = _region_inputs(c, folder)
+                for i, (_, d) in enumerate(regs):
+                    ic.write_raw(folder / "inputs" / f"{name}_r{i}.bin", d)
+                ic.write_raw(folder / "inputs" / f"{name}_expected.bin", _expected_regions(c, regs))
             for sub, th in (("py", None), ("py1", 1)):
-                if c.get("big") and sub == "py1":
+                if (c.get("big") and sub == "py1") or sub not in subs:
                     continue
                 (folder / sub).mkdir(exist_ok=True)
                 fn = folder / sub / (name + ".zarr")
-                if c["writer"] in ("regions", "convert"):
+                if regions:
                     regs = _region_inputs(c, folder)
                     if sub == "py":
-                        for i, (_, d) in enumerate(regs):
-                            ic.write_raw(folder / "inputs" / f"{name}_r{i}.bin", d)
-                        ic.write_raw(
-                            folder / "inputs" / f"{name}_expected.bin", _expected_regions(c, regs)
-                        )
                         _py_create(folder / sub / (name + "_base.zarr"), c)
                     _py_create(fn, c, th)
                     _py_regions(fn, regs)
@@ -147,8 +152,9 @@ def prepare(folder, big=False):
                             **{**_zarr_kwargs(c, th), "chunks": list(c["shape"])},
                         )
         timing[name] = time.perf_counter() - t0
-    with open(folder / "prepare_timing.json", "w") as f:
-        json.dump(timing, f)
+    if timing_file:
+        with open(folder / "prepare_timing.json", "w") as f:
+            json.dump(timing, f)
     print(f"prepared {len(cases)} cases in {folder}")
 
 
@@ -250,6 +256,12 @@ def _check_tiff(c, folder, data, guarded):
     guarded(c, "bytes_py1_eq_mex1", lambda: _file_bytes_equal(py1, mex1))
     guarded(c, "bytes_pydirect_eq_py", lambda: _file_bytes_equal(pyd, py))
     guarded(c, "bytes_writetiff_eq_mex", lambda: _file_bytes_equal(wt, mex))
+    # the same tags and voxels wherever the strips and IFDs sit (cpp-tiff 1.8 moved the strips)
+    guarded(c, "content_py_eq_mex", lambda: _tiff_content_equal(py, mex))
+    guarded(c, "content_py1_eq_mex1", lambda: _tiff_content_equal(py1, mex1))
+    # and the same tags (StripOffsets apart) and strip bytes: only the layout differs
+    guarded(c, "strips_py_eq_mex", lambda: _tiff_strips_equal(py, mex))
+    guarded(c, "strips_py1_eq_mex1", lambda: _tiff_strips_equal(py1, mex1))
     if not c.get("big"):
         guarded(c, "tifffile_reads_py", lambda: _tifffile_check(py, data))
         guarded(c, "tifffile_reads_mex", lambda: _tifffile_check(mex, data))
@@ -425,17 +437,66 @@ def _meta_diff(a, b):
     return f"fields differ: {diff}" if diff else "same fields, text differs (formatting)"
 
 
+def _tiff_strips(fn):
+    """per page: every tag but the offsets of the strips and tiles, and the strips' bytes"""
+    import tifffile
+
+    out = []
+    with tifffile.TiffFile(str(fn)) as t, open(fn, "rb") as f:
+        for p in t.pages:
+            tags = {k: v.value for k, v in p.tags.items() if k not in (273, 324)}
+            strips = []
+            for o, n in zip(p.dataoffsets, p.databytecounts, strict=True):
+                f.seek(o)
+                strips.append(f.read(n))
+            out.append((tags, strips))
+    return out
+
+
+def _tiff_strips_equal(a, b):
+    if not (os.path.isfile(a) and os.path.isfile(b)):
+        return None
+    sa, sb = _tiff_strips(a), _tiff_strips(b)
+    if len(sa) != len(sb):
+        return False, f"{len(sa)} pages against {len(sb)}"
+    for i, ((ta, da), (tb, db)) in enumerate(zip(sa, sb, strict=True)):
+        if ta != tb:
+            diff = sorted(k for k in set(ta) | set(tb) if ta.get(k) != tb.get(k))
+            return False, f"page {i}: tags {diff} differ"
+        if da != db:
+            return False, f"page {i}: strip bytes differ"
+    return True
+
+
+def _tiff_content_equal(a, b):
+    from petakit5d.testing.content import tiff_digest
+
+    if not (os.path.isfile(a) and os.path.isfile(b)):
+        return None
+    da, db = tiff_digest(a), tiff_digest(b)
+    return da is not None and da == db
+
+
 def _tifffile_check(fn, data):
     import tifffile
 
-    a = tifffile.imread(str(fn))
+    try:
+        a = tifffile.imread(str(fn))
+    except (ImportError, ValueError) as e:
+        # LZW and zstd need imagecodecs (zstd: or Python 3.14's compression module)
+        if isinstance(e, ImportError) or "imagecodecs" in str(e):
+            return None, f"tifffile cannot decode it here: {e}"
+        raise
     return ic.bits_equal_m(
         ic.zyx_to_yxz(np.ascontiguousarray(a)) if a.ndim == 3 else np.asfortranarray(a), data
     )
 
 
 def _zarr_python_check(fn, exp):
-    import zarr
+    try:
+        import zarr
+    except ImportError:
+        return None, "zarr-python is not installed"
 
     a = zarr.open_array(str(fn), mode="r")[...]
     return ic.bits_equal(np.asfortranarray(a), exp)
