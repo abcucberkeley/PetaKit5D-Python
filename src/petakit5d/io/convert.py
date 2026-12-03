@@ -39,7 +39,7 @@ each chunk to a temporary file (MATLAB writes a temporary result its call named 
 The dataset wrapper's local mode can convert several files at once on the job framework's
 local pool (``local_workers``: ``local_worker_num``, or by default for files on network storage,
 where a file's conversion waits on the storage, from 32 MiB of data on, one worker per 4 CPUs
-this process may use from 48 CPUs on and one per 8 below, and on local or unknown storage one
+this process may use from 24 CPUs on and one per 8 below, and on local or unknown storage one
 per 8 CPUs only for 4 GiB or more on 40 CPUs or more; MATLAB converts them one after another),
 with the same results. A loop over files in one
 process (one worker, and the files the pool left) runs inside ``keep_read_buffer``: each tiff is
@@ -95,12 +95,13 @@ _KEPT = threading.local()
 # NETWORK_WORKER_CPUS CPUs from NETWORK_WORKER_MIN_CPUS CPUs on (a file's conversion there is
 # bound by its storage: on 48 CPUs with 12 tiles per channel on two network storages, 12 workers
 # of 4 threads converted in 0.85-0.86 and 0.93-0.95 of the time of 6 of 8, while 3, 4 and 8
-# workers were as fast or slower; fewer CPUs and other tile counts were not measured) and one per
-# LOCAL_WORKER_CPUS below, from NETWORK_POOL_MIN_BYTES of data on (the bytes of the files,
-# uncompressed; measured with one worker per 8 CPUs: below it, 2 to 4 small files took
-# 0.06-0.12 s longer on the pool; from 32 MB on it was faster) ...
+# workers were as fast or slower; on 24 CPUs, 6 of 4 in 0.81-0.83 and 0.98-0.99 of the time of 3
+# of 8; fewer CPUs and other tile counts were not measured) and one per LOCAL_WORKER_CPUS below,
+# from NETWORK_POOL_MIN_BYTES of data on (the bytes of the files, uncompressed; measured with one
+# worker per 8 CPUs: below it, 2 to 4 small files took 0.06-0.12 s longer on the pool; from 32 MB
+# on it was faster) ...
 NETWORK_WORKER_CPUS = 4
-NETWORK_WORKER_MIN_CPUS = 48
+NETWORK_WORKER_MIN_CPUS = 24
 NETWORK_POOL_MIN_BYTES = 32 * 2**20
 # ... and for files on local or unknown storage one per LOCAL_WORKER_CPUS CPUs, only from this
 # much data on this many CPUs: on fast local storage one process uses up to about 24 threads

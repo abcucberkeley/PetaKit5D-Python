@@ -19,7 +19,7 @@ as MATLAB has it. Locally, the tiles of both kinds are read into one buffer kept
 tile (``io.convert.keep_read_buffer``), and a tile function written as MATLAB code runs on the
 tile's own volume in place (the edge erosion): the same results. Without the cluster the tiles
 of both kinds are prepared several at once on the job framework's local pool
-(``local_worker_num``, or one worker per 4 CPUs of this process on network storage from 48 CPUs
+(``local_worker_num``, or one worker per 4 CPUs of this process on network storage from 24 CPUs
 on, else per 8: ``io.convert.local_workers``),
 where MATLAB prepares them one after another (by default on network storage, and on local
 storage for much data on many CPUs); the results are the same.

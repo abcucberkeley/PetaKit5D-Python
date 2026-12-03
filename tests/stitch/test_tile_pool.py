@@ -2,7 +2,7 @@
 (``io.convert.tiff_to_zarr_dataset``) and the stitching's tile preparation
 (``stitch.tiles.process_tiles``) convert several files at once on the job framework's local pool,
 ``local_worker_num`` at a time or by default, for files on network storage, one worker per 4 CPUs
-from 48 CPUs on and per 8 below, and per 8 CPUs for ``LOCAL_POOL_MIN_BYTES`` of data or more on
+from 24 CPUs on and per 8 below, and per 8 CPUs for ``LOCAL_POOL_MIN_BYTES`` of data or more on
 local or unknown storage (``io.convert.local_workers``). MATLAB converts them one after another; the
 results are the same.
 
@@ -116,11 +116,11 @@ def _same(got, want):
 
 @pytest.mark.parametrize(
     ("cpus", "want"),
-    [(1, 1), (2, 1), (7, 1), (8, 1), (15, 1), (16, 2), (23, 2), (24, 3), (47, 5), (48, 12),
+    [(1, 1), (2, 1), (7, 1), (8, 1), (15, 1), (16, 2), (23, 2), (24, 6), (47, 11), (48, 12),
      (49, 12), (52, 13), (128, 32)],
 )  # fmt: skip
-def test_default_on_network_storage_is_one_worker_per_4_cpus_from_48_and_per_8_below(cpus, want):
-    assert (convert.NETWORK_WORKER_CPUS, convert.NETWORK_WORKER_MIN_CPUS) == (4, 48)
+def test_default_on_network_storage_is_one_worker_per_4_cpus_from_24_and_per_8_below(cpus, want):
+    assert (convert.NETWORK_WORKER_CPUS, convert.NETWORK_WORKER_MIN_CPUS) == (4, 24)
     assert convert.local_workers(None, cpus, network=True) == want
     assert convert.local_workers([], cpus, network=True) == want
     assert convert.local_workers(np.zeros((0,)), cpus, network=True) == want
@@ -147,8 +147,8 @@ def test_a_given_number_is_taken(given, want):
 def test_network_storage_pools_from_its_floor():
     floor = convert.NETWORK_POOL_MIN_BYTES
     assert floor == 32 * 2**20
-    assert convert.local_workers(None, 24, work_bytes=floor, network=True) == 3
-    assert convert.local_workers(None, 24, work_bytes=None, network=True) == 3
+    assert convert.local_workers(None, 24, work_bytes=floor, network=True) == 6
+    assert convert.local_workers(None, 24, work_bytes=None, network=True) == 6
     assert convert.local_workers(None, 24, work_bytes=floor - 1, network=True) == 1
 
 
