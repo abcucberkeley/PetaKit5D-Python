@@ -1136,16 +1136,12 @@ def test_a_cell_mask_is_refused(tmp_path):
         lt.run_lifetime_analysis(movie)
 
 
-def test_the_source_takes_the_platforms_separator(monkeypatch):
-    # MATLAB's [data.source AnalysisPath filesep ...]: the separator is the platform's
-    from petakit5d.core import paths
-
-    monkeypatch.setattr(paths, "filesep", "/")  # Linux and macOS
+def test_the_source_takes_the_ports_separator():
+    # MATLAB's [data.source AnalysisPath filesep ...]: the port's filesep, '/' on every system
+    # (F10; MATLAB's is '\\' on Windows)
     assert lt._source({"source": "/data/m/ch1"}) == "/data/m/ch1/"
     assert lt._source({"source": "/data/m/ch1/"}) == "/data/m/ch1/"
-    monkeypatch.setattr(paths, "filesep", "\\")  # Windows
-    assert lt._source({"source": "C:\\data\\m\\ch1"}) == "C:\\data\\m\\ch1\\"
-    assert lt._source({"source": "C:\\data\\m\\ch1\\"}) == "C:\\data\\m\\ch1\\"
+    assert lt._source({"source": "C:/data/m/ch1"}) == "C:/data/m/ch1/"
     assert lt._source({"source": "C:/data/m/ch1/"}) == "C:/data/m/ch1/"
 
 

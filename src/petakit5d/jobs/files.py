@@ -26,6 +26,24 @@ MAX_NAME_CHECK_NUM = 100
 _IS_LINUX = sys.platform.startswith("linux")
 _SEPS = "/\\" if os.name == "nt" else "/"
 
+
+# The jobs modules take core.paths' helpers from here, imported at the call: importing
+# petakit5d.core takes the process's CPU affinity (core.threads), which a pool worker sets
+# after it starts, so the jobs modules don't import it when they are imported.
+def join_path(*parts: str | os.PathLike) -> str:
+    """``core.paths.join_path``: ``os.path.join`` with '/' (F10)"""
+    from petakit5d.core.paths import join_path as join
+
+    return join(*parts)
+
+
+def slash_path(path: str | os.PathLike) -> str:
+    """``core.paths.slash_path``: '/' for '\\' on Windows, the path as text elsewhere (F10)"""
+    from petakit5d.core.paths import slash_path as slash
+
+    return slash(path)
+
+
 # wait_for_files' clock and pause (tests replace them)
 _pause = time.sleep
 _clock = time.monotonic
@@ -268,7 +286,5 @@ def _dir_matches(folder: str, pattern: str, listed: list[str]) -> list[str]:
     # what MATLAB's dir(<folder>/<pattern>) finds: names matching the * wildcards that exist
     rx = "".join(".*" if c == "*" else re.escape(c) for c in pattern)
     return [
-        x
-        for x in listed
-        if re.fullmatch(rx, x, re.DOTALL) and os.path.exists(os.path.join(folder, x))
+        x for x in listed if re.fullmatch(rx, x, re.DOTALL) and os.path.exists(join_path(folder, x))
     ]

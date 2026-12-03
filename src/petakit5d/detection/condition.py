@@ -66,6 +66,7 @@ from typing import Any, ClassVar
 
 import numpy as np
 
+from petakit5d.core.paths import join_path, slash_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -107,7 +108,7 @@ class ConditionError(ValueError):
 
 
 def _sep(p: str) -> str:
-    return p if p.endswith(("/", os.sep)) else p + os.sep
+    return p if p.endswith(("/", os.sep)) else p + "/"
 
 
 def _cell_column(paths: Sequence[str]) -> np.ndarray:
@@ -170,7 +171,7 @@ class Movie2D:
 
     @classmethod
     def from_matlab(cls, d: Mapping[str, Any]):
-        """a movie from MATLAB's struct (``to_matlab``'s form)"""
+        """a movie from MATLAB's struct (``to_matlab``'s form); its paths with '/' (F10)"""
         inv = {v: k for k, v in cls._MATLAB.items()}
         kw: dict[str, Any] = {}
         for k, v in d.items():
@@ -183,9 +184,15 @@ class Movie2D:
             elif name == "date":
                 v = None if not isinstance(v, str) else v
             elif name in ("frame_paths", "frame_paths_ds", "frame_paths_dsr"):
-                v = [[str(p) for p in np.asarray(c, dtype=object).reshape(-1)] for c in v]
-            elif name in ("mask_paths", "channels", "markers"):
+                v = [
+                    [slash_path(str(p)) for p in np.asarray(c, dtype=object).reshape(-1)] for c in v
+                ]
+            elif name in ("mask_paths", "channels"):
+                v = [slash_path(str(p)) for p in np.asarray(v, dtype=object).reshape(-1)]
+            elif name == "markers":
                 v = [str(p) for p in np.asarray(v, dtype=object).reshape(-1)]
+            elif name == "source" and isinstance(v, str):
+                v = slash_path(v)
             kw[name] = v
         return cls(**kw)
 
@@ -259,8 +266,8 @@ def short_path(source: str, n: int = 3) -> str:
 
 def _absolute(folder: str) -> str:
     if not os.path.isabs(folder):
-        folder = os.path.join(os.getcwd(), folder)
-    return _sep(folder)
+        folder = join_path(os.getcwd(), folder)
+    return _sep(slash_path(folder))
 
 
 def _movie_number(name: str, selector: str) -> float | None:
@@ -287,7 +294,7 @@ def find_movies(
                 entries = sorted(os.scandir(d), key=lambda e: e.name)
             except OSError:
                 continue
-            nxt += [_sep(e.path) for e in entries if e.is_dir()]
+            nxt += [_sep(slash_path(e.path)) for e in entries if e.is_dir()]
         levels.append(nxt)
     found = [[p for p in level if sel in _name(p).lower()] for level in levels]
     if not any(found):
@@ -380,7 +387,7 @@ def _load_movies(
     level = 3 if maxlevel is None or np.size(maxlevel) == 0 else maxlevel
     out = []
     for movie in find_movies(cond_dir, movie_selector, level, ignore_exp_number):
-        channels = [_sep(os.path.join(movie, c)) for c in chs]
+        channels = [_sep(join_path(movie, c)) for c in chs]
         lists = []
         for c in channels:
             if not os.path.isdir(c):
@@ -453,7 +460,7 @@ def load_condition_data_2d(
                 markers=[str(m) for m in markers],
                 frame_paths=lists,
                 mask_paths=[
-                    f"{channels[0]}Detection{os.sep}Masks{os.sep}dmask_{k:0{digits}d}.tif"
+                    f"{channels[0]}Detection/Masks/dmask_{k:0{digits}d}.tif"
                     for k in range(1, n + 1)
                 ],
                 na=na,
@@ -621,13 +628,9 @@ def load_condition_data(
             )
         rate = frame_rate if frame_rate is not None else _frame_rate(lists[0])
         d = _dz_token(channels[0]) if dz is None or np.size(dz) == 0 else dz
-        ds = [
-            [f"{c}DS{os.sep}{_stem(p)}.tif" for p in fr]
-            for c, fr in zip(channels, lists, strict=True)
-        ]
+        ds = [[f"{c}DS/{_stem(p)}.tif" for p in fr] for c, fr in zip(channels, lists, strict=True)]
         dsr = [
-            [f"{c}DSR{os.sep}{_stem(p)}.tif" for p in fr]
-            for c, fr in zip(channels, lists, strict=True)
+            [f"{c}DSR/{_stem(p)}.tif" for p in fr] for c, fr in zip(channels, lists, strict=True)
         ]
         out.append(
             Movie(
@@ -640,8 +643,7 @@ def load_condition_data(
                 markers=[str(m) for m in markers],
                 frame_paths=lists,
                 mask_paths=[
-                    f"{channels[0]}Analysis{os.sep}Masks{os.sep}dmask_{k:03d}.tif"
-                    for k in range(1, n + 1)
+                    f"{channels[0]}Analysis/Masks/dmask_{k:03d}.tif" for k in range(1, n + 1)
                 ],
                 pixel_size=pixel_size,
                 dz=d,

@@ -411,7 +411,7 @@ def chromatic_shift_correction_dataset(
     for d in range(nd):
         p = paths[d]
         if not p.endswith(("/", os.sep)):
-            p = p + os.sep
+            p = p + "/"
         paths[d] = simplify_path(p) + "/"
         result_path = f"{paths[d]}/{result_dir_name}/"
         result_paths.append(result_path)

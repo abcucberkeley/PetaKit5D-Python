@@ -22,6 +22,7 @@ from pathlib import Path
 import pytest
 
 import petakit5d
+from petakit5d.core.paths import slash_path
 from petakit5d.jobs import framework, metrics
 from petakit5d.jobs.framework import run_tasks
 from petakit5d.jobs.metrics import TaskMetricsWarning, read_task_metrics
@@ -174,8 +175,8 @@ def test_local_tasks_are_recorded(tmp_path):
     assert col(t, "mode") == ["local"] * 3
     assert col(t, "status") == ["ok"] * 3
     assert col(t, "exitCode") == [0] * 3
-    assert col(t, "output") == out_fns
-    assert col(t, "input") == in_fns
+    assert col(t, "output") == [slash_path(f) for f in out_fns]
+    assert col(t, "input") == [slash_path(f) for f in in_fns]
     assert col(t, "pid") == [os.getpid()] * 3
     assert all(col(t, "node")), "No node name."
     for r in t:

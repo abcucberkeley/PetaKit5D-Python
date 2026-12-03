@@ -44,6 +44,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.paths import join_path, slash_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -348,7 +349,7 @@ def fft_spectrum_file(
     im_max = _max_all(mips[-3])
 
     fft_path, fsname, _ = fileparts(spectrum_fullname)
-    tmp = os.path.join(fft_path, f"{fsname}_{uuid}.tif")
+    tmp = join_path(fft_path, f"{fsname}_{uuid}.tif")
     if save_3d_stack:
         # log10(single(fftshift(im) ./ imMax)), shifted after the element-wise steps
         write_tiff(np.fft.fftshift(_log10_single(a, nt, im_max)), tmp, num_threads=nt)
@@ -356,20 +357,20 @@ def fft_spectrum_file(
         with open(tmp, "wb"):
             pass
 
-    mip_path = os.path.join(fft_path, "MIPs")
+    mip_path = join_path(fft_path, "MIPs")
     for axis, tag in ((-2, "y"), (-1, "x"), (-3, "z")):
         m = mips[axis]
         write_tiff(
             _image(_normalize_gamma(m, im_max), axis),
-            os.path.join(mip_path, f"{fsname}_MIP_{tag}.tif"),
+            join_path(mip_path, f"{fsname}_MIP_{tag}.tif"),
             num_threads=nt,
         )
-    cs_path = os.path.join(fft_path, "central_slices")
+    cs_path = join_path(fft_path, "central_slices")
     os.makedirs(cs_path, exist_ok=True)
     for sl, axis, tag in ((a[0:1], -3, "xy"), (a[:, :, 0:1], -1, "yz"), (a[:, 0:1, :], -2, "xz")):
         write_tiff(
             _image(_normalize_gamma(sl, im_max), axis),
-            os.path.join(cs_path, f"{fsname}_center_{tag}.tif"),
+            join_path(cs_path, f"{fsname}_center_{tag}.tif"),
             num_threads=nt,
         )
     publish_result(tmp, spectrum_fullname)
@@ -469,8 +470,8 @@ def fft_spectrum_dataset(
 
     paths = [data_paths] if isinstance(data_paths, (str, os.PathLike)) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
-    if os.name == "nt":
-        paths = [p.replace("\\", "/") for p in paths]
+    # (MATLAB's strrep of '\\' on Windows; core.paths.slash_path, F10)
+    paths = [slash_path(p) for p in paths]
     paths = [p if p.endswith("/") else p + "/" for p in paths]
 
     pr = {k: to_plain(v) for k, v in matlab_results(fft_spectrum_dataset, values).items()}

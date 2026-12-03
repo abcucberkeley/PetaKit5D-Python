@@ -28,6 +28,7 @@ import pytest
 
 from petakit5d.core.axes import axis_string_from_matlab, from_yxz
 from petakit5d.core.dtypes import mround
+from petakit5d.core.paths import join_path
 from petakit5d.core.text import through_mat2str
 from petakit5d.io.matfile import read_mat, write_mat
 from petakit5d.matlabcompat import lsq
@@ -1450,7 +1451,7 @@ def test_registration_tasks_per_leading_tile(tmp_path, monkeypatch):
     om[ti[corner], tj[corner]] = False
     lead = sorted({int(i) for i in np.nonzero(om)[0]})
     assert inputs == [paths[f] for f in lead]
-    assert outputs == [os.path.join(str(tmp_path / "x"), f"xcorr_tile_{f + 1}.mat") for f in lead]
+    assert outputs == [join_path(str(tmp_path / "x"), f"xcorr_tile_{f + 1}.mat") for f in lead]
     rec = tasks[0].record()
     assert rec["func"] == sa.REGISTRATION_TASK
     f = lead[0]
@@ -1484,7 +1485,7 @@ def test_large_file_tasks_per_pair(tmp_path, monkeypatch):
         str(tmp_path / f"MIP_Slabs_pooling_3_4_2/t{k}_z.zarr") for k in range(3)
     ]
     assert (tmp_path / "MIP_Slabs_pooling_3_4_2").is_dir()
-    assert reg_call[1] == [os.path.join(str(tmp_path / "x"), f"xcorr_tile_{a}_{a + 1}.mat")
+    assert reg_call[1] == [join_path(str(tmp_path / "x"), f"xcorr_tile_{a}_{a + 1}.mat")
                            for a in (1, 2)]  # fmt: skip
     assert reg_call[3]["min_task_job_num"] == 2
     assert reg_call[2][0].record()["kwargs"]["mip_dir_str"] == "MIP_Slabs_pooling_3_4_2"
@@ -1492,16 +1493,16 @@ def test_large_file_tasks_per_pair(tmp_path, monkeypatch):
 
 def test_xcorr_result_paths_in_subfolders_above_10000_tiles(tmp_path):
     paths = sa.xcorr_result_paths(str(tmp_path), 10001)
-    assert paths[0] == os.path.join(str(tmp_path), "xcorr_tiles_000001_010000", "xcorr_tile_1.mat")
-    assert paths[-1] == os.path.join(
+    assert paths[0] == join_path(str(tmp_path), "xcorr_tiles_000001_010000", "xcorr_tile_1.mat")
+    assert paths[-1] == join_path(
         str(tmp_path), "xcorr_tiles_010001_010001", "xcorr_tile_10001.mat"
     )
     assert sorted(os.listdir(tmp_path)) == [
         "xcorr_tiles_000001_010000",
         "xcorr_tiles_010001_010001",
     ]
-    assert sa.xcorr_result_paths("x", 2) == [os.path.join("x", "xcorr_tile_1.mat"),
-                                             os.path.join("x", "xcorr_tile_2.mat")]  # fmt: skip
+    assert sa.xcorr_result_paths("x", 2) == [join_path("x", "xcorr_tile_1.mat"),
+                                             join_path("x", "xcorr_tile_2.mat")]  # fmt: skip
 
 
 def test_single_tile_has_no_tasks_and_no_shift(tmp_path):

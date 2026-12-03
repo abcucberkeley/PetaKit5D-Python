@@ -13,6 +13,7 @@ from __future__ import annotations
 
 import os
 
+from petakit5d.core.paths import join_path
 from petakit5d.params import Param, register
 
 __all__ = ["run_tracking", "track_detections", "write_tracked_features"]
@@ -142,7 +143,7 @@ def run_tracking(
     del parallel_method
     movies = _movies(data)
     if results_path is None:
-        results_path = [os.path.join(str(m["source"]), "Analysis") + os.sep for m in movies]
+        results_path = [join_path(str(m["source"]), "Analysis") + "/" for m in movies]
     elif isinstance(results_path, str):
         results_path = [results_path]
     name = str(file_name)
@@ -154,10 +155,10 @@ def run_tracking(
         settings = track_settings(radius=(3, 6), max_gap_length=2)
     for k, _m in enumerate(movies):
         rp = str(results_path[k])
-        out = os.path.join(rp, name)
+        out = join_path(rp, name)
         if os.path.exists(out) and not overwrite:
             continue
-        fi = read_mat(os.path.join(rp, str(detection_file)), "frameInfo")["frameInfo"]
+        fi = read_mat(join_path(rp, str(detection_file)), "frameInfo")["frameInfo"]
         fi = [fi] if isinstance(fi, dict) else list(fi)
         if frames is not None:
             fi = [fi[int(i)] for i in (frames if hasattr(frames, "__iter__") else [frames])]

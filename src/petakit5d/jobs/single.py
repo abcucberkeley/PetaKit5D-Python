@@ -54,6 +54,7 @@ from dataclasses import dataclass, field
 from typing import Any
 
 from petakit5d.jobs.config import default_python_launch_str
+from petakit5d.jobs.files import join_path, slash_path
 from petakit5d.jobs.shapes import ARRAY_ID_MODULUS, TIME_FORMAT_SINGLE, time_str
 from petakit5d.jobs.slurm import (
     GONE,
@@ -395,11 +396,11 @@ class TaskFolder:
     ) -> TaskFolder:
         """makes a new folder in parent (raises OSError if it can't)"""
         session, index = _SESSION.new_folder_index()
-        path = os.path.join(parent, f"{prefix}{session}_{index}")
-        os.makedirs(os.path.join(path, LIVE_FOLDER))
+        path = join_path(parent, f"{prefix}{session}_{index}")
+        os.makedirs(join_path(path, LIVE_FOLDER))
         for name in (TASKS_FILE, INDEX_FILE):
-            _touch(os.path.join(path, name))
-        _touch(os.path.join(path, LIVE_FOLDER, "m"))
+            _touch(join_path(path, name))
+        _touch(join_path(path, LIVE_FOLDER, "m"))
         meta: dict[str, Any] = {
             "format": CALL_FORMAT,
             "version": CALL_VERSION,
@@ -415,19 +416,19 @@ class TaskFolder:
         }
         if extra:
             meta["single"].update(extra)
-        tmp = os.path.join(path, f".{CALL_FILE}.{os.getpid()}.tmp")
+        tmp = join_path(path, f".{CALL_FILE}.{os.getpid()}.tmp")
         with open(tmp, "w", encoding="utf-8") as fh:
             json.dump(meta, fh)
-        os.replace(tmp, os.path.join(path, CALL_FILE))
+        os.replace(tmp, join_path(path, CALL_FILE))
         return cls(path, parent, index)
 
     def add(self, line: Mapping[str, Any]) -> int:
         """appends a task line; returns its 1-based number (raises OSError)"""
         i = self.n + 1
         data = (json.dumps({"index": i, **line}, allow_nan=True) + "\n").encode()
-        _append(os.path.join(self.path, TASKS_FILE), data)
-        _append(os.path.join(self.path, INDEX_FILE), f"{self.bytes:0{INDEX_WIDTH}d}\n".encode())
-        _touch(os.path.join(self.path, LIVE_FOLDER, f"t{i}"))
+        _append(join_path(self.path, TASKS_FILE), data)
+        _append(join_path(self.path, INDEX_FILE), f"{self.bytes:0{INDEX_WIDTH}d}\n".encode())
+        _touch(join_path(self.path, LIVE_FOLDER, f"t{i}"))
         self.n = i
         self.bytes += len(data)
         return i
@@ -440,13 +441,13 @@ class TaskFolder:
         """this process leaves the folder: its mark and those of tasks whose jobs Slurm no
         longer has (left: the job keys it has; None: no answer, then only its own) go, and if
         live/ is then empty the folder goes"""
-        live = os.path.join(self.path, LIVE_FOLDER)
+        live = join_path(self.path, LIVE_FOLDER)
         marks = ["m"]
         if left is not None:
             marks += [f"t{i}" for i in range(1, self.n + 1) if self.jobs.get(i, "") not in left]
         for m in marks:
             try:
-                os.remove(os.path.join(live, m))
+                os.remove(join_path(live, m))
             except OSError:
                 pass
         _remove_if_left(self.path)
@@ -464,7 +465,7 @@ def _remove_if_left(path: str) -> None:
     if not name.startswith((TASK_FOLDER_PREFIX, POOL_PREFIX)):
         return
     try:
-        os.rmdir(os.path.join(path, LIVE_FOLDER))
+        os.rmdir(join_path(path, LIVE_FOLDER))
     except OSError:
         return
     shutil.rmtree(path, ignore_errors=True)
@@ -474,7 +475,7 @@ def leave(folder: str, i: int) -> None:
     """the job of task line i leaves its folder: its mark goes, and the last one to leave
     removes the folder"""
     try:
-        os.remove(os.path.join(folder, LIVE_FOLDER, f"t{int(i)}"))
+        os.remove(join_path(folder, LIVE_FOLDER, f"t{int(i)}"))
     except OSError:
         pass
     _remove_if_left(folder)
@@ -483,12 +484,12 @@ def leave(folder: str, i: int) -> None:
 def read_task_line(folder: str, i: int) -> dict[str, Any]:
     """the line of task i (1-based) of a folder of single jobs"""
     width = INDEX_WIDTH + 1
-    with open(os.path.join(folder, INDEX_FILE), "rb") as fh:
+    with open(join_path(folder, INDEX_FILE), "rb") as fh:
         fh.seek((int(i) - 1) * width)
         raw = fh.read(width)
     if len(raw) != width or int(i) < 1:
         raise ValueError(f"{folder} has no task {i}")
-    with open(os.path.join(folder, TASKS_FILE), "rb") as fh:
+    with open(join_path(folder, TASKS_FILE), "rb") as fh:
         fh.seek(int(raw[:INDEX_WIDTH]))
         return json.loads(fh.readline())
 
@@ -496,7 +497,7 @@ def read_task_line(folder: str, i: int) -> dict[str, Any]:
 def _plain_folder(parent: str) -> TaskFolder:
     """this session's folder of tasks that run as before in parent (made on first use)"""
     f = _SESSION.folders.get(parent)
-    if f is None or not os.path.isdir(os.path.join(f.path, LIVE_FOLDER)):
+    if f is None or not os.path.isdir(join_path(f.path, LIVE_FOLDER)):
         os.makedirs(parent, exist_ok=True)
         f = TaskFolder.make(parent)
         _SESSION.folders[parent] = f
@@ -959,7 +960,7 @@ def _add_plain(parent: str, line: Mapping[str, Any]) -> tuple[TaskFolder, int] |
     """the task as a line of this session's folder in parent (made if needed), or None with a
     warning if it can't be written"""
     try:
-        folder = _plain_folder(os.path.abspath(parent))
+        folder = _plain_folder(slash_path(os.path.abspath(parent)))
         return folder, folder.add(line)
     except OSError as err:
         warnings.warn(

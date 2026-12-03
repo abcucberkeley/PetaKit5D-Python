@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 
 from petakit5d import fft as P
+from petakit5d.core.paths import slash_path
 from petakit5d.decon import file as FR
 from petakit5d.decon import rl
 from petakit5d.decon import rl_file as F
@@ -742,7 +743,7 @@ def test_large_files_go_to_the_large_file_functions(root, monkeypatch):
     )
     assert len(seen) == 1
     kw = seen[0]
-    assert kw["frame_fullpaths"] == _fn(root)
+    assert kw["frame_fullpaths"] == slash_path(_fn(root))
     assert kw["decon_fullpath"].endswith(FSN + ".tif")
     assert kw["batch_size"] == (16, 32, 32) and kw["background"] == BG
     assert not (root / "decon" / (FSN + ".tif")).exists()

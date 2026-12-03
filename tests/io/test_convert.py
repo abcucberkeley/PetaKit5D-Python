@@ -28,6 +28,7 @@ import pytest
 
 from petakit5d.core.arrays import to_matlab
 from petakit5d.core.dtypes import NAN, cast
+from petakit5d.core.paths import slash_path
 from petakit5d.io import (
     convert,
     get_zarr_info,
@@ -774,7 +775,11 @@ def test_wrapper_user_functions_follow_channels_and_keywords(tmp_path, framework
 
     pr = read_mat(f"{path}zarr/parameters.mat")["pr"]
     cell = np.asarray(pr["processFunPath"], dtype=object)
-    assert cell.shape == (2, 2) and cell.tolist() == [[str(a), ""], [str(c), str(b)]]
+    # (function files: with '/' on Windows, F10)
+    assert cell.shape == (2, 2) and cell.tolist() == [
+        [slash_path(a), ""],
+        [slash_path(c), slash_path(b)],
+    ]
     got = [t.kwargs["usr_fcn"] for t in framework_spy[0]["tasks"]]
     # files: scan_CamA_ch0, scan_CamA_ch1 (dir order), scan_CamB_ch0
     names = [os.path.basename(t.args[0][0]) for t in framework_spy[0]["tasks"]]
@@ -796,7 +801,7 @@ def test_wrapper_saves_a_function_path_per_channel_as_a_column(tmp_path, framewo
         path, channel_patterns=("CamA", "CamB"), parse_cluster=False, process_fun_path=funs
     )
     cell = np.asarray(read_mat(f"{path}zarr/parameters.mat")["pr"]["processFunPath"], dtype=object)
-    assert cell.shape == (2, 1) and list(cell.ravel()) == list(funs)
+    assert cell.shape == (2, 1) and list(cell.ravel()) == [slash_path(f) for f in funs]
 
 
 def test_wrapper_boxes_per_location_share_a_single_box(tmp_path, framework_spy):
@@ -1000,7 +1005,7 @@ def test_tiff_to_zarr_writes_private_result_in_place(tmp_path, monkeypatch):
     private = len(get_uuid()) >= 32
     for path, flag in calls[:4]:
         assert flag is (not private), path
-    assert calls[4] == (str(tmp_path / "given.zarr") + "_" + given, True)
+    assert calls[4] == (slash_path(tmp_path / "given.zarr") + "_" + given, True)
 
 
 def test_results_are_moved_into_place(tmp_path):

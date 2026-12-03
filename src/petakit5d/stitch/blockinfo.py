@@ -47,6 +47,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.paths import join_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -715,7 +716,7 @@ def block_info_bytes(folders: Sequence[str]) -> list[int]:
                     "MATLAB:badsubscript",
                 )
             starts.append(float(m.group(1)))
-            sizes.append(os.path.getsize(os.path.join(e.folder, e.name)))
+            sizes.append(os.path.getsize(join_path(e.folder, e.name)))
     order = np.argsort(np.asarray(starts), kind="stable")
     return [sizes[int(k)] for k in order]
 

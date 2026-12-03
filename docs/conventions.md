@@ -266,6 +266,18 @@ and -0 as 0.
   even for a relative path (MATLAB's `strjoin({'', ...}, '/')`; kept).
 - MATLAB code often joins `[folder, '/', name]` with folders that end with `/`;
   `with_trailing_sep` and `strip_trailing_sep` make those forms explicit.
+- **`/` as the separator on every system** (parity row F10). A path the port builds, stores,
+  writes or returns has `/`, also on Windows; paths given to it may use either separator.
+  `slash_path(p)` turns `\` into `/` on Windows (`C:/data`, `//server/share`; the long-path
+  prefix `\\?\` of a drive or UNC path is dropped, a device path `\\.\...` stays as given) and is the identity on Linux and macOS, where `\`
+  is a character of file names: never write `p.replace("\\", "/")`, except where MATLAB
+  replaces on every system (the job metrics and SIM's automatic processing, kept). Build paths with
+  `join_path` (`os.path.join` with `/`), f-strings with `/` or `filesep` (`/`), never with
+  `os.sep`; give `slash_path` what `os.path.abspath`, `realpath`, `normpath`, `os.getcwd`,
+  `os.scandir`'s `.path`, `glob` and libraries return before it is stored, written or
+  returned. A new parameter that holds a path gets a MATLAB name the rule of
+  `params.spec.is_path_param` recognizes (or is added to its list), and its values then arrive
+  with `/`. `fileparts`, `matlab_dir`, `dir_recursive` and `simplify_path` give `/`.
 
 ## 6. Threads, memory, ids
 

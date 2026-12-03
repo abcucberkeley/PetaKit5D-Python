@@ -86,6 +86,7 @@ from typing import Any
 import numpy as np
 
 from petakit5d.core.forks import renew_in_child
+from petakit5d.core.paths import slash_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -1514,8 +1515,8 @@ def fsc_analysis_dataset(
 
     paths = [data_paths] if isinstance(data_paths, (str, os.PathLike)) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
-    if os.name == "nt":
-        paths = [p.replace("\\", "/") for p in paths]
+    # (MATLAB's strrep of '\\' on Windows; core.paths.slash_path, F10)
+    paths = [slash_path(p) for p in paths]
     exps = [p + "/" for p in paths]
     print(exps, flush=True)
     half_m = [float(v) for v in to_yxz(tuple(_half3(half_size, "half_size")))]

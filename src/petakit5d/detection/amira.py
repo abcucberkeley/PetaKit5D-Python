@@ -22,6 +22,8 @@ import os
 
 import numpy as np
 
+from petakit5d.core.paths import join_path
+
 __all__ = ["frame_text", "write_tracks"]
 
 _HEADER = (
@@ -152,7 +154,7 @@ def write_tracks(
     os.makedirs(folder, exist_ok=True)
     out = []
     for k in range(1, int(movie_length) + 1):
-        path = os.path.join(folder, f"{name}_t_{k:04d}.am")
+        path = join_path(folder, f"{name}_t_{k:04d}.am")
         with open(path, "w", newline="\n") as fh:
             fh.write(frame_text(tracks, k, s, z_offset, ch, amp_multiplier))
         out.append(path)

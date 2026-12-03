@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.params import (
     Cell,
     MArray,
@@ -175,7 +176,8 @@ def test_path_objects_are_text(sample_crop, tmp_path):
     got = sample_crop.crop_dataset(p, [1] * 6)
     assert got["data_paths"] == ROOT and type(got["data_paths"]) is str
     got = sample_crop.crop_dataset([p, tmp_path], [1] * 6)
-    assert got["data_paths"] == (ROOT, str(tmp_path))
+    # (a path parameter: with '/' on Windows, F10)
+    assert got["data_paths"] == (ROOT, slash_path(tmp_path))
     assert spec.call_matlab(p, [1] * 6, "uuid", PurePosixPath("w"))["uuid"] == "w"
     saved = [
         describe(spec.matlab_results({"data_paths": d, "input_bbox": (0,) * 6})["dataPaths"])

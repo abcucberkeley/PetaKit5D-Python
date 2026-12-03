@@ -68,6 +68,7 @@ from typing import Any
 import numpy as np
 
 from petakit5d.core import dtypes
+from petakit5d.core.paths import join_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -649,11 +650,10 @@ def binterp(f, xi) -> np.ndarray:
 
 
 def _source(d: dict) -> str:
-    """a movie's ``source`` with a trailing separator (the platform's, MATLAB's ``filesep``)"""
-    from petakit5d.core import paths
-
+    """a movie's ``source`` with a trailing separator (MATLAB's ``filesep``; the port's '/' on
+    every system, F10; one the system's separator ends already counts)"""
     s = str(d["source"])
-    return s if s.endswith(("/", paths.filesep)) else s + paths.filesep
+    return s if s.endswith(("/", os.sep)) else s + "/"
 
 
 def _movies(data) -> list[dict]:
@@ -700,11 +700,11 @@ def get_lifetime_data(
     movies = []
     raw_max = []
     for d in data:
-        folder = os.path.join(_source(d), analysis_path)
-        fn = os.path.join(folder, lifetime_data)
+        folder = join_path(_source(d), analysis_path)
+        fn = join_path(folder, lifetime_data)
         nch = _n_channels(d)
         if overwrite or not os.path.exists(fn):
-            tracks = load_tracks(os.path.join(folder, processed_tracks))
+            tracks = load_tracks(join_path(folder, processed_tracks))
             lf = lifetime_data_from_tracks(tracks, int(d["movieLength"]), nch)
             # (its existence marks the movie done: written under another name, then renamed)
             from petakit5d.jobs.publish import remove_path, temp_path
@@ -1118,7 +1118,7 @@ def run_lifetime_analysis(
     res["meanLftHistVisit"] = res["lftHistVisit"].copy()
     params = {"MaxIntensityThreshold": thr, "nFramesThreshold": float(n_frames), "a": 1.0}
     matfile.write_mat(
-        os.path.join(_source(data[0]), analysis_path, "Parameters.mat"), params, version="7"
+        join_path(_source(data[0]), analysis_path, "Parameters.mat"), params, version="7"
     )
     return res
 

@@ -74,6 +74,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.paths import slash_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -355,7 +356,8 @@ def read_stitch_info(path: str, names: Sequence[str] | None = None) -> dict[str,
         elif k == "data_order_mat":
             out[k] = data_order_axes_from_matlab(v)
         elif k in ("PerBlockInfoFullpaths", "imdistFullpaths"):
-            out[k] = [str(p) for p in _cell_list(v)]
+            # (with '/', also from a file MATLAB wrote on Windows: F10)
+            out[k] = [slash_path(str(p)) for p in _cell_list(v)]
         elif k == "overlap_matrix":
             b = np.asarray(v, dtype=bool)
             n = math.isqrt(b.size)
@@ -925,7 +927,8 @@ def stitch_volume(
         from petakit5d.io import read_mat
 
         a = read_mat(tile_info_fullpath)
-        tile_fullpaths = [str(p) for p in _cell_list(a["tile_fullpaths"])]
+        # (with '/', also from a file MATLAB wrote on Windows: F10)
+        tile_fullpaths = [slash_path(str(p)) for p in _cell_list(a["tile_fullpaths"])]
         coordinates = np.asarray(a["xyz"], dtype=np.float64)
         tile_idx = a["tileIdx"]
         flipped_tile = a["flippedTile"]
@@ -1683,7 +1686,7 @@ def _blend(**k: Any) -> None:
         }
         # (mip_axis's y and x MIPs and slabs go to the z MIP's folder, named after the result
         # as it is: an earlier result's are replaced, as its z MIP is)
-        xy_dir = os.path.abspath(mip_path)
+        xy_dir = slash_path(os.path.abspath(mip_path))
         if xy_asked:
             _remove_mips(xy_dir, k["nv_fsname"], (1, 1, 1) if large_mip else k["mip_axis"])
         if large_mip:

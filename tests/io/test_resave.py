@@ -23,6 +23,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.io import get_zarr_info, read_zarr, resave, write_zarr
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, InPath, Tree, Work
@@ -528,7 +529,7 @@ def test_cluster_batches_keep_matlabs_flag_names(tmp_path, framework_spy):
         "batches_6_10.mat",
     ]
     assert len(c["outputs"]) == 15
-    assert c["final_out_fullpath"] == f"{path}c.zarr"
+    assert c["final_out_fullpath"] == slash_path(f"{path}c.zarr")
     assert c["cpus_per_task"] == 2
     assert c["mem_allocate"] == pytest.approx(4 * 8 * 8 * 2 / 2**30 * 1.5)
     assert "master_compute" not in c

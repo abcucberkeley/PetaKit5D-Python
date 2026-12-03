@@ -431,8 +431,8 @@ def resave_zarr_dataset(
     data_path = ""
     for d, p in enumerate(paths):
         data_path = p
-        if not p.endswith(os.sep):
-            p = p + os.sep
+        if not p.endswith(("/", os.sep)):
+            p = p + "/"
         paths[d] = simplify_path(p) + "/"
         result_path = f"{paths[d]}/{result_dir_name}/"
         result_paths.append(result_path)

@@ -37,6 +37,8 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from petakit5d.core.paths import slash_path
+
 __all__ = [
     "CounterRNG",
     "array_hash",
@@ -588,7 +590,7 @@ def write_paired_inputs(
     (<folder>/<name>.tif); a zarr is MATLAB's layout in <folder>/matlab/<name>.zarr and native
     in <folder>/python/<name>.zarr (same name, same data, chunks block_size in (z, y, x)).
     Paths use '/' separators."""
-    base = os.fspath(folder).replace("\\", "/").rstrip("/")
+    base = slash_path(folder).rstrip("/")
     if fmt == "tif":
         p = f"{base}/{name}.tif"
         write_tiff(p, vol)

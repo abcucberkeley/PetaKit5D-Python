@@ -50,6 +50,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from petakit5d.core.paths import join_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -457,7 +458,7 @@ def group_assignment(
         from petakit5d.core.ids import get_uuid
 
         uuid = get_uuid()
-        opt_dir = os.path.join(xcorr_dir, "xcorr_group_optimization")
+        opt_dir = join_path(xcorr_dir, "xcorr_group_optimization")
         if not os.path.isdir(opt_dir):
             os.mkdir(opt_dir)
     for g in range(ng):
@@ -600,8 +601,8 @@ def _group_task(opt_dir, g, n_g, mx_g, ash_g, om_g, mas_g, tidx_g, xcorr_thresh,
     from petakit5d.io.matfile import write_mat
     from petakit5d.jobs.tasks import Task
 
-    path = os.path.join(opt_dir, f"xcorr_group_{g + 1}_opt_information.mat")
-    tmp = os.path.join(opt_dir, f"xcorr_group_{g + 1}_opt_information_{uuid}.mat")
+    path = join_path(opt_dir, f"xcorr_group_{g + 1}_opt_information.mat")
+    tmp = join_path(opt_dir, f"xcorr_group_{g + 1}_opt_information_{uuid}.mat")
     one = np.column_stack([mx_g[:, 0:2] + 1, mx_g[:, 2]])
     write_mat(
         tmp,
@@ -615,7 +616,7 @@ def _group_task(opt_dir, g, n_g, mx_g, ash_g, om_g, mas_g, tidx_g, xcorr_thresh,
         },
     )
     os.replace(tmp, path)
-    out = os.path.join(opt_dir, f"xcorr_group_{g + 1}_opt_result.mat")
+    out = join_path(opt_dir, f"xcorr_group_{g + 1}_opt_result.mat")
     # MATLAB passes the threshold as %d (%e for a non-integer: 7 digits) and the weights as %.20d
     task = Task.of(
         global_grid_assignment,
@@ -737,15 +738,15 @@ def xcorr_result_paths(xcorr_dir: str, n_tiles: int) -> list[str]:
     above 10,000 tiles in subfolders ``xcorr_tiles_<first>_<last>/`` of 10,000 (made here)."""
     n = int(n_tiles)
     if n <= XCORR_BATCH_SIZE:
-        return [os.path.join(xcorr_dir, f"xcorr_tile_{k}.mat") for k in range(1, n + 1)]
+        return [join_path(xcorr_dir, f"xcorr_tile_{k}.mat") for k in range(1, n + 1)]
     out = []
     for b in range(math.ceil(n / XCORR_BATCH_SIZE)):
         s = b * XCORR_BATCH_SIZE + 1
         t = min((b + 1) * XCORR_BATCH_SIZE, n)
-        sub = os.path.join(xcorr_dir, f"xcorr_tiles_{s:06d}_{t:06d}")
+        sub = join_path(xcorr_dir, f"xcorr_tiles_{s:06d}_{t:06d}")
         if not os.path.isdir(sub):
             os.mkdir(sub)
-        out.extend(os.path.join(sub, f"xcorr_tile_{k}.mat") for k in range(s, t + 1))
+        out.extend(join_path(sub, f"xcorr_tile_{k}.mat") for k in range(s, t + 1))
     return out
 
 
@@ -883,7 +884,7 @@ def shift_assignment(
         for f in range(ti.size):
             a, b = int(ti[f]), int(tj[f])
             inputs.append(tile_paths[a])
-            outputs.append(os.path.join(xcorr_dir, f"xcorr_tile_{a + 1}_{b + 1}.mat"))
+            outputs.append(join_path(xcorr_dir, f"xcorr_tile_{a + 1}_{b + 1}.mat"))
             tasks.append(_registration_task(tile_paths, a, [b], outputs[-1], cub15, reg15, n,
                                             common))  # fmt: skip
         min_task_job_num = ti.size

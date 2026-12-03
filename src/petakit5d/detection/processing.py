@@ -31,6 +31,7 @@ from dataclasses import dataclass, field
 import numpy as np
 
 from petakit5d.core.dtypes import NAN, mround
+from petakit5d.core.paths import join_path
 from petakit5d.matlabcompat.interp import interp1
 from petakit5d.params import Param, register
 
@@ -1283,7 +1284,7 @@ def run_track_processing(
         results_path = [results_path]
     for k, m in enumerate(movies):
         rp = str(results_path[k])
-        out = os.path.join(rp, str(file_name))
+        out = join_path(rp, str(file_name))
         if os.path.exists(out) and not overwrite:
             continue
         n = int(np.asarray(m["movieLength"]).ravel()[0])
@@ -1292,9 +1293,9 @@ def run_track_processing(
                 "XR_runTrackProcessing3D: Frames other than all frames is not ported"
             )
         framerate = float(np.asarray(m["framerate"]).ravel()[0])
-        tf = read_mat(os.path.join(rp, str(tracker_output)), "tracksFinal")["tracksFinal"]
+        tf = read_mat(join_path(rp, str(tracker_output)), "tracksFinal")["tracksFinal"]
         tf = [tf] if isinstance(tf, dict) else list(tf)
-        fi = read_mat(os.path.join(rp, str(detection_file)), "frameInfo")["frameInfo"]
+        fi = read_mat(join_path(rp, str(detection_file)), "frameInfo")["frameInfo"]
         fi = [fi] if isinstance(fi, dict) else list(fi)
         ds = _channel_paths(m["framePathsDS"])
         first = read_tiff(ds[0][0])
@@ -1304,7 +1305,7 @@ def run_track_processing(
             return np.asarray(read_tiff(ds[ch][f - 1]), dtype=np.float64)
 
         def read_mask(f, rp=rp, n=n):
-            return read_tiff(os.path.join(rp, "Masks", dmask_name(f, n)))
+            return read_tiff(join_path(rp, "Masks", dmask_name(f, n)))
 
         tracks, _ = process_movie(
             tf,
@@ -1323,7 +1324,7 @@ def run_track_processing(
             keep = [t for t in tracks if int(t["catIdx"]) in (1, 2, 3, 4)]
             za = float(np.asarray(m["zAniso"]).ravel()[0])
             amira.write_tracks(
-                os.path.join(rp, "Amira", "Tracking", "tracking"), keep, n, za, nz, flip_z=True
+                join_path(rp, "Amira", "Tracking", "tracking"), keep, n, za, nz, flip_z=True
             )
 
 
@@ -1458,10 +1459,10 @@ def rotate_tracks(
             np.asarray(matlab_quirks).ravel()[0]
         )
         rp = str(results_path[k])
-        out = os.path.join(rp, "RotatedTracks.mat")
+        out = join_path(rp, "RotatedTracks.mat")
         if os.path.exists(out) and not overwrite:
             continue
-        src = os.path.join(rp, "ProcessedTracks.mat")
+        src = join_path(rp, "ProcessedTracks.mat")
         ds = _channel_paths(m["framePathsDS"])[0]
         size = read_tiff(ds[0]).shape
         angle = float(np.asarray(m["angle"]).ravel()[0])

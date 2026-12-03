@@ -47,7 +47,7 @@ from dataclasses import dataclass, field
 
 import numpy as np
 
-from petakit5d.core.paths import fileparts, matlab_dir, matlab_sort_key
+from petakit5d.core.paths import fileparts, join_path, matlab_dir, matlab_sort_key
 
 __all__ = [
     "DatasetFilenames",
@@ -686,12 +686,12 @@ def _group_partial_volume_files(
     from petakit5d.io.imagesize import get_image_dtype, get_image_size
 
     print("Check partial volume files... ", end="")
-    entries = matlab_dir(data_path + os.sep + "*" + ext)
+    entries = matlab_dir(data_path + "/*" + ext)
     fnames = [e.name for e in entries]
     mtimes = []
     sizes = []
     for e in entries:
-        full = os.path.join(e.folder, e.name)
+        full = join_path(e.folder, e.name)
         try:
             st = os.stat(full)
             mtimes.append(st.st_mtime)
@@ -700,7 +700,7 @@ def _group_partial_volume_files(
             mtimes.append(math.nan)
             sizes.append(0.0)
     if channel_patterns:
-        fns = [data_path + os.sep + f for f in fnames]
+        fns = [data_path + "/" + f for f in fnames]
         keep = [False] * len(fnames)
         for p in channel_patterns:
             keep = [a or b for a, b in zip(keep, matches_channel_pattern(fns, p), strict=True)]
@@ -711,20 +711,20 @@ def _group_partial_volume_files(
         _warn("The input image list is empty or none of the images matches channelPatterns.")
         return False, [], [], []
 
-    dtype = get_image_dtype(data_path + os.sep + fnames[0], ext == ".zarr")
+    dtype = get_image_dtype(data_path + "/" + fnames[0], ext == ".zarr")
     dbytes = _DTYPE_BYTES.get(dtype, 8)
     if ext in (".tif", ".tiff"):
         for f in sorted({0, len(fnames) - 1}):
-            sizes[f] = float(math.prod(get_image_size(data_path + os.sep + fnames[f]))) * dbytes
+            sizes[f] = float(math.prod(get_image_size(data_path + "/" + fnames[f]))) * dbytes
         sizes = [max(sizes)] * len(sizes)
     elif ext == ".zarr":
         for f, name in enumerate(fnames):
             try:
-                sizes[f] = float(math.prod(get_image_size(data_path + os.sep + name))) * dbytes
+                sizes[f] = float(math.prod(get_image_size(data_path + "/" + name))) * dbytes
             except Exception as err:  # MATLAB displays the error and goes on
                 print(err)
 
-    full = [data_path + os.sep + f for f in fnames]
+    full = [data_path + "/" + f for f in fnames]
     part_rx = matlab_regex("_part\\d+" + ext + "$", True)
     contain = [part_rx.search(f) is not None for f in full]
     if not any(contain):

@@ -34,6 +34,7 @@ import numpy as np
 import pytest
 
 from petakit5d.core.dtypes import NAN
+from petakit5d.core.paths import slash_path
 from petakit5d.io import read_zarr, write_mat
 from petakit5d.stitch import tile_functions as TF
 from petakit5d.stitch import tiles as T
@@ -642,7 +643,9 @@ def test_tasks_memory_and_rounds(tmp_path, framework_spy, big_data):
     )
     assert (one["cpus_per_task"], two["cpus_per_task"]) == (3, 6)
     assert one["max_trial_num"] == 2 and one["job_log_dir"] == "../job_logs"
-    assert one["outputs"] == [f"{tmp_path}/proc/t0_CamA.zarr/", f"{tmp_path}/proc/t1_CamB.zarr/"]
+    assert one["outputs"] == [
+        slash_path(f"{tmp_path}/proc/{t}.zarr/") for t in ("t0_CamA", "t1_CamB")
+    ]
     kw = one["tasks"][0].kwargs
     assert kw["usr_fcn"] == "@(x)x+1" and kw["compressor"] == "zstd"
     assert kw["resample"] == [0.333333333333333, 1.0, 1.0]  # (mat2str's 15 digits)

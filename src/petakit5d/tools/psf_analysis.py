@@ -73,6 +73,7 @@ from typing import Any, NamedTuple
 
 import numpy as np
 
+from petakit5d.core.paths import join_path, slash_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -1006,8 +1007,8 @@ def psf_analysis_plot(
     os.replace(tmp, f"{result_dir}/{fsname}_infos.mat")
 
     fig = res.figure
-    _savefig(fig, os.path.join(result_dir, f"comp_{fsname}.png"), "png")
-    _savefig(fig, os.path.join(result_dir, f"comp_{fsname}.pdf"), "pdf")
+    _savefig(fig, join_path(result_dir, f"comp_{fsname}.png"), "png")
+    _savefig(fig, join_path(result_dir, f"comp_{fsname}.pdf"), "pdf")
     _close(fig)
 
     fig = _rw_figure(res, rw, str(source_descrip), bool(visible))
@@ -1029,8 +1030,8 @@ def psf_analysis_plot(
 def _paths(data_paths: str | Sequence[str]) -> list[str]:
     paths = [data_paths] if isinstance(data_paths, (str, os.PathLike)) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
-    if os.name == "nt":
-        paths = [p.replace("\\", "/") for p in paths]
+    # (MATLAB's strrep of '\\' on Windows; core.paths.slash_path, F10)
+    paths = [slash_path(p) for p in paths]
     return paths
 
 
@@ -1176,7 +1177,7 @@ def psf_analysis_dataset(
 
     rw_files = []
     for rtd in exps:
-        result_dir = f"{rtd}PSFAnalysis{os.sep}"
+        result_dir = f"{rtd}PSFAnalysis/"
         os.makedirs(result_dir, exist_ok=True)
         rw_files.append(f"{result_dir}/RW_info.mat")
         write_mat(rw_files[-1], {"RW_info": rw_info})
@@ -1186,7 +1187,7 @@ def psf_analysis_dataset(
 
     frames, figs, tasks = [], [], []
     for d, rtd in enumerate(exps):
-        result_dir = f"{rtd}PSFAnalysis{os.sep}"
+        result_dir = f"{rtd}PSFAnalysis/"
         fsn = [e.name for e in matlab_dir(f"{rtd}*.tif")]
         fn = [rtd + x for x in fsn]
         keep = [False] * len(fn)

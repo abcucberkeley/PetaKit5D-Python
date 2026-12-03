@@ -47,6 +47,8 @@ from collections.abc import Callable, Sequence
 from dataclasses import asdict, dataclass, field
 from typing import Any
 
+from petakit5d.core.paths import slash_path
+
 __all__ = [
     "PublishSpy",
     "RaceResult",
@@ -81,7 +83,7 @@ def list_files(folder: str | os.PathLike[str]) -> list[str]:
     if not os.path.isdir(folder):
         return out
     for root, dirs, fns in os.walk(folder):
-        rel = os.path.relpath(root, folder).replace("\\", "/")
+        rel = slash_path(os.path.relpath(root, folder))
         rel = "" if rel == "." else rel
         if ".zarr" in rel:
             dirs[:] = []

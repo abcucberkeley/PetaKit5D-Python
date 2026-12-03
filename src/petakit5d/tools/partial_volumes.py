@@ -23,6 +23,7 @@ import warnings
 from collections.abc import Sequence
 from typing import Any
 
+from petakit5d.core.paths import join_path
 from petakit5d.params import Param, register
 
 __all__ = ["PartialVolumeWarning", "dir_datenum", "group_partial_volume_files"]
@@ -119,7 +120,7 @@ def group_partial_volume_files(
         expression = "*_Iter_0000_*" if _if_text(only_first_tp) else "*"
         entries = matlab_dir(f"{data_path}{filesep}{expression}{ext}")
         fnames = [e.name for e in entries]
-        stats = [_stat(os.path.join(e.folder, e.name)) for e in entries]
+        stats = [_stat(join_path(e.folder, e.name)) for e in entries]
         datenum = np.array([s[0] for s in stats], dtype=np.float64)
         datasize = np.array([s[1] for s in stats], dtype=np.float64)
 

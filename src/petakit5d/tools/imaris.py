@@ -38,6 +38,7 @@ import warnings
 from collections.abc import Sequence
 from typing import Any
 
+from petakit5d.core.paths import join_path, slash_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -412,7 +413,7 @@ def write_timepoints(folder: str, folders: Sequence[str], patterns: Sequence[str
     for p, ch in zip(patterns, files, strict=True):
         lines.append(f"Channel Pattern: {p}")
         lines += [os.fspath(f) for f in ch]
-    with open(os.path.join(folder, "timepoints.txt"), "a", encoding="utf-8", newline="\n") as fh:
+    with open(join_path(folder, "timepoints.txt"), "a", encoding="utf-8", newline="\n") as fh:
         fh.write("\n".join(lines) + "\n")
 
 
@@ -521,10 +522,7 @@ def _convert(
     patterns = list(channel_patterns)
     # (paths with '/' on every system, parity row F10: PIW's finder joins a folder and a name
     # with the platform's separator, '<folder>/\\<name>' on Windows)
-    files = [
-        [os.fspath(f).replace("\\", "/") if os.name == "nt" else os.fspath(f) for f in ch]
-        for ch in piw.find_input_files(folders, patterns, reader)
-    ]
+    files = [[slash_path(f) for f in ch] for ch in piw.find_input_files(folders, patterns, reader)]
     piw.convert_to_ims(
         tmp_fullpath,
         folders=folders,
@@ -648,7 +646,7 @@ def imaris_conversion_dataset(
     datasets: list[list[str]] = []
     for d in given:
         fs = [d] if isinstance(d, (str, os.PathLike)) else list(d)
-        fs = [os.fspath(f).replace("\\", "/") if os.name == "nt" else os.fspath(f) for f in fs]
+        fs = [slash_path(f) for f in fs]
         datasets.append([_folder(f) for f in fs])
     ow = _first_flag(overwrite)
     patterns = [str(p) for p in channel_patterns]
@@ -767,7 +765,7 @@ def imaris_conversion_dataset(
         # the framework's marker of the task (left when its result is missing), in the result
         # folder or in a cluster config file's tmpDir
         for folder in (os.path.dirname(out), cluster_config_value(config_file, "tmpDir", "")):
-            marker = os.path.join(folder, fileparts(out)[1] + ".tmp") if folder else ""
+            marker = join_path(folder, fileparts(out)[1] + ".tmp") if folder else ""
             if marker and os.path.isfile(marker):
                 os.remove(marker)
         failed.append(f"{out}" + (f" ({why})" if why else ""))

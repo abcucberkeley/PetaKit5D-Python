@@ -48,8 +48,9 @@ directory`) or cpp-tiff's `RuntimeError: Failed to write "..."`.
 - **MATLAB-style names in deep folders reach the limit.** A raw file's name such as
   `Scan_Iter_0000_0000_CamA_ch0_CAM1_stack0000_488nm_0000000msec_0000000000msecAbs_000x_000y_000z_0000t.tif`
   has 104 characters, and its results get longer names in subfolders of the data folder
-  (`matlab_decon\decon_info\`, `MIPs\`, ...): a data folder of 100 to 150 characters is enough to
-  reach the limit.
+  (`matlab_decon/decon_info/`, `MIPs/`, ...): a data folder of 100 to 150 characters is enough to
+  reach the limit. (The package writes paths with `/` on Windows too; either separator works in
+  the paths you give it: [platforms](../platforms.md), "Path separators".)
 - **Results need 5 characters more.** The package writes each result under a temporary name in
   its folder and renames it when it is complete (`<name>_<uuid>`, with 4 characters of the uuid
   on Windows, as MATLAB has it). So without long paths a result's final path must stay below 255

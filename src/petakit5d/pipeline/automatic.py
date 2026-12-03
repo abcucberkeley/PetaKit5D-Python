@@ -80,6 +80,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.paths import slash_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -133,11 +134,6 @@ def _warn(message: str, identifier: str = "") -> None:
     w = UserWarning(message)
     w.identifier = identifier
     warnings.warn(w, stacklevel=3)
-
-
-def _ispc() -> bool:
-    # (asked at each call, so that tests can take MATLAB's Windows branch on any system)
-    return os.name == "nt"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -614,9 +610,9 @@ class _State:
             for d in range(nd):
                 last = self.paths[d]
                 _make_folder(last)
-        if _ispc():
-            self.paths = [p.replace("\\", "/") for p in self.paths]
-            self.lists = [p.replace("\\", "/") for p in self.lists]
+        # (MATLAB's strrep of '\\' on Windows; core.paths.slash_path, F10)
+        self.paths = [slash_path(p) for p in self.paths]
+        self.lists = [slash_path(p) for p in self.lists]
 
         if self.parse_cluster:
             from petakit5d.jobs.slurm import check_slurm_cluster

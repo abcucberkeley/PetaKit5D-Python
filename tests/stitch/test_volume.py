@@ -41,6 +41,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.stitch import distance as sd
 from petakit5d.stitch import volume as V
 from petakit5d.testing import oracle
@@ -965,7 +966,7 @@ def test_feather_frame_under_the_windows_rule(tmp_path, monkeypatch, single_map)
             f"{root}/matlab_stitch/stitchInfo/{NAME}.mat", ["imdistFullpaths", "imdistFileIdx"]
         )
         maps = si["imdistFullpaths"]
-        folder = f"{root}/matlab_stitch//imdist/" + ("" if pc else f"{_names(sc)[0]}/")
+        folder = slash_path(f"{root}/matlab_stitch//imdist/") + ("" if pc else f"{_names(sc)[0]}/")
         assert len(maps) == (1 if single_map else 4)
         assert all(p.startswith(folder + "/") and os.path.isdir(p) for p in maps)
         assert sorted(os.listdir(folder)) == sorted(
@@ -1158,7 +1159,8 @@ def test_result_of_another_run_is_kept(tmp_path, monkeypatch):
     sc = _grid()
     root = str(tmp_path)
     fns, coords, tidx = _write(sc, root)
-    final = f"{root}/matlab_stitch/{NAME}.zarr"
+    # (the port's paths have '/' on every system, F10)
+    final = slash_path(f"{root}/matlab_stitch/{NAME}.zarr")
     real = V._blend
 
     def other_run_first(**k):
@@ -1182,7 +1184,8 @@ def test_result_another_run_publishes_while_the_tasks_run_is_kept(tmp_path, monk
     sc = _grid()
     root = str(tmp_path)
     fns, coords, tidx = _write(sc, root)
-    final = f"{root}/matlab_stitch/{NAME}.zarr"
+    # (the port's paths have '/' on every system, F10)
+    final = slash_path(f"{root}/matlab_stitch/{NAME}.zarr")
     real = framework.run_tasks
 
     def tasks_then_other_run(*a, **k):
@@ -1207,7 +1210,8 @@ def test_block_retries_ask_for_more_memory(tmp_path, monkeypatch):
     sc = _grid()
     root = str(tmp_path)
     fns, coords, tidx = _write(sc, root)
-    final = f"{root}/matlab_stitch/{NAME}.zarr"
+    # (the port's paths have '/' on every system, F10)
+    final = slash_path(f"{root}/matlab_stitch/{NAME}.zarr")
     real = framework.run_tasks
     calls = []
 

@@ -34,6 +34,7 @@ import pytest
 
 from petakit5d.core.arrays import to_matlab
 from petakit5d.core.dtypes import NAN
+from petakit5d.core.paths import slash_path
 from petakit5d.io import read_tiff, read_zarr, write_tiff, write_zarr
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, In, InPath, Tree, Value, Vol, Work, mcell
@@ -1536,7 +1537,7 @@ def test_frame_skips_channels_with_factor_zero(tmp_path, monkeypatch):
     orig = unmix._read
     monkeypatch.setattr(unmix, "_read", lambda p, z: read.append(p) or orig(p, z))
     unmix.unmix_channels_file(fns, [1, 0, -0.1])
-    assert read == [fns[0], fns[2]]
+    assert read == [slash_path(fns[0]), slash_path(fns[2])]
 
 
 def test_frame_skips_an_existing_result(tmp_path, capsys):

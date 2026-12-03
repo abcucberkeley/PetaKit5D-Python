@@ -32,6 +32,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.io import n5
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, InPath, PerAxis, Tree
@@ -809,7 +810,7 @@ def test_tasks_flags_and_memory(tmp_path, framework_spy):
     (call,) = framework_spy
     # 125 batches, 10 per task (N5ToZarr's minimum), flags named by MATLAB's batch numbers
     assert len(call["tasks"]) == 13
-    flag = f"{tmp_path}/zarr//zarr_flag/a_u1/"
+    flag = slash_path(f"{tmp_path}/zarr//zarr_flag/a_u1/")
     assert call["outputs"][0] == flag + "/blocks_1_10.mat"
     assert call["outputs"][-1] == flag + "/blocks_121_125.mat"
     assert call["mem_allocate"] == pytest.approx(8 * 4 / 2**30 * 2.5)

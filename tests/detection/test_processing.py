@@ -1543,15 +1543,15 @@ def test_frame_paths():
 
 
 @pytest.mark.parametrize(
-    ("sep", "source", "want"),
+    ("source", "want"),
     [
-        ("/", "/data/ex1/ch1/", "/data/ex1/ch1/Analysis/"),
-        ("\\", "D:\\data\\ex1\\ch1\\", "D:\\data\\ex1\\ch1\\Analysis\\"),
+        ("/data/ex1/ch1/", "/data/ex1/ch1/Analysis/"),
+        ("D:/data/ex1/ch1/", "D:/data/ex1/ch1/Analysis/"),
     ],
 )
-def test_default_results_folder(monkeypatch, tmp_path, sep, source, want):
-    """the default ResultsPath is MATLAB's [source 'Analysis' filesep], with each platform's
-    filesep (both forms, on any platform); without ResultsPath both functions use it"""
+def test_default_results_folder(tmp_path, source, want):
+    """the default ResultsPath is MATLAB's [source 'Analysis' filesep], with the port's filesep,
+    '/' on every system (F10); without ResultsPath both functions use it"""
     from petakit5d.core import paths
     from petakit5d.detection.processing import (
         _default_results,
@@ -1559,9 +1559,8 @@ def test_default_results_folder(monkeypatch, tmp_path, sep, source, want):
         run_track_processing,
     )
 
-    monkeypatch.setattr(paths, "filesep", sep)
+    assert paths.filesep == "/"
     assert _default_results([{"source": source}, {"source": source}]) == [want, want]
-    monkeypatch.setattr(paths, "filesep", os.sep)
     ana = tmp_path / "Analysis"
     ana.mkdir()
     for f in ("ProcessedTracks.mat", "RotatedTracks.mat"):

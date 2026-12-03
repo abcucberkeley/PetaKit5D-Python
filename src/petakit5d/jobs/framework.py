@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from petakit5d.jobs.coordinator import settings_master_fit as _master_task_fits
-from petakit5d.jobs.files import batch_file_exist, exist, fileparts
+from petakit5d.jobs.files import batch_file_exist, exist, fileparts, slash_path
 from petakit5d.jobs.tasks import Call, Task, describe, run_record, task_record
 from petakit5d.params import Param as _Param
 from petakit5d.params import register
@@ -716,14 +716,15 @@ def input_exist(call: Call, out_exist: Sequence[bool]) -> list[bool]:
 
 def _as_lists(input_paths, output_paths, tasks):
     def paths(x, what):
+        # (with '/' on every system, F10)
         if isinstance(x, (str, os.PathLike)):
-            return [os.fspath(x)]
+            return [slash_path(x)]
         out = []
         for p in x:
             if isinstance(p, (str, os.PathLike)):
-                out.append(os.fspath(p))
+                out.append(slash_path(p))
             elif what == "input" and isinstance(p, (list, tuple)):
-                out.append([os.fspath(q) for q in p])
+                out.append([slash_path(q) for q in p])
             else:
                 raise TypeError(
                     f"an {what} path must be a str or os.PathLike, not {type(p).__name__}"
@@ -768,6 +769,9 @@ def _derived_settings(settings: dict[str, Any]) -> dict[str, Any]:
     # an empty job log folder (as "jobLogDir": "" in a config file) is the default one
     if not s["job_log_dir"]:
         s["job_log_dir"] = DEFAULT_JOB_LOG_DIR
+    # (the folders with '/' on every system, F10)
+    s["job_log_dir"] = slash_path(s["job_log_dir"])
+    s["tmp_dir"] = slash_path(s["tmp_dir"])
     lang = s["language"].lower()
     s["language"] = "python" if lang == "matlab" else lang
     if s["language"] not in ("python", "bash"):

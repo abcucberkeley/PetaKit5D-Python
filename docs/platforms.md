@@ -267,12 +267,42 @@ with the UCRT where it finds it, and MSVC otherwise:
 - **Path separators** (parity row F10, approved 2026-12-02). The port uses `/` in the paths it
   builds, stores, writes or returns, on every system, so a file written on Windows (a
   `timepoints.txt`, a parameter file, a job log) has the same paths as on Linux and macOS.
-  Windows, Python and the libraries the port uses all accept `/`. Paths given to the port keep
+  Windows and Python accept `/` (a UNC path as `//server/share/...`), and the port's own
+  folder code (`mkdir_recursive`) walks such a path from its drive or share. Paths given to the port keep
   working with either separator; Linux and macOS are unchanged (`\` is an ordinary character in
   their file names and is left alone). MATLAB on Windows gives `\` from `fullfile`, `dir` and
   `pwd`, and Parallel_Imaris_Writer's file finder joins a folder and a name with `\`; the port
-  writes `/` there. Applied so far to the Imaris conversion's file list (its `timepoints.txt`);
-  the rest of the port follows.
+  writes `/` there.
+  - **Where it applies.** A path parameter (by its MATLAB name: names ending in `Path`,
+    `Paths`, `Dir`, `DirName`, `DirStr`, `Fullpath`, `Fullname`, `Filename`, `File`, `Fn`,
+    `Folder` and their plurals, and a few others such as the flat-field and PSF images) reaches
+    the function with `/` from all three ways in (Python, MATLAB names, the command line).
+    `processFunPath` holds function files or function texts (MATLAB code, an import path, a
+    JSON record): only its texts that end in `.mat` or `.txt` are taken as paths.
+    `core.paths.slash_path` and `join_path` give `/` where the port builds paths, and
+    `fileparts`, `matlab_dir`, `dir_recursive` and `simplify_path` give their folders with
+    `/` (`filesep` is `/`). The job framework takes its input and output paths, `jobLogDir`
+    and `tmpDir` with `/`, and a movie of point detection read from a MATLAB file gets its
+    paths with `/`, as do the tile lists and the per-block and distance-map files of stitch
+    and block information files read back (also ones MATLAB wrote on Windows). So the
+    parameter files, job records, logs, stitch and block information,
+    `timepoints.txt` and the results the functions return have `/`.
+  - **Long paths and device paths.** The long-path prefix is dropped: `\\?\C:\data` is
+    taken as `C:/data` and `\\?\UNC\server\share\data` as `//server/share/data` (Python is
+    long-path aware; paths past 260 characters need Windows' long-path setting, install guide).
+    A device path (`\\.\...`, `\\?\Volume{...}\...`) is left as given: after its prefix `/` is
+    no separator (and NTFS refuses it in a name), so such paths are not supported as dataset
+    folders.
+  - **Kept native.** The arguments of Python tasks and the function strings that show them stay
+    as given (the port's own paths in them already have `/`). A bash task (text
+    the user gives) runs through `cmd.exe` on Windows as given. The package's own folders on
+    `sys.path`, its DLL folders and the cluster's cgroup files are used as the system gives
+    them; they are not written anywhere.
+  - **Differences from MATLAB.** On Windows MATLAB's `fileparts`, `dir` and `fullfile` give
+    `\`, and the port `/` (`'C:\data\a.tif'` has the folder `'C:/data'`). Linux and macOS are
+    as before, MATLAB's own replacements included: the job metrics' `strrep(..., '\', '/')`
+    and SIM's automatic processing's `replace(dataPaths, '\', '/')` and `replace(PSFs, '\',
+    '/')`, on every system.
 
 ## Measured: the kernels' bits on each system
 

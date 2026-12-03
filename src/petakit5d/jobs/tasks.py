@@ -43,6 +43,8 @@ import time
 from collections.abc import Callable, Iterable, Mapping, Sequence
 from typing import Any
 
+from petakit5d.jobs.files import join_path, slash_path
+
 CALL_FORMAT = "petakit5d.jobs.call"
 CALL_VERSION = 1
 CALL_FILE = "call.json"
@@ -279,7 +281,7 @@ def new_call_folder(parent: str, uuid: str) -> str:
     """Makes and returns ``<parent>/pk5d_call_<yyyyMMdd_HHmmss_SSS>_<uuid[:6]>`` (absolute)."""
     now = time.time()
     stamp = time.strftime("%Y%m%d_%H%M%S", time.localtime(now)) + f"_{int(now * 1000) % 1000:03d}"
-    folder = os.path.join(os.path.abspath(parent), f"pk5d_call_{stamp}_{uuid[:6]}")
+    folder = join_path(slash_path(os.path.abspath(parent)), f"pk5d_call_{stamp}_{uuid[:6]}")
     os.makedirs(folder)
     return folder
 
@@ -288,11 +290,11 @@ def write_call(call: Call, folder: str, extra: Mapping[str, Any] | None = None) 
     """Writes the call's tasks and metadata into ``folder`` (made if needed) and returns its
     absolute path. ``extra`` adds keys to call.json (e.g. ``"runner"``: the import path of a
     batch runner that the entry point calls instead of running the batch itself)."""
-    folder = os.path.abspath(folder)
+    folder = slash_path(os.path.abspath(folder))
     os.makedirs(folder, exist_ok=True)
     offsets = []
     pos = 0
-    tmp = os.path.join(folder, f".{TASKS_FILE}.{os.getpid()}.tmp")
+    tmp = join_path(folder, f".{TASKS_FILE}.{os.getpid()}.tmp")
     with open(tmp, "wb") as fh:
         for i, rec in enumerate(call.records):
             line = {"index": i + 1, "input": call.inputs[i], "output": call.outputs[i], "task": rec}
@@ -300,7 +302,7 @@ def write_call(call: Call, folder: str, extra: Mapping[str, Any] | None = None) 
             offsets.append(pos)
             pos += len(data)
             fh.write(data)
-    os.replace(tmp, os.path.join(folder, TASKS_FILE))
+    os.replace(tmp, join_path(folder, TASKS_FILE))
     meta = {
         "format": CALL_FORMAT,
         "version": CALL_VERSION,
@@ -317,10 +319,10 @@ def write_call(call: Call, folder: str, extra: Mapping[str, Any] | None = None) 
     }
     if extra:
         meta.update(canonical(dict(extra), "extra"))
-    tmp = os.path.join(folder, f".{CALL_FILE}.{os.getpid()}.tmp")
+    tmp = join_path(folder, f".{CALL_FILE}.{os.getpid()}.tmp")
     with open(tmp, "w", encoding="utf-8") as fh:
         json.dump(meta, fh, allow_nan=True)
-    os.replace(tmp, os.path.join(folder, CALL_FILE))
+    os.replace(tmp, join_path(folder, CALL_FILE))
     call.folder = folder
     return folder
 
@@ -341,7 +343,7 @@ class CallFolder:
 
     def __init__(self, folder: str) -> None:
         self.folder = folder
-        with open(os.path.join(folder, CALL_FILE), encoding="utf-8") as fh:
+        with open(join_path(folder, CALL_FILE), encoding="utf-8") as fh:
             self.meta: dict[str, Any] = json.load(fh)
         if self.meta.get("format") != CALL_FORMAT:
             raise ValueError(f"{folder} is not a call folder of the job framework")
@@ -366,7 +368,7 @@ class CallFolder:
         """The task lines (``index``, ``input``, ``output``, ``task``) at 0-based indices."""
         offsets = self.meta["offsets"]
         out = []
-        with open(os.path.join(self.folder, TASKS_FILE), "rb") as fh:
+        with open(join_path(self.folder, TASKS_FILE), "rb") as fh:
             for i in indices:
                 fh.seek(offsets[i])
                 out.append(json.loads(fh.readline()))

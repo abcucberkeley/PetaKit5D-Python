@@ -10,6 +10,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.detection import condition as cond
 from petakit5d.detection import wrapper
 from petakit5d.testing import oracle, synth
@@ -473,7 +474,8 @@ def _recorded_one_frame(root, movies):
     # one stand-in call each (detection of the three movies, processing and rotation of the two
     # of more than one frame), every movie with its own results folder
     for sources, results in seen:
-        assert results == [s + "Analysis" + os.sep for s in sources], (sources, results)
+        # (the port's '/' on every system, F10)
+        assert results == [s + "Analysis/" for s in sources], (sources, results)
     assert [len(s) for s, _ in seen] == [3, 2, 2]
 
 
@@ -623,7 +625,7 @@ def test_stages_in_order(condition, calls):
     ]  # fmt: skip
     det = calls[0][2]
     assert det["overwrite"] is False and det["detection_method"] == "lowSNR"
-    paths = [m.source + "Analysis" + os.sep for m in condition]
+    paths = [m.source + "Analysis/" for m in condition]
     assert det["results_path"] == paths and all(Path(p).is_dir() for p in paths)
     # each stage is called once with the condition as MATLAB's struct array (a StructArray of
     # the two movies' dicts) and the movies' folders
@@ -643,7 +645,7 @@ def test_tracking_folders_after_a_one_frame_movie(tmp_path, calls):
     """a one-frame movie first: the second movie keeps its own folder (W3); MATLAB's pairing
     (its i-th movie with the i-th folder of all movies) with matlab_quirks"""
     d = _joined(tmp_path, (1, 2))
-    paths = [m.source + "Analysis" + os.sep for m in d]
+    paths = [m.source + "Analysis/" for m in d]
     wrapper.run_detection_tracking(d, sigma=((1.3, 1.5),), parallel_method="none")
     got = [(c[1][0]["source"], c[2]["results_path"]) for c in calls if c[0] in TRACKING]
     assert got == [(d[1].source, [paths[1]])] * 3
@@ -720,7 +722,8 @@ def test_apath_takes_the_last_folders(condition, calls, tmp_path):
     out = str(tmp_path / "res") + "/"
     wrapper.run_detection_tracking(condition, out, "R", sigma=((1.3, 1.5),), track=False)
     p = calls[0][2]["results_path"][0]
-    assert p.startswith(out) and p.rstrip("/\\").endswith("R")
+    # (the apath, a path parameter, arrives with '/' on Windows, F10)
+    assert p.startswith(slash_path(out)) and p.rstrip("/").endswith("R")
 
 
 def test_stage_homes(monkeypatch):

@@ -59,6 +59,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.paths import join_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -299,7 +300,7 @@ def _lock_clean(path: str, minutes: float) -> None:
     for root, _, files in os.walk(path):
         for f in files:
             if f.endswith(".tmp"):
-                p = os.path.join(root, f)
+                p = join_path(root, f)
                 try:
                     if (now - os.path.getmtime(p)) / 60 > minutes:
                         os.remove(p)
@@ -360,10 +361,10 @@ def _pad_frames(
         im2 = np.zeros((nz + zb + zt, ny, nx + xb + xt), dtype=np.float32)
         im2[zb : zb + nz, :, xb : xb + nx] = im.astype(np.float64)
         name = os.path.splitext(os.path.basename(p))[0]
-        write_tiff(im2, os.path.join(out_dir, name + ".tif"))
+        write_tiff(im2, join_path(out_dir, name + ".tif"))
     for k in keep:
-        if os.path.exists(os.path.join(ds_path, k)):
-            shutil.copy2(os.path.join(ds_path, k), os.path.join(out_dir, k))
+        if os.path.exists(join_path(ds_path, k)):
+            shutil.copy2(join_path(ds_path, k), join_path(out_dir, k))
     shutil.rmtree(ds_path)
     os.replace(out_dir, ds_path)
 
@@ -456,9 +457,9 @@ def correct_xz_offset_data(
         chosen = list(range(1, n_f + 1)) if n_f < 3 else [1, int(_round((n_f - 1) / 2)), n_f]
         xzoff = np.zeros((len(chosen), n_ch - 1, 2))
         ds_path = os.path.dirname(m.frame_paths_ds[0][0])
-        all_flags = [os.path.join(os.path.dirname(c[0]), "xz_offset.mat") for c in m.frame_paths_ds]
+        all_flags = [join_path(os.path.dirname(c[0]), "xz_offset.mat") for c in m.frame_paths_ds]
         # (beside channel 1's DS folder, which channel 1's padding replaces)
-        marker = os.path.join(os.path.dirname(ds_path), FAILED_MARKER)
+        marker = join_path(os.path.dirname(ds_path), FAILED_MARKER)
         # 0. a finished movie (every flag, no marker, no overwrite): done, before any lock is
         # made (MATLAB's test, first; a folder that cannot be written is no obstacle then)
         if (
@@ -471,7 +472,7 @@ def correct_xz_offset_data(
         # nothing (MATLAB skips without a word)
         minutes = 5 * len(m.frame_paths_ds[0]) * n_ch
         _lock_clean(ds_path, minutes)
-        tmp = os.path.join(ds_path, "xz_offset.tmp")
+        tmp = join_path(ds_path, "xz_offset.tmp")
         try:
             me = _take_lock(tmp)
         except FileNotFoundError:  # (channel 1's DS folder gone: a kill in its padding)
@@ -515,7 +516,7 @@ def correct_xz_offset_data(
             pad_mat = np.stack((xpad, zpad), axis=2)  # nCh x [before after] x [x z]
             for j in range(n_ch - 1, -1, -1):
                 ds_j = os.path.dirname(m.frame_paths_ds[j][0])
-                flag_j = os.path.join(ds_j, "xz_offset.mat")
+                flag_j = join_path(ds_j, "xz_offset.mat")
                 if os.path.isfile(flag_j) and not overwrite:
                     continue
                 if j >= pad_mat.shape[0]:

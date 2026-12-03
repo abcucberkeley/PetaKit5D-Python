@@ -676,7 +676,10 @@ def _read_block_info(path: str) -> dict[str, Any]:
     if cached[0] is not None and cached[0].lower() == path.lower() and cached[1] == key:
         return cached[3]
     a = read_mat(path, ["tileFns", "overlap_matrix", "ol_region_cell", "overlap_map_mat"])
-    tiles = [str(t) for t in _cells(a["tileFns"])]
+    from petakit5d.core.paths import slash_path
+
+    # (with '/', also from a file MATLAB wrote on Windows: F10)
+    tiles = [slash_path(str(t)) for t in _cells(a["tileFns"])]
     om = np.asarray(a["overlap_matrix"])
     regions = [[np.asarray(r, dtype=np.float64) for r in _cells(c)]
                for c in _cells(a["ol_region_cell"])]  # fmt: skip

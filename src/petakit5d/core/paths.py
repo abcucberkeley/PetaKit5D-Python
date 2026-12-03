@@ -1,5 +1,14 @@
 """Paths as MATLAB handles them: ``fileparts``, ``dir`` order, ``simplifyPath``, ``dir_recursive``.
 
+The port writes ``/`` as the separator on every system (docs/parity/index.md, F10): a path it
+builds, stores, writes or returns has ``/`` also on Windows, where MATLAB, ``os.path`` and
+libraries give ``\\`` or mixed paths. Paths given to it may use either separator there.
+
+- ``slash_path``: on Windows the path with ``\\`` turned into ``/``; the identity elsewhere
+  (``\\`` is an ordinary character of a file name on Linux and macOS).
+- ``join_path``: ``os.path.join`` with ``/`` (``slash_path`` of its result).
+- ``filesep``: the port's separator, ``/`` on every system (MATLAB's is ``\\`` on Windows).
+
 - ``fileparts``: MATLAB's split (``'.bashrc'`` is name ``''`` and extension ``'.bashrc'``,
   ``'/a'`` has folder ``'/'``), not ``os.path``'s.
 - ``matlab_dir``: the entries of ``dir(path)`` in MATLAB's order (names sorted by UTF-16 code
@@ -16,7 +25,9 @@ from __future__ import annotations
 
 import dataclasses
 import fnmatch
+import ntpath
 import os
+import posixpath
 import stat
 import sys
 
@@ -25,16 +36,57 @@ __all__ = [
     "dir_recursive",
     "fileparts",
     "filesep",
+    "join_path",
     "matlab_dir",
     "matlab_sort_key",
     "mkdir_recursive",
     "simplify_path",
+    "slash_path",
     "strip_trailing_sep",
     "with_trailing_sep",
 ]
 
 _IS_PC = sys.platform.startswith("win")
-filesep = "\\" if _IS_PC else "/"
+# the port's separator on every system (F10); MATLAB's filesep is '\\' on Windows
+filesep = "/"
+# Windows' device paths (\\.\...): their prefix works only with '\\', and '/' is no separator
+# in them (NTFS refuses it in a name); not supported as dataset folders, kept as given
+_DEVICE_PREFIX = "\\\\.\\"
+# the long-path prefix: \\?\C:\... is C:\..., \\?\UNC\server\share\... is \\server\share\...
+_LONG_PREFIX = "\\\\?\\"
+_LONG_UNC_PREFIX = "\\\\?\\UNC\\"
+
+
+def slash_path(path: str | os.PathLike) -> str:
+    """The path with ``/`` as its separator: on Windows each ``\\`` becomes ``/``
+    (``C:\\data\\a.tif`` -> ``C:/data/a.tif``, ``\\\\server\\share`` -> ``//server/share``,
+    which Windows and Python take as the same paths); elsewhere the path unchanged, as text.
+
+    On Windows the long-path prefix is dropped (``\\\\?\\C:\\x`` -> ``C:/x``,
+    ``\\\\?\\UNC\\server\\share\\x`` -> ``//server/share/x``): Python is long-path aware, and
+    paths past 260 characters need Windows' long-path setting (the install guide). A device
+    path (``\\\\.\\...``, ``\\\\?\\Volume{...}\\...``) stays as given: '/' is no separator
+    after its prefix; such paths are not supported as dataset folders."""
+    path = os.fspath(path)
+    if not _IS_PC or "\\" not in path or path.startswith(_DEVICE_PREFIX):
+        return path
+    if path.startswith(_LONG_PREFIX):
+        if path[:8].upper() == _LONG_UNC_PREFIX:
+            path = "\\\\" + path[8:]
+        elif len(path) > 5 and path[4].isalpha() and path[5] == ":":
+            # (\\?\C: is the drive's root, C:/, never the drive-relative C:)
+            path = path[4:] if len(path) > 6 else path[4:] + "/"
+        else:
+            # (\\?\Volume{...}\ and other device names: as given)
+            return path
+    return path.replace("\\", "/")
+
+
+def join_path(*parts: str | os.PathLike) -> str:
+    """``os.path.join`` of the parts with ``/`` as the separator (``slash_path`` of it)."""
+    if _IS_PC:
+        return slash_path(ntpath.join(*parts))
+    return posixpath.join(*parts)
 
 
 def matlab_sort_key(s: str) -> tuple[int, ...]:
@@ -113,11 +165,15 @@ def _fileparts_pc(file: str) -> tuple[str, str, str]:
 
 
 def fileparts(file: str | os.PathLike) -> tuple[str, str, str]:
-    """MATLAB's ``[pathstr, name, ext] = fileparts(file)``."""
+    """MATLAB's ``[pathstr, name, ext] = fileparts(file)``; on Windows its rules (either
+    separator), the folder with ``/`` (``slash_path``)."""
     file = os.fspath(file)
     if file == "":
         return "", "", ""
-    return _fileparts_pc(file) if _IS_PC else _fileparts_unix(file)
+    if _IS_PC:
+        path, name, ext = _fileparts_pc(file)
+        return slash_path(path), name, ext
+    return _fileparts_unix(file)
 
 
 # -- dir ---------------------------------------------------------------------------------------
@@ -134,8 +190,8 @@ class DirEntry:
 
 def _abs_folder(path: str) -> str:
     # MATLAB's dir gives the absolute folder, with '.' and '..' resolved and no trailing
-    # separator (symbolic links kept)
-    return os.path.normpath(os.path.abspath(path))
+    # separator (symbolic links kept); with '/' (F10)
+    return slash_path(os.path.normpath(os.path.abspath(path)))
 
 
 def _isdir(full: str) -> bool:
@@ -186,7 +242,7 @@ def matlab_dir(path: str | os.PathLike = ".") -> list[DirEntry]:
     if _exists(path):
         # a file (also a broken link): its folder with links resolved, its name as given
         parent, name = os.path.split(_abs_folder(path))
-        return [DirEntry(name, os.path.realpath(parent), False)]
+        return [DirEntry(name, slash_path(os.path.realpath(parent)), False)]
     return []
 
 
@@ -209,11 +265,12 @@ def dir_recursive(
 ) -> list[str]:
     """``dir_recursive``: the files (``fmode='file'``) or folders (``'folder'``) below a folder.
 
-    Paths are ``<given_dir>/<...>`` (``given_dir`` as given, without a trailing separator),
+    Paths are ``<given_dir>/<...>`` (``given_dir`` as given with ``/``, without a trailing
+    separator),
     sorted as MATLAB's ``unique`` sorts them. Links to folders are followed, as ``dir`` does.
     ``use_parpool`` is accepted and ignored (the result is the same).
     """
-    given_dir = os.fspath(given_dir)
+    given_dir = slash_path(given_dir)
     check_dir = fmode == "folder"
     if given_dir.endswith(filesep):
         given_dir = given_dir[:-1]
@@ -235,33 +292,56 @@ def dir_recursive(
     return sorted(set(out), key=matlab_sort_key)
 
 
+def _make_folder(target: str, group_write: bool) -> None:
+    if os.path.isdir(target):
+        return
+    try:
+        # makedirs: MATLAB's mkdir makes the missing folders above it too
+        os.makedirs(target)
+    except FileExistsError:
+        # another process made it after the check (parallel jobs make the same folders);
+        # MATLAB's mkdir doesn't fail on a folder that exists
+        if not os.path.isdir(target):
+            raise
+        return
+    if group_write and not _IS_PC:
+        os.chmod(target, os.stat(target).st_mode | stat.S_IWGRP)
+
+
 def mkdir_recursive(full_path: str | os.PathLike, group_write: bool = False) -> int:
     """``mkdir_recursive``: make every missing folder of the path; with ``group_write`` each
-    folder it makes gets group write permission. Returns 1, as MATLAB does."""
+    folder it makes gets group write permission. Returns 1, as MATLAB does.
+
+    On Windows the walk starts at the path's drive (``C:``, ``C:/``, ``//server/share``, as
+    ``ntpath.splitdrive`` gives it, the path with '/' first) and skips empty parts, so a UNC
+    path or a drive-relative ``C:x`` is made from its share or drive, never from ''."""
     full_path = os.fspath(full_path)
+    if _IS_PC:
+        full_path = slash_path(full_path)
+        drive, rest = ntpath.splitdrive(full_path)
+        cur = drive + ("/" if rest.startswith("/") else "")
+        for part in rest.split("/"):
+            if not part:
+                continue
+            if part == "~" and cur == "":
+                cur = "~"
+                continue
+            cur = (
+                part
+                if cur == ""
+                else (cur + part if cur.endswith(("/", ":")) else cur + "/" + part)
+            )
+            _make_folder(os.path.expanduser(cur), group_write)
+        return 1
     cur = ""
     # (a relative path from the current folder, not from the root)
-    if not _IS_PC and full_path and full_path[0] not in "/~":
+    if full_path and full_path[0] not in "/~":
         cur = "."
     for part in full_path.split("/"):
         if part == "~":
             cur = "~"
             continue
         # strjoin({cur, part}, '/')
-        cur = part if (_IS_PC and cur == "") else cur + "/" + part
-        target = os.path.expanduser(cur)
-        if os.path.isdir(target):
-            continue
-        try:
-            # makedirs: on Windows a path with backslashes is one part here, and MATLAB's
-            # mkdir makes the missing folders above it too
-            os.makedirs(target)
-        except FileExistsError:
-            # another process made it after the check (parallel jobs make the same folders);
-            # MATLAB's mkdir doesn't fail on a folder that exists
-            if not os.path.isdir(target):
-                raise
-            continue
-        if group_write and not _IS_PC:
-            os.chmod(target, os.stat(target).st_mode | stat.S_IWGRP)
+        cur = cur + "/" + part
+        _make_folder(os.path.expanduser(cur), group_write)
     return 1

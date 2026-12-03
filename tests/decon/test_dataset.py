@@ -30,6 +30,7 @@ import numpy as np
 import pytest
 
 from petakit5d import fft as P
+from petakit5d.core.paths import slash_path
 from petakit5d.decon import dataset as D
 from petakit5d.decon import rl
 from petakit5d.decon.dataset import DeconDatasetError
@@ -888,8 +889,10 @@ def test_parameters_are_saved_as_given(tmp_path):
     dp = d.data + "matlab_decon/"
     pr = json.loads(Path(dp + "parameters.json").read_text())
     assert pr["deconIter"] == 2 and pr["batchSize"] == [64, 32, 16]
-    assert pr["dataPaths"] == [d.data] and pr["skewed"] == [] and pr["uuid"] == ""
-    assert pr["channelPatterns"] == d.channels and pr["psfFullpaths"] == d.psfs
+    assert pr["dataPaths"] == [slash_path(d.data)] and pr["skewed"] == [] and pr["uuid"] == ""
+    assert pr["channelPatterns"] == d.channels and pr["psfFullpaths"] == [
+        slash_path(p) for p in d.psfs
+    ]
     mat = read_mat(dp + "parameters.mat")["pr"]
     assert list(np.ravel(mat["batchSize"])) == [64, 32, 16]
 

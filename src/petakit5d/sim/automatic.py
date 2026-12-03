@@ -287,6 +287,8 @@ def sim_recon_automatic_processing(
     del overwrite, flip_zstack, edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj
     del resize_images, max_sub_volume, cpu_max_mem, split_jobs_by_channel_pattern, large_file
     del master_cpu, uuid, matlab_launch_str, slurm_param
+    # (MATLAB's replace(dataPaths, '\', '/') and replace(PSFs, '\', '/'), on every system: kept,
+    # so Linux and macOS are as before)
     paths = [p.replace("\\", "/") for p in _paths(data_paths)]
     psf_list = [p.replace("\\", "/") for p in _paths(psfs)]
     patterns = _patterns(channel_patterns)

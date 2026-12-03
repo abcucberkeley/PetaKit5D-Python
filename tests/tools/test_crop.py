@@ -26,6 +26,7 @@ import pytest
 
 from petakit5d.core.arrays import to_matlab
 from petakit5d.core.dtypes import NAN
+from petakit5d.core.paths import slash_path
 from petakit5d.io import create_zarr, read_mat, read_tiff, read_zarr, write_tiff, write_zarr
 from petakit5d.testing import oracle, slurm_fake, synth
 from petakit5d.testing.cases import Case, File, In, InPath, PerAxis, Tree, Value, Vol, Work
@@ -907,7 +908,7 @@ def test_large_zarr_keeps_a_result_another_writer_published(tmp_path, framework_
     assert not list(Path(path, "zarr_flag").glob("crop_*")), "the flags were not removed"
     assert not list(Path(path).glob("MIPs/*.tif")), "MIPs were made from the incomplete crop"
     # (and the blocks stop once the crop is there)
-    assert framework_spy.calls[0]["final_out_fullpath"] == crop_fn
+    assert framework_spy.calls[0]["final_out_fullpath"] == slash_path(crop_fn)
 
 
 def test_large_zarr_keeps_a_result_published_during_its_mips(tmp_path, monkeypatch):
@@ -1129,7 +1130,7 @@ def test_large_zarr_passes_job_settings_to_mips(tmp_path, monkeypatch):
     assert calls, "mip_zarr was not called"
     assert calls[0]["parse_cluster"] is False
     assert calls[0]["master_compute"] is False
-    assert calls[0]["job_log_dir"] == f"{path}logs"
+    assert calls[0]["job_log_dir"] == slash_path(f"{path}logs")
     assert len(calls[0]["block_flag_fullpaths"]) > 0
 
 

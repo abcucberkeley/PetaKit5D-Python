@@ -533,9 +533,9 @@ def decon_dataset(
     masks = [str(m) for m in _as_list(mask_fullpaths)]
     nd = len(paths)
     nch = len(channels)
-    sep = os.sep
     last_path = paths[-1] if paths else ""
-    paths = [p if p.endswith(sep) else p + sep for p in paths]
+    # (MATLAB's filesep; '/' on every system, F10)
+    paths = [p if p.endswith(("/", os.sep)) else p + "/" for p in paths]
 
     iters = _vector(decon_iter)
     iters = iters if iters.size == nd else np.full(nd, iters[0] if iters.size else np.nan)
@@ -560,7 +560,7 @@ def decon_dataset(
     decon_name = result_dir_name or "matlab_decon"
     decon_paths = []
     for d in range(nd):
-        decon_path = f"{paths[d]}{decon_name}{sep}"
+        decon_path = f"{paths[d]}{decon_name}/"
         if ow[0] and os.path.isdir(decon_path):
             remove_path(decon_path)
         if not os.path.isdir(decon_path):

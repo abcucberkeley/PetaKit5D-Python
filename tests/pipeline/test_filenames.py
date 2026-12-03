@@ -681,10 +681,9 @@ CASES = [
 
 @oracle.parametrize(CASES)
 def test_matlab(case, tmp_path):
-    if case.id == "dataset_folder_in_pattern" and os.name == "nt":
-        # groupPartialVolumeFiles matches the patterns against [dataPath, filesep, name]: on
-        # Windows the '/' of 'ds2/+Scan' meets '\', so MATLAB there, as the port, keeps nothing
-        pytest.skip("MATLAB's filesep join makes a folder in a channel pattern miss on Windows")
+    # (groupPartialVolumeFiles matches the patterns against [dataPath, filesep, name]; MATLAB's
+    # filesep on Windows, '\', makes the '/' of 'ds2/+Scan' miss there; the port's is '/' on
+    # every system, F10, so it keeps what MATLAB keeps on Linux)
     oracle.check(case, tmp_path)
 
 

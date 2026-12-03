@@ -24,6 +24,8 @@ from dataclasses import dataclass
 from datetime import datetime
 from typing import Any
 
+from petakit5d.jobs.files import slash_path
+
 __all__ = [
     "DEFAULT_JOB_LOG_DIR",
     "GONE",
@@ -524,4 +526,4 @@ def check_slurm_cluster(
 
 def _dir_folder(path: str) -> str:
     """dir(path).folder: the absolute path of a folder, with '/' separators"""
-    return os.path.abspath(path).replace(os.sep, "/")
+    return slash_path(os.path.abspath(path))

@@ -33,6 +33,7 @@ import re
 import sys
 from collections.abc import Callable, Iterable, Sequence
 
+from petakit5d.jobs.files import join_path
 from petakit5d.jobs.writers import node_name, own_job
 
 __all__ = [
@@ -55,7 +56,7 @@ _LINUX = sys.platform.startswith("linux")
 
 
 def claims_folder(call_folder: str | os.PathLike[str]) -> str:
-    return os.path.join(os.fspath(call_folder), CLAIMS_FOLDER)
+    return join_path(os.fspath(call_folder), CLAIMS_FOLDER)
 
 
 def owner(slot: int = 1) -> str:
@@ -127,7 +128,7 @@ class Claims:
         self._made = False
 
     def _path(self, name: str) -> str:
-        return os.path.join(self.folder, name)
+        return join_path(self.folder, name)
 
     def _make(self) -> None:
         if not self._made:

@@ -31,6 +31,7 @@ import numpy as np
 import pytest
 
 from petakit5d.core.arrays import to_matlab
+from petakit5d.core.paths import slash_path
 from petakit5d.io import read_zarr, write_zarr
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, In, InPath, PerAxis, Tree, Value, Vol
@@ -811,7 +812,7 @@ def test_parameters_file_holds_the_parameters(tmp_path):
     _verify_removed(fn, vol)
     with open(os.path.join(os.path.dirname(fn), "Puncta_Removed", "parameters.json")) as f:
         p = json.load(f)
-    assert p["zarrFullpath"] == fn
+    assert p["zarrFullpath"] == slash_path(fn)
     # MATLAB's values: [y x z] sizes
     assert p["batchSize"] == [64, 64, 64]
     assert p["localWinSize"] == [15, 15, 23]

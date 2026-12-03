@@ -137,7 +137,7 @@ def parse_image_setting_files(image_filenames: Sequence[str]) -> list[dict]:
     parts = [fileparts(f) for f in image_filenames]
     pathstrs = [p[0] for p in parts]
     fsnames = [p[1] for p in parts]
-    sfns = [f"{p}{os.sep}{s}_Settings.txt" for p, s in zip(pathstrs, fsnames, strict=True)]
+    sfns = [f"{p}/{s}_Settings.txt" for p, s in zip(pathstrs, fsnames, strict=True)]
     sfns_exist = batch_file_exist(sfns)
 
     tmp: list[dict[str, str] | None] = []

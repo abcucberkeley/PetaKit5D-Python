@@ -25,6 +25,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.deskew_rotate import dataset as dd
 from petakit5d.deskew_rotate import memory as dm
 from petakit5d.io import create_zarr, read_tiff, read_zarr, write_tiff, write_zarr
@@ -559,7 +560,7 @@ def test_large_file_passes_job_settings_to_mips(tmp_path, monkeypatch):
     assert calls, "mip_zarr was not called"
     assert calls[0]["parse_cluster"] is False
     assert calls[0]["master_compute"] is True
-    assert calls[0]["job_log_dir"] == f"{path}logs"
+    assert calls[0]["job_log_dir"] == slash_path(f"{path}logs")
 
 
 def test_large_file_makes_mips_before_publishing(tmp_path):

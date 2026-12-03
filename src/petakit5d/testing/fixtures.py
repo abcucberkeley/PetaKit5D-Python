@@ -28,6 +28,8 @@ from typing import Any
 
 import pytest
 
+from petakit5d.core.paths import slash_path
+
 # thread counts for tests that results don't depend on the thread count: one, an odd count
 # that divides no block size, and more than most CI runners have
 THREAD_COUNTS = (1, 3, 8)
@@ -49,7 +51,7 @@ def available_cpus() -> int:
 
 def temp_folder_str(path: str | os.PathLike) -> str:
     """a folder path with '/' separators and a trailing '/'"""
-    return os.fspath(path).replace("\\", "/").rstrip("/") + "/"
+    return slash_path(path).rstrip("/") + "/"
 
 
 @functools.cache

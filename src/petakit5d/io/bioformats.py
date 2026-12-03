@@ -267,7 +267,7 @@ def bioformats_to_tiff_or_zarr_dataset(
     for d, p in enumerate(paths):
         p = os.fspath(p)
         if not p.endswith(("/", os.sep)):
-            p = p + os.sep
+            p = p + "/"
         paths[d] = simplify_path(p) + "/"
         rp = f"{paths[d]}/{result_dir_name}/"
         os.makedirs(rp, exist_ok=True)

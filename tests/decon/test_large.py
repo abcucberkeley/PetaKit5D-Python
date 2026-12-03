@@ -34,6 +34,7 @@ import numpy as np
 import pytest
 
 from petakit5d import fft as P
+from petakit5d.core.paths import slash_path
 from petakit5d.decon import large as L
 from petakit5d.decon import rl
 from petakit5d.testing import oracle, slurm_fake
@@ -1059,7 +1060,8 @@ def test_large_file_in_place_passes_job_settings_to_mips(tmp_path, mip_spy):
     k = mip_spy.calls[0][1]
     assert k["parse_cluster"] is False
     assert k["master_compute"] is True
-    assert k["job_log_dir"] == str(tmp_path / "logs")
+    # (a path parameter: with '/' on every system, F10)
+    assert k["job_log_dir"] == slash_path(tmp_path / "logs")
     assert len(k["block_flag_fullpaths"]) == 1
 
 
@@ -1091,7 +1093,7 @@ def test_large_file_in_place_keeps_a_result_another_writer_published(tmp_path, f
     assert not list(Path(d, "large").glob(SMALL_FSN + ".zarr_*")), "a temporary result was left"
     assert not list(Path(d, "large", "zarr_flag").glob(SMALL_FSN + "_*")), "flags were left"
     assert not list(Path(d, "large").glob("MIPs/*.tif")), "MIPs of the incomplete result"
-    assert framework_spy.calls[0]["final_out_fullpath"] == result
+    assert framework_spy.calls[0]["final_out_fullpath"] == slash_path(result)
 
 
 def test_large_file_in_place_keeps_a_result_published_during_its_mips(tmp_path, mip_spy):
@@ -1191,7 +1193,7 @@ def test_large_file_in_place_blocks_log_to_the_callers_job_log_dir(tmp_path, fra
     with pytest.raises(L.DeconLargeError):
         run_frame(fns[0], d + "large", psf, **IN_PLACE, job_log_dir=logs)
     assert framework_spy.calls, "The controller ran no block framework."
-    assert framework_spy.calls[0]["job_log_dir"] == logs
+    assert framework_spy.calls[0]["job_log_dir"] == slash_path(logs)
     # (two tries, as MATLAB's)
     assert len(framework_spy.calls) == 2
 

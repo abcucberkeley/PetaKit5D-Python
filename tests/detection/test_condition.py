@@ -5,9 +5,9 @@ The ``date`` field is the digits of the folder path, which differ between MATLAB
 work folders: the oracle cases compare every other field (MATLAB's side drops it in its code,
 the Python side in ``_matlab``) and the rule is checked here on MATLAB's probed answers.
 
-The paths: the loader adds MATLAB's ``filesep``, ``\\`` on Windows as MATLAB does there, to the
-folders it is given; the references were made on Linux. The cases compare path texts with
-``/`` for every separator (``posix_paths``).
+The paths: the loader adds the port's ``filesep``, ``/`` on every system (parity row F10; MATLAB's
+is ``\\`` on Windows), to the folders it is given, which it takes with ``/``; the references were
+made on Linux. The cases compare path texts with ``/`` for every separator (``posix_paths``).
 """
 
 import os

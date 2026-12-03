@@ -30,6 +30,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import sys
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -634,6 +635,70 @@ def text_paths(x: Any) -> Any:
     return x
 
 
+# Parameters whose text is a path (F10): on Windows a path given with '\\' reaches the function
+# with '/' (``core.paths.slash_path``), so what the port builds from it, writes and returns has
+# '/'. By the MATLAB name: the endings of names of paths, files and folders, and these others.
+_PATH_NAME = re.compile(
+    r"(?:path|paths|dir|dirs|dirname|dirstr|fullpath|fullpaths|fullname|fullnames|filename"
+    r"|filenames|file|fn|fns|fname|folder)$",
+    re.IGNORECASE,
+)
+_PATH_NAMES = frozenset(
+    {
+        "BackgroundImage", "backgroundImage", "FFImage", "LSImage", "LSImageCh1", "LSImageCh2",
+        "LSImageCh3", "LSImageCh4", "PSF", "PSFs", "fileFullpathList", "LftDataName",
+        "LifetimeData", "TrackerOutput", "aname", "source", "dest", "fnout", "imgFullpath_1",
+        "imgFullpath_2", "rt", "ProcessedTracks", "RotatedTracks", "BackgroundCh1",
+        "BackgroundCh2", "BackgroundCh3", "BackgroundCh4",
+    }
+)  # fmt: skip
+# Parameters whose texts are function files (.mat, .txt) or function texts ('@(x) ...', an
+# import path, a JSON record): only the texts that end in .mat or .txt are paths
+_FILE_ELEMENT_NAMES = frozenset({"processFunPath"})
+_NOT_PATH_NAMES = _FILE_ELEMENT_NAMES
+
+
+@functools.cache
+def is_path_param(matlab_name: str) -> bool:
+    """Whether the parameter's text values are paths (their separators made '/' on Windows)."""
+    if matlab_name in _NOT_PATH_NAMES:
+        return False
+    return matlab_name in _PATH_NAMES or _PATH_NAME.search(matlab_name) is not None
+
+
+def slash_texts(x: Any, files_only: bool = False) -> Any:
+    """``core.paths.slash_path`` of a text, and of the texts in tuples and lists (as tuples);
+    other values unchanged. ``files_only``: only texts that name a function file (end in .mat
+    or .txt, any case; not MATLAB code or a JSON record). The identity off Windows."""
+    paths = sys.modules.get("petakit5d.core.paths")
+    if paths is None:
+        # (off Windows petakit5d.core is not imported for this: its import takes the CPU
+        # affinity; tests that force the Windows rules have imported it)
+        if not sys.platform.startswith("win"):
+            return x
+        from petakit5d.core import paths
+    if not paths._IS_PC:
+        return x
+    if isinstance(x, str):
+        if files_only and (
+            not x.lower().endswith((".mat", ".txt")) or x.lstrip().startswith(("@", "{"))
+        ):
+            return x
+        return paths.slash_path(x)
+    if isinstance(x, list | tuple):
+        return tuple(slash_texts(e, files_only) for e in x)
+    return x
+
+
+def slash_param(matlab_name: str, x: Any) -> Any:
+    """a parameter's value with its paths slashed (``slash_texts``), by the parameter's name"""
+    if matlab_name in _FILE_ELEMENT_NAMES:
+        return slash_texts(x, files_only=True)
+    if is_path_param(matlab_name):
+        return slash_texts(x)
+    return x
+
+
 def _integer_class_value(x: _v.MArray) -> Any:
     """a non-empty integer-class array as NumPy: a scalar, a 1-D vector, else MATLAB's size"""
     import numpy as np
@@ -1204,6 +1269,7 @@ class FunctionSpec:
             a = _v.huge_as_inf(text_paths(a))
             p.check(_as_matlab_sees(p, a), self.matlab_name)
             a = normalize(a)
+            a = slash_param(p.matlab, a)
             # (a kind's canonical Python form: a class_name's NumPy type as its class name)
             out[k] = a if p.conv is None or p.conv.python is None else p.conv.python(a)
         return out
@@ -1224,6 +1290,7 @@ class FunctionSpec:
         out = {}
         for k, v in values.items():
             p = by_py[k]
+            v = slash_param(p.matlab, v)
             try:
                 out[k] = p.from_matlab(v)
             except (ValueError, TypeError) as err:

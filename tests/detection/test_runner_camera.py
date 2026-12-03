@@ -34,6 +34,7 @@ import numpy as np
 import pytest
 
 from petakit5d.core.dtypes import NAN
+from petakit5d.core.paths import join_path
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, InPath, Tree
 from petakit5d.testing.compare import tol
@@ -408,7 +409,7 @@ def test_amira_detection_files_asked_for_give_the_ports_warning(tmp_path, runner
         assert len(ours) == (2 if write else 0)
         for w, p in zip(ours, rp, strict=False):
             assert w.identifier == "petakit5d:detection:amiraNotWritten"
-            assert os.path.join(p, "Amira", "Detection") in str(w)
+            assert join_path(p, "Amira", "Detection") in str(w)
         for p in rp:
             folder = os.path.join(p, "Amira", "Detection")
             assert os.path.isdir(folder) == write

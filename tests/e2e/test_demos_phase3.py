@@ -738,14 +738,10 @@ def test_by_step_calls_the_stages_with_the_demos_parameters(phase3, spied):
 
 def test_by_step_results_folders_are_the_demos(phase3, tiny, monkeypatch):
     """[i.source filesep aname filesep]: the source ends with a separator, so two follow each
-    other, with MATLAB's filesep on each platform"""
-    import petakit5d.core.paths as paths
-
+    other, with the port's filesep, '/' on every system (F10; MATLAB's is '\\' on Windows)"""
     p3, ex = phase3("_phase3"), phase3(DEMOS["by_step"])
     data = p3.load_data(p3.condition_path())
-    for sep in ("/", "\\"):
-        monkeypatch.setattr(paths, "filesep", sep)
-        assert ex.results_paths(data) == [m.source + sep + "Analysis_update_3" + sep for m in data]
+    assert ex.results_paths(data) == [m.source + "/Analysis_update_3/" for m in data]
 
 
 def test_by_step_tracks_each_movie_into_its_own_folder(phase3, tiny):

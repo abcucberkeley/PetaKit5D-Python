@@ -59,6 +59,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.paths import slash_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -112,7 +113,7 @@ def _absolute_path(p: str) -> str:
     """a relative path from the current folder (MATLAB's ``[pwd, '/', p]``)"""
     if not p or p[0] in "/\\" or (len(p) > 1 and p[1] == ":"):
         return p
-    return os.getcwd() + "/" + p
+    return slash_path(os.getcwd()) + "/" + p
 
 
 def _box(box: Any) -> list[int]:

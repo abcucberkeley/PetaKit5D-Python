@@ -54,6 +54,8 @@ from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
 
+from petakit5d.jobs.files import join_path
+
 __all__ = [
     "HarnessResult",
     "ProcessState",
@@ -619,7 +621,7 @@ def run_harness(
     work = os.path.abspath(work)
     results = os.path.abspath(results)
     os.makedirs(results, exist_ok=True)
-    spec_file = os.path.join(results, "spec.json")
+    spec_file = join_path(results, "spec.json")
     with open(spec_file, "w", encoding="utf-8") as fh:
         json.dump(s, fh, allow_nan=True)
     rng = random.Random(seed)
@@ -639,7 +641,7 @@ def run_harness(
             _fresh(spec_file, n, jobs, work, python)
             records: list[dict[str, Any]] = []
         else:
-            rec_file = os.path.join(results, f"{name}.ndjson")
+            rec_file = join_path(results, f"{name}.ndjson")
             args = ["sequence", spec_file, ",".join(map(str, order)), rec_file]
             r = _child(args + ([] if reset else ["noreset"]), work, python)
             if r.returncode != 0:
@@ -647,24 +649,24 @@ def run_harness(
             with open(rec_file, encoding="utf-8") as fh:
                 records = [json.loads(x) for x in fh if x.strip()]
         seconds = time.perf_counter() - t0
-        dest = os.path.join(results, name)
+        dest = join_path(results, name)
         if os.path.exists(dest):
             shutil.rmtree(dest)
-        shutil.move(os.path.join(work, "out"), dest)
+        shutil.move(join_path(work, "out"), dest)
         runs.append({"name": name, "order": order, "seconds": seconds, "tasks": records})
     shutil.rmtree(work, ignore_errors=True)
     out = HarnessResult(results, [])
     from petakit5d.testing.compare import compare_trees, scan_tree
 
-    ref = scan_tree(os.path.join(results, "fresh"))
+    ref = scan_tree(join_path(results, "fresh"))
     for r in runs[1:]:
-        act = scan_tree(os.path.join(results, r["name"]))
+        act = scan_tree(join_path(results, r["name"]))
         rep = compare_trees(ref, act)
         r["equal"] = rep.ok
         r["files"] = len(ref.items)
         r["report"] = "" if rep.ok else rep.text(r["name"])
         out.runs.append(r)
-    with open(os.path.join(results, "summary.json"), "w", encoding="utf-8") as fh:
+    with open(join_path(results, "summary.json"), "w", encoding="utf-8") as fh:
         json.dump({"fresh_seconds": runs[0]["seconds"], "runs": out.runs}, fh, indent=1)
     return out
 
@@ -674,7 +676,7 @@ def _new_work(work: str, prepare: Any, spec_file: str, python: str | None) -> No
 
     if os.path.exists(work):
         shutil.rmtree(work)
-    os.makedirs(os.path.join(work, "out"))
+    os.makedirs(join_path(work, "out"))
     if prepare:
         r = _child(["prepare", spec_file], work, python)
         if r.returncode != 0:

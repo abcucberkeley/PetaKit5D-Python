@@ -25,6 +25,7 @@ from dataclasses import dataclass, field
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.stitch import blockinfo as B
 from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, In, Value, Work, mcell
@@ -610,7 +611,7 @@ def test_secondary_channel_reports_file_sizes_with_the_cluster(tmp_path, monkeyp
         L.pairs, L.border, L.tile_fns(), si, "vol2", False, stitch_info_fullpath=f"{si}/vol.mat",
         task_size=L.task_size, uuid="u1", parse_cluster=True,
     )  # fmt: skip
-    assert out[1] == paths
+    assert out[1] == [slash_path(p) for p in paths]
     assert out[2] == [os.path.getsize(p) for p in paths]
 
 

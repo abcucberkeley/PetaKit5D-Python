@@ -785,6 +785,9 @@ def _match(name: str, prefix: str, suffix: str) -> bool:
     )
 
 
+# The task metrics replace '\\' with '/' in their paths on every system, as MATLAB's
+# task_metrics_run and read_task_metrics do (strrep(x, '\\', '/'), also on Linux and macOS), so
+# Linux and macOS keep MATLAB's behaviour here (parity row F10 changes nothing there).
 def _find_run_dirs(path: str) -> list[str]:
     p = re.sub("//", "/", path.replace("\\", "/") + "/")
     names = _listdir(p)

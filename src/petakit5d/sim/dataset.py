@@ -57,7 +57,7 @@ def _files(folder: str, pattern: str) -> list[str]:
     """``dir([folder filesep '*' pattern '*.tif'])``: names in MATLAB's order"""
     from petakit5d.core.paths import matlab_dir
 
-    return [e.name for e in matlab_dir(f"{folder}{os.sep}*{pattern}*.tif")]
+    return [e.name for e in matlab_dir(f"{folder}/*{pattern}*.tif")]
 
 
 def _job_log_dir(job_log_dir: str, data_path: str, *, group: bool) -> str:
@@ -386,9 +386,9 @@ def sim_recon_dataset(
             inputs, outputs, tasks = [], [], []
             for name in names:
                 _, fsname, ext = fileparts(name)
-                full = f"{d}{os.sep}{name}"
+                full = f"{d}/{name}"
                 inputs.append(full)
-                outputs.append(f"{d}{os.sep}sim_recon{os.sep}{fsname}_recon{ext}")
+                outputs.append(f"{d}/sim_recon/{fsname}_recon{ext}")
                 tasks.append(Task.of(sim_recon_file, full, psf_list[c], **kw))
             done = _run(
                 inputs, outputs, tasks, use_gpu=use_gpu, cpus_per_task=5 if use_gpu else 24,
@@ -527,9 +527,9 @@ def deskew_phases_dataset(
             inputs, outputs, tasks = [], [], []
             for name in names:
                 _, fsname, ext = fileparts(name)
-                full = f"{d}{os.sep}{name}"
+                full = f"{d}/{name}"
                 inputs.append(full)
-                outputs.append(f"{d}{os.sep}{fol}{os.sep}{fsname}{ext}")
+                outputs.append(f"{d}/{fol}/{fsname}{ext}")
                 tasks.append(Task.of(deskew_phases_file, full, _f10(xy_pixel_size), _f10(dz), **kw))
             done = _run(
                 inputs, outputs, tasks, use_gpu=False, cpus_per_task=24, task_batch_num=1,
@@ -627,9 +627,9 @@ def rotate_3d_dataset(
             inputs, outputs, tasks = [], [], []
             for name in names:
                 _, fsname, ext = fileparts(name)
-                full = f"{d}{os.sep}{name}"
+                full = f"{d}/{name}"
                 inputs.append(full)
-                outputs.append(f"{d}{os.sep}Rotated{os.sep}{fsname}{ext}")
+                outputs.append(f"{d}/Rotated/{fsname}{ext}")
                 tasks.append(Task.of(rotate_file, full, _f10(xy_pixel_size), _f10(dz), **kw))
             done = _run(
                 inputs, outputs, tasks, use_gpu=False, cpus_per_task=24, task_batch_num=1,

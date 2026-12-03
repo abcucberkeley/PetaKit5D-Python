@@ -38,6 +38,7 @@ import pytest
 from petakit5d import fft as P
 from petakit5d.core.axes import from_yxz
 from petakit5d.core.dtypes import uint16
+from petakit5d.core.paths import slash_path
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, File, InPath, Tree, Work
 from petakit5d.testing.compare import ignore, tol, tree
@@ -517,7 +518,7 @@ def test_detection_info_is_moved_into_place(tmp_path, monkeypatch):
     monkeypatch.setattr(PA.os, "replace", spy)
     PA.psf_detection_and_cropping(fn, result, crop_size=(21, 32, 32), dist_thresh=(21, 32, 32),
                                   prefix="beads")  # fmt: skip
-    assert [d for _, d in moved] == [f"{result}beads.mat"]
+    assert [d for _, d in moved] == [slash_path(f"{result}beads.mat")]
     assert moved[0][0] != moved[0][1]
     a = read_mat(f"{result}beads.mat")
     assert "pcoords" in a

@@ -31,6 +31,7 @@ import os
 
 import numpy as np
 
+from petakit5d.core.paths import join_path
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -146,7 +147,7 @@ def _warn_amira(results_path: str) -> None:
     """``write_amira``: the port's warning, once per movie, where MATLAB's runners warn"""
     import warnings
 
-    folder = os.path.join(results_path, "Amira", "Detection")
+    folder = join_path(results_path, "Amira", "Detection")
     warnings.warn(
         AmiraNotWrittenWarning(
             "Amira files of the detections are not written (MATLAB's detection runners call an "
@@ -195,7 +196,7 @@ def _settings_file(source, *, pc: bool | None = None, listdir=_os_listdir) -> st
     path to its first part (joined with ``filesep``) the first folder whose ``dir`` listing, its
     first two names dropped as '.' and '..', has a name ending in 'settings.txt' (any case):
     ``[folder filesep name]`` with the first such name. ``pc``: Windows' rules (default: this
-    platform's; ``core.paths.filesep``), ``listdir``: the system's listing (tests give their own).
+    platform's), ``listdir``: the system's listing (tests give their own).
 
     MATLAB's errors: a folder on the way that lists fewer than two names raises
     ``MATLAB:subsdeldimmismatch`` (the deletion of the first two), a walk without a settings
@@ -214,7 +215,7 @@ def _settings_file(source, *, pc: bool | None = None, listdir=_os_listdir) -> st
 
     from petakit5d.core import paths
 
-    pc = paths.filesep == "\\" if pc is None else bool(pc)
+    pc = paths._IS_PC if pc is None else bool(pc)
     sep = "\\" if pc else "/"
     text = os.fspath(source) if isinstance(source, os.PathLike) else str(source)
     parts = re.split(r"[\\/]" if pc else "/", text)
@@ -609,7 +610,7 @@ def _results_paths(results_path, movies: list[dict]) -> list[str]:
     """each movie's results folder: by default ``[source 'Analysis' filesep]``, else a cell
     (list) of one folder per movie"""
     if results_path is None:
-        return [str(m["source"]) + "Analysis" + os.sep for m in movies]
+        return [str(m["source"]) + "Analysis/" for m in movies]
     if isinstance(results_path, str | os.PathLike):
         raise TypeError(
             "run_detection: results_path is a list of folders, one per movie (MATLAB refuses a "
@@ -826,10 +827,10 @@ def _run_movie(
             )
         finally:
             _remove_subset(sub)
-    masks = results_path + os.sep + "Masks"
+    masks = results_path + "/Masks"
     os.makedirs(masks, exist_ok=True)
     if write_amira:
-        os.makedirs(os.path.join(results_path, "Amira", "Detection"), exist_ok=True)
+        os.makedirs(join_path(results_path, "Amira", "Detection"), exist_ok=True)
     entries = _detect_frames(
         paths, sel, nframes, sigma, data, master, thr, num_threads, masks, **kw
     )
@@ -861,7 +862,7 @@ def _detect_frames(
             background_correction=background_correction,
             window=window_size,
         )
-        write_tiff(dm, os.path.join(mask_dir, dmask_name(k, nframes)))
+        write_tiff(dm, join_path(mask_dir, dmask_name(k, nframes)))
         entries.append(entry)
     return entries
 
@@ -927,10 +928,15 @@ def _subset_dir(results_path: str) -> str:
     parent = os.path.dirname(d)
     while parent and not os.path.isdir(parent):
         made.append(parent)
-        parent = os.path.dirname(parent)
+        up = os.path.dirname(parent)
+        if up == parent:
+            # a root that doesn't exist (a missing drive or share): makedirs raises, as
+            # MATLAB's mkdir errors there
+            break
+        parent = up
     os.makedirs(d, exist_ok=True)
-    _MADE_BY_SUBSET[d + os.sep] = made
-    return d + os.sep
+    _MADE_BY_SUBSET[d + "/"] = made
+    return d + "/"
 
 
 _MADE_BY_SUBSET: dict[str, list[str]] = {}
@@ -981,7 +987,7 @@ def detections_file(results_path: str, k: int) -> str:
     """the frame-parallel runner's per-frame file ``[ResultsPath 'Detections' filesep
     'Detection_F_<k>.mat']`` (k 1-based, not padded; a results folder without the trailing
     separator gives ``...AnalysisDetections``, as MATLAB's)"""
-    return f"{results_path}Detections{os.sep}Detection_F_{int(k)}.mat"
+    return f"{results_path}Detections/Detection_F_{int(k)}.mat"
 
 
 def frame_task(
@@ -1023,8 +1029,8 @@ def frame_task(
         background_correction=bool(background_correction),
         window=window_size,
     )
-    mask_dir = subset_dir or results_path + os.sep + "Masks"
-    write_tiff(dm, os.path.join(mask_dir, dmask_name(int(k), int(nframes))))
+    mask_dir = subset_dir or results_path + "/Masks"
+    write_tiff(dm, join_path(mask_dir, dmask_name(int(k), int(nframes))))
     out = (
         detections_file(results_path, int(k))
         if subset_dir is None
@@ -1306,7 +1312,7 @@ def _run_movie_frame_parallel(
                 for p in [final, *outputs]:
                     if os.path.isfile(p):
                         os.remove(p)
-            os.makedirs(results_path + os.sep + "Masks", exist_ok=True)
+            os.makedirs(results_path + "/Masks", exist_ok=True)
             os.makedirs(os.path.dirname(outputs[0]) if outputs else results_path, exist_ok=True)
         tasks = [
             Task.of(
@@ -1331,7 +1337,7 @@ def _run_movie_frame_parallel(
             inputs, outputs, tasks, final_out_fullpath=final if whole else "", **jobs
         )
         if write_amira and whole:
-            os.makedirs(os.path.join(results_path, "Amira", "Detection"), exist_ok=True)
+            os.makedirs(join_path(results_path, "Amira", "Detection"), exist_ok=True)
             _warn_amira(results_path)
         missing = [k for k, p in zip(sel, outputs, strict=True) if not os.path.isfile(p)]
         if missing:

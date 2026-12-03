@@ -644,17 +644,17 @@ def flatfield_background_dataset(
                 f"{data_path} does not exist, please double check the path to make sure it is "
                 "correct!"
             )
-        bg_rt = data_path + os.sep + result_dir_str
+        bg_rt = data_path + "/" + result_dir_str
         if not os.path.isdir(bg_rt):
             os.makedirs(bg_rt)
             group_writable(bg_rt)
         _save_parameters(bg_rt, values)
-        tmp = bg_rt + os.sep + "tmp"
+        tmp = bg_rt + "/tmp"
         if not os.path.isdir(tmp):
             os.makedirs(tmp)
             group_writable(tmp)
         if save_mip:
-            mip_path = bg_rt + os.sep + "MIPs"
+            mip_path = bg_rt + "/MIPs"
             if not os.path.isdir(mip_path):
                 os.makedirs(mip_path)
                 group_writable(mip_path)

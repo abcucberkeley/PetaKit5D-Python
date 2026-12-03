@@ -81,6 +81,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.core.paths import join_path
 from petakit5d.params import Param, register
 
 __all__ = ["STAGES", "WrapperError", "deskew_data", "run_detection_tracking"]
@@ -244,7 +245,7 @@ def _deskew_frame(
     # file, which nothing reads and which can be deleted (L8)
     import uuid
 
-    tmp = os.path.join(os.path.dirname(dst), f".pk5d_{uuid.uuid4().hex}.partial")
+    tmp = join_path(os.path.dirname(dst), f".pk5d_{uuid.uuid4().hex}.partial")
     try:
         write_tiff(ds.astype(np.float32), tmp, num_threads=num_threads)
         os.replace(tmp, dst)
@@ -361,7 +362,7 @@ def _deskew_movies(
     from concurrent.futures import ThreadPoolExecutor
 
     for movie in data:
-        out = movie.source + _results_name(aname) + os.sep
+        out = movie.source + _results_name(aname) + "/"
         os.makedirs(out, exist_ok=True)
         if not ow and _ds_done(movie):
             continue
@@ -369,11 +370,11 @@ def _deskew_movies(
             # the channels' xz-offset flags go before the frames are deskewed again: they
             # describe the frames being replaced (MATLAB keeps them; parity W21)
             for col in movie.frame_paths_ds:
-                flag = os.path.join(os.path.dirname(col[0]), "xz_offset.mat")
+                flag = join_path(os.path.dirname(col[0]), "xz_offset.mat")
                 if os.path.lexists(flag):
                     os.remove(flag)
         r = bool(np.asarray(movie.reversed).reshape(-1)[0]) if rev is None else rev
-        _save_settings(os.path.join(out, "settings.mat"), movie)
+        _save_settings(join_path(out, "settings.mat"), movie)
         n_f = len(movie.frame_paths[0])
         n_ch = len(movie.channels)
         rng = np.zeros((n_f, 2, n_ch))
@@ -399,7 +400,7 @@ def _deskew_movies(
                 rng[f, 0, c], rng[f, 1, c] = lo, hi
         from petakit5d.io import write_mat
 
-        write_mat(os.path.join(out, "dynRange.mat"), {"dRange": rng}, version="7")
+        write_mat(join_path(out, "dynRange.mat"), {"dRange": rng}, version="7")
     return data
 
 
@@ -703,9 +704,9 @@ def run_detection_tracking(
     if apath is None or np.size(apath) == 0:
         paths = [m.source for m in data]
     else:
-        paths = [f"{apath}{short_path(m.channels[0], 3)}{os.sep}" for m in data]
+        paths = [f"{apath}{short_path(m.channels[0], 3)}/" for m in data]
     name = "Analysis" if aname is None or np.size(aname) == 0 else str(aname)
-    paths = [f"{p}{name}{os.sep}" for p in paths]
+    paths = [f"{p}{name}/" for p in paths]
     for p in paths:
         os.makedirs(p, exist_ok=True)
     data = Condition(

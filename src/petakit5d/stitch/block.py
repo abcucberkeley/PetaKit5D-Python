@@ -729,11 +729,13 @@ def save_block_flag(
 
 
 def _tile_fns_from_info(block_info_fullname: str) -> list[str]:
+    from petakit5d.core.paths import slash_path
     from petakit5d.io import read_mat
 
     fns = read_mat(block_info_fullname, ["tileFns"])["tileFns"]
     fns = list(fns.ravel(order="F")) if isinstance(fns, np.ndarray) else list(fns)
-    return [str(f) for f in fns]
+    # (with '/', also from a file MATLAB wrote on Windows: F10)
+    return [slash_path(str(f)) for f in fns]
 
 
 def _stitch_block_info_from_matlab(v: Any) -> Any:

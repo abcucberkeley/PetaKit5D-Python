@@ -20,6 +20,7 @@ import shutil
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.io import read_tiff, read_zarr
 from petakit5d.stitch import block as SB
 from petakit5d.stitch import volume as V
@@ -235,7 +236,7 @@ def test_mip_axis_gives_the_mips_it_names(tmp_path, monkeypatch, axis, files):
     if any(axis[1:]):
         assert [c["axis"] for c in calls] == [(0, axis[1], axis[2])]
         # (in the z MIP's folder, as an absolute path, and named after the result)
-        assert calls[0]["mip_path"] == os.path.abspath(f"{root}/matlab_stitch/MIPs/")
+        assert calls[0]["mip_path"] == slash_path(os.path.abspath(f"{root}/matlab_stitch/MIPs/"))
         assert calls[0]["fsname"] == NAME
         assert all(s is not None for s in saved) and saved
     else:

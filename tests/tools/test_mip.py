@@ -28,6 +28,7 @@ import pytest
 
 from petakit5d.core.arrays import from_matlab, to_matlab
 from petakit5d.core.dtypes import NAN, cast
+from petakit5d.core.paths import slash_path
 from petakit5d.io import (
     create_zarr,
     read_mat,
@@ -1717,7 +1718,7 @@ def test_xr_mip_zarr_reads_each_flag_once(tmp_path, cls, monkeypatch):
 
     monkeypatch.setattr(mip, "_load", spy)
     mip.mip_zarr(fns[0], batch_size=FLAG_MIP_BATCH, parse_cluster=False, block_flag_fullpaths=flags)
-    assert sorted(loads) == sorted(flags), "a flag was read more than once"
+    assert sorted(loads) == sorted(slash_path(f) for f in flags), "a flag was read more than once"
     loads.clear()
     monkeypatch.setattr(mip, "_flags_for_merge", lambda *a: None)
     mip.mip_zarr(fns[1], batch_size=FLAG_MIP_BATCH, parse_cluster=False, block_flag_fullpaths=flags)

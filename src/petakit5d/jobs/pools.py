@@ -44,6 +44,7 @@ from typing import Any
 
 from petakit5d.jobs import claims as _claims
 from petakit5d.jobs import single
+from petakit5d.jobs.files import join_path
 from petakit5d.jobs.slurm import GONE, PENDING, RUNNING, job_key
 from petakit5d.jobs.writers import node_name, own_job
 
@@ -150,7 +151,7 @@ def _make_pool(parent: str, cpus: int) -> single.TaskFolder:
         if not store.usable():
             raise OSError(f"the claims folder {store.folder} takes no symbolic links")
         for name in (RUNNABLE_FILE, JOBS_FILE):
-            with open(os.path.join(f.path, name), "ab"):
+            with open(join_path(f.path, name), "ab"):
                 pass
     except OSError:
         # (this process leaves it, so that it goes)
@@ -173,7 +174,7 @@ def add(key: str, kind: str, parent: str, line: Mapping[str, Any], cpus: int) ->
             _SESSION.pools[kind] = p
         i = p.folder.add(line)
         # (its number last: a job takes only tasks in runnable.txt, whose lines are there)
-        with open(os.path.join(p.folder.path, RUNNABLE_FILE), "a", encoding="ascii") as fh:
+        with open(join_path(p.folder.path, RUNNABLE_FILE), "a", encoding="ascii") as fh:
             fh.write(f"{i}\n")
     except OSError as err:
         import warnings
@@ -208,7 +209,7 @@ def job(key: str, job_id: int | None, array_id: int | None) -> None:
     p = _SESSION.pools[t.kind]
     p.folder.jobs[t.i] = t.job_key
     try:
-        with open(os.path.join(p.folder.path, JOBS_FILE), "a", encoding="ascii") as fh:
+        with open(join_path(p.folder.path, JOBS_FILE), "a", encoding="ascii") as fh:
             fh.write(f"{t.i} {t.job_key}\n")
     except OSError as err:
         # (its job then starts and ends at once if a runner took its task)
@@ -231,7 +232,7 @@ def _read_claim(store: _claims.Claims, i: int) -> tuple[str, bool]:
     except OSError:
         pass
     owner = store.owner_of(i - 1) or ""
-    failed = os.path.islink(os.path.join(store.folder, f"f{i}"))
+    failed = os.path.islink(join_path(store.folder, f"f{i}"))
     return owner, failed
 
 
@@ -285,23 +286,23 @@ def take(key: str) -> bool:
     ok = True
     try:
         try:
-            os.remove(os.path.join(c, f"f{t.i}"))
+            os.remove(join_path(c, f"f{t.i}"))
         except FileNotFoundError:
             pass
         if not owner:
             # (fails if a runner just claimed it)
-            os.symlink(me, os.path.join(c, f"t{t.i}"))
+            os.symlink(me, join_path(c, f"t{t.i}"))
         else:
             # a claim whose owner ended is replaced at once (only its owner, which ended, and
             # this process remove claims), so that no runner claims the task in between
-            tmp = os.path.join(c, f".take_t{t.i}_{os.getpid()}")
+            tmp = join_path(c, f".take_t{t.i}_{os.getpid()}")
             try:
                 os.remove(tmp)
             except FileNotFoundError:
                 pass
             os.symlink(me, tmp)
-            os.replace(tmp, os.path.join(c, f"t{t.i}"))
-        with open(os.path.join(c, f"r{t.i}"), "w"):
+            os.replace(tmp, join_path(c, f"t{t.i}"))
+        with open(join_path(c, f"r{t.i}"), "w"):
             pass
     except OSError:
         ok = False
@@ -372,7 +373,7 @@ def pending(key: str) -> str:
     if alive:
         return "live"
     try:
-        os.remove(os.path.join(p.claims.folder, f"t{t.i}"))
+        os.remove(join_path(p.claims.folder, f"t{t.i}"))
     except OSError:
         pass
     names.discard(f"t{t.i}")
@@ -439,7 +440,7 @@ def _read_jobs(folder: str) -> dict[int, str]:
     """task -> job key of jobs.txt (the last line of a task counts)"""
     out: dict[int, str] = {}
     try:
-        with open(os.path.join(folder, JOBS_FILE), encoding="ascii", errors="replace") as fh:
+        with open(join_path(folder, JOBS_FILE), encoding="ascii", errors="replace") as fh:
             for row in fh:
                 f = row.split()
                 if len(f) == 2 and f[0].isdigit():
@@ -500,7 +501,7 @@ class _Runner:
         names = self.store.names()
         todo = [
             i
-            for i in _read_numbers(os.path.join(self.folder, RUNNABLE_FILE))
+            for i in _read_numbers(join_path(self.folder, RUNNABLE_FILE))
             if i != self.own and f"t{i}" not in names and f"r{i}" not in names
         ]
         if not todo or not time_left_ok(self.state.est):

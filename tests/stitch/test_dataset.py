@@ -36,6 +36,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.io import read_mat, read_zarr
 from petakit5d.jobs import files as jfiles
 from petakit5d.jobs import single
@@ -516,7 +517,7 @@ def test_a_young_tmp_marker_is_another_process_volume(tmp_path, frames, monkeypa
     frames.action = lambda kw: os.makedirs(kw["result_path"])
     stitch(tmp_path, csv)
     assert len(waits) == 1 and waits[0][1] == 5
-    assert waits[0][0][0] == [f"{tmp_path}//matlab_stitch/{NAME}.zarr"]
+    assert waits[0][0][0] == [slash_path(f"{tmp_path}//matlab_stitch/{NAME}.zarr")]
     assert len(frames.calls) == 1 and not os.path.exists(marker)
 
 
@@ -990,7 +991,7 @@ def test_the_wrapper_passes_matlabs_values_to_the_frame(tmp_path, frames):
     assert tuple(kw["out_bbox"]) == (1, 2, 3, 30, None, None)
     assert kw["uuid"] == "feed" and kw["is_primary_ch"] is True
     assert kw["parse_cluster"] is False and kw["stitch_info_dir"] == "stitchInfo"
-    assert kw["result_path"] == f"{tmp_path}//matlab_stitch/{NAME}.zarr"
+    assert kw["result_path"] == slash_path(f"{tmp_path}//matlab_stitch/{NAME}.zarr")
 
 
 def test_axis_order_loses_its_spaces(tmp_path, frames):
@@ -1127,8 +1128,8 @@ def test_a_pinned_stitch_info_file_places_every_volume(tmp_path, frames):
     frames.action = lambda kw: os.makedirs(kw["result_path"])
     stitch(tmp_path, csv, stitch_info_fullpath=str(pinned))
     assert [(c["is_primary_ch"], c["stitch_info_fullpath"]) for c in frames.calls] == [
-        (False, str(pinned)),
-        (False, str(pinned)),
+        (False, slash_path(pinned)),
+        (False, slash_path(pinned)),
     ]
 
 
@@ -1258,7 +1259,7 @@ def test_parameters_files_hold_matlabs_values(tmp_path, frames):
     # (jsonencode writes Inf as null)
     assert pr["batchSize"] == [32, 64, 16] and pr["outBbox"] == [3, 4, 2, None, None, 30]
     assert pr["dataOrder"] == "y,x,z" and pr["xcorrDownsample"] == [2, 2, 1]
-    assert pr["dataPaths"] == dp(tmp_path) and pr["uuid"] == ""
+    assert pr["dataPaths"] == slash_path(dp(tmp_path)) and pr["uuid"] == ""
     mat = read_mat(str(rt / "parameters.mat"))["pr"]
     assert list(np.ravel(mat["batchSize"])) == [32, 64, 16]
     assert (rt / "stitchInfo").is_dir() and (rt / "tmp").is_dir()
@@ -1348,7 +1349,7 @@ def test_stitching_function_gets_the_job_log_folder(tmp_path, frames):
     frames.action = lambda kw: os.makedirs(kw["result_path"])
     log_dir = f"{tmp_path}/logs/"
     stitch(tmp_path, csv, job_log_dir=log_dir)
-    assert frames.calls[0]["job_log_dir"] == log_dir
+    assert frames.calls[0]["job_log_dir"] == slash_path(log_dir)
     shutil.rmtree(tmp_path / "matlab_stitch")
     stitch(tmp_path, csv)
     # (the default: not in the function string, so the frame takes its own, the same)
@@ -1471,7 +1472,8 @@ def test_paths_follow_matlab_with_windows_rules(monkeypatch):
     tiles = ["C:\\data\\run\\DSR\\a.zarr", "C:\\data\\run\\DSR\\b.zarr",
              "D:/other/DSR/c.zarr"]  # fmt: skip
     assert not SD.processed_tiles_coming(tiles)
-    assert seen == ["C:\\data\\run\\DSR/deskew_in_progress.tmp",
+    # (a tile's folder from fileparts: with '/' on every system, F10)
+    assert seen == ["C:/data/run/DSR/deskew_in_progress.tmp",
                     "D:/other/DSR/deskew_in_progress.tmp"]  # fmt: skip
 
 
