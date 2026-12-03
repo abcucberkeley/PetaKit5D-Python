@@ -354,23 +354,26 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
      wheels (`...-Windows-X64-msvc`) are the check of a source build with Visual Studio: they
      pass the same tests and checks, and are not published.
 5. **The source distribution:** the same run's `sdist` job: no build folders, and a wheel built from
-   it alone passes the smoke tests.
+   it alone passes the smoke tests. It is a check that the source builds on its own; the sdist is
+   not published (step 8).
 6. **The licenses:** the tables above against the installed packages' metadata; new bundled
    libraries go into `THIRD_PARTY_NOTICES.md`.
 7. **The new repository:** done on 2026-12-01 (above): the move with the history, the
    workflows' layout, `[project.urls]`. The CI's first runs there passed (Linux and Windows gate;
    macOS reports, see `platforms.md`), and so did the wheel workflow.
-8. **Publishing:** petakit5d alone (no FFTW package), uploaded with twine from a maintainer's
-   machine with the project's API tokens, to TestPyPI first, then to PyPI, after the libraries
-   and PIW (Parallel_Imaris_Writer) (the user's decision of 2026-12-01; trusted publishing from
-   CI can replace it later). The history's authors and their e-mail addresses stay as they are,
-   and so does `[project] authors`. The tag `v0.1.0rcN` on the release commit.
+8. **Publishing:** petakit5d alone (no FFTW package), its wheels only, with no sdist, as the
+   lab's other projects publish (the user, 2026-12-02). They are uploaded with twine from a
+   maintainer's machine with the project's API tokens (never a CI secret): to TestPyPI first, and
+   to PyPI after the GitHub release (step 11), after the libraries and PIW
+   (Parallel_Imaris_Writer) (the user's decision of 2026-12-01). The history's authors and their
+   e-mail addresses stay as they are, and so does `[project] authors`. The tag on the release
+   commit.
 9. **The switch (user):** PetaKit5D-GUI and PyPetaKit5D move to `pk5d mcc-shim` / `pk5d-master`
    ([migration.md](migration.md)); the compiled MATLAB package is retired after the first release.
 10. **The MATLAB PetaKit5D repository (user):** no pointer in its README for now; whether PetaKit5D
     still takes the 1.8.0 vendoring of cpp-tiff and cpp-zarr and its Windows demos.
-11. **The GitHub release:** after step 8, the release of the tag with its notes (below): a
-    pre-release for a candidate, marked Latest for a release.
+11. **The GitHub release:** after TestPyPI (step 8), the release of the tag with its notes
+    (below): a pre-release for a candidate, marked Latest for a release. Then the upload to PyPI.
 
 ## Release notes
 
@@ -413,8 +416,9 @@ Behavior change
 **Full Changelog**: https://github.com/abcucberkeley/PetaKit5D-Python/compare/vPREV...vNEW
 ```
 
-The release's packages are the wheels and the source distribution that this repository's wheel
-workflow (`wheels.yml`) builds for the tag, and nothing else builds them. They are uploaded
-with twine from a maintainer's machine with the project's API tokens, to TestPyPI first, then to
-PyPI (step 8; the user's decision of 2026-12-01). Trusted publishing from CI can replace this
-later. The wheel workflow publishes nothing.
+The release's packages are the wheels that this repository's wheel workflow (`wheels.yml`)
+builds for the tag, and nothing else builds them; the workflow's sdist is a build check and is not
+published. The wheels are uploaded with twine from a maintainer's machine with the project's API
+tokens, to TestPyPI first, then to PyPI after the GitHub release (step 8; the user's decisions of
+2026-12-01 and 2026-12-02, the lab's way for its other projects). The wheel workflow publishes
+nothing, and no publishing token goes into a CI secret.
