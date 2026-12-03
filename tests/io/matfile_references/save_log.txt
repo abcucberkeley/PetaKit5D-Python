@@ -1,0 +1,6 @@
+ml6/c_surrogates.mat error MATLAB:MatFile:UnsupportedCharacters
+ascii/a_single.txt warning MATLAB:save:unsupportedTypeForAsciiFile
+ascii/a_uint16.txt warning MATLAB:save:unsupportedTypeForAsciiFile
+ascii/a_logical.txt warning MATLAB:save:unsupportedTypeForAsciiFile
+ascii/a_3d.txt warning MATLAB:save:unsupportedTypeForAsciiFile
+ascii/a_complex.txt warning MATLAB:save:imaginaryDataIgnoredForAsciiFile

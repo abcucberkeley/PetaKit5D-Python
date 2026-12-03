@@ -2,3 +2,8 @@
 # Windows): the oracle cases hash MATLAB helper files and input files, and the tests compare
 # text outputs with stored references, so a CRLF checkout changed their keys and results.
 * -text
+# MATLAB's MAT-file references (tests/io/test_matfile.py): compared byte for byte and by hash,
+# the .txt files too; kept here explicitly should the rule above ever change, and without
+# whitespace checks (MATLAB's -tabs lines end in a tab, a_1x0.txt is one newline)
+tests/io/matfile_references/** -text -whitespace
+tests/io/matfile_references/**/*.mat binary
