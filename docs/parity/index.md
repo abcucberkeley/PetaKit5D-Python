@@ -39,6 +39,7 @@ read files across the two implementations.
 | F7 | job logs | `Python command:` where MATLAB's say `Matlab command:` | approved 2026-11-11 (plan) | [jobs.md](../jobs.md) |
 | F8 | tiff in the `'libtiff'` and `'imwrite'` modes and uncompressed tiff | cpp-tiff's BigTIFF instead of classic TIFF through `saveastiff`; voxels and tags the same, but for the tags that name the writer (MATLAB's blockedImage writes `Software: MATLAB blockedImage`), which the comparison leaves out | approved 2026-11-11 (plan) | [decisions/0004](../decisions/0004-io-bindings.md) |
 | F9 | the libtiff-mode writer's files (`replicated/*_conventional.tif` of the readers/writers demo) | the LZW bytes of each page's last, partial strip differ (about 1 KB a page); voxels and tags identical | approved 2026-11-18 | [demos.md](demos.md), row 2 |
+| F10 | paths the port builds, stores, writes or returns, on Windows | `/` as the separator on every system, where MATLAB on Windows gives `\` from `fullfile`, `dir` and `pwd` and Parallel_Imaris_Writer's file finder joins with `\` (a `timepoints.txt` written on Windows has `<folder>//<name>`, as on Linux, not `<folder>/\<name>`); paths given to the port work with either separator; Linux and macOS unchanged | approved 2026-12-02 (applied so far to the Imaris conversion's file list) | [platforms.md](../platforms.md), "Path separators" |
 
 ## 2. The default FFT backend (pocketfft) against MATLAB's FFTW
 

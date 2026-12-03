@@ -35,8 +35,8 @@ from petakit5d.testing.synth import CounterRNG
 from petakit5d.tools import imaris
 
 NO_PIW = (
-    "parallel_imaris_writer is not installed (the imaris extra); GitHub CI skips the conversions "
-    "until Parallel_Imaris_Writer 1.2.0 is on PyPI"
+    "parallel_imaris_writer is not installed (the imaris extra, which GitHub CI installs); "
+    "without it the conversions skip"
 )
 needs_piw = pytest.mark.skipif(not imaris.imaris_available(), reason=NO_PIW)
 fake_slurm = slurm_fake.fake_slurm  # (the fixture)
@@ -525,26 +525,6 @@ def test_voxel_sizes_are_written(tmp_path):
     assert dims == [40, 32, 20]
 
 
-def _bundled_gomp(package: str, libs_name: str) -> list[str]:
-    """the libgomp files a package's wheel bundles (``libs_name`` in site-packages), without
-    importing it"""
-    import importlib.util
-
-    try:
-        spec = importlib.util.find_spec(package)
-    except (ImportError, ValueError):
-        return []
-    if spec is None or not spec.origin:
-        return []
-    origin = Path(spec.origin)
-    # (a package's folder, or a single module, sits in site-packages beside <package>.libs)
-    root = origin.parent.parent if spec.submodule_search_locations else origin.parent
-    libs = root / libs_name
-    if not libs.is_dir():
-        return []
-    return sorted(p.name for p in libs.iterdir() if p.name.startswith("libgomp"))
-
-
 def read_volume(path, t=0, c=0):
     import parallel_imaris_writer as piw
 
@@ -716,17 +696,9 @@ def test_a_second_writer_keeps_the_published_result(tmp_path):
 @pytest.mark.skipif(
     not os.path.exists("/proc/self/maps"), reason="mapped libraries are read from /proc"
 )
-@pytest.mark.xfail(
-    _bundled_gomp("parallel_imaris_writer", "parallel_imaris_writer.libs")
-    != _bundled_gomp("cppzarr", "cpp_zarr.libs"),
-    strict=True,
-    raises=AssertionError,
-    reason="Parallel_Imaris_Writer's candidate 1.2.0 wheel bundles libgomp-6a29c32d, cpp-tiff's "
-    "and cpp-zarr's 1.8.1 wheels libgomp-e985bcbb: two OpenMP runtimes. PIW's release wheel "
-    "bundles libgomp-e985bcbb (PIW's session), so with 1.2.0 from PyPI this test runs and passes",
-)
 def test_one_openmp_runtime_after_a_conversion(tmp_path):
-    # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux)
+    # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux: 1.2.0's and
+    # their 1.8.1's bundle libgomp-e985bcbb.so.1.0.0), so the process maps one OpenMP runtime
     path = dataset(tmp_path, series("tif", nt=1, tag="gomp"))
     code = (
         "import sys, os\n"
@@ -736,9 +708,9 @@ def test_one_openmp_runtime_after_a_conversion(tmp_path):
         "libs = set()\n"
         "for line in open('/proc/self/maps'):\n"
         "    p = line.split(None, 5)\n"
-        "    n = os.path.basename(p[5].strip()) if len(p) == 6 else ''\n"
-        "    if n.startswith(('libgomp', 'libomp', 'libiomp5')):\n"
-        "        libs.add(n)\n"
+        "    f = p[5].strip() if len(p) == 6 else ''\n"
+        "    if os.path.basename(f).startswith(('libgomp', 'libomp', 'libiomp5')):\n"
+        "        libs.add(f)\n"
         "print(sorted(libs))\n"
     )
     r = subprocess.run(

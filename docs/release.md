@@ -328,11 +328,18 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    runtime tests pass against them, and the macOS crash of the 1.7.3 wheels is gone. Their 1.8.1
    (zstd 1.6.0, a security release) followed the same day, and the floors and the lock file moved
    to it the same way.
-   **Parallel_Imaris_Writer 1.2.0** is published on PyPI before petakit5d, which waits for it: the
-   `imaris` extra requires `parallel-imaris-writer>=1.2.0`, and the install line that the Imaris
-   conversion's error prints must work. Then install it from PyPI, run the Imaris tests against it,
-   and drop their expected failure for the OpenMP runtime (its Linux wheel bundles the same
-   `libgomp-e985bcbb.so.1.0.0`).
+   **Parallel_Imaris_Writer 1.2.0** was published on PyPI on 2026-12-02, before petakit5d, which
+   waits for it: the `imaris` extra requires `parallel-imaris-writer>=1.2.0`, and the install line
+   that the Imaris conversion's error prints must work. It has wheels only (no sdist), 20 of them:
+   CPython 3.9 to 3.14 on manylinux_2_28 x86_64, win_amd64 and macosx_13_0_arm64, and 3.14t on
+   Linux and macOS. Installed from PyPI into the pinned environment (the hashes in
+   `requirements/linux-x86_64-py312-imaris.txt` are PyPI's), the Imaris tests and their oracle
+   cases pass on the reference cluster with and without the golden store; its Linux wheel
+   bundles `libgomp-e985bcbb.so.1.0.0`, the same file as cpp-tiff's and cpp-zarr's 1.8.1 wheels
+   (one SHA-256), and a process maps that one OpenMP runtime after a conversion, so the expected
+   failure of that test is gone. CI installs the extra in every test job of the matrix
+   (`testing.md`). Its Linux wheels must keep bundling the same libgomp file as cpp-tiff's and
+   cpp-zarr's (record 0008, "Drift"): check it again whenever any of the three moves.
 2. **The version:** `src/petakit5d/_version.py` to `0.1.0rcN` (then `0.1.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the

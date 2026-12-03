@@ -25,8 +25,8 @@ from petakit5d.testing.content import ims_content, ims_digest
 from petakit5d.tools import imaris
 
 NO_PIW = (
-    "parallel_imaris_writer is not installed (the imaris extra); GitHub CI skips the conversions "
-    "until Parallel_Imaris_Writer 1.2.0 is on PyPI"
+    "parallel_imaris_writer is not installed (the imaris extra, which GitHub CI installs); "
+    "without it the conversions skip"
 )
 needs_piw = pytest.mark.skipif(not imaris.imaris_available(), reason=NO_PIW)
 NAMES = ("s_CamA_ch0_0000000msecAbs_t0", "s_CamB_ch0_0000000msecAbs_t0")

@@ -477,6 +477,16 @@ Their references are in the manifest, so they run wherever the variable is set a
 which is missing. The cluster verify runs install the extra and set the variable to a filled
 folder; GitHub's CI does neither.
 
+The Imaris tests (`tests/tools/test_imaris.py`, `tests/testing/test_ims_content.py`: the
+conversions, their oracle cases and the check that a process maps one OpenMP runtime after a
+conversion, on Linux) need the `imaris` extra (Parallel_Imaris_Writer) and skip without it,
+naming it. GitHub's CI installs it in every test job of the matrix: the pinned Linux job from
+`requirements/linux-x86_64-py312-imaris.txt`, a hash-locked file of its own beside the main lock
+(made from `requirements/imaris.in` with the `uv pip compile ... --no-deps` line of its header,
+since its one dependency, NumPy, is pinned in the main lock) and installed in the same
+`--require-hashes` call, the other jobs through `".[test,figures,n5,imaris]"`. The other Imaris
+tests use a stand-in for the writer and run everywhere.
+
 Two tests read MATLAB's sources from the oracle tree and skip without it, so they run in the
 cluster suites, not in GitHub's CI: the check that the MATLAB identifiers the port copies are in
 the MATLAB files the test names (`tests/test_identifier_style.py`; the oracle harness's own

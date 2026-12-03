@@ -77,7 +77,11 @@ one of the modules, the others get the same runtime.
   `libgomp-cb35b7ff.so.1.0.0`. A port built against the old file still loads, with its own copy,
   but has two runtimes again until it is rebuilt against the new one; the test reports it. The
   same split would come between cpp-zarr and cpp-tiff if they were released from different
-  images.
+  images, and with Parallel_Imaris_Writer (the `imaris` extra), whose Linux wheel bundles the same
+  file since 1.2.0: its releases must come from the same image as cpp-zarr's and cpp-tiff's, or a
+  process that converts to Imaris has two runtimes (and the fork guard of 0012 doesn't cover the
+  second). The CI's unpinned Linux job takes the newest of all three, so its one-runtime test
+  turns red when one of them moves.
 - **License.** libgomp is under the GPL 3 with the GCC Runtime Library Exception, which allows
   shipping it with the modules; auditwheel ships it so in every Linux wheel that uses OpenMP,
   among them cpp-zarr's and cpp-tiff's with this same file.

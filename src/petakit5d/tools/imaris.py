@@ -519,7 +519,12 @@ def _convert(
     reader = "zarr" if zarr_file else "tiff"
     folders = [_expand_home(f) for f in folders]
     patterns = list(channel_patterns)
-    files = piw.find_input_files(folders, patterns, reader)
+    # (paths with '/' on every system, parity row F10: PIW's finder joins a folder and a name
+    # with the platform's separator, '<folder>/\\<name>' on Windows)
+    files = [
+        [os.fspath(f).replace("\\", "/") if os.name == "nt" else os.fspath(f) for f in ch]
+        for ch in piw.find_input_files(folders, patterns, reader)
+    ]
     piw.convert_to_ims(
         tmp_fullpath,
         folders=folders,

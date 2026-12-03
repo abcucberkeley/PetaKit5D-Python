@@ -76,8 +76,9 @@ differs when fused), `subnormals_flushed()`, `parallel_threads(n)`, and the CPU 
 three are 2).
 
 **Environments:** ranges in `pyproject.toml` (Python 3.11 or newer; NumPy 2); a hash-pinned lock
-for Python 3.12 on Linux x86-64 (`requirements/linux-x86_64-py312.txt`, from `requirements/*.in`
-with the `uv pip compile` command in its header) for reproducible runs and the Linux 3.12 CI job.
+for Python 3.12 on Linux x86-64 (`requirements/linux-x86_64-py312.txt`, from
+`requirements/base.in`, `test.in` and `build.in` with the `uv pip compile` command in its header;
+the `imaris` extra is locked apart, in `linux-x86_64-py312-imaris.txt` from `imaris.in`) for reproducible runs and the Linux 3.12 CI job.
 Building needs a Python with its development headers; where the system Python has none, a
 standalone CPython build (for example one installed by `uv python install`) works.
 

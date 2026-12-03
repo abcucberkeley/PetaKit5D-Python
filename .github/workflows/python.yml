@@ -78,15 +78,20 @@ jobs:
             bash tools/get_mingw.sh
           fi
 
+      # with the imaris extra (Parallel_Imaris_Writer), locked apart in linux-x86_64-py312-imaris.txt
+      # (requirements/imaris.in) and installed in the same pip call, hashes required, so that the
+      # Imaris tests and oracle cases run
       - name: Install (pinned environment)
         if: runner.os == 'Linux' && matrix.python == '3.12'
         run: |
           python -m pip install --upgrade pip
-          python -m pip install --require-hashes --only-binary=:all: -r requirements/linux-x86_64-py312.txt
+          python -m pip install --require-hashes --only-binary=:all: -r requirements/linux-x86_64-py312.txt -r requirements/linux-x86_64-py312-imaris.txt
           python -m pip install -v --no-build-isolation --no-deps .
 
-      # with the figures (matplotlib) and n5 (numcodecs) extras, so that their tests and oracle
-      # cases run (both have wheels for every runner); the pinned environment stays without them
+      # with the figures (matplotlib), n5 (numcodecs) and imaris (Parallel_Imaris_Writer) extras, so
+      # that their tests and oracle cases run (all three have wheels for every runner: PIW 1.2.0 for
+      # CPython 3.9 to 3.14 on manylinux_2_28 x86_64, win_amd64 and macosx_13_0_arm64); the pinned
+      # environment stays without figures and n5
       # (mingw 3.12: with no gcc on PATH at all, every folder that has one left out of it (the
       # runners' MinGW-w64, Strawberry Perl's), as on a machine with only tools/get_mingw.sh's
       # toolchain)
@@ -106,7 +111,7 @@ jobs:
             if command -v gcc; then echo "::error::a gcc is still on PATH"; exit 1; fi
           fi
           python -m pip install --upgrade pip
-          python -m pip install -v ".[test,figures,n5]" 2>&1 | tee "$RUNNER_TEMP/pip-install.log"
+          python -m pip install -v ".[test,figures,n5,imaris]" 2>&1 | tee "$RUNNER_TEMP/pip-install.log"
 
       # the toolchain the build took, and why (cmake/Pk5dToolchain.cmake): MinGW-builds' GCC
       # 12.2.0 where it is (where the job put it), else MSVC at the second attempt

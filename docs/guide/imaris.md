@@ -12,6 +12,10 @@ The conversion needs Parallel_Imaris_Writer 1.2.0 or newer, the `imaris` extra:
 pip install "petakit5d[imaris]"
 ```
 
+Parallel_Imaris_Writer 1.2.0 is on PyPI as wheels for CPython 3.9 to 3.14 on Linux x86-64
+(manylinux_2_28), macOS ARM (13 or newer) and Windows x86-64, and for the free-threaded 3.14t on
+Linux and macOS, so the extra installs wherever petakit5d does.
+
 Without it the rest of the package works; the conversion raises an `ImportError` with this line
 before it makes anything. `petakit5d.tools.imaris_available()` tells whether it is installed,
 without importing it.
@@ -84,7 +88,9 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
 - One dataset is one task of the job framework ([cluster.md](cluster.md)): in local mode the
   datasets one after another; on a cluster one job per dataset with `cpus_per_task` CPUs, except
   that a single dataset with `master_compute` (the default) is converted in the calling process.
-  The conversion uses the CPUs the process may run on.
+  The conversion uses the CPUs the process may run on. Parallel_Imaris_Writer's wheels bundle
+  GCC's OpenMP runtime: on Linux the same file as cpp-tiff's and cpp-zarr's, so a process has one;
+  on macOS and Windows a copy of its own beside theirs, which works but is a second runtime.
 - The writer holds one time point of one channel at a time, plus compressed blocks waiting to
   be written. `process_block_size` (Python only) bounds the voxels of a time point held at once
   (TIFF files only along z), for data whose time points do not fit the job's memory.

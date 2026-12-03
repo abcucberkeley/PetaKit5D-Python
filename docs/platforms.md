@@ -264,6 +264,15 @@ with the UCRT where it finds it, and MSVC otherwise:
   names differing only in case, or symbolic links, skip there. Windows limits paths to 260
   characters unless long paths are enabled, as on GitHub's runners (install guide, "Windows:
   long paths").
+- **Path separators** (parity row F10, approved 2026-12-02). The port uses `/` in the paths it
+  builds, stores, writes or returns, on every system, so a file written on Windows (a
+  `timepoints.txt`, a parameter file, a job log) has the same paths as on Linux and macOS.
+  Windows, Python and the libraries the port uses all accept `/`. Paths given to the port keep
+  working with either separator; Linux and macOS are unchanged (`\` is an ordinary character in
+  their file names and is left alone). MATLAB on Windows gives `\` from `fullfile`, `dir` and
+  `pwd`, and Parallel_Imaris_Writer's file finder joins a folder and a name with `\`; the port
+  writes `/` there. Applied so far to the Imaris conversion's file list (its `timepoints.txt`);
+  the rest of the port follows.
 
 ## Measured: the kernels' bits on each system
 

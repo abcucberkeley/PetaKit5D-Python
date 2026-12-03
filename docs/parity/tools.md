@@ -187,6 +187,6 @@ the port 6.24 s, the command line 6.44 s (medians), start-up 0.15 s: met. On the
 (600 x 1024 x 1024) both were I/O-bound and varied by 3x, and the port was slower in all 5
 rounds (132 to 434 s against 127 to 184 s); not decided there.
 
-**Not compared:** macOS and Windows (no candidate wheel for them; CI runs the conversions once
-1.2.0 is on PyPI), and Parallel_Imaris_Writer's cluster steps (one job per time point and
-channel), which the port does not use yet.
+**Not compared:** the speed on macOS and Windows (CI runs the conversions there with 1.2.0's
+wheels from PyPI since 2026-12-02, for their results), and Parallel_Imaris_Writer's cluster steps
+(one job per time point and channel), which the port does not use yet.
