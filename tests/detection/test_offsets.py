@@ -186,7 +186,7 @@ def _cases():
         )
     )  # fmt: skip
     # MATLAB's error leaves its lock xz_offset.tmp; the port removes the lock it made (parity
-    # W21, proposed by Y05): not compared. (The error comes at the first channel, before any
+    # W21, approved 2026-12-02): not compared. (The error comes at the first channel, before any
     # padding: the port leaves no marker; the pattern only guards against one.)
     add("one_frame_three_channels", "oneframe3/Ex1_syn_z0p5/", ("ch1", "ch2", "ch3"),
         error="MATLAB:badsubscript",

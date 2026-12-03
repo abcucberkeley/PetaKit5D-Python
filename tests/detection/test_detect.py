@@ -628,7 +628,7 @@ def _nan_first_cases() -> list[Case]:
     detection.md D14; Y05): MATLAB's detectors fail on it, keep no threshold, and detect the
     next frame as a new session does; the port finds nothing in it and keeps no NaN"""
     first = ignore(
-        "proposed (Y05, D14): MATLAB's detectors fail on a volume without a finite df "
+        "approved 2026-12-02 (D14): MATLAB's detectors fail on a volume without a finite df "
         "(MATLAB:structRefFromNonStruct), the port finds nothing in it"
     )
     inputs = {

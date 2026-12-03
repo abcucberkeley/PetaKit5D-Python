@@ -102,7 +102,7 @@ makes them, and the port with it: the correction refuses modes other than `'vali
 the others cropped against the offsets), and a nonzero `padValue` for large zarr
 files, which are cropped in batches and padded with 0.
 
-## Imaris conversion (`tools.imaris`, proposed 2026-12-01)
+## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 
 The port calls Parallel_Imaris_Writer 1.2.0's Python API (the `imaris` extra), where MATLAB's
 `XR_imaris_conversion_data_wrapper` runs the converter it bundles, 1.1.0, as a command. The
