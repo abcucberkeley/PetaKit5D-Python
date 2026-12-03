@@ -190,8 +190,13 @@ jobs:
           tests/testing/test_oracle.py::identity_int8_row
           tests/io/test_convert.py::t2z.existing_kept
 
+      # PETAKIT5D_LOCKED_ENV: the job installed from the hash-locked requirements, where
+      # tests/io/test_matfile.py fails when write_mat's bytes alone change the MAT-file case's key
+      # (elsewhere another zlib or HDF5 build may write other bytes: it skips MATLAB's load verdicts)
       - name: Tests
         if: runner.os != 'macOS'
+        env:
+          PETAKIT5D_LOCKED_ENV: ${{ runner.os == 'Linux' && matrix.python == '3.12' && '1' || '' }}
         run: python -m pytest -v -rx --timeout=900
 
       # macOS: with the cpp-tiff and cpp-zarr 1.7.3 wheels, whichever is imported second crashes

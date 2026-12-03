@@ -21,7 +21,8 @@ Three places hold MATLAB's results:
   case the SHA-256 of every output, its class and size, and small arrays and texts inline. CI
   has no MATLAB and no store; it checks the cases against the manifests (bit for bit by hash;
   the readable element-by-element diff of a large value needs the store).
-- nothing else: a test never stores references of its own.
+- nothing else: a test never stores references of its own, with one exception, the MAT-file
+  references below.
 
 ## Writing cases
 
@@ -323,6 +324,47 @@ Typical loop:
 2. run the tests on the cluster (`prun.sh ... 'python -m pytest tests/<area>'`): they compare
    with the store;
 3. `orun.sh -a <task> -M tests/<area>/test_x.py` writes the manifest; commit it with the tests.
+
+**The MAT-file references.** `tests/io/test_matfile.py` checks `read_mat`, `write_mat` and
+`save_ascii` against the files MATLAB itself saved and against MATLAB's verdicts on loading the
+files `write_mat` writes: the outputs of its case `matfile.references` (about 3 MB), which a
+manifest's hashes cannot stand in for. A copy of them is committed in
+`tests/io/matfile_references/`: the `.mat` and `.txt` files, the two logs and `references.json`
+(the case's key, the oracle commit, MATLAB's release, each file's SHA-256, and the input files
+`write_mat` wrote for that key with the zlib, h5py and HDF5 versions that wrote them).
+
+- **Files with absolute paths are never committed.** MATLAB saves a function handle with the
+  file that defined it and its own install folder (figures and other objects can hold paths
+  too), as UTF-16 text (`-v6`, `-v7.3`) or compressed (`-v7`), where `strings` does not see it.
+  The refresh scans every file's text (decoded as UTF-8 and UTF-16, its zlib streams inflated)
+  and, in a `.mat` file, every char value read by rows and by columns (MATLAB stores a char
+  matrix column by column), and withholds each file with an absolute path (Unix, UNC or drive;
+  only the cases' placeholder `/mnt/projects/embryo_2024/` is allowed); `references.json`
+  keeps a withheld file's SHA-256 and the hash of its element of MATLAB's output, so the copy
+  is still checked in full against the manifest. Without the store, the tests that read a
+  withheld file skip, saying so; with the store they read it there.
+  `test_committed_references_hold_no_paths` scans the committed files the same way.
+- **With the golden store** the tests read the store, and `test_committed_references` checks
+  that the copy is the store's, byte for byte (withheld files by their SHA-256).
+- **Without the store** they read the copy, after checking that it is for the case's key and
+  that its files give the hashes of the manifest's outputs. A changed MATLAB expression, version
+  list or helper, a changed set of input files, or other bytes in a `-v6` or ASCII input file
+  (written without zlib or HDF5: a changed `write_mat`, `save_ascii` or case input) fails on
+  every system. A key that differs only by the bytes of the `-v7` and `-v7.3` input files
+  (another zlib, such as CPython 3.14's zlib-ng on Windows, or another HDF5 build; but also a
+  change to how `write_mat` writes those two versions, so it is the locked job that catches
+  that) fails only in the locked environment (the CI job installed from the hash-locked requirements, which sets
+  `PETAKIT5D_LOCKED_ENV=1`); elsewhere the tests still read MATLAB's files, and only MATLAB's
+  load verdicts of `write_mat`'s files (and the case's own manifest check) skip, naming the
+  differing files and library versions.
+- **Refreshing:** `orun.sh -a <task> -M tests/io/test_matfile.py`, then, with
+  `PETAKIT5D_GOLDEN_DIR` set (in a cluster job, e.g. `prun.sh ... 'python
+  tests/io/test_matfile.py --refresh'`), `python tests/io/test_matfile.py --refresh
+  [--forbid-file <site patterns>]` rewrites the folder from the store in one rename. It refuses a
+  store of another oracle commit or a manifest of another key, and refuses to write a file whose
+  text still holds a path or a pattern of the `--forbid-file` (a site's own names, kept outside
+  the repository). Copy the folder into your worktree, scan it with the gate, and commit it with
+  the manifest. `.gitattributes` keeps its files byte for byte on every checkout.
 
 A stored reference is never replaced: a reference changes only with a new oracle tree (a new
 `ORACLE_COMMIT`; the orchestrator reruns the packs and reviews what changed) or with a new case

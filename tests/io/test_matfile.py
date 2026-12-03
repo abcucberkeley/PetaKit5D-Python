@@ -1,21 +1,28 @@
 """MAT-file reading and writing (petakit5d.io.matfile).
 
 Every case is a MATLAB expression, the value read_mat returns for it, and the other Python values
-write_mat maps to the same MATLAB value. Against MATLAB (the oracle; the golden store, cluster
-only): MATLAB saves each expression with -v7.3, -v7 and -v6 and read_mat must return the value;
-write_mat writes the value in each version and MATLAB's load must give the expression's value with
-the same class, size, complexity, sparsity and bits. MATLAB's side is one oracle case
-(``REFERENCES``), made with ``orun.sh tests/io/test_matfile.py``. Without MATLAB the cases run
-Python round trips and check the HDF5 layout MATLAB uses.
+write_mat maps to the same MATLAB value. Against MATLAB (the oracle; the golden store on the
+cluster, else the committed copy of its result in matfile_references/): MATLAB saves each
+expression with -v7.3, -v7 and -v6 and read_mat must return the value; write_mat writes the value
+in each version and MATLAB's load must give the expression's value with the same class, size,
+complexity, sparsity and bits. MATLAB's side is one oracle case (``REFERENCES``), made with
+``orun.sh tests/io/test_matfile.py`` and copied into the repository with
+``python tests/io/test_matfile.py --refresh``. Without MATLAB the cases also run Python round
+trips and check the HDF5 layout MATLAB uses.
 """
 
 from __future__ import annotations
 
 import dataclasses
+import functools
+import hashlib
 import json
 import math
+import os
+import re
 import warnings
-from collections.abc import Callable
+import zlib
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -975,12 +982,20 @@ def write_python_files(out: Path) -> None:
 
 
 def _make_python_files(folder: str) -> None:
-    """write_python_files with a fixed time in the files' headers (the input's bytes are its key)"""
+    """write_python_files with the header's time and platform fixed (the input's bytes are its
+    key: a file written on Windows or macOS would otherwise differ in its header alone)"""
     from unittest import mock
 
     from petakit5d.io import matfile
 
-    with mock.patch.object(matfile, "_ctime", lambda: "Thu Jan  1 00:00:00 2026"):
+    with (
+        mock.patch.object(matfile, "_ctime", lambda: "Thu Jan  1 00:00:00 2026"),
+        mock.patch.object(matfile, "_platform", lambda: "GLNXA64"),
+        warnings.catch_warnings(),
+    ):
+        # save_ascii's warnings on the cases MATLAB warns on (test_save_ascii_format checks them)
+        warnings.filterwarnings("ignore", r"Attempt to write an unsupported data type", UserWarning)
+        warnings.filterwarnings("ignore", r"Imaginary part of complex value", UserWarning)
         write_python_files(Path(folder))
 
 
@@ -988,7 +1003,9 @@ def _make_python_files(folder: str) -> None:
 # case (outputs 1 and 2: the files' paths and bytes), and loads every file write_mat makes
 # (output 4: a verdict per file); output 3 lists the saves that failed or warned. Its key holds
 # the cases and the bytes write_mat writes, so a changed case or writer needs a new reference
-# (orun.sh tests/io/test_matfile.py); the tests below read it from the golden store.
+# (orun.sh tests/io/test_matfile.py). The tests below read it from the golden store, or without
+# the store (CI) from its committed copy (COMMITTED), checked against the case's key and the
+# manifest's hashes.
 REFERENCES = Case(
     "matfile.references",
     code="[o1, o2, o3, o4] = pkpy_matfile_ref(in{1}, in{2}); out = {o1, o2, o3, o4};",
@@ -998,33 +1015,514 @@ REFERENCES = Case(
     files=False,
     helpers=["tests/io/matlab_matfile"],
 )
+REFERENCE_CASES = (REFERENCES,)  # (for tests/platform/key_probe.py, which finds *CASES)
+
+# The committed copy of REFERENCES' outputs: the folder matlab_ref builds from the store, less the
+# files that hold an absolute path (MATLAB saves a function handle with the file that defined it
+# and its own install folder: those files are withheld, never committed), and references.json:
+# the case's key, the oracle commit, MATLAB's release, each file's SHA-256 (the withheld ones'
+# too, with the hash of their element of output 2), and the input files write_mat wrote for the
+# key (their SHA-256s) with the versions of the libraries that wrote them.
+COMMITTED = Path(__file__).parent / "matfile_references"
+COMMITTED_INDEX = "references.json"
+_LOGS = ("save_log.txt", "load_results.txt")
+# files a desktop puts in folders, not part of the copy
+_DESKTOP_FILES = {".DS_Store", "Thumbs.db", "desktop.ini"}
+# set (to 1) on the CI job installed from the hash-locked requirements (the reference platform's
+# environment): there a key that differs by write_mat's bytes alone fails as any other
+LOCKED_ENV = "PETAKIT5D_LOCKED_ENV"
+REFRESH = (
+    "with the golden store, after orun.sh -M tests/io/test_matfile.py: "
+    "python tests/io/test_matfile.py --refresh"
+)
+# Absolute paths in a MATLAB-saved file: a file that has one is never committed. The cases'
+# placeholder folder is the only one allowed. Two scans:
+# - its bytes: runs of text (ASCII and Latin letters), decoded as UTF-8 and UTF-16, in the file
+#   and every zlib stream in it, inflated (MAT -v7 variables, HDF5 chunks), for paths two
+#   folders deep, UNC and drive paths (one folder deep is too common there: an HDF5 file names
+#   its objects /name);
+# - its char values as read_mat reads them, by rows and by columns (MATLAB stores a char matrix
+#   column by column, so its rows are not contiguous bytes), for any absolute path.
+_ALLOWED_PATH = "/mnt/projects/embryo_2024/"
+_NAME = r"[^\s/\\\"'<>|*?\x00-\x1f\x7f�]"  # a folder name: anything but a separator
+_DRIVE_UNC = rf"|\\\\{_NAME}+\\|(?<![A-Za-z0-9]){'[A-Za-z]'}:\\{_NAME}"
+_BYTE_PATH = re.compile(rf"(?<![A-Za-z0-9_.~#-])/{_NAME}+/{_NAME}+(?:/{_NAME}*)*" + _DRIVE_UNC)
+_VALUE_PATH = re.compile(rf"(?<![\w.~#-])/{_NAME}+(?:/{_NAME}*)*" + _DRIVE_UNC)
+# runs of text (ASCII and Latin letters) in a buffer decoded whole as UTF-8 and as UTF-16 in
+# both byte orders and both alignments
+_TEXT_RUN = re.compile(r"[\x20-\x7e\t\u00a0-\u024f]{4,}")
+_DECODINGS = (("utf-8", 0), ("utf-16-le", 0), ("utf-16-le", 1), ("utf-16-be", 0), ("utf-16-be", 1))
+_ZLIB_HEADER = re.compile(rb"\x78[\x01\x5e\x9c\xda]")
+
+
+def _paths_in(text: str, rx: re.Pattern, forbid: re.Pattern | None) -> list[str]:
+    found = [
+        p
+        for p in (m.group() for m in rx.finditer(text))
+        if not (p.startswith(_ALLOWED_PATH) and "/.." not in p) and not p.startswith("/#refs#/")
+    ]
+    if forbid is not None:
+        found += [m.group() for m in forbid.finditer(text)]
+    return found
+
+
+def _char_texts(v: Any) -> Iterator[str]:
+    """every char value in a value read_mat returns: a matrix by rows and by columns"""
+    from petakit5d.io.matfile import StructArray
+
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, np.ndarray) and v.dtype.kind == "U":
+        a = v.reshape(v.shape[0] if v.ndim else 1, -1, order="F")
+        yield "\n".join("".join(r) for r in a)
+        yield "\n".join("".join(c) for c in a.T)
+    elif isinstance(v, np.ndarray) and v.dtype == object:
+        for x in v.flat:
+            yield from _char_texts(x)
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield str(k)
+            yield from _char_texts(x)
+    elif isinstance(v, (list, tuple, StructArray)):
+        for x in v:
+            yield from _char_texts(x)
+
+
+def path_texts(data: bytes, forbid: re.Pattern | None = None, mat: bool = False) -> list[str]:
+    """the absolute paths (and matches of ``forbid``) in a file: in its bytes' text, inflated
+    zlib streams included, and (``mat``: a MAT-file) in its char values"""
+    blobs = [data]
+    for m in _ZLIB_HEADER.finditer(data):
+        try:
+            out = zlib.decompressobj().decompress(data[m.start() :], 1 << 28)
+        except zlib.error:
+            continue
+        if out:
+            blobs.append(out)
+    found = []
+    for b in blobs:
+        for enc, off in _DECODINGS:
+            n = len(b) - off if enc == "utf-8" else (len(b) - off) // 2 * 2
+            for m in _TEXT_RUN.finditer(b[off : off + n].decode(enc, "replace")):
+                found += _paths_in(m.group(), _BYTE_PATH, forbid)
+    if mat:
+        import tempfile
+
+        from petakit5d.io.matfile import read_mat
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "x.mat"
+            f.write_bytes(data)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                values = read_mat(f)
+        for t in _char_texts(values):
+            found += _paths_in(t, _VALUE_PATH, forbid)
+    return sorted(set(found))
+
+
+def _scan(name: str, data: bytes, forbid: re.Pattern | None = None) -> list[str]:
+    return path_texts(data, forbid, mat=name.endswith(".mat"))
+
+
+def _sha256(b: bytes) -> str:
+    return hashlib.sha256(b).hexdigest()
+
+
+def write_reference_folder(
+    outputs: list, out: Path, skip: Callable[[str], bool] | None = None
+) -> list:
+    """MATLAB's outputs of REFERENCES as a folder: ml<version>/<case>.mat, ascii/<case>.txt,
+    save_log.txt and load_results.txt, without the files ``skip(name)`` withholds; returns
+    (name, bytes) of output 1's files in its order"""
+    names, data, save_log, load_log = outputs
+    files = []
+    for n, b in zip(names.items, data.items, strict=True):
+        name, raw = n.text(), b.data.tobytes(order="F")
+        files.append((name, raw))
+        if skip is None or not skip(name):
+            f = out / name
+            f.parent.mkdir(parents=True, exist_ok=True)
+            f.write_bytes(raw)
+    for fn, log in zip(_LOGS, (save_log, load_log), strict=True):
+        (out / fn).write_bytes("".join(f"{x.text()}\n" for x in log.items).encode("utf-8"))
+    return files
+
+
+def _column(b: bytes):
+    """a file's bytes as MATLAB's output 2 holds them: a uint8 column, 0x0 when empty"""
+    from petakit5d.testing.compare import MArray
+
+    a = np.frombuffer(b, dtype=np.uint8)
+    return MArray("uint8", a.reshape(-1, 1) if a.size else a.reshape(0, 0))
+
+
+def _folder_outputs(folder: Path, files: list[str], withheld: dict[str, dict]) -> list:
+    """REFERENCES' four outputs made again from a reference folder (for their hashes): the
+    files' paths (char rows), their bytes (a withheld file by its element's recorded hash), the
+    two logs' lines"""
+    from petakit5d.testing.compare import MArray, MCell, to_mvalue
+
+    def chars(lines: list[str]) -> MCell:
+        return MCell((len(lines), 1), [to_mvalue(s) for s in lines])
+
+    def element(f: str):
+        if f in withheld:
+            return MArray("uint8", None, size=(withheld[f]["bytes"], 1), hash=withheld[f]["vhash"])
+        return _column((folder / f).read_bytes())
+
+    data = MCell((len(files), 1), [element(f) for f in files])
+    logs = [(folder / fn).read_bytes().decode("utf-8").split("\n")[:-1] for fn in _LOGS]
+    return [chars(files), data, chars(logs[0]), chars(logs[1])]
+
+
+@functools.cache
+def committed_index() -> dict:
+    p = COMMITTED / COMMITTED_INDEX
+    if not p.is_file():
+        pytest.fail(
+            f"tests/io/{COMMITTED.name}/{COMMITTED_INDEX} is missing: make it ({REFRESH})",
+            pytrace=False,
+        )
+    return json.loads(p.read_text(encoding="utf-8"))
+
+
+def _tree_files(root: Path) -> dict[str, str]:
+    return {
+        p.relative_to(root).as_posix(): _sha256(p.read_bytes())
+        for p in sorted(root.rglob("*"))
+        if p.is_file()
+    }
+
+
+def _libraries() -> dict[str, str]:
+    """the versions of what writes write_mat's bytes (zlib for -v7, h5py and HDF5 for -v7.3)"""
+    import h5py
+
+    return {
+        "zlib": zlib.ZLIB_RUNTIME_VERSION,
+        "h5py": h5py.version.version,
+        "hdf5": h5py.version.hdf5_version,
+    }
+
+
+@functools.cache
+def key_state() -> tuple[str, str]:
+    """('same', ''), ('bytes', why): the case's key differs from the copy's by the bytes of
+    write_mat's -v7 and -v7.3 files alone, the ones zlib and HDF5 write (the cases, the helpers,
+    the set of files and every other file are the copy's), or ('changed', why)"""
+    idx = committed_index()
+    key = REFERENCES.key()
+    if key == idx["key"]:
+        return "same", ""
+    tree = Tree(_make_python_files, "py")
+    tree.hash = lambda scheme="content": idx["inputs"]["tree"]  # the copy's input files
+    if dataclasses.replace(REFERENCES, inputs={"py": tree}).key() != idx["key"]:
+        return "changed", (
+            f"tests/io/{COMMITTED.name} holds MATLAB's result of key {idx['key'][:12]}, the "
+            f"case's key is {key[:12]} (a changed case or helper): refresh it ({REFRESH})"
+        )
+    here = _tree_files(REFERENCES.inputs["py"].local())
+    want = idx["inputs"]["files"]
+    diff = sorted(f for f in set(here) | set(want) if here.get(f) != want.get(f))
+    if set(here) != set(want):
+        added, gone = sorted(set(here) - set(want)), sorted(set(want) - set(here))
+        return "changed", (
+            f"the case's input files are not the copy's (new {added[:3]}, gone {gone[:3]}): a "
+            f"changed case's inputs or versions, MATLAB's verdicts are unknown: refresh "
+            f"{COMMITTED.name} ({REFRESH})"
+        )
+    other = [f for f in diff if not f.startswith(("py7/", "py7.3/"))]
+    if other:
+        return "changed", (
+            f"write_mat or save_ascii writes other bytes in {len(other)} files that no library "
+            f"writes ({', '.join(other[:3])}{', ...' if len(other) > 3 else ''}): a changed "
+            f"writer or case input: refresh {COMMITTED.name} ({REFRESH})"
+        )
+    libs = ", ".join(f"{k} {v}" for k, v in _libraries().items())
+    ref_libs = ", ".join(f"{k} {v}" for k, v in idx["inputs"]["libraries"].items())
+    return "bytes", (
+        f"write_mat's bytes differ here from the reference platform's in {len(diff)} of "
+        f"{len(want)} files ({', '.join(diff[:3])}{', ...' if len(diff) > 3 else ''}; here "
+        f"{libs}; reference {ref_libs}), so MATLAB's load verdicts are not for these files"
+    )
+
+
+def _locked() -> bool:
+    return os.environ.get(LOCKED_ENV) == "1"
+
+
+def check_committed() -> Path:
+    """the committed copy, checked: made for the case's key (or, outside the locked environment,
+    for the key the case has with the reference platform's write_mat bytes), every listed file
+    there with its SHA-256 and no other, no absolute path in any, and the four outputs it gives
+    again (withheld files by their recorded hashes) with the hashes of MATLAB's result (the
+    store's, else the manifest's); fails the test otherwise"""
+    from petakit5d.testing.compare import vhash
+
+    where = f"tests/io/{COMMITTED.name}"
+    idx = committed_index()
+    state, why = key_state()
+    if state == "changed":
+        pytest.fail(why, pytrace=False)
+    if state == "bytes":
+        if _locked() or oracle.Store.from_env() is not None:
+            pytest.fail(
+                f"{why}; in the locked environment that is a changed write_mat: refresh it "
+                f"({REFRESH})",
+                pytrace=False,
+            )
+        entry = oracle.load_manifest(oracle.manifest_path(REFERENCES)).get(REFERENCES.id) or {}
+        if entry.get("key") != idx["key"]:
+            pytest.fail(
+                f"{where} and test_matfile.oracle.json are of other keys: refresh it ({REFRESH})",
+                pytrace=False,
+            )
+        if not oracle.same_commit(entry.get("oracle", ""), oracle.expected_commit()):
+            pytest.fail(f"{where}: the manifest is of another oracle commit", pytrace=False)
+        ref = oracle.Reference.from_manifest(entry)
+    else:
+        ref = oracle.reference(REFERENCES)  # fails on a stale manifest or another oracle commit
+    if ref.status != "ok" or ref.outputs is None:
+        pytest.fail(f"MATLAB's result of {REFERENCES.id} is an error", pytrace=False)
+    if idx.get("oracle") != ref.commit:
+        pytest.fail(
+            f"{where} was made with oracle {str(idx.get('oracle'))[:7]}, the reference is of "
+            f"{ref.commit[:7]}: refresh it ({REFRESH})",
+            pytrace=False,
+        )
+    withheld = idx["withheld"]
+    listed = {f: h for f, h in idx["files"] if f not in withheld} | idx["logs"]
+    present = {
+        p.relative_to(COMMITTED).as_posix()
+        for p in COMMITTED.rglob("*")
+        if p.is_file() and p.name not in _DESKTOP_FILES
+    } - {COMMITTED_INDEX}
+    bad = [f"missing {f}" for f in sorted(set(listed) - present)]
+    bad += [f"not listed {f}" for f in sorted(present - set(listed))]
+    bad += [
+        f"changed {f}"
+        for f in sorted(set(listed) & present)
+        if _sha256((COMMITTED / f).read_bytes()) != listed[f]
+    ]
+    if bad:
+        more = f" (and {len(bad) - 5} more)" if len(bad) > 5 else ""
+        pytest.fail(f"{where}: {'; '.join(bad[:5])}{more}: refresh it ({REFRESH})", pytrace=False)
+    got = [vhash(v) for v in _folder_outputs(COMMITTED, [f for f, _ in idx["files"]], withheld)]
+    want = [vhash(v) for v in ref.outputs]
+    for i, (g, w) in enumerate(zip(got, want, strict=True)):
+        if g != w:
+            pytest.fail(
+                f"{where} and its index do not give output {i + 1} of MATLAB's result "
+                f"(hash {g[:12]}, MATLAB's {w[:12]}): refresh it ({REFRESH})",
+                pytrace=False,
+            )
+    return COMMITTED
+
+
+def refresh_committed(forbid: re.Pattern | None = None) -> None:
+    """write the committed copy from the golden store's result of REFERENCES' current key: only
+    for the repository's oracle commit and the manifest's key; files with an absolute path (or a
+    match of ``forbid``) withheld; replaced in one rename"""
+    import shutil
+
+    store = oracle.Store.from_env()
+    if store is None:
+        raise SystemExit(f"no golden store ({oracle.ENV_GOLDEN} is not a folder)")
+    if not oracle.same_commit(store.commit, oracle.expected_commit()):
+        raise SystemExit(
+            f"the store is of oracle {store.commit[:7]}, the repository's is "
+            f"{oracle.expected_commit()[:7]} (tests/oracle_matlab/ORACLE_COMMIT)"
+        )
+    key = REFERENCES.key()
+    if not store.has(key):
+        raise SystemExit(
+            f"the store has no result of {REFERENCES.id} for key {key[:12]}: run orun.sh "
+            "tests/io/test_matfile.py first"
+        )
+    entry = oracle.load_manifest(oracle.manifest_path(REFERENCES)).get(REFERENCES.id) or {}
+    if entry.get("key") != key:
+        raise SystemExit("test_matfile.oracle.json is not of this key: run orun.sh -M first")
+    ref = store.load(key)
+    if ref.status != "ok":
+        raise SystemExit(f"MATLAB's result of {REFERENCES.id} is an error: {ref.error}")
+    from petakit5d.testing.compare import vhash
+
+    withheld = {}
+
+    def skip(name: str) -> bool:
+        return name in withheld
+
+    names, data = ref.outputs[0].items, ref.outputs[1].items
+    for n, b in zip(names, data, strict=True):
+        raw = b.data.tobytes(order="F")
+        hits = _scan(n.text(), raw, forbid)
+        if hits:
+            withheld[n.text()] = {"vhash": vhash(_column(raw)), "bytes": len(raw), "hits": hits}
+    new = COMMITTED.with_name(f".{COMMITTED.name}.new")
+    old = COMMITTED.with_name(f".{COMMITTED.name}.old")
+    for d in (new, old):
+        shutil.rmtree(d, ignore_errors=True)
+    new.mkdir()
+    try:
+        files = write_reference_folder(ref.outputs, new, skip)
+        for p in new.rglob("*"):  # the same scan on what was written: nothing may slip through
+            if p.is_file() and _scan(p.name, p.read_bytes(), forbid):
+                raise SystemExit(f"refusing to write {p.relative_to(new)}: it holds a path")
+        idx = {
+            "case": REFERENCES.id,
+            "key": key,
+            "oracle": ref.commit,
+            "matlab": ref.meta.get("matlab_version", ""),
+            "files": [[f, _sha256(b)] for f, b in files],
+            "withheld": {f: {k: w[k] for k in ("vhash", "bytes")} for f, w in withheld.items()},
+            "logs": {fn: _sha256((new / fn).read_bytes()) for fn in _LOGS},
+            "inputs": {
+                "tree": REFERENCES.inputs["py"].hash(),
+                "libraries": _libraries(),
+                "files": _tree_files(REFERENCES.inputs["py"].local()),
+            },
+        }
+        text = json.dumps(idx, indent=1, sort_keys=False)
+        (new / COMMITTED_INDEX).write_bytes((text + "\n").encode("utf-8"))
+        if COMMITTED.exists():
+            COMMITTED.rename(old)
+        new.rename(COMMITTED)
+    finally:
+        shutil.rmtree(new, ignore_errors=True)
+    shutil.rmtree(old, ignore_errors=True)
+    for f, w in withheld.items():
+        print(f"withheld {f}: {len(w['hits'])} path(s)")
+    print(f"wrote {len(files) - len(withheld) + len(_LOGS)} files of key {key[:12]} to {COMMITTED}")
+
+
+def _skip_withheld(rel: str, folder: Path) -> None:
+    """skip a test that needs a file of MATLAB's withheld from the copy (without the store)"""
+    if folder == COMMITTED and rel in committed_index()["withheld"]:
+        pytest.skip(
+            f"MATLAB's {rel} holds absolute paths (a function handle's file and MATLAB's folder): "
+            "not committed, read only with the golden store"
+        )
 
 
 @oracle.parametrize([REFERENCES])
 def test_matlab_references(case, tmp_path) -> None:
-    """MATLAB's side ran without an error (the reference exists for these cases and files)"""
-    if oracle.Store.from_env() is None:
-        pytest.skip("the MAT-file references need the golden store (cluster only)")
+    """MATLAB's side ran without an error (the reference exists for these cases and files; in
+    CI the manifest's key is the case's)"""
+    if oracle.Store.from_env() is None and not _locked():
+        state, why = key_state()
+        if state == "bytes":
+            pytest.skip(why)
     oracle.check(case, tmp_path)
+
+
+@pytest.mark.oracle
+def test_committed_references(tmp_path: Path) -> None:
+    """the committed copy of REFERENCES' outputs is MATLAB's current result: its key, its files
+    and their hashes (check_committed); with the store, byte for byte the store's (the withheld
+    files by their SHA-256)"""
+    folder = check_committed()
+    if oracle.Store.from_env() is None:
+        return
+    ref = oracle.reference(REFERENCES)
+    want = tmp_path / "store"
+    want.mkdir()
+    files = dict(write_reference_folder(ref.outputs, want))
+    idx = committed_index()
+    for f, w in idx["withheld"].items():
+        assert _sha256(files[f]) == dict(idx["files"])[f], f"withheld {f} differs from the store's"
+        assert _scan(f, files[f]), f"withheld {f} holds no path: it should be committed"
+        assert w["bytes"] == len(files[f])
+        (want / f).unlink()
+
+    def tree(d: Path) -> dict[str, bytes]:
+        return {
+            p.relative_to(d).as_posix(): p.read_bytes()
+            for p in d.rglob("*")
+            if p.is_file() and p.name != COMMITTED_INDEX and p.name not in _DESKTOP_FILES
+        }
+
+    got, exp = tree(folder), tree(want)
+    assert sorted(got) == sorted(exp), "the committed copy has other files than the store's"
+    diff = [f for f in sorted(exp) if got[f] != exp[f]]
+    assert not diff, f"files that differ from the store's: {diff[:5]}: refresh ({REFRESH})"
+
+
+@pytest.mark.oracle
+def test_committed_references_hold_no_paths() -> None:
+    """no committed file holds an absolute path, in ASCII, UTF-16 or compressed text (MATLAB's
+    function handles do: those files are withheld)"""
+    hits = {}
+    for p in sorted(COMMITTED.rglob("*")):
+        if p.is_file():
+            found = _scan(p.name, p.read_bytes())
+            if found:
+                hits[p.relative_to(COMMITTED).as_posix()] = found[:2]
+    assert not hits, f"files with absolute paths, never to be committed: {hits}"
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/opt/site/matlab/r2024b",
+        "/data/émile/x.m",
+        "/data/josé/x.m",
+        "\\\\lab-nfs\\projects\\embryo",
+        "C:\\x.m",
+        "D:\\data",
+        "C:\\Program Files\\MATLAB",
+        "/mnt/projects/real_lab_share/sample7",
+        "/mnt/projects/embryo_2024/../../srv/someone/x",
+    ],
+)
+def test_path_texts_finds_paths_in_bytes(text: str) -> None:
+    """the byte scan sees a path in UTF-8, UTF-16 (either byte alignment) and zlib streams"""
+    for raw in (
+        text.encode(),
+        text.encode("utf-16-le"),
+        b"\x07" + text.encode("utf-16-le"),
+        text.encode("utf-16-be"),
+        b"\x00\x01" + zlib.compress(b"xx" + text.encode("utf-16-le")) + b"\x00",
+        b"\x00\x01" + zlib.compress(text.encode()) + b"\x00",
+    ):
+        assert path_texts(raw), raw
+
+
+def test_path_texts_allows_the_placeholder_and_hdf5_names() -> None:
+    for raw in (b"/mnt/projects/embryo_2024/x.tif", b"/#refs#/b", b"/st_nested", b"a/b/c"):
+        assert not path_texts(raw), raw
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_path_texts_reads_char_values(version: str, tmp_path: Path) -> None:
+    """the char value scan of a MAT-file: a char matrix's rows (stored column by column, so no
+    byte scan sees them) and a path one folder deep (too common in bytes to look for there)"""
+    from petakit5d.io.matfile import write_mat
+
+    rows = ["/opt/site/x.m", "/opt/site/y.m"]
+    matrix = np.array([list(r) for r in rows], dtype="<U1")
+    for value in (matrix, "/sitefs", {"f": np.array(["\\\\nfs\\x"], dtype=object)}):
+        f = tmp_path / "v.mat"
+        write_mat(f, {"v": value}, version=version)
+        raw = f.read_bytes()
+        if value is matrix:
+            assert not path_texts(raw), "the byte scan should not see a column-major matrix"
+        assert path_texts(raw, mat=True), value
+    write_mat(f, {"v": "/mnt/projects/embryo_2024/x.tif", "w": "a/b"}, version=version)
+    assert not path_texts(f.read_bytes(), mat=True)
 
 
 @pytest.fixture(scope="module")
 def matlab_ref(tmp_path_factory) -> Path:
-    """MATLAB's results of REFERENCES from the golden store, as a folder: ml<version>/<case>.mat,
-    ascii/<case>.txt, save_log.txt and load_results.txt"""
+    """MATLAB's results of REFERENCES as a folder: ml<version>/<case>.mat, ascii/<case>.txt,
+    save_log.txt and load_results.txt; from the golden store, else (CI) the committed copy"""
     if oracle.Store.from_env() is None:
-        pytest.skip("the MAT-file references need the golden store (cluster only)")
+        return check_committed()
     ref = oracle.reference(REFERENCES)
     if ref.source != "store" or ref.status != "ok":
         pytest.fail(f"no MATLAB result of {REFERENCES.id} in the golden store", pytrace=False)
-    names, data, save_log, load_log = ref.outputs
     out = tmp_path_factory.mktemp("matfile_ref")
-    for n, b in zip(names.items, data.items, strict=True):
-        f = out / n.text()
-        f.parent.mkdir(parents=True, exist_ok=True)
-        f.write_bytes(b.data.tobytes(order="F"))
-    for fn, log in (("save_log.txt", save_log), ("load_results.txt", load_log)):
-        (out / fn).write_text("".join(f"{x.text()}\n" for x in log.items), encoding="utf-8")
+    write_reference_folder(ref.outputs, out)
     return out
 
 
@@ -1038,9 +1536,11 @@ def test_matlab_reads(case: MatCase, version: str, matlab_ref: Path) -> None:
     ref = matlab_ref
     if version not in case.ml:
         pytest.skip(f"MATLAB's -v{version} does not keep this value")
+    rel = f"ml{version}/{case.name}.mat"
+    _skip_withheld(rel, ref)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        got = read_mat(ref / f"ml{version}" / f"{case.name}.mat")
+        got = read_mat(ref / rel)
     assert list(got) == [case.name]
     assert_same(got[case.name], case.python(), f"{case.name} (MATLAB -v{version})")
 
@@ -1056,9 +1556,11 @@ def test_matlab_reads_by_name(case: MatCase, version: str, matlab_ref: Path) -> 
     ref = matlab_ref
     if version not in case.ml:
         pytest.skip(f"MATLAB's -v{version} does not keep this value")
+    rel = f"ml{version}/{case.name}.mat"
+    _skip_withheld(rel, ref)
     with warnings.catch_warnings():
         warnings.simplefilter("error")
-        got = read_mat(ref / f"ml{version}" / f"{case.name}.mat", [case.name])
+        got = read_mat(ref / rel, [case.name])
     assert list(got) == [case.name]
     assert_same(got[case.name], case.python(), f"{case.name} (MATLAB -v{version}, by name)")
 
@@ -1066,8 +1568,13 @@ def test_matlab_reads_by_name(case: MatCase, version: str, matlab_ref: Path) -> 
 @pytest.mark.oracle
 @pytest.mark.parametrize("case", [c for c in CASES if c.write], ids=lambda c: c.name)
 def test_matlab_loads(case: MatCase, matlab_ref: Path) -> None:
-    """MATLAB loads what write_mat writes: the MATLAB side's verdicts (load_results.txt)"""
+    """MATLAB loads what write_mat writes: the MATLAB side's verdicts (load_results.txt); outside
+    the locked environment skipped where write_mat's bytes differ from those MATLAB loaded"""
     ref = matlab_ref
+    if ref == COMMITTED and not _locked():
+        state, why = key_state()
+        if state == "bytes":
+            pytest.skip(why)
     verdicts = {}
     for line in (ref / "load_results.txt").read_text().splitlines():
         key, _, verdict = line.partition(" ")
@@ -1093,3 +1600,24 @@ def test_matlab_ascii(name, expr, value, opts, tmp_path: Path, matlab_ref: Path)
         warnings.simplefilter("ignore")
         save_ascii(fn, value, double="-double" in opts, tabs="-tabs" in opts)
     assert fn.read_bytes() == (ref / "ascii" / f"{name}.txt").read_bytes()
+
+
+if __name__ == "__main__":
+    import argparse
+
+    # as tests/conftest.py: the harness next to the tests (also with petakit5d installed)
+    os.environ.setdefault(
+        "PETAKIT5D_ORACLE_HARNESS", str(Path(__file__).resolve().parent.parent / "oracle_matlab")
+    )
+    ap = argparse.ArgumentParser(description=f"write {COMMITTED.name}/ from the golden store")
+    ap.add_argument("--refresh", action="store_true", required=True)
+    ap.add_argument(
+        "--forbid-file",
+        help="a file of regular expressions (one per line): files whose text "
+        "matches one are withheld too (a site's names, kept out of the repository)",
+    )
+    ns = ap.parse_args()
+    pats = []
+    if ns.forbid_file:
+        pats = [x for x in Path(ns.forbid_file).read_text().splitlines() if x.strip()]
+    refresh_committed(re.compile("|".join(pats), re.I) if pats else None)
