@@ -6,8 +6,9 @@ package moved into this repository. What waits for a decision of the user is mar
 
 ## Version and metadata
 
-- **Scheme:** PEP 440. The release candidates of Phase 1 are `0.1.0rc1`, `0.1.0rc2`, ...; the
-  release is `0.1.0`. The version lives in `src/petakit5d/_version.py` alone (`pyproject.toml`
+- **Scheme:** PEP 440. The first release is `1.0.0` (the user, 2026-12-03), after the release
+  candidates `1.0.0rc1`, `1.0.0rc2`, ...; between releases the version is the next one's `.dev0`.
+  The version lives in `src/petakit5d/_version.py` alone (`pyproject.toml`
   reads it), so a release changes that one line.
 - **Metadata** (`pyproject.toml`): license `BSD-3-Clause` with `LICENSE`,
   `THIRD_PARTY_NOTICES.md` and pocketfft's license in the wheel's `licenses/`; Python 3.11 and
@@ -340,7 +341,7 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    failure of that test is gone. CI installs the extra in every test job of the matrix
    (`testing.md`). Its Linux wheels must keep bundling the same libgomp file as cpp-tiff's and
    cpp-zarr's (record 0008, "Drift"): check it again whenever any of the three moves.
-2. **The version:** `src/petakit5d/_version.py` to `0.1.0rcN` (then `0.1.0`).
+2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the
    libraries are not part of the project), the GPU tests on a Volta, an A100-class and a Blackwell
