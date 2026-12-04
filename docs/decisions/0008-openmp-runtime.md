@@ -59,8 +59,8 @@ one of the modules, the others get the same runtime.
   next to the 1.7.3 wheels: one runtime in either import order. The 1.8.0 wheels (published
   2026-12-01) bundle the same file, byte for byte, in both packages and for every Python, and a
   build against them links and carries it (the tests below pass). So do cpp-tiff 1.8.1 and
-  cpp-zarr 1.8.1 and 1.8.2 (2026-12-03; the requirement since then is cpp-zarr 1.8.2 with
-  cpp-tiff 1.8.1): one SHA-256,
+  cpp-zarr 1.8.1, 1.8.2 (2026-12-03) and 1.8.3 (2026-12-04; the requirement since then is
+  cpp-zarr 1.8.3 with cpp-tiff 1.8.1): one SHA-256,
   `a43904e4fa297301d4640dc1bb3c8a3480b406f99e498eba9b1914b68aab604a`.
 - **Tests:** `tests/test_openmp_runtime.py`. It maps the runtimes in a fresh process, with our
   modules first and with the I/O packages first, each calling a region of 2 threads. It fails
