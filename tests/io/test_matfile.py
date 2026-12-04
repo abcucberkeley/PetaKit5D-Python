@@ -22,7 +22,7 @@ import os
 import re
 import warnings
 import zlib
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
 from pathlib import Path
 from typing import Any
 
@@ -1035,23 +1035,62 @@ REFRESH = (
     "with the golden store, after orun.sh -M tests/io/test_matfile.py: "
     "python tests/io/test_matfile.py --refresh"
 )
-# absolute paths (two folders deep) in a file's text, in ASCII, UTF-16 or zlib-compressed: a
-# MATLAB-saved file that has one is never committed; /mnt/projects/ is the cases' placeholder
-_PATH_TEXT = re.compile(
-    r"(?<![A-Za-z0-9_.~-])/(?!mnt/projects/)[A-Za-z0-9_.~-]+/[A-Za-z0-9_.~-]+"
-    r"|(?<![A-Za-z0-9])[A-Za-z]:\\+[A-Za-z0-9_. ~-]+\\"
-)
-_TEXT_RUNS = (
-    (re.compile(rb"[\x20-\x7e\t]{4,}"), "ascii"),
-    (re.compile(rb"(?:[\x20-\x7e]\x00){4,}"), "utf-16-le"),
-    (re.compile(rb"(?:\x00[\x20-\x7e]){4,}"), "utf-16-be"),
-)
+# Absolute paths in a MATLAB-saved file: a file that has one is never committed. The cases'
+# placeholder folder is the only one allowed. Two scans:
+# - its bytes: runs of text (ASCII and Latin letters), decoded as UTF-8 and UTF-16, in the file
+#   and every zlib stream in it, inflated (MAT -v7 variables, HDF5 chunks), for paths two
+#   folders deep, UNC and drive paths (one folder deep is too common there: an HDF5 file names
+#   its objects /name);
+# - its char values as read_mat reads them, by rows and by columns (MATLAB stores a char matrix
+#   column by column, so its rows are not contiguous bytes), for any absolute path.
+_ALLOWED_PATH = "/mnt/projects/embryo_2024/"
+_NAME = r"[^\s/\\\"'<>|*?\x00-\x1f\x7f�]"  # a folder name: anything but a separator
+_DRIVE_UNC = rf"|\\\\{_NAME}+\\|(?<![A-Za-z0-9]){'[A-Za-z]'}:\\{_NAME}"
+_BYTE_PATH = re.compile(rf"(?<![A-Za-z0-9_.~#-])/{_NAME}+/{_NAME}+(?:/{_NAME}*)*" + _DRIVE_UNC)
+_VALUE_PATH = re.compile(rf"(?<![\w.~#-])/{_NAME}+(?:/{_NAME}*)*" + _DRIVE_UNC)
+# runs of text (ASCII and Latin letters) in a buffer decoded whole as UTF-8 and as UTF-16 in
+# both byte orders and both alignments
+_TEXT_RUN = re.compile(r"[\x20-\x7e\t\u00a0-\u024f]{4,}")
+_DECODINGS = (("utf-8", 0), ("utf-16-le", 0), ("utf-16-le", 1), ("utf-16-be", 0), ("utf-16-be", 1))
 _ZLIB_HEADER = re.compile(rb"\x78[\x01\x5e\x9c\xda]")
 
 
-def path_texts(data: bytes, forbid: re.Pattern | None = None) -> list[str]:
-    """the absolute paths (and matches of ``forbid``) in a file's text: its ASCII and UTF-16
-    strings, and those of every zlib stream in it, inflated (MAT -v7 variables, HDF5 chunks)"""
+def _paths_in(text: str, rx: re.Pattern, forbid: re.Pattern | None) -> list[str]:
+    found = [
+        p
+        for p in (m.group() for m in rx.finditer(text))
+        if not (p.startswith(_ALLOWED_PATH) and "/.." not in p) and not p.startswith("/#refs#/")
+    ]
+    if forbid is not None:
+        found += [m.group() for m in forbid.finditer(text)]
+    return found
+
+
+def _char_texts(v: Any) -> Iterator[str]:
+    """every char value in a value read_mat returns: a matrix by rows and by columns"""
+    from petakit5d.io.matfile import StructArray
+
+    if isinstance(v, str):
+        yield v
+    elif isinstance(v, np.ndarray) and v.dtype.kind == "U":
+        a = v.reshape(v.shape[0] if v.ndim else 1, -1, order="F")
+        yield "\n".join("".join(r) for r in a)
+        yield "\n".join("".join(c) for c in a.T)
+    elif isinstance(v, np.ndarray) and v.dtype == object:
+        for x in v.flat:
+            yield from _char_texts(x)
+    elif isinstance(v, dict):
+        for k, x in v.items():
+            yield str(k)
+            yield from _char_texts(x)
+    elif isinstance(v, (list, tuple, StructArray)):
+        for x in v:
+            yield from _char_texts(x)
+
+
+def path_texts(data: bytes, forbid: re.Pattern | None = None, mat: bool = False) -> list[str]:
+    """the absolute paths (and matches of ``forbid``) in a file: in its bytes' text, inflated
+    zlib streams included, and (``mat``: a MAT-file) in its char values"""
     blobs = [data]
     for m in _ZLIB_HEADER.finditer(data):
         try:
@@ -1062,13 +1101,28 @@ def path_texts(data: bytes, forbid: re.Pattern | None = None) -> list[str]:
             blobs.append(out)
     found = []
     for b in blobs:
-        for rx, enc in _TEXT_RUNS:
-            for m in rx.finditer(b):
-                t = m.group().decode(enc)
-                found += [p.group() for p in _PATH_TEXT.finditer(t)]
-                if forbid is not None:
-                    found += [p.group() for p in forbid.finditer(t)]
+        for enc, off in _DECODINGS:
+            n = len(b) - off if enc == "utf-8" else (len(b) - off) // 2 * 2
+            for m in _TEXT_RUN.finditer(b[off : off + n].decode(enc, "replace")):
+                found += _paths_in(m.group(), _BYTE_PATH, forbid)
+    if mat:
+        import tempfile
+
+        from petakit5d.io.matfile import read_mat
+
+        with tempfile.TemporaryDirectory() as d:
+            f = Path(d) / "x.mat"
+            f.write_bytes(data)
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                values = read_mat(f)
+        for t in _char_texts(values):
+            found += _paths_in(t, _VALUE_PATH, forbid)
     return sorted(set(found))
+
+
+def _scan(name: str, data: bytes, forbid: re.Pattern | None = None) -> list[str]:
+    return path_texts(data, forbid, mat=name.endswith(".mat"))
 
 
 def _sha256(b: bytes) -> str:
@@ -1154,9 +1208,9 @@ def _libraries() -> dict[str, str]:
 
 @functools.cache
 def key_state() -> tuple[str, str]:
-    """('same', ''), ('bytes', why): the case's key differs from the copy's by the bytes
-    write_mat writes here alone (the cases, the helpers and the file names are the copy's), or
-    ('changed', why)"""
+    """('same', ''), ('bytes', why): the case's key differs from the copy's by the bytes of
+    write_mat's -v7 and -v7.3 files alone, the ones zlib and HDF5 write (the cases, the helpers,
+    the set of files and every other file are the copy's), or ('changed', why)"""
     idx = committed_index()
     key = REFERENCES.key()
     if key == idx["key"]:
@@ -1171,6 +1225,20 @@ def key_state() -> tuple[str, str]:
     here = _tree_files(REFERENCES.inputs["py"].local())
     want = idx["inputs"]["files"]
     diff = sorted(f for f in set(here) | set(want) if here.get(f) != want.get(f))
+    if set(here) != set(want):
+        added, gone = sorted(set(here) - set(want)), sorted(set(want) - set(here))
+        return "changed", (
+            f"the case's input files are not the copy's (new {added[:3]}, gone {gone[:3]}): a "
+            f"changed case's inputs or versions, MATLAB's verdicts are unknown: refresh "
+            f"{COMMITTED.name} ({REFRESH})"
+        )
+    other = [f for f in diff if not f.startswith(("py7/", "py7.3/"))]
+    if other:
+        return "changed", (
+            f"write_mat or save_ascii writes other bytes in {len(other)} files that no library "
+            f"writes ({', '.join(other[:3])}{', ...' if len(other) > 3 else ''}): a changed "
+            f"writer or case input: refresh {COMMITTED.name} ({REFRESH})"
+        )
     libs = ", ".join(f"{k} {v}" for k, v in _libraries().items())
     ref_libs = ", ".join(f"{k} {v}" for k, v in idx["inputs"]["libraries"].items())
     return "bytes", (
@@ -1288,7 +1356,7 @@ def refresh_committed(forbid: re.Pattern | None = None) -> None:
     names, data = ref.outputs[0].items, ref.outputs[1].items
     for n, b in zip(names, data, strict=True):
         raw = b.data.tobytes(order="F")
-        hits = path_texts(raw, forbid)
+        hits = _scan(n.text(), raw, forbid)
         if hits:
             withheld[n.text()] = {"vhash": vhash(_column(raw)), "bytes": len(raw), "hits": hits}
     new = COMMITTED.with_name(f".{COMMITTED.name}.new")
@@ -1299,7 +1367,7 @@ def refresh_committed(forbid: re.Pattern | None = None) -> None:
     try:
         files = write_reference_folder(ref.outputs, new, skip)
         for p in new.rglob("*"):  # the same scan on what was written: nothing may slip through
-            if p.is_file() and path_texts(p.read_bytes(), forbid):
+            if p.is_file() and _scan(p.name, p.read_bytes(), forbid):
                 raise SystemExit(f"refusing to write {p.relative_to(new)}: it holds a path")
         idx = {
             "case": REFERENCES.id,
@@ -1363,6 +1431,7 @@ def test_committed_references(tmp_path: Path) -> None:
     idx = committed_index()
     for f, w in idx["withheld"].items():
         assert _sha256(files[f]) == dict(idx["files"])[f], f"withheld {f} differs from the store's"
+        assert _scan(f, files[f]), f"withheld {f} holds no path: it should be committed"
         assert w["bytes"] == len(files[f])
         (want / f).unlink()
 
@@ -1386,24 +1455,61 @@ def test_committed_references_hold_no_paths() -> None:
     hits = {}
     for p in sorted(COMMITTED.rglob("*")):
         if p.is_file():
-            found = path_texts(p.read_bytes())
+            found = _scan(p.name, p.read_bytes())
             if found:
                 hits[p.relative_to(COMMITTED).as_posix()] = found[:2]
     assert not hits, f"files with absolute paths, never to be committed: {hits}"
 
 
-def test_path_texts_finds_hidden_paths() -> None:
-    """path_texts sees a path in ASCII, UTF-16 and zlib-compressed text, not the placeholders"""
-    p = "/opt/site/matlab/r2024b"
+@pytest.mark.parametrize(
+    "text",
+    [
+        "/opt/site/matlab/r2024b",
+        "/data/émile/x.m",
+        "/data/josé/x.m",
+        "\\\\lab-nfs\\projects\\embryo",
+        "C:\\x.m",
+        "D:\\data",
+        "C:\\Program Files\\MATLAB",
+        "/mnt/projects/real_lab_share/sample7",
+        "/mnt/projects/embryo_2024/../../srv/someone/x",
+    ],
+)
+def test_path_texts_finds_paths_in_bytes(text: str) -> None:
+    """the byte scan sees a path in UTF-8, UTF-16 (either byte alignment) and zlib streams"""
     for raw in (
-        p.encode(),
-        p.encode("utf-16-le"),
-        p.encode("utf-16-be"),
-        b"\x00\x01" + zlib.compress(b"xx" + p.encode("utf-16-le")) + b"\x00",
-        "C:\\Program Files\\MATLAB".encode("utf-16-le"),
+        text.encode(),
+        text.encode("utf-16-le"),
+        b"\x07" + text.encode("utf-16-le"),
+        text.encode("utf-16-be"),
+        b"\x00\x01" + zlib.compress(b"xx" + text.encode("utf-16-le")) + b"\x00",
+        b"\x00\x01" + zlib.compress(text.encode()) + b"\x00",
     ):
         assert path_texts(raw), raw
-    assert not path_texts(b"/mnt/projects/embryo_2024/x.tif /#refs#/b")
+
+
+def test_path_texts_allows_the_placeholder_and_hdf5_names() -> None:
+    for raw in (b"/mnt/projects/embryo_2024/x.tif", b"/#refs#/b", b"/st_nested", b"a/b/c"):
+        assert not path_texts(raw), raw
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+def test_path_texts_reads_char_values(version: str, tmp_path: Path) -> None:
+    """the char value scan of a MAT-file: a char matrix's rows (stored column by column, so no
+    byte scan sees them) and a path one folder deep (too common in bytes to look for there)"""
+    from petakit5d.io.matfile import write_mat
+
+    rows = ["/opt/site/x.m", "/opt/site/y.m"]
+    matrix = np.array([list(r) for r in rows], dtype="<U1")
+    for value in (matrix, "/sitefs", {"f": np.array(["\\\\nfs\\x"], dtype=object)}):
+        f = tmp_path / "v.mat"
+        write_mat(f, {"v": value}, version=version)
+        raw = f.read_bytes()
+        if value is matrix:
+            assert not path_texts(raw), "the byte scan should not see a column-major matrix"
+        assert path_texts(raw, mat=True), value
+    write_mat(f, {"v": "/mnt/projects/embryo_2024/x.tif", "w": "a/b"}, version=version)
+    assert not path_texts(f.read_bytes(), mat=True)
 
 
 @pytest.fixture(scope="module")

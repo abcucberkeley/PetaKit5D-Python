@@ -336,8 +336,10 @@ manifest's hashes cannot stand in for. A copy of them is committed in
 - **Files with absolute paths are never committed.** MATLAB saves a function handle with the
   file that defined it and its own install folder (figures and other objects can hold paths
   too), as UTF-16 text (`-v6`, `-v7.3`) or compressed (`-v7`), where `strings` does not see it.
-  The refresh scans every file's ASCII, UTF-16 and inflated zlib text and withholds each file
-  with an absolute path (other than the cases' `/mnt/projects/` placeholder); `references.json`
+  The refresh scans every file's text (decoded as UTF-8 and UTF-16, its zlib streams inflated)
+  and, in a `.mat` file, every char value read by rows and by columns (MATLAB stores a char
+  matrix column by column), and withholds each file with an absolute path (Unix, UNC or drive;
+  only the cases' placeholder `/mnt/projects/embryo_2024/` is allowed); `references.json`
   keeps a withheld file's SHA-256 and the hash of its element of MATLAB's output, so the copy
   is still checked in full against the manifest. Without the store, the tests that read a
   withheld file skip, saying so; with the store they read it there.
@@ -345,10 +347,13 @@ manifest's hashes cannot stand in for. A copy of them is committed in
 - **With the golden store** the tests read the store, and `test_committed_references` checks
   that the copy is the store's, byte for byte (withheld files by their SHA-256).
 - **Without the store** they read the copy, after checking that it is for the case's key and
-  that its files give the hashes of the manifest's outputs. A changed case or helper changes the
-  key and fails on every system. A key that differs only by the bytes `write_mat` writes (another
-  zlib, such as CPython 3.14's zlib-ng on Windows, or another HDF5 build) fails only in the
-  locked environment (the CI job installed from the hash-locked requirements, which sets
+  that its files give the hashes of the manifest's outputs. A changed MATLAB expression, version
+  list or helper, a changed set of input files, or other bytes in a `-v6` or ASCII input file
+  (written without zlib or HDF5: a changed `write_mat`, `save_ascii` or case input) fails on
+  every system. A key that differs only by the bytes of the `-v7` and `-v7.3` input files
+  (another zlib, such as CPython 3.14's zlib-ng on Windows, or another HDF5 build; but also a
+  change to how `write_mat` writes those two versions, so it is the locked job that catches
+  that) fails only in the locked environment (the CI job installed from the hash-locked requirements, which sets
   `PETAKIT5D_LOCKED_ENV=1`); elsewhere the tests still read MATLAB's files, and only MATLAB's
   load verdicts of `write_mat`'s files (and the case's own manifest check) skip, naming the
   differing files and library versions.
