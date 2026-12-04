@@ -18,9 +18,10 @@ decon.
   1.5, the data's z step ``dz sind(angle)``; ``dz`` for objective scans), for methods other than
   OMW cropped to its support (``crop_psf_support``); a PSF larger than the data is cropped to it
   (``crop_psf_to_data``, with MATLAB's warning) and, for file inputs, written as that psfgen
-  file if it is missing. (The decon tasks, ``decon_file`` and its large-file paths, first make a
-  missing psfgen file as the decon wrapper does, here where RLdecon would make its own:
-  ``task_psf``, ``make_task_psf``; parity row DC1.) Errors in these steps are
+  file if it is missing. (The decon tasks, ``decon_file`` and its large-file paths, read the
+  decon wrapper's file ``psfgen/<psf>_<RLMethod as given>.tif`` instead, and first make it as the
+  wrapper does where RLdecon would make its own: ``task_psf``, ``make_task_psf``; parity row
+  DC1.) Errors in these steps are
   printed and the PSF kept as far as it got, as MATLAB's ``try``/``catch``. OMW's back
   projector comes from ``omw_backprojector_files`` (R02's ``decon.backprojector``), cropped to
   the data likewise. Data in memory without an output file has no result folder: the PSF and
@@ -66,12 +67,16 @@ CPU whatever ``use_gpu`` says, as MATLAB); 'cudagen' raises MATLAB's error for t
 
 from __future__ import annotations
 
+import hashlib
 import os
+import threading
+import warnings
 from collections.abc import Callable
 from typing import Any, NamedTuple
 
 import numpy as np
 
+from petakit5d.core.forks import renew_in_child
 from petakit5d.params import Param, register
 
 __all__ = ["RLDeconResult", "rl_decon_file"]
@@ -284,17 +289,20 @@ def _prepare_psf(
     loc_uuid: str,
     threads: int,
     task_dz: float | None = None,
-) -> tuple[Any, str | None]:
-    """RLdecon's PSF block: (psf, psf file name without extension); psf None where MATLAB's
-    stays undefined (not a file name). ``task_dz`` (the decon tasks' ``task_psf``): a missing
-    generated PSF is made as the decon wrapper makes it, at this z step, and read instead of
-    RLdecon's own (DC1); if it can't be made, RLdecon's own path runs, as MATLAB's."""
+    task_method: str | None = None,
+) -> tuple[Any, str | None, np.ndarray | None]:
+    """RLdecon's PSF block: (psf, psf file name without extension, the PSF before its crop to
+    the data); psf None where MATLAB's stays undefined (not a file name). ``task_dz``
+    (the decon tasks' ``task_psf``): the generated PSF is the decon wrapper's,
+    ``<psf>_<task_method>.tif`` (the wrapper's RLMethod as given, in any case), made as the
+    wrapper makes it at this z step if it is missing, and read instead of RLdecon's own (DC1);
+    if it can't be made, RLdecon's own path runs, as MATLAB's."""
     from petakit5d import io
     from petakit5d.core.paths import fileparts
     from petakit5d.decon import psf as P
 
     if not isinstance(psf_fn, (str, os.PathLike)):
-        return None, None
+        return None, None, None
     psf_fn = os.fspath(psf_fn)
     _, psf_fsn, suffix = fileparts(psf_fn)
     if suffix == ".mat":
@@ -304,32 +312,48 @@ def _prepare_psf(
         v = read_mat(psf_fn, "psf")
         if "psf" not in v:
             raise _undefined("psf")
-        return from_matlab(np.asarray(v["psf"])), psf_fsn
+        return from_matlab(np.asarray(v["psf"])), psf_fsn, None
     if suffix != ".tif":
-        return np.zeros((0, 0), np.float64), psf_fsn  # MATLAB's dummy PSF []
+        return np.zeros((0, 0), np.float64), psf_fsn, None  # MATLAB's dummy PSF []
 
+    # (the tasks' generated PSF is the wrapper's file, named with its RLMethod as given; MATLAB's
+    # RLdecon looks for the lower-case name, which is another file on a case-sensitive file
+    # system. Without psf_gen the raw PSF is saved under MATLAB's lower-case name: not DC1's)
+    name = method
+    if task_dz is not None and task_method is not None and psf_gen:
+        name = str(task_method)
     psfgen_fn = None
     if (psf_gen or input_fn) and psfgen_path:
-        psfgen_fn = f"{psfgen_path}/{psf_fsn}_{method}.tif"
+        psfgen_fn = f"{psfgen_path}/{psf_fsn}_{name}.tif"
     psf = None
     there = psf_gen and psfgen_fn is not None and _exist(psfgen_fn)
     if psf_gen and psfgen_fn is not None and not there and task_dz is not None:
         # (a PSF the generation fails on, e.g. all zero: the error printed as MATLAB's catch
         # does, and RLdecon's own path below; a failed write or rename raises)
         _write_wrapper_psf(
-            psf_fn, psfgen_path, psf_fsn, method, dz_psf, task_dz, threads, lenient=True
+            psf_fn, psfgen_path, psf_fsn, name, dz_psf, task_dz, threads, lenient=True
         )
         there = _exist(psfgen_fn)
+    if there and task_dz is not None and task_method is not None and psf_gen:
+        # (the tasks' default: a file that is not the wrapper's PSF, e.g. MATLAB's cropped 'OMW'
+        # or a lone MATLAB task's own, is made again; DC1)
+        _renew_task_psf(psf_fn, psfgen_path, psf_fsn, name, dz_psf, task_dz, threads)
     if there:
         print(f"Load existing generated PSF {psfgen_fn} for {psf_fn} ...", flush=True)
-        try:
-            psf = _single(np.asarray(P.read_tiff_cached(psfgen_fn)), threads)
+        if task_dz is not None and task_method is not None and psf_gen:
+            # (the tasks' default: the wrapper's PSF or an error, never RLdecon's own; DC1)
+            psf = _single(np.asarray(P.read_tiff_retrying(psfgen_fn)), threads)
             psf_gen = False
-        except Exception as e:  # noqa: BLE001 (MATLAB's catch: disp(ME), read the raw PSF)
-            print(e, flush=True)
+        else:
+            try:
+                psf = _single(np.asarray(P.read_tiff_cached(psfgen_fn)), threads)
+                psf_gen = False
+            except Exception as e:  # noqa: BLE001 (MATLAB's catch: disp(ME), read the raw PSF)
+                print(e, flush=True)
     if psf is None:
         print(f"Load PSF {psf_fn} ...", flush=True)
         psf = _single(io.read_tiff(psf_fn, num_threads=threads), threads)
+    full = None
     try:
         if psf_gen:
             print(f"PSF generation for {psf_fn} ...", flush=True)
@@ -337,6 +361,7 @@ def _prepare_psf(
             if method != "omw":
                 psf = P.crop_psf_support(psf)
         if psf.ndim in (2, 3):
+            full = psf
             psf = P.crop_psf_to_data(psf, im_size)
         if input_fn and not _exist(psfgen_fn):
             from petakit5d.jobs.publish import remove_path, rename_no_replace
@@ -347,26 +372,193 @@ def _prepare_psf(
                 remove_path(tmp)
     except Exception as e:  # noqa: BLE001 (MATLAB's catch: disp(ME), the PSF as far as it got)
         print(e, flush=True)
-    return psf, psf_fsn
+    return psf, psf_fsn, full
 
 
-def wrapper_psf(raw: Any, dz_psf: float, dz: float, method: str, *, threads=None) -> np.ndarray:
+def wrapper_psf(
+    raw: Any, dz_psf: float, dz: float, method: str, *, threads=None, matlab_quirks: bool = False
+) -> np.ndarray:
     """XR_decon_data_wrapper's generated PSF: ``psf_gen_new(single(raw), dz_psf, dz, 1.5,
     'masked')``, the data's z step ``dz`` as it is (whatever ``skewed``, the deskew and the
-    rotation), cropped to its support for methods other than 'omw'"""
+    rotation), cropped to its support for methods other than OMW, whatever the name's case
+    (parity row DC1); ``matlab_quirks``: MATLAB's case-sensitive test, which crops 'OMW' too"""
     from petakit5d.core import dtypes
     from petakit5d.decon import psf as P
 
     raw = np.ascontiguousarray(dtypes.single(raw))
     psf = P.generate_psf(raw, float(dz_psf), float(dz), 1.5, "masked", threads=threads)
-    if method != "omw":
+    if (method if matlab_quirks else str(method).lower()) != "omw":
         psf = P.crop_psf_support(psf)
     return psf
 
 
+# the decon tasks' check of an existing PSF or OMW back projector file (default mode, DC1): the
+# file is the one this task would make if its relative L2 difference from it is at most this.
+# Measured: the same PSF made by MATLAB (the exact backend's bits) and on the permissive backend
+# differs by at most 5.4e-8 (the PSF) and 2.3e-7 (the back projector); PSFs that differ only in
+# a 5% noise by at least 0.011 (the PSF) and 0.044 (the back projector), other widths by 0.3; see
+# decon.md, DC1
+FILE_CHECK_REL_L2 = 1e-4
+
+# (file, its mtime and size, what it is checked against) -> the file passed the check
+_CHECKED: dict[tuple, bool] = {}
+_CHECKED_LOCK = threading.Lock()
+renew_in_child(globals(), _CHECKED_LOCK=threading.Lock)
+
+
+def _vol3(a: Any) -> np.ndarray:
+    """a 2D or 3D array as (z, y, x) (a one-plane volume reads back from its tiff as (y, x))"""
+    a = np.asarray(a)
+    return a.reshape(_psf_dims(a))
+
+
+def same_content(a: Any, b: Any, rel_l2: float = FILE_CHECK_REL_L2) -> bool:
+    """whether ``a`` is ``b`` within a relative L2 difference (shapes compared on three axes)"""
+    a3, b3 = _vol3(a), _vol3(b)
+    if a3.shape != b3.shape:
+        return False
+    a64 = a3.astype(np.float64).ravel()
+    b64 = b3.astype(np.float64).ravel()
+    if not (np.all(np.isfinite(a64)) and np.all(np.isfinite(b64))):
+        return False
+    nb = float(np.sqrt(np.dot(b64, b64)))
+    d = a64 - b64
+    nd = float(np.sqrt(np.dot(d, d)))
+    return nd <= rel_l2 * nb if nb > 0 else nd == 0
+
+
+def _file_key(path: str, what: tuple) -> tuple | None:
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return (os.path.abspath(path), st.st_mtime_ns, st.st_size, what)
+
+
+def _checked(key: tuple | None, test: Callable[[], bool]) -> bool:
+    """``test()``, once per process for an unchanged file"""
+    if key is not None:
+        with _CHECKED_LOCK:
+            if key in _CHECKED:
+                return _CHECKED[key]
+    ok = bool(test())
+    if key is not None:
+        with _CHECKED_LOCK:
+            if len(_CHECKED) > 256:
+                _CHECKED.clear()
+            _CHECKED[key] = ok
+    return ok
+
+
+def _warn_stale(message: str, identifier: str) -> None:
+    w = UserWarning(message)
+    w.identifier = identifier
+    warnings.warn(w, stacklevel=3)
+
+
+def _renew_task_psf(psf_fn, folder, psf_fsn, name, dz_psf, dz, threads) -> None:
+    """the decon tasks' default mode (DC1): an existing ``<folder>/<psf_fsn>_<name>.tif`` that
+    is not the wrapper's PSF (``wrapper_psf``, the default crop rule) within
+    ``FILE_CHECK_REL_L2`` is made again under a temporary name and replaces it (warning
+    ``petakit5d:decon:stalePsf``). A PSF the generation fails on leaves the file as it is."""
+    from petakit5d import io
+    from petakit5d.core.ids import get_uuid
+    from petakit5d.decon import psf as P
+    from petakit5d.jobs.publish import remove_path
+
+    final = f"{folder}/{psf_fsn}_{name}.tif"
+    want: list[np.ndarray] = []
+
+    def test() -> bool:
+        try:
+            raw = io.read_tiff(psf_fn, num_threads=threads)
+            want.append(wrapper_psf(raw, dz_psf, dz, name, threads=threads))
+        except Exception as e:  # noqa: BLE001 (MATLAB's catch: the file is read as it is)
+            print(e, flush=True)
+            return True
+        return same_content(P.read_tiff_retrying(final), want[0])
+
+    try:
+        st = os.stat(psf_fn)
+        raw_id: tuple = (os.path.abspath(psf_fn), st.st_mtime_ns, st.st_size)
+    except OSError:
+        raw_id = (psf_fn,)
+    if _checked(_file_key(final, ("psf", raw_id, float(dz_psf), float(dz), name)), test):
+        return
+    _warn_stale(
+        f"The generated PSF {final} is not the decon wrapper's PSF of {psf_fn}; it is made again.",
+        "petakit5d:decon:stalePsf",
+    )
+    tmp = f"{folder}/{psf_fsn}_{get_uuid()}.tif"
+    try:
+        io.write_tiff(want[0], tmp, num_threads=threads)
+    except BaseException:
+        remove_path(tmp)
+        raise
+    os.replace(tmp, final)
+
+
+def bp_shapes(psf_full: Any, data_shapes) -> set[tuple[int, int, int]]:
+    """the shapes a back projector of this PSF has in a file whose frames or batches have these
+    (z, y, x) shapes: the PSF's own, and the PSF cropped to each (``crop_psf_to_data``)"""
+    full = _psf_dims(np.asarray(psf_full))
+    out = {tuple(full)}
+    for s in data_shapes:
+        d = tuple(int(v) for v in s)
+        d = (1,) * (3 - len(d)) + d
+        out.add(tuple(min(p, n) for p, n in zip(full, d, strict=True)))
+    return out
+
+
+def _bp_check(
+    psf_full: np.ndarray, kw: dict, bp_path: str, shapes: set[tuple[int, int, int]]
+) -> Callable[[np.ndarray], bool]:
+    """the decon tasks' default mode (DC1): whether a back projector read from the folder is
+    the one of this PSF for this file: one of ``shapes`` (``bp_shapes``: the PSF as it is or
+    cropped to a frame or batch of the file, which MATLAB's batches and frames reuse from the
+    first one) and, within ``FILE_CHECK_REL_L2``, the back projector of the PSF cropped to it"""
+    from petakit5d.decon import backprojector as B
+    from petakit5d.decon import psf as P
+
+    full = _vol3(psf_full)
+    what = (
+        "bp",
+        hashlib.sha256(np.ascontiguousarray(full, dtype=np.float32).tobytes()).hexdigest(),
+        full.shape,
+        kw["wiener_alpha"],
+        kw["otf_cum_thresh"],
+        kw["skewed"],
+        kw["hann_win_bounds"],
+        tuple(sorted(shapes)),
+    )
+
+    def check(b: np.ndarray) -> bool:
+        b3 = _vol3(b)
+
+        def test() -> bool:
+            if tuple(b3.shape) not in shapes:
+                return False
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                cut = P.crop_psf_to_data(full, b3.shape)
+            want = B.generate_backprojector(
+                cut,
+                kw["wiener_alpha"],
+                kw["skewed"],
+                kw["otf_cum_thresh"],
+                hann_win_bounds=kw["hann_win_bounds"],
+            ).b_omw
+            return same_content(b3, want)
+
+        return _checked(_file_key(bp_path, what), test)
+
+    return check
+
+
 def make_task_psf(psf_fn: Any, decon_path: str, method: str, dz_psf, dz, *, threads=None) -> bool:
-    """The decon tasks' generated PSF ``<decon_path>/psfgen/<psf>_<method>.tif`` (the name their
-    RLdecon reads), made as XR_decon_data_wrapper makes it (``wrapper_psf``) if it is missing.
+    """The decon tasks' generated PSF ``<decon_path>/psfgen/<psf>_<method>.tif`` (the name the
+    wrapper writes and their RLdecon reads: ``method`` is the wrapper's RLMethod as given), made
+    as XR_decon_data_wrapper makes it (``wrapper_psf``) if it is missing.
     ``rl_decon_file`` with ``task_psf`` calls this where RLdecon would generate its own PSF
     (parity row DC1). For a tiff PSF and a result folder only. Written under a temporary name and
     renamed into place unless another writer was first. Returns whether it wrote it."""
@@ -416,14 +608,27 @@ def _write_wrapper_psf(psf_fn, folder, psf_fsn, method, dz_psf, dz, threads, len
     return True
 
 
-def _backprojector(psf, psfgen_path, psf_fsn, psf_fn, im_size, kw) -> np.ndarray:
+def _backprojector(
+    psf, psfgen_path, psf_fsn, psf_fn, im_size, kw, psf_full=None, shapes=None
+) -> np.ndarray:
     """the OMW back projector, from (or into) the psfgen folder; made without its files where
-    there is no folder (data in memory without an output file)"""
+    there is no folder (data in memory without an output file). ``psf_full`` (the decon tasks'
+    default mode, DC1: the PSF before its crop to the data): a back projector in the folder that
+    is not one of this PSF (``_bp_check``) is made again"""
     from petakit5d.decon import backprojector as B
     from petakit5d.decon import psf as P
 
     if psf is None:
         raise _undefined("psf")
+    bp_name = ""
+    if psfgen_path and psf_full is not None:
+        bp_name = B.backprojector_file_names(
+            psfgen_path,
+            _defined(psf_fsn, "psfFsn"),
+            kw["wiener_alpha"],
+            kw["otf_cum_thresh"],
+            kw["hann_win_bounds"],
+        )["bp"]
     if not psfgen_path:
         b = B.generate_backprojector(
             psf,
@@ -442,6 +647,7 @@ def _backprojector(psf, psfgen_path, psf_fsn, psf_fn, im_size, kw) -> np.ndarray
             kw["skewed"],
             kw["hann_win_bounds"],
             os.fspath(psf_fn),
+            check=None if psf_full is None else _bp_check(psf_full, kw, bp_name, shapes),
         ).b_omw
     return P.crop_psf_to_data(np.asarray(b), im_size)
 
@@ -635,9 +841,19 @@ def _matlab_out(r: RLDeconResult):
     Param(
         "task_psf",
         None,
-        "Without the generated PSF psfgen/<psf>_<RLMethod>.tif, make it as the decon wrapper "
-        "does (at dz) instead of RLdecon's own at dz sind(SkewAngle); the decon tasks set it "
-        "(decon.md DC1).",
+        "Read the decon wrapper's generated PSF psfgen/<psf>_<RLMethod>.tif, made as the "
+        "wrapper does (at dz; cropped unless the method is OMW, in any case) if it is missing, "
+        "instead of RLdecon's own at dz sind(SkewAngle); "
+        "True, or the wrapper's RLMethod as given (its file's name, in any case). The decon "
+        "tasks set it (decon.md DC1).",
+        python_only=True,
+    ),
+    Param(
+        "file_shapes",
+        None,
+        "With task_psf: the (z, y, x) shapes of the other frames or batches of the file (the "
+        "large-file functions set them); an OMW back projector in psfgen/ is reused only for the "
+        "PSF as it is or cropped to the data or one of them (decon.md DC1).",
         python_only=True,
     ),
     task="R05",
@@ -690,7 +906,8 @@ def rl_decon_file(
     psf_gen=True,
     uuid="",
     overlap_fcn=None,
-    task_psf: bool = False,
+    task_psf: bool | str = False,
+    file_shapes=None,
 ) -> RLDeconResult:
     """Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): see the
     module. Arrays are (z, y, x); boxes, sizes and MIP axes in (z, y, x)."""
@@ -794,7 +1011,7 @@ def rl_decon_file(
         psfgen_path = f"{decon_path}/psfgen/"
         _mkdir(psfgen_path)
 
-    psf, psf_fsn = _prepare_psf(
+    psf, psf_fsn, psf_full = _prepare_psf(
         psf_fn,
         psf_gen=bool(psf_gen),
         input_fn=input_fn,
@@ -806,6 +1023,7 @@ def rl_decon_file(
         loc_uuid=loc_uuid,
         threads=t,
         task_dz=dz if task_psf else None,
+        task_method=task_psf if isinstance(task_psf, str) else None,
     )
     opts = {
         "wiener_alpha": float(wiener_alpha),
@@ -815,7 +1033,13 @@ def rl_decon_file(
     }
     psf_b = None
     if method == "omw":
-        psf_b = _backprojector(psf, psfgen_path, psf_fsn, psf_fn, im_size, opts)
+        # (the tasks' default mode: a back projector of another PSF, left by a run with another
+        # PSF, e.g. MATLAB's on Linux with 'OMW', is made again; DC1)
+        full = psf_full if task_psf and psf is not None else None
+        shapes = None
+        if full is not None:
+            shapes = bp_shapes(full, [im_size, *(file_shapes or ())])
+        psf_b = _backprojector(psf, psfgen_path, psf_fsn, psf_fn, im_size, opts, full, shapes)
 
     own = False
     if rawdata is None:

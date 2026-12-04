@@ -725,6 +725,19 @@ def read_tiff_cached(path) -> np.ndarray:
     return im
 
 
+def read_tiff_retrying(path, wait: float = 0.5) -> np.ndarray:
+    """``read_tiff_cached``, tried once more after ``wait`` seconds if it fails (a file another
+    task is replacing, e.g. a stale file on a network file system); the second error raises.
+    The decon tasks' default mode reads its generated PSF and back projector so (DC1)."""
+    import time
+
+    try:
+        return read_tiff_cached(path)
+    except Exception:  # noqa: BLE001 (once more; the second error raises)
+        time.sleep(wait)
+        return read_tiff_cached(path)
+
+
 # ---------------------------------------------------------------------------------------------
 # XR_rotate_PSF
 # ---------------------------------------------------------------------------------------------

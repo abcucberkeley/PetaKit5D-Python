@@ -909,7 +909,8 @@ Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): s
 | `psfGen` | `psf_gen` | par |  | `true` | `True` | `@islogical` | Generate the PSF (psf_gen) or use it as it is. |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | uuid of the temporary names. |
 | `overlapFcn` | `overlap_fcn` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| isa(x, 'function_handle')` | Function run on the CPU while the GPU deconvolves; its output is returned. |
-| `task_psf` | `task_psf` | par |  | `false` | `False` |  | Without the generated PSF psfgen/<psf>_<RLMethod>.tif, make it as the decon wrapper does (at dz) instead of RLdecon's own at dz sind(SkewAngle); the decon tasks set it (decon.md DC1). (Python only) |
+| `task_psf` | `task_psf` | par |  | `false` | `False` |  | Read the decon wrapper's generated PSF psfgen/<psf>_<RLMethod>.tif, made as the wrapper does (at dz; cropped unless the method is OMW, in any case) if it is missing, instead of RLdecon's own at dz sind(SkewAngle); True, or the wrapper's RLMethod as given (its file's name, in any case). The decon tasks set it (decon.md DC1). (Python only) |
+| `file_shapes` | `file_shapes` | par |  | `[]` | `None` |  | With task_psf: the (z, y, x) shapes of the other frames or batches of the file (the large-file functions set them); an OMW back projector in psfgen/ is reused only for the PSF as it is or cropped to the data or one of them (decon.md DC1). (Python only) |
 
 ### `RLdecon_for_zarr_block` -> `petakit5d.decon.block.decon_zarr_block`
 
@@ -949,7 +950,9 @@ Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): s
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call. |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
 | `psfGen` | `psf_gen` | par |  | `true` | `True` | `@islogical` | Generate the PSF (psf_gen) or use it as it is. |
-| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF for a block without the decon wrapper's generated PSF file: RLdecon's own at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1). (Python only) |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF: the generated PSF looked for under the lower-case method name and, without it, RLdecon's own at dz sind(SkewAngle) in every batch instead of the decon wrapper's, and any OMW back projector in psfgen/ reused (decon.md DC1). (Python only) |
+| `wrapper_method` | `wrapper_method` | par |  | `[]` | `None` |  | The decon wrapper's RLMethod as given (any case), which names its generated PSF psfgen/<psf>_<RLMethod>.tif that the batches read (None: RLMethod; equal to RLMethod but for the case, else petakit5d:decon:wrapperMethod); the in-place controller passes it; checked, then not used with matlab_quirks (decon.md DC1). (Python only) |
+| `file_shapes` | `file_shapes` | par |  | `[]` | `None` |  | The (z, y, x) sizes of all batches of the file (the in-place controller passes them; None: these batches'): an OMW back projector in psfgen/ is reused only for the PSF as it is or cropped to one of them (decon.md DC1). (Python only) |
 
 ### `RLdecon_large_in_memory` -> `petakit5d.decon.large.decon_large_in_memory`
 
@@ -999,7 +1002,8 @@ Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): 
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Accepted; not used (the batches run without debug). |
 | `psfGen` | `psf_gen` | par |  | `true` | `True` | `@islogical` | Generate the PSF (psf_gen) or use it as it is. |
 | `useGPU` | `use_gpu` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| islogical(x)` | True: on a GPU (an error if none is usable); False: the CPU; None: a GPU if usable. |
-| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF for batches without the decon wrapper's generated PSF file: RLdecon's own at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1). (Python only) |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF: the generated PSF looked for under the lower-case method name and, without it, RLdecon's own at dz sind(SkewAngle) in every batch instead of the decon wrapper's, and any OMW back projector in psfgen/ reused (decon.md DC1). (Python only) |
+| `wrapper_method` | `wrapper_method` | par |  | `[]` | `None` |  | The decon wrapper's RLMethod as given (any case), which names its generated PSF psfgen/<psf>_<RLMethod>.tif that the batches read (None: RLMethod; equal to RLMethod but for the case, else petakit5d:decon:wrapperMethod); XR_RLdeconFrame3D passes it; checked, then not used with matlab_quirks (decon.md DC1). (Python only) |
 
 ### `RLdecon_large_in_place` -> `petakit5d.decon.large.decon_large_in_place`
 
@@ -1044,7 +1048,8 @@ Deconvolve a large zarr file in blocks, each written into the result (RLdecon_la
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file (CPU blocks, MIPs). |
 | `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the GPU blocks. |
-| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF for blocks without the decon wrapper's generated PSF file: RLdecon's own at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1). (Python only) |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF: the generated PSF looked for under the lower-case method name and, without it, RLdecon's own at dz sind(SkewAngle) in every batch of the blocks instead of the decon wrapper's, and any OMW back projector in psfgen/ reused (decon.md DC1). (Python only) |
+| `wrapper_method` | `wrapper_method` | par |  | `[]` | `None` |  | The decon wrapper's RLMethod as given (any case), which names its generated PSF psfgen/<psf>_<RLMethod>.tif that the blocks read (None: RLMethod; equal to RLMethod but for the case, else petakit5d:decon:wrapperMethod); XR_RLdeconFrame3D passes it; checked, then not used with matlab_quirks (decon.md DC1). (Python only) |
 
 ### `Rotate3D_data_wrapper` -> `petakit5d.sim.dataset.rotate_3d_dataset`
 
@@ -1822,6 +1827,7 @@ Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; passed on, ignored). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
 | `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the GPU jobs. |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSFs: the generated PSF cropped by a case-sensitive test ('OMW' is cropped, 'omw' not), and looked for in the tasks under the lower-case method name, without it (a method name not in lower case on a case-sensitive file system) RLdecon's own at dz sind(SkewAngle) instead of the wrapper's, and any OMW back projector in psfgen/ reused (decon.md DC1). (Python only) |
 
 ### `XR_deskew_rotate_data_wrapper` -> `petakit5d.deskew_rotate.dataset.deskew_rotate_dataset`
 
@@ -2925,7 +2931,7 @@ Deconvolve each file of a job (XR_RLdeconFrame3D): see the module. Sizes and MIP
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | Compiled mode (large files). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster config file (large files). |
 | `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | GPU cluster config file (large files). |
-| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF for a task without the decon wrapper's generated PSF file: RLdecon's own at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1). (Python only) |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's PSF: the generated PSF looked for under the lower-case method name, and without it RLdecon's own at dz sind(SkewAngle) instead of the decon wrapper's, and any OMW back projector in psfgen/ reused (decon.md DC1). (Python only) |
 
 ### `XR_rotate_PSF` -> `petakit5d.decon.psf.rotate_psf`
 

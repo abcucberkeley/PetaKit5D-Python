@@ -8,9 +8,13 @@ in Slurm jobs.
   dataset (removed first with ``overwrite``), made group-writable, with parameters.mat (v7.3) and
   parameters.json of the call (MATLAB's ``ip.Results``: the values as given).
 - **PSFs**: with ``psf_gen``, each PSF is cleaned and resampled to ``dz`` (psf_gen_new 'masked',
-  1.5) and, for methods other than OMW, cropped to its support (``crop_psf_support``), then
-  written to ``<result folder>/psfgen/<psf>_<RLMethod>.tif`` of each dataset (a temporary name,
-  then a rename). A PSF file that doesn't exist is an error.
+  1.5) and, for methods other than OMW in any case, cropped to its support
+  (``crop_psf_support``), then written to ``<result folder>/psfgen/<psf>_<RLMethod>.tif`` of each
+  dataset (a temporary name, then a rename). A PSF file that doesn't exist is an error. The
+  tasks read that file under the method name as given, whatever its case (parity row DC1).
+  MATLAB's crop test is case-sensitive (it crops for 'OMW'), and its tasks look for the
+  lower-case name, so on a case-sensitive file system a name such as 'OMW' makes them generate
+  their own PSF at ``dz sind(angle)``; ``matlab_quirks`` keeps both.
 - **Files**: XR_parseImageFilenames (``pipeline.filenames.parse_dataset_filenames``); a file's PSF,
   background, scale factor and (OMW) Wiener alpha and OTF threshold are those of the first channel
   pattern it matches (``regexpi``); iterations may be given per dataset. Results are
@@ -460,6 +464,16 @@ def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
     Param("mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; passed on, ignored)."),
     Param("configFile", "@ischar", "Cluster configuration file."),
     Param("GPUConfigFile", "@ischar", "Cluster configuration file of the GPU jobs."),
+    Param(
+        "matlab_quirks",
+        None,
+        "MATLAB's PSFs: the generated PSF cropped by a case-sensitive test ('OMW' is cropped, "
+        "'omw' not), and looked for in the tasks under the lower-case method name, without it "
+        "(a method name not in lower case on a case-sensitive file system) RLdecon's own at dz "
+        "sind(SkewAngle) instead of the wrapper's, and any OMW back projector in psfgen/ "
+        "reused (decon.md DC1).",
+        python_only=True,
+    ),
     keep_unmatched=True,
     task="R06",
 )
@@ -513,6 +527,7 @@ def decon_dataset(
     mcc_mode=False,
     config_file="",
     gpu_config_file="",
+    matlab_quirks: bool = False,
 ) -> None:
     """Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
     (z, y, x)."""
@@ -569,7 +584,9 @@ def decon_dataset(
         decon_paths.append(decon_path)
         _save_parameters(decon_path, pr)
 
-    _generate_psfs(psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid)
+    _generate_psfs(
+        psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid, matlab_quirks=matlab_quirks
+    )
 
     if large_file and large_method == "inplace":
         save_zarr = True
@@ -664,6 +681,7 @@ def decon_dataset(
         "save_16bit": bool(save_16bit),
         "batch_size": batch_size,
         "block_size": block_size,
+        "matlab_quirks": bool(matlab_quirks),
     }
     loop.run(settings)
 
@@ -682,9 +700,12 @@ def _hann_text(v: Any) -> str:
     return mat2str_comma(np.asarray(v, dtype=np.float64))
 
 
-def _generate_psfs(psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid) -> None:
+def _generate_psfs(
+    psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid, matlab_quirks=False
+) -> None:
     """the generated PSFs of each dataset (psfgen/<psf>_<RLMethod>.tif; the tasks make a missing
-    one with the same function, rl_file.make_task_psf)"""
+    one with the same function, rl_file.make_task_psf); cropped for methods other than OMW in
+    any case, or with ``matlab_quirks`` MATLAB's case-sensitive test (DC1)"""
     from petakit5d.core.paths import fileparts
     from petakit5d.decon.rl_file import wrapper_psf
 
@@ -695,7 +716,7 @@ def _generate_psfs(psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid) -
             continue
         print(f"PSF generation for {fn} ...", flush=True)
         fsn = fileparts(fn)[1]
-        psf = wrapper_psf(_read_single(fn), dz_psf, dz, method)
+        psf = wrapper_psf(_read_single(fn), dz_psf, dz, method, matlab_quirks=matlab_quirks)
         for data_path in paths:
             final = f"{data_path}/{decon_name}/psfgen/{fsn}_{method}.tif"
             _write_psfgen(psf, final, f"{data_path}/{decon_name}/psfgen/{fsn}_{uuid}.tif")
@@ -1003,6 +1024,9 @@ class _Loop:
             # (and the job log folder, so that the controller's block jobs log where the
             # caller's jobs do)
             func_str = func_str[:-1] + f",'jobLogDir','{s['job_log_dir']}')"
+        if s["matlab_quirks"]:
+            # (the port's parameter, after MATLAB's string)
+            func_str = func_str[:-1] + ",'matlab_quirks',true)"
         return func_str
 
     def _candidate(self, s, f, frame, func_str, task_id, rname, controller) -> dict[str, Any]:

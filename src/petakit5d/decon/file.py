@@ -25,13 +25,15 @@
   data), the next file is read while the GPU deconvolves (``overlap_fcn``), if it will be
   deconvolved in one piece, and handed to its own decon.
 
-With ``psf_gen``, the decon makes a missing generated PSF ``<decon_path>/psfgen/<psf>_<method>.tif``
-as the decon wrapper makes it (``rl_file.rl_decon_file``'s ``task_psf``: ``dz`` as the z step),
-so that a job started without the wrapper's file deconvolves with the wrapper's PSF and back
-projector; MATLAB's RLdecon generates its own at ``dz sind(angle)`` and saves that under the
-wrapper's name. ``matlab_quirks`` keeps MATLAB's (parity row DC1), as does a method name given in
-another case than lower case: the decon looks for the lower-case name, which is never the
-wrapper's file on a case-sensitive file system (MATLAB's own quirk, kept).
+With ``psf_gen``, the decon reads the decon wrapper's generated PSF
+``<decon_path>/psfgen/<psf>_<RLMethod>.tif`` (the method name as given, in any case, as the
+wrapper names it), and makes it as the wrapper does if it is missing (``rl_file.rl_decon_file``'s
+``task_psf``: ``dz`` as the z step), so that every job deconvolves with the wrapper's PSF and back
+projector, whatever the method name's case, the file system and how the job started (parity row
+DC1). MATLAB's RLdecon looks for the lower-case name and, without it, generates its own PSF at
+``dz sind(angle)`` and saves that under the lower-case name: a job started without the wrapper's
+file, and on a case-sensitive file system every job with a method name not in lower case.
+``matlab_quirks`` keeps MATLAB's.
 
 The background defaults to 100, the method name is lowercased, and the decon gets
 ``DSRCombined`` true and the defaults of RLdecon for what this function doesn't pass on.
@@ -298,8 +300,9 @@ def _large(name: str):
     Param(
         "matlab_quirks",
         None,
-        "MATLAB's PSF for a task without the decon wrapper's generated PSF file: RLdecon's own at "
-        "dz sind(SkewAngle) instead of the wrapper's (decon.md DC1).",
+        "MATLAB's PSF: the generated PSF looked for under the lower-case method name, and "
+        "without it RLdecon's own at dz sind(SkewAngle) instead of the decon wrapper's, and "
+        "any OMW back projector in psfgen/ reused (decon.md DC1).",
         python_only=True,
     ),
     task="R05",
@@ -378,10 +381,9 @@ def decon_file(
     if not psf_file:
         raise DeconFileError("", "You should provide a PSF file for the frame...\\n")
     method = str(rl_method).lower()
-    # the wrapper's generated PSF made by the decon if missing (DC1); not for a method name
-    # given in another case: the decon looks for the lower-case name, never the wrapper's file,
-    # and makes its own as MATLAB's
-    task_psf = not matlab_quirks and str(rl_method) == method
+    # the wrapper's generated PSF, named with the method as given, made by the decon if missing
+    # (DC1); MATLAB's (quirks) looks for the lower-case name and makes its own without it
+    task_psf: bool | str = False if matlab_quirks else str(rl_method)
     bg = 100 if background is None or np.size(background) == 0 else background
     if not uuid:
         uuid = get_uuid()
@@ -540,8 +542,10 @@ def decon_file(
             "uuid": uuid,
             "debug": debug,
             "psf_gen": psf_gen,
-            "matlab_quirks": not task_psf,
+            "matlab_quirks": bool(matlab_quirks),
         }
+        if not matlab_quirks and str(rl_method) != method:
+            common["wrapper_method"] = str(rl_method)
         if str(large_method).lower() == "inplace":
             _large("decon_large_in_place")(
                 frame_fullpaths=fn,
