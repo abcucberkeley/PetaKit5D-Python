@@ -14,9 +14,10 @@ package moved into this repository. What waits for a decision of the user is mar
   `THIRD_PARTY_NOTICES.md` and pocketfft's license in the wheel's `licenses/`; Python 3.11 and
   newer; the classifiers of the tested platforms and Pythons; `[project.urls]`: the repository
   (home page and source), its `docs/` on `main`, its issues and its releases (the changelog).
-- **Dependencies:** NumPy, SciPy, scikit-image, h5py, cpp-zarr and cpp-tiff. The floors of
-  cpp-zarr and cpp-tiff are 1.8.1 since 2026-12-01 (their zstd 1.6.0 security release), in both
-  `[project] dependencies` and `[build-system] requires`
+- **Dependencies:** NumPy, SciPy, scikit-image, h5py, cpp-zarr and cpp-tiff. The floors are
+  cpp-zarr 1.8.2 since 2026-12-03 (its Windows file handling, the whole-or-nothing `.zarray`
+  write and one zlib, zlib-ng 2.0.7) and cpp-tiff 1.8.1 since 2026-12-01 (its zstd 1.6.0 security
+  release), in both `[project] dependencies` and `[build-system] requires`
   (the Linux build links cpp-zarr's OpenMP runtime, below).
 
 ## Wheels
@@ -251,7 +252,7 @@ redistributable terms (the Visual Studio that builds them: 2026 on the windows-2
 | pillow (scikit-image's) | MIT-CMU | libjpeg-turbo, libpng, libtiff, libwebp, libavif, freetype, harfbuzz, brotli, lcms2, zlib, libXau, ... (permissive) |
 | packaging (scikit-image's) | Apache-2.0 OR BSD-2-Clause | - |
 | h5py | BSD-3-Clause | HDF5 (BSD-3-Clause-like), libaec and libsz (BSD-2-Clause) |
-| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
+| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in (cpp-zarr 1.8.2: zlib-ng 2.0.7, Zlib, in place of zlib 1.3.1), each listed in the wheel's `THIRD_PARTY_NOTICES.md`; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
 
 ### Optional extras
 
@@ -328,7 +329,13 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    file): their Linux wheels still bundle `libgomp-e985bcbb.so.1.0.0`, the same file, the OpenMP
    runtime tests pass against them, and the macOS crash of the 1.7.3 wheels is gone. Their 1.8.1
    (zstd 1.6.0, a security release) followed the same day, and the floors and the lock file moved
-   to it the same way.
+   to it the same way. **cpp-zarr 1.8.2** was published on 2026-12-03 (20 wheels, no sdist): on
+   Windows, files opened non-inheritable, moves and removes retried for up to 2 s and random
+   temporary names; on all systems a v2 `.zarray` that can't be written whole is an error and
+   the old file is kept; one zlib, zlib-ng 2.0.7 (Zlib license) in place of zlib 1.3.1. The floor
+   and the lock file moved to it the same day (the user's approval); cpp-tiff stays at 1.8.1.
+   Its Linux wheels still bundle `libgomp-e985bcbb.so.1.0.0`, the same file as cpp-tiff's 1.8.1
+   and cpp-zarr's 1.8.1 (one SHA-256), and the OpenMP runtime tests pass against it.
    **Parallel_Imaris_Writer 1.2.0** was published on PyPI on 2026-12-02, before petakit5d, which
    waits for it: the `imaris` extra requires `parallel-imaris-writer>=1.2.0`, and the install line
    that the Imaris conversion's error prints must work. It has wheels only (no sdist), 20 of them:
@@ -336,7 +343,7 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    Linux and macOS. Installed from PyPI into the pinned environment (the hashes in
    `requirements/linux-x86_64-py312-imaris.txt` are PyPI's), the Imaris tests and their oracle
    cases pass on the reference cluster with and without the golden store; its Linux wheel
-   bundles `libgomp-e985bcbb.so.1.0.0`, the same file as cpp-tiff's and cpp-zarr's 1.8.1 wheels
+   bundles `libgomp-e985bcbb.so.1.0.0`, the same file as cpp-tiff's 1.8.1 and cpp-zarr's 1.8.2 wheels
    (one SHA-256), and a process maps that one OpenMP runtime after a conversion, so the expected
    failure of that test is gone. CI installs the extra in every test job of the matrix
    (`testing.md`). Its Linux wheels must keep bundling the same libgomp file as cpp-tiff's and

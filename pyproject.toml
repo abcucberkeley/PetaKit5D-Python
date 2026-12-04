@@ -4,7 +4,7 @@ requires = [
     "nanobind>=2.4",
     # Linux: the modules link the OpenMP runtime of the cpp-zarr wheel, so that a process has one
     # (cmake/Pk5dOpenMP.cmake, docs/decisions/0008-openmp-runtime.md)
-    "cpp-zarr>=1.8.1,<2; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "cpp-zarr>=1.8.2,<2; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 build-backend = "scikit_build_core.build"
 
@@ -21,7 +21,7 @@ dependencies = [
     "numpy>=2.0",
     "scipy>=1.13",
     "scikit-image>=0.24",
-    "cpp-zarr>=1.8.1,<2",
+    "cpp-zarr>=1.8.2,<2",
     "cpp-tiff>=1.8.1,<2",
     "h5py>=3.11",
 ]
