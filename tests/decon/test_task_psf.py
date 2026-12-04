@@ -1054,8 +1054,9 @@ def test_a_lone_omw_task_at_dz_psf_uses_the_wrappers_crop(tmp_path):
     from petakit5d.io import read_tiff
 
     roots = {}
-    for method in ("OMW", "omw"):
-        d = _root(tmp_path, method + "_run")
+    # (folder names that differ in more than the case: one folder on macOS and Windows else)
+    for method, folder in (("OMW", "upper"), ("omw", "lower")):
+        d = _root(tmp_path, folder)
         _frame(d, "RLMethod", method, *_OMW_OPTS, dz=DZ_PSF)
         roots[method] = d
     g = "data/matlab_decon/psfgen/"
@@ -1079,13 +1080,22 @@ def _drop_result(d: str) -> None:
     os.remove(dec + "MIPs/" + FSN + "_MIP_z.tif")
 
 
-def test_a_stale_back_projector_is_made_again(tmp_path):
+@pytest.mark.parametrize("simulated", [False, True], ids=["fs", "simulated_insensitive"])
+def test_a_stale_back_projector_is_made_again(tmp_path, simulated):
     """a folder that MATLAB on Linux (here matlab_quirks) deconvolved with 'OMW' holds RLdecon's
     own PSF's back projector (29 planes); a default run into it reads the wrapper's PSF (16
     planes) and makes the back projector again (warning petakit5d:decon:staleBackProjector), so
     its files and result are a clean default run's. With matlab_quirks a back projector of
-    another PSF is reused, as MATLAB's"""
+    another PSF is reused, as MATLAB's. On a case-insensitive file system (macOS, Windows)
+    MATLAB's and quirks' tasks find the wrapper's file under the lower-case name, so the folder
+    holds the wrapper's PSF's back projector (16 planes), which the default reuses: the same
+    files as a clean default run there too (``simulated``: a second, lower-case name for the
+    wrapper's file during the quirks runs, as on such a file system)"""
     from petakit5d.io import read_tiff
+
+    # (RLdecon's own PSF at dz sind(angle) on a case-sensitive file system; the wrapper's else)
+    insensitive = case_insensitive(tmp_path)
+    own = 16 if insensitive or simulated else 29
 
     bp = "data/matlab_decon/psfgen/PSF_CamA_back_projector_alpha_0.005000_otf_cum_thresh_0.900000"
     bp += ".tif"
@@ -1093,9 +1103,10 @@ def test_a_stale_back_projector_is_made_again(tmp_path):
     run_wrapper(clean, "data/", *WRAPPER_BASE, *_OMW_UPPER, backend="permissive", lone=False)
     stale = _root(tmp_path, "stale")
     run_wrapper(
-        stale, "data/", *WRAPPER_BASE, *_OMW_UPPER, backend="permissive", lone=False, quirks=True
-    )
-    assert read_tiff(stale + bp).shape[0] == 29
+        stale, "data/", *WRAPPER_BASE, *_OMW_UPPER, backend="permissive", lone=False, quirks=True,
+        link_lower=simulated,
+    )  # fmt: skip
+    assert read_tiff(stale + bp).shape[0] == own
     _drop_result(stale)
     run_wrapper(stale, "data/", *WRAPPER_BASE, *_OMW_UPPER, backend="permissive", lone=False)
     assert read_tiff(stale + bp).shape[0] == 16
@@ -1105,11 +1116,15 @@ def test_a_stale_back_projector_is_made_again(tmp_path):
     with open(clean + bp, "rb") as f:
         before = f.read()
     run_wrapper(
-        clean, "data/", *WRAPPER_BASE, *_OMW_UPPER, backend="permissive", lone=False, quirks=True
-    )
+        clean, "data/", *WRAPPER_BASE, *_OMW_UPPER, backend="permissive", lone=False, quirks=True,
+        link_lower=simulated,
+    )  # fmt: skip
     with open(clean + bp, "rb") as f:
         assert f.read() == before
-    assert read_tiff(clean + "data/matlab_decon/psfgen/PSF_CamA_omw.tif").shape[0] == 29
+    # (the PSF quirks' tasks read: their own, or the wrapper's file under the other name; the
+    # simulation's second name is gone after the run)
+    used = "PSF_CamA_OMW.tif" if simulated and not insensitive else "PSF_CamA_omw.tif"
+    assert read_tiff(clean + "data/matlab_decon/psfgen/" + used).shape[0] == own
 
 
 def test_a_stale_back_projector_warns(tmp_path):
