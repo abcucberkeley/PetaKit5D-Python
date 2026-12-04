@@ -36,12 +36,13 @@ it returns, as it would hold the sequential loop's next read. The outputs are th
 sequential loop (the same decon of the same data): a CPU task, whose decon uses all its CPUs,
 keeps that loop.
 
-With ``psf_gen``, a batch's RLdecon that finds no generated PSF
-``<result folder>/psfgen/<psf>_<method>.tif`` (the decon wrapper's) makes it as the wrapper does
-(``rl_file.rl_decon_file``'s ``task_psf``: ``dz`` as the z step), so the block's PSF and OMW back
-projector are the wrapper's. MATLAB's block generates RLdecon's own PSF at ``dz sind(angle)`` in
-every batch instead (and an OMW back projector from it under the wrapper's name);
-``matlab_quirks`` keeps that (parity row DC1).
+With ``psf_gen``, a batch's RLdecon reads the decon wrapper's generated PSF
+``<result folder>/psfgen/<psf>_<RLMethod>.tif`` (``wrapper_method``, the wrapper's method name as
+given, which the in-place controller passes on; else the method) and makes it as the wrapper does
+if it is missing (``rl_file.rl_decon_file``'s ``task_psf``: ``dz`` as the z step), so the block's
+PSF and OMW back projector are the wrapper's. MATLAB's block looks for the lower-case name and
+without it generates RLdecon's own PSF at ``dz sind(angle)`` in every batch (and an OMW back
+projector from it under the wrapper's name); ``matlab_quirks`` keeps that (parity row DC1).
 
 Batch numbers are 0-based (the flag names keep MATLAB's 1-based numbers), boxes are ours
 (``(z0, y0, x0, z1, y1, x1)``, 0-based, end-exclusive). ``flip_zstack`` and ``fix_iter`` are
@@ -152,8 +153,26 @@ def _overlap_threads(use_gpu: bool) -> tuple[int, int] | None:
     Param(
         "matlab_quirks",
         None,
-        "MATLAB's PSF for a block without the decon wrapper's generated PSF file: RLdecon's own "
-        "at dz sind(SkewAngle) instead of the wrapper's (decon.md DC1).",
+        "MATLAB's PSF: the generated PSF looked for under the lower-case method name and, "
+        "without it, RLdecon's own at dz sind(SkewAngle) in every batch instead of the decon "
+        "wrapper's, and any OMW back projector in psfgen/ reused (decon.md DC1).",
+        python_only=True,
+    ),
+    Param(
+        "wrapper_method",
+        None,
+        "The decon wrapper's RLMethod as given (any case), which names its generated PSF "
+        "psfgen/<psf>_<RLMethod>.tif that the batches read (None: RLMethod; equal to RLMethod "
+        "but for the case, else petakit5d:decon:wrapperMethod); the in-place controller passes "
+        "it; checked, then not used with matlab_quirks (decon.md DC1).",
+        python_only=True,
+    ),
+    Param(
+        "file_shapes",
+        None,
+        "The (z, y, x) sizes of all batches of the file (the in-place controller passes them; "
+        "None: these batches'): an OMW back projector in psfgen/ is reused only for the PSF as "
+        "it is or cropped to one of them (decon.md DC1).",
         python_only=True,
     ),
     task="R07",
@@ -193,6 +212,8 @@ def decon_zarr_block(
     debug: bool = False,
     psf_gen: bool = True,
     matlab_quirks: bool = False,
+    wrapper_method: str | None = None,
+    file_shapes: Sequence[Sequence[int]] | None = None,
 ) -> list[bool] | None:
     """``RLdecon_for_zarr_block``: deconvolve the batches of a large zarr file into the result
     zarr and write the task's flag (see the module). Returns the batches' done flags (None if
@@ -203,6 +224,8 @@ def decon_zarr_block(
         _local_box,
         _rl_batch,
         _use_masks,
+        batch_shapes,
+        check_wrapper_method,
         masks_empty,
     )
     from petakit5d.io import ReadBuffer, get_image_dtype, read_zarr, write_zarr
@@ -211,6 +234,7 @@ def decon_zarr_block(
     from petakit5d.tools.mip import block_mips, save_block_mips
 
     del flip_zstack, fix_iter, uuid, debug
+    check_wrapper_method(wrapper_method, rl_method)
     t0 = time.perf_counter()
     zarr_fullpath = os.fspath(zarr_fullpath)
     decon_fullpath = os.fspath(decon_fullpath)
@@ -264,8 +288,13 @@ def decon_zarr_block(
         "edge_erosion": edge_erosion,
         "use_gpu": bool(use_gpu),
         "psf_gen": bool(psf_gen),
-        "task_psf": not matlab_quirks,
+        "task_psf": False if matlab_quirks else str(wrapper_method or rl_method),
     }
+    if not matlab_quirks:
+        # (the shapes of the file's batches, the controller's or these; DC1)
+        kw["file_shapes"] = (
+            [list(s) for s in file_shapes] if file_shapes else batch_shapes(in_boxes)
+        )
 
     n_b = len(inds)
     mips: list[list[np.ndarray] | None] = [None] * n_b

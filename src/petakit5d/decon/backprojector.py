@@ -1054,12 +1054,17 @@ def omw_backprojector_files(
     *,
     backend: str | None = None,
     threads: int | None = None,
+    check: Callable[[np.ndarray], bool] | None = None,
 ) -> BackProjectorFiles:
     """omw_backprojector_files: the back projector of ``psf`` from the psfgen folder, or made
     (``generate_backprojector`` with the default OTFAreaThresh and minIntThrsh) and saved there
     with the OTF, the OTF mask and, with ``save_figure`` and matplotlib, the figure (see the
     module). ``psf_fn`` names the PSF in the messages. Returns the back projector (a cached
-    read-only array when it was read) and the names of its three files."""
+    read-only array when it was read) and the names of its three files. ``check`` (the decon
+    tasks' default mode, parity row DC1; None: MATLAB's reuse of any file): whether a back
+    projector read from the folder is one of this PSF; one that is not was made from another PSF,
+    and is made again and replaces it, with its OTF and mask (warning
+    ``petakit5d:decon:staleBackProjector``)."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.decon.psf import read_tiff_cached
     from petakit5d.io import write_tiff
@@ -1068,9 +1073,26 @@ def omw_backprojector_files(
     names = backprojector_file_names(
         psfgen_path, psf_fsn, wiener_alpha, otf_cum_thresh, hann_win_bounds
     )
+    stale = False
     if os.path.exists(names["bp"]):
         print(f"Load existing OMW back projector {names['bp']} for {psf_fn} ...", flush=True)
-        return BackProjectorFiles(read_tiff_cached(names["bp"]), names["fsns"])
+        if check is None:
+            b = read_tiff_cached(names["bp"])
+        else:
+            from petakit5d.decon.psf import read_tiff_retrying
+
+            b = read_tiff_retrying(names["bp"])
+        if check is None or check(b):
+            return BackProjectorFiles(b, names["fsns"])
+        import warnings
+
+        w = UserWarning(
+            f"The OMW back projector {names['bp']} ({'x'.join(map(str, b.shape))}) was made "
+            f"from another PSF than {psf_fn}'s; it is made again."
+        )
+        w.identifier = "petakit5d:decon:staleBackProjector"
+        warnings.warn(w, stacklevel=2)
+        stale = True
     print(f"OMW back projector generation for {psf_fn} ...", flush=True)
     uuid = get_uuid()
     r = generate_backprojector(
@@ -1091,7 +1113,10 @@ def omw_backprojector_files(
         os.replace(tmp, names[key])
     tmp = _tmp_name(names["bp"], uuid)
     write_tiff(r.b_omw, tmp, num_threads=nt)
-    if not rename_no_replace(tmp, names["bp"]):
+    if stale:
+        # (the stale file is replaced in one rename; another writer's replacement is the same)
+        os.replace(tmp, names["bp"])
+    elif not rename_no_replace(tmp, names["bp"]):
         # another writer published the same back projector: keep it
         remove_path(tmp)
     return BackProjectorFiles(r.b_omw, names["fsns"])

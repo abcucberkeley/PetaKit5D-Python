@@ -14,10 +14,11 @@ is the batch's): the batches, their borders and their order are MATLAB's.
   ``<decon folder>/psfgen/<psf name>.tif`` if that is missing; the raw PSF without ``psf_gen``.
   The border is ``round((size + 10) / 2)`` per axis, at least ``edge_erosion + 1`` with an
   erosion. The PSF of the decon is the wrapper's generated PSF
-  ``<decon folder>/psfgen/<psf name>_<method>.tif``, which the first batch's RLdecon makes as the
-  decon wrapper makes it if it is missing (``rl_file.rl_decon_file``'s ``task_psf``). MATLAB's
-  RLdecon generates its own instead, per batch, with ``dz sind(|angle|)``; ``matlab_quirks``
-  keeps that (parity row DC1).
+  ``<decon folder>/psfgen/<psf name>_<RLMethod>.tif`` (``wrapper_method``, the wrapper's method
+  name as given, which ``decon_file`` passes; else the method), which the first batch's RLdecon
+  makes as the decon wrapper makes it if it is missing (``rl_file.rl_decon_file``'s
+  ``task_psf``). MATLAB's RLdecon looks for the lower-case name and without it generates its own,
+  per batch, with ``dz sind(|angle|)``; ``matlab_quirks`` keeps that (parity row DC1).
 - **In memory** (``decon_large_in_memory``): the file (tiff or zarr) is read whole (flipped in z
   with ``flip_zstack``); batches of ``batch_size`` (the block size is the batch size), not of
   the same size (``same_batch_size`` false), in MATLAB's order (y fastest, then x, then z); each
@@ -144,6 +145,27 @@ def _num(x: float) -> int | float:
 
 def _dtype(save_16bit: bool) -> np.dtype:
     return np.dtype(np.uint16) if save_16bit else np.dtype(np.float32)
+
+
+def batch_shapes(boxes: Any) -> list[list[int]]:
+    """the distinct (z, y, x) sizes of boxes (z0, y0, x0, z1, y1, x1)"""
+    out: set[tuple[int, int, int]] = set()
+    for b in np.asarray(boxes, dtype=np.int64).reshape(-1, 6).tolist():
+        out.add((b[3] - b[0], b[4] - b[1], b[5] - b[2]))
+    return [list(s) for s in sorted(out)]
+
+
+def check_wrapper_method(wrapper_method: Any, rl_method: Any) -> None:
+    """``wrapper_method`` (the decon wrapper's RLMethod as given, DC1) must be the method but
+    for the case: it names the generated PSF the batches read"""
+    if wrapper_method is None:
+        return
+    if str(wrapper_method).lower() != str(rl_method).lower():
+        raise DeconLargeError(
+            f"wrapper_method '{wrapper_method}' is not the method '{rl_method}' (but for the "
+            "case): it names the decon wrapper's generated PSF of that method.",
+            "petakit5d:decon:wrapperMethod",
+        )
 
 
 def _local_box(region: Sequence[int], batch: Sequence[int]) -> tuple[int, ...]:
@@ -484,8 +506,18 @@ def _rl_batch(
     Param(
         "matlab_quirks",
         None,
-        "MATLAB's PSF for batches without the decon wrapper's generated PSF file: RLdecon's own at "
-        "dz sind(SkewAngle) instead of the wrapper's (decon.md DC1).",
+        "MATLAB's PSF: the generated PSF looked for under the lower-case method name and, "
+        "without it, RLdecon's own at dz sind(SkewAngle) in every batch instead of the decon "
+        "wrapper's, and any OMW back projector in psfgen/ reused (decon.md DC1).",
+        python_only=True,
+    ),
+    Param(
+        "wrapper_method",
+        None,
+        "The decon wrapper's RLMethod as given (any case), which names its generated PSF "
+        "psfgen/<psf>_<RLMethod>.tif that the batches read (None: RLMethod; equal to RLMethod "
+        "but for the case, else petakit5d:decon:wrapperMethod); XR_RLdeconFrame3D passes it; "
+        "checked, then not used with matlab_quirks (decon.md DC1).",
         python_only=True,
     ),
     task="R07",
@@ -535,6 +567,7 @@ def decon_large_in_memory(
     psf_gen=True,
     use_gpu=None,
     matlab_quirks: bool = False,
+    wrapper_method: str | None = None,
 ) -> None:
     """Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): see the
     module. Sizes are (z, y, x)."""
@@ -550,6 +583,7 @@ def decon_large_in_memory(
 
     del edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj, err_thresh, overlap
     del cpu_max_mem, parse_cluster, debug, rotate
+    check_wrapper_method(wrapper_method, rl_method)
     t = _threads()
     frame = os.fspath(frame_fullpaths)
     psf_fn = os.fspath(psf_fullpath)
@@ -633,8 +667,11 @@ def decon_large_in_memory(
         "use_gpu": use_gpu,
         "psf_gen": bool(psf_gen),
         "edge_erosion": _num(erosion),
-        "task_psf": not matlab_quirks,
+        "task_psf": False if matlab_quirks else str(wrapper_method or rl_method),
     }
+    if not matlab_quirks:
+        # (the shapes of the batches, for the check of a back projector in psfgen/; DC1)
+        kw["file_shapes"] = batch_shapes(in_boxes)
     n = in_boxes.shape[0]
     done = [False] * n
     imout = np.zeros(im_size, dtype)
@@ -842,8 +879,18 @@ def in_place_controller_resources(
     Param(
         "matlab_quirks",
         None,
-        "MATLAB's PSF for blocks without the decon wrapper's generated PSF file: RLdecon's own at "
-        "dz sind(SkewAngle) instead of the wrapper's (decon.md DC1).",
+        "MATLAB's PSF: the generated PSF looked for under the lower-case method name and, "
+        "without it, RLdecon's own at dz sind(SkewAngle) in every batch of the blocks instead "
+        "of the decon wrapper's, and any OMW back projector in psfgen/ reused (decon.md DC1).",
+        python_only=True,
+    ),
+    Param(
+        "wrapper_method",
+        None,
+        "The decon wrapper's RLMethod as given (any case), which names its generated PSF "
+        "psfgen/<psf>_<RLMethod>.tif that the blocks read (None: RLMethod; equal to RLMethod "
+        "but for the case, else petakit5d:decon:wrapperMethod); XR_RLdeconFrame3D passes it; "
+        "checked, then not used with matlab_quirks (decon.md DC1).",
         python_only=True,
     ),
     task="R07",
@@ -888,6 +935,7 @@ def decon_large_in_place(
     config_file="",
     gpu_config_file="",
     matlab_quirks: bool = False,
+    wrapper_method: str | None = None,
 ) -> None:
     """Deconvolve a large zarr file in blocks, each written into the result (RLdecon_large_in_
     place): see the module. Sizes are (z, y, x)."""
@@ -902,6 +950,7 @@ def decon_large_in_place(
     from petakit5d.jobs.tasks import Task
     from petakit5d.tools import mip
 
+    check_wrapper_method(wrapper_method, rl_method)
     t = _threads()
     frame = os.fspath(frame_fullpaths)
     psf_fn = os.fspath(psf) if psf else ""
@@ -951,6 +1000,7 @@ def decon_large_in_place(
         border = border_size(np.shape(p), _scalar(edge_erosion))
         block = _size3(block_size, "block_size")
         in_boxes, out_boxes = in_place_batches(im_size, batch_size, block, border)
+        file_shapes = batch_shapes(in_boxes)
 
         if not os.path.isdir(tmp_path):
             n_chunks = 1
@@ -1024,6 +1074,13 @@ def decon_large_in_place(
                     mip_batch_size=mbs,
                     **values,
                     **({"matlab_quirks": True} if matlab_quirks else {}),
+                    **(
+                        {"wrapper_method": str(wrapper_method)}
+                        if wrapper_method and not matlab_quirks
+                        else {}
+                    ),
+                    # (the shapes of all batches, for the check of a back projector; DC1)
+                    **({} if matlab_quirks else {"file_shapes": file_shapes}),
                 )
             )
         inputs = [frame] * num_tasks

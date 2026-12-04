@@ -12,8 +12,13 @@ and single results, the default background, the method's case, a GPU job without
 and MATLAB's errors, all in the port's default mode (with ``dzPSF`` = ``dz`` the PSF that the
 port's task makes as the decon wrapper does, parity row DC1, is the PSF that MATLAB's task makes
 for itself: psf_gen_new resamples only for a coarser data step; tests/decon/test_task_psf.py has
-the other steps). Each runs on both CPU FFT backends (``.exact``: MATLAB's bits;
-``.permissive``: decision record 0006).
+the other steps). With the method's case ('Simplified'), the port's task names its PSF file as
+the wrapper does, ``psfgen/PSF_CamA_Simplified.tif``, and MATLAB's with the lower-case name (the
+same PSF here): ``frame.method_case`` maps that one name, ``frame.method_case.quirks`` (the port
+with ``matlab_quirks``) compares every file as it is. ``frame.psfgen_cached`` runs with
+``matlab_quirks``: its psfgen file is not the wrapper's PSF, which the default makes again.
+Each runs on both CPU FFT backends (``.exact``: MATLAB's bits; ``.permissive``: decision record
+0006).
 
 The pytest functions port DeconFrameTest's methods in intent: the GPU job's read-ahead, its CPU
 rerun for files that don't fit on the GPU, and the large-file switch run with stand-ins (a GPU
@@ -157,7 +162,7 @@ _CODE = (
 )
 
 
-def p_frame(d, files, xy, dz, decon_path, *opts, backend):
+def p_frame(d, files, xy, dz, decon_path, *opts, backend, quirks=False):
     from petakit5d import matlab
 
     if isinstance(files, (list, tuple)):
@@ -170,7 +175,9 @@ def p_frame(d, files, xy, dz, decon_path, *opts, backend):
             a[i + 1] = d + a[i + 1]
     rl.clear_otf_cache()
     with P.using(backend):
-        matlab.XR_RLdeconFrame3D(f, xy, dz, decon_path, *a)
+        matlab.XR_RLdeconFrame3D(
+            f, xy, dz, decon_path, *a, **({"matlab_quirks": True} if quirks else {})
+        )
     return []
 
 
@@ -194,9 +201,10 @@ BASE = [
 ]
 
 
-def frame_tree(single=False):
+def frame_tree(single=False, masks=()):
     return tree(
         ignore=[FIGURE],
+        masks=masks,
         per_file={
             "*_back_projector_*": PERMISSIVE_BP,
             "*_OTF.tif": PERMISSIVE_FFT,
@@ -250,6 +258,8 @@ def frame_cases(
     backends=BACKENDS,
     device="cpu",
     here=False,
+    quirks=False,
+    masks=(),
 ):
     res = []
     for be in backends:
@@ -261,11 +271,13 @@ def frame_cases(
                 args=[InPath("root"), files, XY, DZ, decon_path, *base, *opts],
                 nargout=0,
                 python=p_frame_here if here else p_frame,
-                py_kwargs={"backend": be},
+                py_kwargs={"backend": be, **({"quirks": True} if quirks else {})},
                 inputs={"root": Tree(root or make_root(), "root")},
                 expect_error=expect_error,
                 py_error=py_error,
-                tree=frame_tree(single) if be == "permissive" else tree(ignore=[FIGURE]),
+                tree=frame_tree(single, masks)
+                if be == "permissive"
+                else tree(ignore=[FIGURE], masks=masks),
             )
         )
     return res
@@ -285,7 +297,10 @@ CASES += frame_cases(
 )
 # psfGenFalseUsesTheRawPSF (a generated PSF of an earlier file in psfgen/)
 CASES += frame_cases("frame.psfgen_false", ["psfGen", False], root=make_root(psfgen=True))
-CASES += frame_cases("frame.psfgen_cached", [], root=make_root(psfgen=True))
+# (an earlier file's generated PSF that is not the decon wrapper's: MATLAB's task reads it as it
+# is, and so does matlab_quirks; the default makes the wrapper's again, decon.md DC1, tested in
+# test_task_psf.py)
+CASES += frame_cases("frame.psfgen_cached", [], root=make_root(psfgen=True), quirks=True)
 # savedErosionMaskCanBeReplaced, and the erosion in the decon
 _ZB = make_root(data=lambda s: zero_border(frame(s)))
 CASES += frame_cases("frame.mask", ["EdgeErosion", 2, "SaveMaskfile", True], root=_ZB)
@@ -327,7 +342,14 @@ CASES += frame_cases(
     root=make_root(frames=((FSN, 1), (FSN2, 2)), noisy=True),
     files=[FSN + ".tif", FSN2 + ".tif"],
 )
-CASES += frame_cases("frame.method_case", ["RLMethod", "Simplified"])
+# (the port's task reads and makes the wrapper's file, named with the method as given; MATLAB's
+# makes its own under the lower-case name: the same PSF at dzPSF = dz; DC1)
+CASES += frame_cases(
+    "frame.method_case",
+    ["RLMethod", "Simplified"],
+    masks=[(r"/psfgen/PSF_CamA_Simplified\.tif$", "/psfgen/PSF_CamA_simplified.tif")],
+)
+CASES += frame_cases("frame.method_case.quirks", ["RLMethod", "Simplified"], quirks=True)
 CASES += frame_cases("frame.background_default", ["Background", []])
 CASES += frame_cases("frame.single", ["save16bit", False], single=True)
 CASES += frame_cases("frame.zarr", ["saveZarr", True, "blockSize", [16, 32, 8]])
