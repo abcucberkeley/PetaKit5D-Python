@@ -264,7 +264,7 @@ redistributable terms (the Visual Studio that builds them: 2026 on the windows-2
 | `figures` | matplotlib | PSF-based (matplotlib's own) |
 | `n5` | numcodecs | MIT |
 | `formats` | nd2, czifile, imagecodecs | BSD-3-Clause |
-| `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`; 1.3.0: HDF5 2.3.0, zlib 1.4, the readers of cpp-tiff 1.8.1 and cpp-zarr 1.8.3, whose zlib-ng 2.0.7 it lists) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause (2.3.0; 1.14.6 had HDF5's BSD-3-Clause-style terms); the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
+| `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`; 1.3.1: HDF5 2.3.0, zlib 1.4, the readers of cpp-tiff 1.8.1 and cpp-zarr 1.8.4, whose zlib-ng 2.0.7 it lists) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause (2.3.0; 1.14.6 had HDF5's BSD-3-Clause-style terms); the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
 | `basic` | basicpy (with `--no-deps`), torch, torch-dct, hyperactive, pooch, pydantic, dask, tqdm | MIT; BSD-3-Clause; MIT; MIT; BSD-3-Clause; MIT; BSD-3-Clause; MPL-2.0 and MIT |
 | `test`, `dev` | pytest, pytest-timeout, ruff | MIT |
 
@@ -383,6 +383,19 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    and the same file size, datasets, chunks and filters in a direct conversion; parity
    `tools.md`). Its Linux wheel bundles the same `libgomp-e985bcbb.so.1.0.0` (one SHA-256), and
    the Imaris tests, their oracle cases and the one-runtime test pass against it.
+   **Parallel_Imaris_Writer 1.3.1**, a patch release, followed on 2026-12-07 (20 wheels, no sdist,
+   the same Pythons and systems), and the extra's floor, the imaris lock file (hashes PyPI's) and
+   the version the conversion requires at run time moved to it the same day (the user's choice,
+   the floor for the first release). It fails a conversion when the storage fails the read of a
+   Zarr chunk file that opened, where 1.3.0 could write the chunk the same thread had read before
+   it, without an error, and a Zarr read that failed for want of memory (or a folder in a chunk
+   file's place) no longer makes the next Zarr conversion in the process crash. It bundles the
+   readers of cpp-zarr 1.8.4 (the wheels' only changes against 1.3.0 are that reader, the
+   writer's library, the cpp-zarr license folder and the notices' cpp-zarr lines) and cpp-tiff
+   1.8.1. Its files equal 1.3.0's but for the writer's `Version` (the 28 oracle cases made again,
+   and direct conversions from TIFF and Zarr; parity `tools.md`), its Linux wheel bundles the same
+   `libgomp-e985bcbb.so.1.0.0` (one SHA-256), and the Imaris tests, their oracle cases and the
+   one-runtime test pass against it.
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the

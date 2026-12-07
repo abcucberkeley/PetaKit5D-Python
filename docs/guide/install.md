@@ -87,7 +87,7 @@ works, and a function that needs the extra says which one to install.
 | `figures` | `pip install ".[figures]"` | the figures of the decon wrappers (back projector and OTF masks), the MIP masks, the PSF and FSC plots, tile positions (`petakit5d.tools.figures`): matplotlib | matplotlib (PSF-based, permissive) |
 | `n5` | `pip install ".[n5]"` | N5 with blosc, MATLAB's N5 compression, and zstd before Python 3.14 (`petakit5d.io.n5`): numcodecs | MIT |
 | `formats` | `pip install ".[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
-| `imaris` | `pip install ".[imaris]"` | the Imaris conversion (`petakit5d.tools.imaris_conversion_dataset`, [imaris.md](imaris.md)): Parallel_Imaris_Writer 1.3.0 or newer | Apache-2.0 |
+| `imaris` | `pip install ".[imaris]"` | the Imaris conversion (`petakit5d.tools.imaris_conversion_dataset`, [imaris.md](imaris.md)): Parallel_Imaris_Writer 1.3.1 or newer | Apache-2.0 |
 | `basic` | `pip install ".[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
 | `gpu` | `pip install ".[gpu]"` | the GPU paths (deconvolution, its OTFs and back projectors): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8 ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's CUDA license for the CUDA libraries |
 | `test` | `pip install ".[test]"` | pytest, to run the test suite | MIT |

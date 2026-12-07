@@ -272,8 +272,8 @@ with the UCRT where it finds it, and MSVC otherwise:
   working with either separator; Linux and macOS are unchanged (`\` is an ordinary character in
   their file names and is left alone). MATLAB on Windows gives `\` from `fullfile`, `dir` and
   `pwd`, and Parallel_Imaris_Writer's file finder joined a folder and a name with `\` before
-  1.3.0 (1.3.0, the `imaris` extra's floor, gives `/`, except in a folder that starts with
-  `\\?\` or `\\.\`); the port writes `/` there.
+  1.3.0 (1.3.0 and later, 1.3.1 the `imaris` extra's floor among them, give `/`, except in a
+  folder that starts with `\\?\` or `\\.\`); the port writes `/` there.
   - **Where it applies.** A path parameter (by its MATLAB name: names ending in `Path`,
     `Paths`, `Dir`, `DirName`, `DirStr`, `Fullpath`, `Fullname`, `Filename`, `File`, `Fn`,
     `Folder` and their plurals, and a few others such as the flat-field and PSF images) reaches
