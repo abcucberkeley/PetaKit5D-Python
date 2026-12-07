@@ -60,8 +60,8 @@ one of the modules, the others get the same runtime.
   2026-12-01) bundle the same file, byte for byte, in both packages and for every Python, and a
   build against them links and carries it (the tests below pass). So do cpp-tiff 1.8.1 and
   cpp-zarr 1.8.1, 1.8.2 (2026-12-03), 1.8.3 (2026-12-04) and 1.8.4 (2026-12-07; the requirement
-  since then is cpp-zarr 1.8.4 with cpp-tiff 1.8.1), and Parallel_Imaris_Writer 1.2.0 and 1.3.0:
-  one SHA-256,
+  since then is cpp-zarr 1.8.4 with cpp-tiff 1.8.1), and Parallel_Imaris_Writer 1.2.0, 1.3.0 and
+  1.3.1 (2026-12-07): one SHA-256,
   `a43904e4fa297301d4640dc1bb3c8a3480b406f99e498eba9b1914b68aab604a`.
 - **Tests:** `tests/test_openmp_runtime.py`. It maps the runtimes in a fresh process, with our
   modules first and with the I/O packages first, each calling a region of 2 threads. It fails
@@ -82,7 +82,7 @@ one of the modules, the others get the same runtime.
   but has two runtimes again until it is rebuilt against the new one; the test reports it. The
   same split would come between cpp-zarr and cpp-tiff if they were released from different
   images, and with Parallel_Imaris_Writer (the `imaris` extra), whose Linux wheel bundles the same
-  file since 1.2.0 (1.3.0, the extra's floor since 2026-12-07, too): its releases must come from the same image as cpp-zarr's and cpp-tiff's, or a
+  file since 1.2.0 (1.3.0 and 1.3.1, the extra's floor since 2026-12-07, too): its releases must come from the same image as cpp-zarr's and cpp-tiff's, or a
   process that converts to Imaris has two runtimes (and the fork guard of 0012 doesn't cover the
   second). The CI's unpinned Linux job takes the newest of all three, so its one-runtime test
   turns red when one of them moves.

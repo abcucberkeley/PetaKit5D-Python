@@ -1,7 +1,7 @@
 """The Imaris conversion (petakit5d.tools.imaris, task B01).
 
 Oracle cases against MATLAB's XR_imaris_conversion_data_wrapper run with Parallel_Imaris_Writer
-1.3.0's command line as its converter (``converterPath``, through a launcher that MATLAB's code
+1.3.1's command line as its converter (``converterPath``, through a launcher that MATLAB's code
 writes): TIFF and MATLAB's zarr series of two channels and time points, a box, MATLAB's
 defaults, voxel and block sizes that are not short decimals, each type PIW writes, time stamps
 in the names, two resolution levels, the patterns' order, the result folder's options, an
@@ -137,7 +137,7 @@ def first_name(cam="CamA", t=0, stamps=None):
 class FakePIW:
     """records find_input_files and convert_to_ims; the conversion writes a small file"""
 
-    __version__ = "1.3.0"
+    __version__ = "1.3.1"
 
     def __init__(self):
         self.calls = []
@@ -213,13 +213,14 @@ def mp(path) -> str:
 
 
 # ---------------------------------------------------------------------------------------------
-# oracle cases: MATLAB's wrapper with PIW 1.3.0's command line (converterPath: a launcher)
+# oracle cases: MATLAB's wrapper with PIW 1.3.1's command line (converterPath: a launcher)
 # ---------------------------------------------------------------------------------------------
 
 # the release whose command line made the references: MATLAB stops unless the converter on its
 # PATH is that release (asked of the Python beside the console script), and the version is in
-# the code, so in the cases' keys (1.2.0's references stay in the store under their keys)
-PIW_VERSION = "1.3.0"
+# the code, so in the cases' keys (1.2.0's and 1.3.0's references stay in the store under their
+# keys)
+PIW_VERSION = "1.3.1"
 # MATLAB's system() puts MATLAB's libraries first in LD_LIBRARY_PATH; the console script's Python
 # (with NumPy) needs the system's libstdc++, so the converter runs through a launcher without it
 # (in /dev/shm: its path goes into parameters.json, and the job's temporary folder has the user's
@@ -603,6 +604,26 @@ def test_zarr_input(tmp_path, layout):
 
 
 @needs_piw
+def test_a_zarr_chunk_file_that_cannot_be_read_fails_the_conversion(tmp_path):
+    # a chunk file cut to half its bytes (a decoding failure on every system): PIW fails the
+    # conversion, and the wrapper raises with its message, leaving no Imaris file, no temporary
+    # file and no timepoints.txt
+    path = dataset(tmp_path, series("zarr", layout="native", tag="cr"))
+    arr = Path(path) / f"{first_name('CamB', t=1)}.zarr"
+    chunks = sorted(p for p in arr.rglob("*") if p.is_file() and not p.name.startswith("."))
+    cut = chunks[len(chunks) // 2]
+    cut.write_bytes(cut.read_bytes()[: cut.stat().st_size // 2])
+    with pytest.raises(imaris.ImarisError, match=re.escape(arr.name)) as e:
+        convert(path, "zarr")
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert sorted(p.name for p in (Path(path) / "imaris").iterdir()) == [
+        "parameters.json",
+        "parameters.mat",
+    ]
+    assert sorted(p.name for p in Path(path).iterdir() if p.suffix != ".zarr") == ["imaris"]
+
+
+@needs_piw
 def test_native_zarr_equals_matlab_zarr_of_the_oracle_cases(tmp_path):
     # the oracle cases tie MATLAB's zarr (conv.zarr.series, conv.zarr.bbox) to MATLAB's run
     from petakit5d.testing.content import ims_content
@@ -708,7 +729,7 @@ def test_a_second_writer_keeps_the_published_result(tmp_path):
     not os.path.exists("/proc/self/maps"), reason="mapped libraries are read from /proc"
 )
 def test_one_openmp_runtime_after_a_conversion(tmp_path):
-    # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux: 1.3.0's,
+    # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux: 1.3.1's,
     # cpp-tiff 1.8.1's and cpp-zarr 1.8.4's bundle libgomp-e985bcbb.so.1.0.0), so the process
     # maps one OpenMP runtime
     path = dataset(tmp_path, series("tif", nt=1, tag="gomp"))
@@ -1274,11 +1295,11 @@ def test_an_older_piw_is_refused(monkeypatch):
 
     old = types.ModuleType("parallel_imaris_writer")
     monkeypatch.setitem(sys.modules, "parallel_imaris_writer", old)
-    for found in ("1.1.0", "1.2.0"):
+    for found in ("1.1.0", "1.2.0", "1.3.0"):
         old.__version__ = found
-        with pytest.raises(ImportError, match=rf"1\.3\.0 or newer \(found {re.escape(found)}\)"):
+        with pytest.raises(ImportError, match=rf"1\.3\.1 or newer \(found {re.escape(found)}\)"):
             imaris._piw()
-    old.__version__ = "1.3.0"
+    old.__version__ = "1.3.1"
     assert imaris._piw() is old
     assert imaris._version("1.2.0rc1") == (1, 2, 0) and imaris._version("2.0") == (2, 0)
 

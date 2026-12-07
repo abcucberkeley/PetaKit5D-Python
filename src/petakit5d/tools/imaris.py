@@ -3,7 +3,7 @@ Parallel_Imaris_Writer's Python API.
 
 Each dataset (a folder, or several folders of one dataset) becomes one ``.ims`` file in
 ``<data path>/<result_dir_name>/``, named after the first file of MATLAB's listing: one task of
-the job framework per dataset, which calls ``parallel_imaris_writer.convert_to_ims`` (PIW 1.3.0
+the job framework per dataset, which calls ``parallel_imaris_writer.convert_to_ims`` (PIW 1.3.1
 or newer, the ``imaris`` extra) where MATLAB runs the converter's command line. The command line
 is not used: it reads every input as ``(y, x, z)``, which is wrong for the port's ``(z, y, x)``
 zarr arrays.
@@ -20,7 +20,7 @@ written into each result folder; the file is written under a temporary name with
 uuid (``<name>_<uuid>.ims``) and published as ``<name>.ims``; ``timepoints.txt`` lists the
 folders and the files of each channel, as the command line writes it.
 
-Differences, by design (``docs/parity/tools.md``): the file is PIW 1.3.0's, not the bundled
+Differences, by design (``docs/parity/tools.md``): the file is PIW 1.3.1's, not the bundled
 1.1.0 converter's (the image's true size, the channels named after their patterns, the time
 points from the file names, PIW's Creator and Version); a box works with TIFF input as with zarr
 (MATLAB refuses it because the bundled converter cropped TIFF wrong); ``converter_path`` must be
@@ -52,8 +52,9 @@ __all__ = [
 ]
 
 # the release the port requires (the imaris extra's floor): 1.2.0 brought the Python API the port
-# calls, 1.3.0 the paths with '/' on Windows and HDF5 2.3.0
-MIN_PIW_VERSION = (1, 3, 0)
+# calls, 1.3.0 the paths with '/' on Windows and HDF5 2.3.0, 1.3.1 an error where a failed read of a
+# zarr chunk file gave the chunk read before it
+MIN_PIW_VERSION = (1, 3, 1)
 _INSTALL = 'pip install "petakit5d[imaris]"'
 _SIZE_MISMATCH = "XR_imaris_conversion_data_wrapper:sizeMismatch"
 # the classes PIW converts (MATLAB's names)
@@ -142,7 +143,7 @@ def _need(found: str = "") -> str:
 
 
 def _piw():
-    """the module ``parallel_imaris_writer``, 1.3.0 or newer, or an ImportError that says how to
+    """the module ``parallel_imaris_writer``, 1.3.1 or newer, or an ImportError that says how to
     install it (tests replace this function with a stand-in)"""
     try:
         import parallel_imaris_writer as piw

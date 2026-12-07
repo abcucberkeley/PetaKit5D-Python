@@ -6,13 +6,13 @@ Parallel_Imaris_Writer's Python API, where MATLAB runs the converter's command l
 
 ## Install
 
-The conversion needs Parallel_Imaris_Writer 1.3.0 or newer, the `imaris` extra:
+The conversion needs Parallel_Imaris_Writer 1.3.1 or newer, the `imaris` extra:
 
 ```
 pip install "petakit5d[imaris]"
 ```
 
-Parallel_Imaris_Writer 1.3.0 is on PyPI as wheels for CPython 3.9 to 3.14 on Linux x86-64
+Parallel_Imaris_Writer 1.3.1 is on PyPI as wheels for CPython 3.9 to 3.14 on Linux x86-64
 (manylinux_2_28), macOS ARM (13 or newer) and Windows x86-64, and for the free-threaded 3.14t on
 Linux and macOS, so the extra installs wherever petakit5d does.
 
@@ -131,11 +131,11 @@ may stay. In cluster mode the Slurm check makes the job log folder (`<data path>
 ## What differs from MATLAB
 
 MATLAB's wrapper runs the converter it bundles, Parallel_Imaris_Writer 1.1.0. The port's file is
-1.3.0's (1.2.0's but for the writer's version), which MATLAB's wrapper also writes when it is given
-1.3.0's command line as its `converterPath`; the port's files equal those. Against the bundled
-converter's files the voxels are the same, but 1.2.0 and later record the image's true size (1.1.0
-padded it to the blocks, and its histograms and thumbnail counted the padding), name the channels
-after their patterns, take the time points from the file names and the start from the first file,
-and write their own creator and version. MATLAB refuses a box with TIFF input, which the bundled
+1.3.1's (1.2.0's and 1.3.0's but for the writer's version), which MATLAB's wrapper also writes when
+it is given 1.3.1's command line as its `converterPath`; the port's files equal those. Against the
+bundled converter's files the voxels are the same, but 1.2.0 and later record the image's true
+size (1.1.0 padded it to the blocks, and its histograms and thumbnail counted the padding), name
+the channels after their patterns, take the time points from the file names and the start from
+the first file, and write their own creator and version. MATLAB refuses a box with TIFF input, which the bundled
 converter cropped wrong; the port converts it. Details: [../parity/tools.md](../parity/tools.md),
 "Imaris conversion", and [../migration.md](../migration.md).
