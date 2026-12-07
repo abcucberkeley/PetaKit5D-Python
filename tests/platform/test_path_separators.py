@@ -339,8 +339,8 @@ def test_stitch_dataset_with_native_tile_list(tmp_path):
 
 
 def test_imaris_conversion_with_native_paths(tmp_path):
-    """the Imaris conversion (Parallel_Imaris_Writer, whose file finder joins with '\\' on
-    Windows): timepoints.txt, parameters.json and parameters.mat have '/'"""
+    """the Imaris conversion (Parallel_Imaris_Writer, whose file finder joined with '\\' on
+    Windows before 1.3.0): timepoints.txt, parameters.json and parameters.mat have '/'"""
     from petakit5d.testing import synth
     from petakit5d.tools import imaris
 

@@ -15,9 +15,10 @@ package moved into this repository. What waits for a decision of the user is mar
   newer; the classifiers of the tested platforms and Pythons; `[project.urls]`: the repository
   (home page and source), its `docs/` on `main`, its issues and its releases (the changelog).
 - **Dependencies:** NumPy, SciPy, scikit-image, h5py, cpp-zarr and cpp-tiff. The floors are
-  cpp-zarr 1.8.3 since 2026-12-04 (1.8.2's Windows file handling, whole-or-nothing `.zarray`
-  write and one zlib, zlib-ng 2.0.7, and 1.8.3's errors for an all-zero chunk or a `.zarray`
-  that can't be removed) and cpp-tiff 1.8.1 since 2026-12-01 (its zstd 1.6.0 security
+  cpp-zarr 1.8.4 since 2026-12-07 (1.8.2's Windows file handling, whole-or-nothing `.zarray`
+  write and one zlib, zlib-ng 2.0.7, 1.8.3's errors for an all-zero chunk or a `.zarray`
+  that can't be removed, and 1.8.4's error that names a chunk file that can't be read and its
+  fix of the crash after a failed allocation) and cpp-tiff 1.8.1 since 2026-12-01 (its zstd 1.6.0 security
   release), in both `[project] dependencies` and `[build-system] requires`
   (the Linux build links cpp-zarr's OpenMP runtime, below).
 
@@ -253,7 +254,7 @@ redistributable terms (the Visual Studio that builds them: 2026 on the windows-2
 | pillow (scikit-image's) | MIT-CMU | libjpeg-turbo, libpng, libtiff, libwebp, libavif, freetype, harfbuzz, brotli, lcms2, zlib, libXau, ... (permissive) |
 | packaging (scikit-image's) | Apache-2.0 OR BSD-2-Clause | - |
 | h5py | BSD-3-Clause | HDF5 (BSD-3-Clause-like), libaec and libsz (BSD-2-Clause) |
-| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in (cpp-zarr 1.8.2 and later: zlib-ng 2.0.7, Zlib, in place of zlib 1.3.1; from 1.8.3 a static library of cpp-zarr's own, the same license files), each listed in the wheel's `THIRD_PARTY_NOTICES.md`; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
+| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in (cpp-zarr 1.8.2 and later: zlib-ng 2.0.7, Zlib, in place of zlib 1.3.1; from 1.8.3 a static library of cpp-zarr's own, the same license files, also in 1.8.4), each listed in the wheel's `THIRD_PARTY_NOTICES.md`; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
 
 ### Optional extras
 
@@ -263,7 +264,7 @@ redistributable terms (the Visual Studio that builds them: 2026 on the windows-2
 | `figures` | matplotlib | PSF-based (matplotlib's own) |
 | `n5` | numcodecs | MIT |
 | `formats` | nd2, czifile, imagecodecs | BSD-3-Clause |
-| `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause-style; the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
+| `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`; 1.3.0: HDF5 2.3.0, zlib 1.4, the readers of cpp-tiff 1.8.1 and cpp-zarr 1.8.3, whose zlib-ng 2.0.7 it lists) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause (2.3.0; 1.14.6 had HDF5's BSD-3-Clause-style terms); the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
 | `basic` | basicpy (with `--no-deps`), torch, torch-dct, hyperactive, pooch, pydantic, dask, tqdm | MIT; BSD-3-Clause; MIT; MIT; BSD-3-Clause; MIT; BSD-3-Clause; MPL-2.0 and MIT |
 | `test`, `dev` | pytest, pytest-timeout, ruff | MIT |
 
@@ -345,6 +346,18 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    and the lock file moved to it the same day (the user's approval); cpp-tiff stays at 1.8.1. Its
    Linux wheels bundle the same `libgomp-e985bcbb.so.1.0.0` (one SHA-256) and carry 1.8.2's
    license files, and the OpenMP runtime tests pass against it.
+   **cpp-zarr 1.8.4** followed on 2026-12-07 (20 wheels, no sdist): a chunk file that opens but
+   can't be read (a folder in its place, a read error of the storage) is an error that names it
+   ("The chunk file <path> could not be opened (Is a directory)", "... could not be read ..."),
+   where 1.8.3 read the chunk as the one before it or failed with "Read error: std::bad_alloc"
+   and crashed the thread's next read; a write or read whose buffer could not be allocated no
+   longer crashes the thread's next one; on Windows a file another handle holds is named "in
+   use" in place of "Permission denied". The port reads with `out=`, so its reads raise the
+   library's message (`cppzarr.read_zarr` without `out` and `read_zarr_batch` keep "Failed to
+   read the zarr file"). The floor and the lock file moved to it the same day (the user's
+   approval, with Parallel_Imaris_Writer 1.3.0 below); cpp-tiff stays at 1.8.1. Its Linux wheels
+   bundle the same `libgomp-e985bcbb.so.1.0.0` (one SHA-256) and the same license files (only
+   the notices' pybind11 sentence names 1.8.4), and the OpenMP runtime tests pass against it.
    **Parallel_Imaris_Writer 1.2.0** was published on PyPI on 2026-12-02, before petakit5d, which
    waits for it: the `imaris` extra requires `parallel-imaris-writer>=1.2.0`, and the install line
    that the Imaris conversion's error prints must work. It has wheels only (no sdist), 20 of them:
@@ -357,6 +370,19 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    failure of that test is gone. CI installs the extra in every test job of the matrix
    (`testing.md`). Its Linux wheels must keep bundling the same libgomp file as cpp-tiff's and
    cpp-zarr's (record 0008, "Drift"): check it again whenever any of the three moves.
+   **Parallel_Imaris_Writer 1.3.0** followed on 2026-12-06 (20 wheels, no sdist, the same
+   Pythons and systems), and the extra's floor, the imaris lock file (hashes PyPI's) and the
+   version the conversion requires at run time moved to it on 2026-12-07, with cpp-zarr 1.8.4
+   (the user's choice). It is built with HDF5 2.3.0, zlib 1.4, and readers of cpp-tiff 1.8.1 and
+   cpp-zarr 1.8.3 (zstd 1.6.0 in every reader, macOS's included); on Windows the paths it builds
+   use `/` (its file lists, `timepoints.txt`, its output and temporary names; a folder that
+   starts with `\\?\` or `\\.\` keeps `\`), its final rename waits up to 2 s for a file
+   another program holds, and `*` and `?` in its program's arguments are no longer expanded. The
+   port wrote `/` there already (parity row F10) and does not run the program. Its files equal
+   1.2.0's but for the writer's `Version` (the 28 oracle cases of its command line made again,
+   and the same file size, datasets, chunks and filters in a direct conversion; parity
+   `tools.md`). Its Linux wheel bundles the same `libgomp-e985bcbb.so.1.0.0` (one SHA-256), and
+   the Imaris tests, their oracle cases and the one-runtime test pass against it.
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the

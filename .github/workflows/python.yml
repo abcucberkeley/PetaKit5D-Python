@@ -89,7 +89,7 @@ jobs:
           python -m pip install -v --no-build-isolation --no-deps .
 
       # with the figures (matplotlib), n5 (numcodecs) and imaris (Parallel_Imaris_Writer) extras, so
-      # that their tests and oracle cases run (all three have wheels for every runner: PIW 1.2.0 for
+      # that their tests and oracle cases run (all three have wheels for every runner: PIW 1.3.0 for
       # CPython 3.9 to 3.14 on manylinux_2_28 x86_64, win_amd64 and macosx_13_0_arm64); the pinned
       # environment stays without figures and n5
       # (mingw 3.12: with no gcc on PATH at all, every folder that has one left out of it (the
