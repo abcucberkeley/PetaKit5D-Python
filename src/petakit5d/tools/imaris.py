@@ -3,7 +3,7 @@ Parallel_Imaris_Writer's Python API.
 
 Each dataset (a folder, or several folders of one dataset) becomes one ``.ims`` file in
 ``<data path>/<result_dir_name>/``, named after the first file of MATLAB's listing: one task of
-the job framework per dataset, which calls ``parallel_imaris_writer.convert_to_ims`` (PIW 1.2.0
+the job framework per dataset, which calls ``parallel_imaris_writer.convert_to_ims`` (PIW 1.3.0
 or newer, the ``imaris`` extra) where MATLAB runs the converter's command line. The command line
 is not used: it reads every input as ``(y, x, z)``, which is wrong for the port's ``(z, y, x)``
 zarr arrays.
@@ -20,7 +20,7 @@ written into each result folder; the file is written under a temporary name with
 uuid (``<name>_<uuid>.ims``) and published as ``<name>.ims``; ``timepoints.txt`` lists the
 folders and the files of each channel, as the command line writes it.
 
-Differences, by design (``docs/parity/tools.md``): the file is PIW 1.2.0's, not the bundled
+Differences, by design (``docs/parity/tools.md``): the file is PIW 1.3.0's, not the bundled
 1.1.0 converter's (the image's true size, the channels named after their patterns, the time
 points from the file names, PIW's Creator and Version); a box works with TIFF input as with zarr
 (MATLAB refuses it because the bundled converter cropped TIFF wrong); ``converter_path`` must be
@@ -51,8 +51,9 @@ __all__ = [
     "write_timepoints",
 ]
 
-# the first release of Parallel_Imaris_Writer with the Python API the port calls
-MIN_PIW_VERSION = (1, 2, 0)
+# the release the port requires (the imaris extra's floor): 1.2.0 brought the Python API the port
+# calls, 1.3.0 the paths with '/' on Windows and HDF5 2.3.0
+MIN_PIW_VERSION = (1, 3, 0)
 _INSTALL = 'pip install "petakit5d[imaris]"'
 _SIZE_MISMATCH = "XR_imaris_conversion_data_wrapper:sizeMismatch"
 # the classes PIW converts (MATLAB's names)
@@ -141,7 +142,7 @@ def _need(found: str = "") -> str:
 
 
 def _piw():
-    """the module ``parallel_imaris_writer``, 1.2.0 or newer, or an ImportError that says how to
+    """the module ``parallel_imaris_writer``, 1.3.0 or newer, or an ImportError that says how to
     install it (tests replace this function with a stand-in)"""
     try:
         import parallel_imaris_writer as piw
@@ -520,8 +521,8 @@ def _convert(
     reader = "zarr" if zarr_file else "tiff"
     folders = [_expand_home(f) for f in folders]
     patterns = list(channel_patterns)
-    # (paths with '/' on every system, parity row F10: PIW's finder joins a folder and a name
-    # with the platform's separator, '<folder>/\\<name>' on Windows)
+    # (paths with '/' on every system, parity row F10: the folders reach PIW with '/', and its
+    # finder joins a name with '/' on Windows too since 1.3.0; 1.2.0 gave '<folder>/\\<name>')
     files = [[slash_path(f) for f in ch] for ch in piw.find_input_files(folders, patterns, reader)]
     piw.convert_to_ims(
         tmp_fullpath,

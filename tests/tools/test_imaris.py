@@ -1,7 +1,7 @@
 """The Imaris conversion (petakit5d.tools.imaris, task B01).
 
 Oracle cases against MATLAB's XR_imaris_conversion_data_wrapper run with Parallel_Imaris_Writer
-1.2.0's command line as its converter (``converterPath``, through a launcher that MATLAB's code
+1.3.0's command line as its converter (``converterPath``, through a launcher that MATLAB's code
 writes): TIFF and MATLAB's zarr series of two channels and time points, a box, MATLAB's
 defaults, voxel and block sizes that are not short decimals, each type PIW writes, time stamps
 in the names, two resolution levels, the patterns' order, the result folder's options, an
@@ -20,6 +20,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import subprocess
 import sys
 from pathlib import Path
@@ -136,7 +137,7 @@ def first_name(cam="CamA", t=0, stamps=None):
 class FakePIW:
     """records find_input_files and convert_to_ims; the conversion writes a small file"""
 
-    __version__ = "1.2.0"
+    __version__ = "1.3.0"
 
     def __init__(self):
         self.calls = []
@@ -212,17 +213,27 @@ def mp(path) -> str:
 
 
 # ---------------------------------------------------------------------------------------------
-# oracle cases: MATLAB's wrapper with PIW 1.2.0's command line (converterPath: a launcher)
+# oracle cases: MATLAB's wrapper with PIW 1.3.0's command line (converterPath: a launcher)
 # ---------------------------------------------------------------------------------------------
 
+# the release whose command line made the references: MATLAB stops unless the converter on its
+# PATH is that release (asked of the Python beside the console script), and the version is in
+# the code, so in the cases' keys (1.2.0's references stay in the store under their keys)
+PIW_VERSION = "1.3.0"
 # MATLAB's system() puts MATLAB's libraries first in LD_LIBRARY_PATH; the console script's Python
 # (with NumPy) needs the system's libstdc++, so the converter runs through a launcher without it
+# (in /dev/shm: its path goes into parameters.json, and the job's temporary folder has the user's
+# name)
 LAUNCH = (
-    "f = [tempname, '.sh']; fid = fopen(f, 'w'); "
+    '[s, v] = system(\'unset LD_LIBRARY_PATH; "$(dirname "$(command -v parallelimariswriter)")'
+    '/python" -c "import parallel_imaris_writer as p; print(p.__version__)"\'); '
+    f"assert(s == 0 && strcmp(strtrim(v), '{PIW_VERSION}'), 'pkpy:piwVersion', "
+    f"'the converter is not Parallel_Imaris_Writer {PIW_VERSION}: %s', v); "
+    "f = [tempname('/dev/shm'), '.sh']; fid = fopen(f, 'w'); "
     "fprintf(fid, '#!/bin/bash\\nunset LD_LIBRARY_PATH\\nexec parallelimariswriter \"$@\"\\n'); "
     "fclose(fid); fileattrib(f, '+x'); c = onCleanup(@() delete(f)); "
 )
-CONV_120 = (
+CONV_PIW = (
     LAUNCH + "XR_imaris_conversion_data_wrapper(in{1}, in{2 : end}, 'converterPath', f); out = {};"
 )
 CONV_SHIPPED = "XR_imaris_conversion_data_wrapper(in{:}); out = {};"
@@ -236,7 +247,7 @@ TREE_FOLDERS = tree(
 )
 
 
-def conv(cid, make, *args, code=CONV_120, error=False, python=conv_matlab, spec=TREE, more=None):
+def conv(cid, make, *args, code=CONV_PIW, error=False, python=conv_matlab, spec=TREE, more=None):
     inputs = {"d": Tree(make, "d")}
     lead = [InPath("d")]
     if more:
@@ -260,7 +271,7 @@ def conv(cid, make, *args, code=CONV_120, error=False, python=conv_matlab, spec=
 def two_datasets(cid, make_a, make_b, *args, python=conv_matlab, error=False):
     return Case(
         cid,
-        code=CONV_120,
+        code=CONV_PIW,
         nargout=0,
         args=[[InPath("a"), InPath("b")], *args, *LOCAL],
         python=python,
@@ -554,7 +565,7 @@ def test_bbox_crops_the_box_of_the_definition(tmp_path, layout):
 @needs_piw
 def test_bbox_of_tiff_input_is_cropped(tmp_path):
     # MATLAB refuses it (bboxOfTiffInputIsRefused: the bundled converter cropped tiff wrong);
-    # PIW 1.2.0 crops it as zarr input
+    # PIW (1.2.0 and later) crops it as zarr input
     from petakit5d.testing.content import ims_content
 
     t = dataset(tmp_path, series("tif", nt=1, marks=True, tag="bx"), "t")
@@ -612,8 +623,8 @@ def test_native_zarr_equals_matlab_zarr_of_the_oracle_cases(tmp_path):
 
 @needs_piw
 def test_image_size_is_not_padded_to_blocks(tmp_path):
-    # MATLAB's KnownIssue (the bundled converter padded the size to blocks): PIW 1.2.0 writes the
-    # image's size, and the histogram counts its voxels only
+    # MATLAB's KnownIssue (the bundled converter padded the size to blocks): PIW (1.2.0 on) writes
+    # the image's size, and the histogram counts its voxels only
     import h5py
 
     out = convert(dataset(tmp_path, series("tif", tag="pd")))
@@ -697,8 +708,8 @@ def test_a_second_writer_keeps_the_published_result(tmp_path):
     not os.path.exists("/proc/self/maps"), reason="mapped libraries are read from /proc"
 )
 def test_one_openmp_runtime_after_a_conversion(tmp_path):
-    # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux: 1.2.0's,
-    # cpp-tiff 1.8.1's and cpp-zarr 1.8.3's bundle libgomp-e985bcbb.so.1.0.0), so the process
+    # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux: 1.3.0's,
+    # cpp-tiff 1.8.1's and cpp-zarr 1.8.4's bundle libgomp-e985bcbb.so.1.0.0), so the process
     # maps one OpenMP runtime
     path = dataset(tmp_path, series("tif", nt=1, tag="gomp"))
     code = (
@@ -1262,10 +1273,13 @@ def test_an_older_piw_is_refused(monkeypatch):
     import types
 
     old = types.ModuleType("parallel_imaris_writer")
-    old.__version__ = "1.1.0"
     monkeypatch.setitem(sys.modules, "parallel_imaris_writer", old)
-    with pytest.raises(ImportError, match=r"1\.2\.0 or newer \(found 1\.1\.0\)"):
-        imaris._piw()
+    for found in ("1.1.0", "1.2.0"):
+        old.__version__ = found
+        with pytest.raises(ImportError, match=rf"1\.3\.0 or newer \(found {re.escape(found)}\)"):
+            imaris._piw()
+    old.__version__ = "1.3.0"
+    assert imaris._piw() is old
     assert imaris._version("1.2.0rc1") == (1, 2, 0) and imaris._version("2.0") == (2, 0)
 
 

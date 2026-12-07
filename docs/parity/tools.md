@@ -104,10 +104,12 @@ files, which are cropped in batches and padded with 0.
 
 ## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 
-The port calls Parallel_Imaris_Writer 1.2.0's Python API (the `imaris` extra), where MATLAB's
-`XR_imaris_conversion_data_wrapper` runs the converter it bundles, 1.1.0, as a command. The
-references are MATLAB's wrapper run with 1.2.0's command line as its `converterPath`, so that
-the port's files can be compared with MATLAB's; MATLAB as shipped is recorded beside them.
+The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.3.0 or newer since
+2026-12-07, 1.2.0 before), where MATLAB's `XR_imaris_conversion_data_wrapper` runs the converter
+it bundles, 1.1.0, as a command. The references are MATLAB's wrapper run with 1.3.0's command
+line as its `converterPath` (1.2.0's until 2026-12-07; MATLAB checks the converter's version,
+which is in the cases' code and so in their keys, and 1.2.0's references stay in the store), so
+that the port's files can be compared with MATLAB's; MATLAB as shipped is recorded beside them.
 
 **The comparison.** `.ims` files are compared by content (`testing.content.ims_content`, the
 harness's `ims` kind): every group, every attribute, every dataset decoded, the `Data` volumes at
@@ -115,7 +117,8 @@ their true size; the start time (the first input's modification time) masked, th
 as offsets from the first, the writer's `Version` left out. Two runs of the same conversion
 write other bytes.
 
-**Equal to MATLAB's wrapper with 1.2.0** (`tests/tools/test_imaris.py`, oracle 45b2bb1): 20
+**Equal to MATLAB's wrapper with 1.3.0** (`tests/tools/test_imaris.py`, oracle 45b2bb1; with
+1.2.0 before): 20
 conversion cases, every file of each (the `.ims`, `timepoints.txt`, `parameters.json` and
 `parameters.mat` by content, `converterPath` left out): TIFF, MATLAB's zarr, a box, MATLAB's
 defaults (three channels), voxel and block sizes that are not short decimals (MATLAB's
@@ -125,6 +128,17 @@ existing result, two datasets, a dataset in two folders, a box inside files of t
 MATLAB's errors (two size mismatches, a box past the smaller files, two inputParser refusals)
 with their identifiers and messages. The port's `(z, y, x)` zarr gives the same content as
 MATLAB's zarr and TIFF (pytest). The demo's Imaris step: [phase2.md](phase2.md), row 4.
+
+**1.3.0 against 1.2.0.** The 28 cases of the command line made again with 1.3.0's (2026-12-07)
+give the same files as 1.2.0's: every `.ims`, `timepoints.txt` and `parameters.mat` equal by
+content, the 7 errors with the same identifiers and messages; `parameters.json` differs only in
+`converterPath`, the launcher's temporary path, which the comparison leaves out. One conversion
+through the Python API with each (two time points x two channels of TIFF, block size 16) gives
+files of the same size, HDF5 superblock version 2, the same datasets, chunks, filters and stored
+sizes, and the same attributes but `Version` (`1.3.0` for `1.2.0`, left out of the content):
+1.3.0's HDF5 2.3.0 writes what 1.2.0's 1.14.6 wrote. Linux's file lists are the same
+(`<folder>//<name>` for a folder given with its `/`); 1.3.0's change of them is Windows' (`/`
+for `\`, parity row F10, where the port already wrote `/`).
 
 **I1: 1.2.0's file, not 1.1.0's.** Measured against MATLAB as shipped (reference-only cases
 `shipped.*`):
@@ -140,8 +154,8 @@ no binary, and ignoring a path would convert with another converter than the one
 
 **I3.** A box with TIFF input is converted. MATLAB refuses it
 (`XR_imaris_conversion_data_wrapper:bboxNeedsZarr`, recorded as `bbox.tiff`) because the bundled
-converter cropped the output of TIFF input but not the TIFF it read; 1.2.0 crops TIFF as zarr
-(the TIFF crop's content equals the zarr crop's, test `test_bbox_of_tiff_input_is_cropped`).
+converter cropped the output of TIFF input but not the TIFF it read; 1.2.0 and later crop TIFF as
+zarr (the TIFF crop's content equals the zarr crop's, test `test_bbox_of_tiff_input_is_cropped`).
 
 **I4.** MATLAB's bash task ignores the converter's exit status. With a pattern that matches no
 file (recorded as `conv.pattern_without_files`) MATLAB makes the result folder and its
@@ -187,6 +201,6 @@ the port 6.24 s, the command line 6.44 s (medians), start-up 0.15 s: met. On the
 (600 x 1024 x 1024) both were I/O-bound and varied by 3x, and the port was slower in all 5
 rounds (132 to 434 s against 127 to 184 s); not decided there.
 
-**Not compared:** the speed on macOS and Windows (CI runs the conversions there with 1.2.0's
-wheels from PyPI since 2026-12-02, for their results), and Parallel_Imaris_Writer's cluster steps
-(one job per time point and channel), which the port does not use yet.
+**Not compared:** the speed on macOS and Windows (CI runs the conversions there with the wheels from
+PyPI since 2026-12-02, 1.3.0's since 2026-12-07, for their results), and Parallel_Imaris_Writer's
+cluster steps (one job per time point and channel), which the port does not use yet.
