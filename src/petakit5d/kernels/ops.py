@@ -26,6 +26,14 @@ Each primitive has a NumPy reference built on ``petakit5d.core.dtypes`` (``conve
 ``scale_offset_ref``, ``clamp_ref``, ``compare_ref``, ``complex_abs_ref``, ``sum_double_ref``),
 used when the extension is not built, and in the tests. ``num_threads`` (None or 0: all CPUs
 available) never changes a result.
+
+``_hypotf_medium`` and ``_hypotf_rest`` (``complex_abs_ref``) follow FreeBSD msun's
+``e_hypotf.c`` ("float version of e_hypot.c. Conversion to float by Ian Lance Taylor, Cygnus
+Support"), whose notice is:
+  Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
+  Developed at SunPro, a Sun Microsystems, Inc. business.
+  Permission to use, copy, modify, and distribute this software is freely granted, provided
+  that this notice is preserved.
 """
 
 from __future__ import annotations

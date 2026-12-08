@@ -114,8 +114,10 @@ SOFTWARE.
 ## fdlibm and FreeBSD's msun
 
 `petakit5d.matlabcompat.elementary`, `petakit5d.matlabcompat.special` (`erf` and `erfc`, fdlibm's
-`s_erf.c`), the decon module (`cpp/decon/omw.cpp`), the detection module's exponential
-(`cpp/detection/module.cpp`) and the resize module's power (`cpp/resize/module.cpp`) follow the
+`s_erf.c`), `petakit5d.kernels.ops` (`complex_abs`: msun's `e_hypotf.c`), the core module's
+complex abs (`cpp/core/ops/ops_abs.cpp`, the same `hypotf`), the decon module
+(`cpp/decon/omw.cpp`), the detection module's exponential (`cpp/detection/module.cpp`) and the
+resize module's power (`cpp/resize/module.cpp`) follow the
 algorithms and constants of fdlibm 5.3 and FreeBSD's msun, as their comments name them, to give
 MATLAB's elementary functions bit for bit. Their notice, kept with that code:
 
@@ -190,15 +192,22 @@ GCC 8.5.0 runtime, of the manylinux_2_28 image); the Windows wheels built with M
 as the toolchain ships them, copied from it by the build. Both are the same two files, byte for
 byte. GCC's sources are at https://gcc.gnu.org.
 
-## LLVM's OpenMP runtime (macOS)
+## LLVM's OpenMP runtime (macOS, and MSVC's Windows wheels)
 
 The macOS wheels carry LLVM's OpenMP runtime libomp (`petakit5d/.dylibs/libomp.dylib`), built by
 `tools/build_libomp.sh` from LLVM's release sources (21.1.8). It is under the Apache License 2.0
 with LLVM Exceptions, and parts of it, from Intel's OpenMP runtime, under the legacy LLVM
 licenses (the University of Illinois/NCSA and MIT licenses), which ask binary distributions to
-reproduce their notices. The wheels carry its license file as LLVM's sources ship it
-(`openmp/LICENSE.TXT`): `petakit5d/_ext/licenses/llvm-openmp/LICENSE.TXT`, copied by the build
-from the runtime's install folder. LLVM's sources are at https://github.com/llvm/llvm-project.
+reproduce their notices. It also contains Intel's ittnotify code
+(`runtime/src/thirdparty/ittnotify/`), whose folder carries its own license, BSD 3-Clause
+("Copyright (c) 2019 Intel Corporation"), which asks binary distributions to reproduce its notice.
+The wheels carry both files as LLVM's sources ship them: `openmp/LICENSE.TXT` as
+`petakit5d/_ext/licenses/llvm-openmp/LICENSE.TXT` and ittnotify's `LICENSE.txt` as
+`petakit5d/_ext/licenses/llvm-openmp/ittnotify/LICENSE.txt`, copied by the build from the
+runtime's install folder, where `tools/build_libomp.sh` puts them (their SHA-256 checked). The
+Windows wheels built with MSVC (not published) carry MSVC's `libomp140.x86_64.dll`, Microsoft's
+build of the same runtime, and the same two texts, the repository's copies of LLVM 21.1.8's
+(`licenses/llvm-openmp/`). LLVM's sources are at https://github.com/llvm/llvm-project.
 
 ## MinGW-w64's runtime and winpthreads (Windows, built with MinGW-w64)
 

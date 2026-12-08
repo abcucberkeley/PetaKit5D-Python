@@ -26,12 +26,14 @@ For each wheel:
   header): the toolchain's notices that the build copies in as the toolchain ships them (GCC's
   runtime, MinGW-w64's runtime, winpthreads; the profile's mingw_notices), present and text;
 - the bundled libraries' license texts: each library the wheel carries has its texts in the
-  wheel, non-empty text (the profile's notices: GCC's COPYING3 and COPYING.RUNTIME with libgomp
-  and libgcc_s, LLVM's LICENSE.TXT with libomp, winpthreads' COPYING with libwinpthread-1.dll);
-  a library without an entry fails, except a Microsoft-signed redistributable (MSVC's libomp140
-  and C++ runtime, under Visual Studio's license terms). At the paths of these texts and the
-  MinGW-w64 notices, and only there, a member that is no binary is left out of the folder and
-  --forbid search;
+  wheel (the profile's notices: GCC's COPYING3 and COPYING.RUNTIME with libgomp and libgcc_s,
+  LLVM's openmp LICENSE.TXT and Intel's ittnotify LICENSE.txt with libomp and MSVC's libomp140,
+  winpthreads' COPYING with libwinpthread-1.dll), each one of the texts the profile knows by its
+  SHA-256 (as are the MinGW-w64 notices); a library without an entry fails, except Microsoft's
+  own redistributable code with Microsoft's signature (MSVC's C++ runtime msvcp140, under Visual
+  Studio's license terms). At the paths of the texts of the wheel's own system (and the MinGW-w64
+  notices in a MinGW-w64 build), and only there, a member that is no binary is left out of the
+  folder and --forbid search;
 - no FFTW (GPL) in petakit5d's binaries: no fftw symbol defined, no FFTW version string;
 - the license: METADATA's License-Expression, and every License-File (the project's own among
   them) in .dist-info/licenses.
@@ -81,14 +83,46 @@ class Profile:
     mingw_notices: tuple[str, ...] = ()
     # per system (as libraries), the license texts that go with each bundled library: (pattern of
     # the library's path, the texts' exact paths); a bundled library that no entry names fails,
-    # except a vendor's redistributable with its vendor's signature (under the vendor's terms)
+    # except Microsoft's own code (the pattern) with Microsoft's signature
     notices: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = field(default_factory=dict)
+    microsoft_own: dict[str, str] = field(default_factory=dict)
+    # the SHA-256 of each text (by its path) that the wheels may carry, and what it is
+    known_texts: dict[str, dict[str, str]] = field(default_factory=dict)
 
 
 # the notices of MinGW-builds' GCC that a MinGW-w64 build carries, under its licenses/ folder
 _MINGW_NOTICES = ("gcc/COPYING3", "gcc/COPYING.RUNTIME", "mingw-w64/COPYING.MinGW-w64-runtime.txt")
 # GCC's runtime license texts: the GPL, version 3, and the GCC Runtime Library Exception
 _GCC_TEXTS = tuple(f"petakit5d/_ext/licenses/gcc/{n}" for n in ("COPYING3", "COPYING.RUNTIME"))
+# LLVM's OpenMP runtime: its license, and that of Intel's ittnotify code compiled into it
+_LLVM_TEXTS = (
+    "petakit5d/_ext/licenses/llvm-openmp/LICENSE.TXT",
+    "petakit5d/_ext/licenses/llvm-openmp/ittnotify/LICENSE.txt",
+)
+_L = "petakit5d/_ext/licenses/"
+# their SHA-256 (cmake/Pk5dExtension.cmake pins the same): GCC's texts (the GCC 8.5.0 sources' and
+# MinGW-builds GCC 12.2.0's are the same files), MinGW-builds GCC 12.2.0's MinGW-w64 notices, and
+# LLVM 21.1.8's (tools/build_libomp.sh's sources; licenses/llvm-openmp/ of the repository)
+_KNOWN_TEXTS = {
+    _L + "gcc/COPYING3": {
+        "8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903": "GPL-3.0",
+    },
+    _L + "gcc/COPYING.RUNTIME": {
+        "9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74": "GCC RLE 3.1",
+    },
+    _L + "mingw-w64/COPYING.MinGW-w64-runtime.txt": {
+        "36a4857b6557a97baa82762444ffd6a74c7575015595dc26ff02215c299f81f6": "MinGW-builds 12.2.0",
+    },
+    _L + "winpthreads/COPYING": {
+        "63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177": "MinGW-builds 12.2.0",
+    },
+    _L + "llvm-openmp/LICENSE.TXT": {
+        "fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4": "LLVM 21.1.8",
+    },
+    _L + "llvm-openmp/ittnotify/LICENSE.txt": {
+        "cf48cdd9ed87c2031b68fb1b9f4cfb55d00dcf815b21a30bf8304aa1e5e6f76a": "LLVM 21.1.8",
+    },
+}
 
 PROFILES = {
     "petakit5d": Profile(
@@ -134,25 +168,28 @@ PROFILES = {
             f"petakit5d/_ext/licenses/{n}" for n in (*_MINGW_NOTICES, "winpthreads/COPYING")
         ),
         # the OpenMP runtimes' texts (cmake/Pk5dExtension.cmake): GCC's for libgomp (Linux:
-        # licenses/gcc/ of the repository; MinGW-w64: the toolchain's), LLVM's openmp/LICENSE.TXT
-        # for libomp (tools/build_libomp.sh), winpthreads' COPYING; MSVC's libomp140 and C++
-        # runtime are Microsoft's redistributables (Visual Studio's license terms)
+        # licenses/gcc/ of the repository; MinGW-w64: the toolchain's), LLVM's and ittnotify's
+        # for libomp (macOS: tools/build_libomp.sh's sources) and MSVC's libomp140 (Microsoft's
+        # build of LLVM's runtime: licenses/llvm-openmp/ of the repository), winpthreads' COPYING
         notices={
             "linux": ((r"petakit5d/_ext/libgomp-[0-9a-f]{8}\.so\.1\.0\.0", _GCC_TEXTS),),
-            "macos": (
+            "macos": ((r"petakit5d/\.dylibs/libomp\.dylib", _LLVM_TEXTS),),
+            "windows": (
                 (
-                    r"petakit5d/\.dylibs/libomp\.dylib",
-                    ("petakit5d/_ext/licenses/llvm-openmp/LICENSE.TXT",),
+                    r"petakit5d/_ext/libomp140\.x86_64\.dll"
+                    r"|petakit5d\.libs/libomp140\.x86_64-[0-9a-f]{32}\.dll",
+                    _LLVM_TEXTS,
                 ),
             ),
             "windows-mingw": (
                 (r"petakit5d/_ext/(?:libgomp-1|libgcc_s_seh-1)\.dll", _GCC_TEXTS),
-                (
-                    r"petakit5d/_ext/libwinpthread-1\.dll",
-                    ("petakit5d/_ext/licenses/winpthreads/COPYING",),
-                ),
+                (r"petakit5d/_ext/libwinpthread-1\.dll", (_L + "winpthreads/COPYING",)),
             ),
         },
+        # MSVC's C++ runtime (delvewheel's copies): Microsoft's own code, under Visual Studio's
+        # license terms, which ask for no text
+        microsoft_own={"windows": r"petakit5d\.libs/msvcp140(?:_[0-9a-z_]+)?-[0-9a-f]{32}\.dll"},
+        known_texts=_KNOWN_TEXTS,
     ),
 }
 
@@ -580,6 +617,19 @@ def _licenses(r: Report, meta: str, profile: Profile, files: set[str], prefix: s
     r.info(f"license {expr}, files: {' '.join(declared) or '-'}")
 
 
+def _known_text(r: Report, profile: Profile, name: str, data: bytes) -> None:
+    """A license text the wheel carries: text, and one of the texts the profile knows at that
+    path, by its SHA-256."""
+    sha = hashlib.sha256(data).hexdigest()
+    what = profile.known_texts.get(name, {}).get(sha)
+    if not data.strip() or b"\0" in data:
+        r.fail(f"{name}: not a license text (empty, or not a text file)")
+    elif what is None:
+        r.fail(f"{name}: sha256 {sha[:16]}, not a text the check knows at that path")
+    else:
+        r.info(f"{name}: {len(data)} bytes, sha256 {sha[:16]} (known: {what})")
+
+
 def _scan(r: Report, name: str, data: bytes, patterns, sections=()) -> None:
     for part, body in [(name, data), *((f"{name}[{s}]", d) for s, d in sections)]:
         if body is None:
@@ -787,6 +837,7 @@ def check_wheel(path: str, patterns, profile_name: str | None, quiet: bool, forb
     # built with MinGW-w64 (a binary linked by GNU ld, which writes its own version, 2.x, where
     # MSVC's linker writes 14.x): the toolchain's notices, as the build copied them
     gnu = sorted(m for m, b in binaries.items() if b.kind == "pe" and (b.linker or (99,))[0] < 6)
+    checked: set[str] = set()  # the license texts whose SHA-256 is checked
     if gnu:
         r.info(f"linked by GNU ld (MinGW-w64): {' '.join(PurePosixPath(m).name for m in gnu)}")
         for n in profile.mingw_notices:
@@ -797,23 +848,29 @@ def check_wheel(path: str, patterns, profile_name: str | None, quiet: bool, forb
             else:
                 sha = hashlib.sha256(data[n]).hexdigest()[:16]
                 r.info(f"{n}: the toolchain's notice, {len(data[n])} bytes, sha256 {sha}")
+                if n in profile.known_texts and n not in checked:
+                    checked.add(n)
+                    _known_text(r, profile, n, data[n])
 
-    # every bundled library with its license texts in the wheel (a vendor's signed
-    # redistributable: under its vendor's terms, which ask for none)
+    # every bundled library with its license texts in the wheel, each a text the profile knows
+    # (Microsoft's own code with Microsoft's signature: under Visual Studio's terms, which ask for
+    # none)
     redist = profile.redistributables.get(system)
+    own = profile.microsoft_own.get(system)
     for m in libs:
         texts = next((t for p, t in profile.notices.get(variant, ()) if re.fullmatch(p, m)), None)
         if texts is None:
-            if redist and re.fullmatch(redist, m) and binaries[m].signer == "Microsoft Corporation":
-                r.info(f"{m}: Microsoft's redistributable, under Visual Studio's license terms")
+            if own and re.fullmatch(own, m) and binaries[m].signer == "Microsoft Corporation":
+                r.info(f"{m}: Microsoft's own redistributable, under Visual Studio's license terms")
             else:
                 r.fail(f"{m}: a bundled library whose license texts the check doesn't know")
             continue
         for n in texts:
             if n not in members:
                 r.fail(f"{m} is carried without its license text {n}")
-            elif not data[n].strip() or b"\0" in data[n]:
-                r.fail(f"{n}: not a license text (empty, or not a text file)")
+            elif n not in checked:
+                checked.add(n)
+                _known_text(r, profile, n, data[n])
         found = [n for n in texts if n in members]
         r.info(f"{PurePosixPath(m).name}: license texts {' '.join(found) or '-'}")
 
@@ -821,8 +878,9 @@ def check_wheel(path: str, patterns, profile_name: str | None, quiet: bool, forb
     # signed redistributable gets the --forbid patterns only; the toolchain's notices and the
     # bundled libraries' license texts, by their exact paths, are not searched (third-party texts,
     # as their projects ship them)
-    notice_paths = {n for rules in profile.notices.values() for _, t in rules for n in t}
-    notice_paths.update(profile.mingw_notices)
+    notice_paths = {n for _, t in profile.notices.get(variant, ()) for n in t}
+    if gnu:
+        notice_paths.update(profile.mingw_notices)
     for m in sorted(members):
         b = binaries.get(m)
         if m in profile.mingw_notices and b is None and gnu:

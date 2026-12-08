@@ -148,6 +148,15 @@ endif()
 # (_pk5d_pinned, above), their SHA-256 must be that toolchain's; another toolchain's are copied as
 # they are, their SHA-256 shown.
 #   PK5D_MINGW_NOTICES  "<file>|<path under licenses/>" of each, for pk5d_finalize
+#
+# The SHA-256 of the license texts the wheels carry (tools/check_wheel.py knows the same values):
+# GCC's (the GCC 8.5.0 sources' and MinGW-builds GCC 12.2.0's, byte for byte), and LLVM 21.1.8's
+# openmp/LICENSE.TXT and runtime/src/thirdparty/ittnotify/LICENSE.txt (tools/build_libomp.sh's
+# sources)
+set(PK5D_SHA256_GCC_COPYING3 8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903)
+set(PK5D_SHA256_GCC_RUNTIME 9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74)
+set(PK5D_SHA256_LLVM_OPENMP fdad1758a9e1f9d5a81e18879b3406772115edc92c24bfa36b70c654f325e8e4)
+set(PK5D_SHA256_ITTNOTIFY cf48cdd9ed87c2031b68fb1b9f4cfb55d00dcf815b21a30bf8304aa1e5e6f76a)
 set(PK5D_MINGW_NOTICES "")
 if(PK5D_MINGW)
   get_filename_component(_pk5d_tc "${CMAKE_CXX_COMPILER}" DIRECTORY)
@@ -155,8 +164,8 @@ if(PK5D_MINGW)
   set(PK5D_MINGW_NOTICES_DIR "${_pk5d_tc}" CACHE PATH
       "MinGW-w64: the toolchain's licenses folder (gcc/, mingw-w64/, winpthreads/)")
   set(_pk5d_notices
-      "gcc/COPYING3=8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
-      "gcc/COPYING.RUNTIME=9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74"
+      "gcc/COPYING3=${PK5D_SHA256_GCC_COPYING3}"
+      "gcc/COPYING.RUNTIME=${PK5D_SHA256_GCC_RUNTIME}"
       "mingw-w64/COPYING.MinGW-w64-runtime.txt=36a4857b6557a97baa82762444ffd6a74c7575015595dc26ff02215c299f81f6"
       "winpthreads/COPYING=63263614cdd29f2f93cba85e992f041b31f9fc7b4033692f31269489a8a1b177")
   foreach(_e IN LISTS _pk5d_notices)
@@ -186,42 +195,58 @@ endif()
 # The license texts of the OpenMP runtime the wheels carry, next to the modules
 # (petakit5d/_ext/licenses/), as the MinGW-w64 notices are:
 # - Linux, the modules sharing the cpp-zarr wheel's libgomp (a copy next to them): GCC's
-#   COPYING3 and COPYING.RUNTIME, from the repository's licenses/gcc/ (the texts of the GCC 8.5.0
-#   sources, which built that libgomp; byte for byte those MinGW-builds' GCC 12.2.0 ships)
-# - macOS, libomp (delocate copies it into .dylibs/): LLVM's openmp/LICENSE.TXT from the
-#   runtime's install prefix (tools/build_libomp.sh copies it there from the sources it builds;
-#   Homebrew's keg has it too)
+#   COPYING3 and COPYING.RUNTIME, the repository's licenses/gcc/ (the texts of the GCC 8.5.0
+#   sources, which built that libgomp)
+# - macOS, libomp (delocate copies it into .dylibs/): LLVM's openmp/LICENSE.TXT and the license of
+#   Intel's ittnotify code compiled into it, from the runtime's install prefix, where
+#   tools/build_libomp.sh copies them from the sources it builds (LICENSE.TXT,
+#   LICENSE-ittnotify.txt; their SHA-256 checked when the prefix is that script's, 21.1.8);
+#   another prefix's (Homebrew's keg has LICENSE.TXT) are copied as they are
+# - Windows with MSVC, libomp140 (Microsoft's build of LLVM's OpenMP runtime, which the build or
+#   delvewheel copies in): the same two texts, the repository's licenses/llvm-openmp/ (LLVM 21.1.8's)
 #   PK5D_OPENMP_NOTICES  "<file>|<path under licenses/>" of each, for pk5d_finalize
 set(PK5D_OPENMP_NOTICES "")
-if(PK5D_OPENMP_SHARED AND NOT PK5D_OPENMP_SHARED STREQUAL "off")
-  foreach(_e "COPYING3=8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
-             "COPYING.RUNTIME=9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74")
-    string(REPLACE "=" ";" _kv "${_e}")
-    list(GET _kv 0 _name)
-    list(GET _kv 1 _sha)
-    set(_f "${PROJECT_SOURCE_DIR}/licenses/gcc/${_name}")
-    if(NOT EXISTS "${_f}")
-      message(FATAL_ERROR "no ${_f}: the wheels carry it with ${PK5D_OPENMP_SHARED}")
-    endif()
-    file(SHA256 "${_f}" _got)
-    if(NOT _got STREQUAL _sha)
-      message(FATAL_ERROR "${_f} has SHA-256 ${_got}, not GCC's ${_sha}")
-    endif()
-    list(APPEND PK5D_OPENMP_NOTICES "${_f}|gcc/${_name}")
-  endforeach()
-  message(STATUS "petakit5d OpenMP: GCC's COPYING3 and COPYING.RUNTIME go with ${PK5D_OPENMP_SHARED}")
-elseif(PK5D_LIBOMP_LIBRARY)
-  get_filename_component(_f "${PK5D_LIBOMP_LIBRARY}" REALPATH)
-  get_filename_component(_f "${_f}" DIRECTORY)
-  get_filename_component(_f "${_f}/../LICENSE.TXT" ABSOLUTE)
-  if(EXISTS "${_f}")
-    file(SHA256 "${_f}" _got)
-    list(APPEND PK5D_OPENMP_NOTICES "${_f}|llvm-openmp/LICENSE.TXT")
-    message(STATUS "petakit5d OpenMP: libomp's license ${_f}, SHA-256 ${_got}")
-  else()
-    message(WARNING "petakit5d OpenMP: no ${_f}: a wheel would carry libomp without its license "
-                    "(tools/check_wheel.py fails such a wheel)")
+# pk5d_openmp_notice(<file> <path under licenses/> <SHA-256, or "" for any> <FATAL_ERROR|WARNING>)
+function(pk5d_openmp_notice file rel sha level)
+  if(NOT EXISTS "${file}")
+    message(${level} "petakit5d OpenMP: no ${file}: a wheel would carry the runtime without it "
+                     "(tools/check_wheel.py fails such a wheel)")
+    return()
   endif()
+  file(SHA256 "${file}" _got)
+  if(sha AND NOT _got STREQUAL sha)
+    message(FATAL_ERROR "petakit5d OpenMP: ${file} has SHA-256 ${_got}, not ${sha}")
+  endif()
+  message(STATUS "petakit5d OpenMP: license text ${rel}: ${file}, SHA-256 ${_got}")
+  set(PK5D_OPENMP_NOTICES ${PK5D_OPENMP_NOTICES} "${file}|${rel}" PARENT_SCOPE)
+endfunction()
+set(_pk5d_lic "${PROJECT_SOURCE_DIR}/licenses")
+if(PK5D_OPENMP_SHARED AND NOT PK5D_OPENMP_SHARED STREQUAL "off")
+  pk5d_openmp_notice("${_pk5d_lic}/gcc/COPYING3" gcc/COPYING3 ${PK5D_SHA256_GCC_COPYING3} FATAL_ERROR)
+  pk5d_openmp_notice("${_pk5d_lic}/gcc/COPYING.RUNTIME" gcc/COPYING.RUNTIME
+                     ${PK5D_SHA256_GCC_RUNTIME} FATAL_ERROR)
+elseif(PK5D_LIBOMP_LIBRARY)
+  get_filename_component(_d "${PK5D_LIBOMP_LIBRARY}" REALPATH)
+  get_filename_component(_d "${_d}" DIRECTORY)
+  get_filename_component(_d "${_d}/.." ABSOLUTE)
+  set(_v "")
+  if(EXISTS "${_d}/TARGET")
+    file(READ "${_d}/TARGET" _v)
+  endif()
+  if(_v MATCHES "^21\\.1\\.8 ")
+    pk5d_openmp_notice("${_d}/LICENSE.TXT" llvm-openmp/LICENSE.TXT ${PK5D_SHA256_LLVM_OPENMP}
+                       FATAL_ERROR)
+    pk5d_openmp_notice("${_d}/LICENSE-ittnotify.txt" llvm-openmp/ittnotify/LICENSE.txt
+                       ${PK5D_SHA256_ITTNOTIFY} FATAL_ERROR)
+  else()
+    pk5d_openmp_notice("${_d}/LICENSE.TXT" llvm-openmp/LICENSE.TXT "" WARNING)
+    pk5d_openmp_notice("${_d}/LICENSE-ittnotify.txt" llvm-openmp/ittnotify/LICENSE.txt "" WARNING)
+  endif()
+elseif(CMAKE_CXX_COMPILER_ID STREQUAL "MSVC" AND PK5D_OPENMP_FOUND)
+  pk5d_openmp_notice("${_pk5d_lic}/llvm-openmp/LICENSE.TXT" llvm-openmp/LICENSE.TXT
+                     ${PK5D_SHA256_LLVM_OPENMP} FATAL_ERROR)
+  pk5d_openmp_notice("${_pk5d_lic}/llvm-openmp/ittnotify/LICENSE.txt"
+                     llvm-openmp/ittnotify/LICENSE.txt ${PK5D_SHA256_ITTNOTIFY} FATAL_ERROR)
 endif()
 
 # flags from the environment (CFLAGS, CXXFLAGS, toolchain files) that change results
