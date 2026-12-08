@@ -1,7 +1,11 @@
 # Platforms: Linux, macOS ARM and Windows
 
-The port gives the same bits on every supported system wherever its own code computes them.
-This page lists the supported systems, the toolchains, what each system does differently and by
+The port's own arithmetic gives the same bits on every supported system. Where it calls the C
+library or NumPy (and its LAPACK), the last bits can differ by system: double-precision FFTs on
+macOS by up to 5 ulp (pocketfft's twiddle factors from the C library's sine and cosine), point
+detection's Anderson-Darling statistics on Windows by up to 8.3e-13 relative (the UCRT's `erf`,
+`erfc` and `log`), and, where NaNs of other bits meet in some kernels, the NaNs' bits between
+x86-64 and ARM ("Known problems"). This page lists the supported systems, the toolchains, what each system does differently and by
 how much, and how the port keeps the results the same. The build flags are in
 `docs/decisions/0001-build.md`.
 
@@ -13,10 +17,11 @@ how much, and how the port keeps the results the same. The build flags are in
 | CI (GitHub Actions) | ubuntu-24.04: gates every push | macos-15: gates every push (since 2026-12-02; see "macOS" below) | windows-2025: gates every push (since 2026-11-14) |
 | also tested on | the reference cluster (glibc 2.28, AVX-512); a runner-like container (glibc 2.39, AVX2) | an M2 Pro Mac, macOS 13.7 | |
 
-- **Python:** 3.11 or newer (`requires-python`). CI tests 3.12, with the pinned environment on
-  Linux (`requirements/linux-x86_64-py312.txt`), and 3.14 with the newest packages. cpp-tiff and
-  cpp-zarr have wheels for 3.9 to 3.14 and for the free-threaded 3.14t; the port is not tested
-  on free-threaded Python.
+- **Python:** 3.11 to 3.14. `requires-python` says 3.11 or newer, but Python 3.15 needs cpp-tiff
+  and cpp-zarr wheels for it, which don't exist yet, so petakit5d does not install there. CI
+  tests 3.12, with the pinned environment on Linux (`requirements/linux-x86_64-py312.txt`), and
+  3.14 with the newest packages. cpp-tiff and cpp-zarr have wheels for 3.9 to 3.14 and for the
+  free-threaded 3.14t; the port is not tested on free-threaded Python.
 - **Not supported:** macOS on Intel processors, Linux on ARM, Windows on ARM and 32-bit systems:
   there are no cpp-tiff and cpp-zarr wheels for them.
 - **The GPU paths** (CuPy, CUDA) are tested on Linux only (`docs/decisions/0003-gpu.md`); without

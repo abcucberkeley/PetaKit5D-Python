@@ -1,11 +1,13 @@
 # User guide
 
 petakit5d is the Python port of PetaKit5D: deskew and rotation, deconvolution, stitching, the
-conversions and tools, the microscope pipeline and the cluster job framework, with MATLAB's
-results and MATLAB's files on disk. This guide covers:
+conversions and tools, the microscope pipeline, point detection and tracking, SIM reconstruction
+and the cluster job framework, with MATLAB's results and MATLAB's files on disk. This guide
+covers:
 
-- [install.md](install.md): the base package, the optional extras (`figures`, `n5`, `formats`,
-  `basic`, `imaris`), the GPU packages, and the CPU FFT backends with FFTW's GPL note;
+- [install.md](install.md): the package from PyPI or from source, the optional extras
+  (`figures`, `n5`, `formats`, `basic`, `imaris`), the GPU packages, and the CPU FFT backends
+  with FFTW's GPL note;
 - [imaris.md](imaris.md): the Imaris conversion (the `imaris` extra);
 - [examples.md](examples.md): the Python versions of the MATLAB demos, and how to run them on
   the demo datasets;
@@ -85,9 +87,11 @@ the port holds MATLAB's values, as MATLAB writes them. Details: [conventions.md]
 The port's outputs are MATLAB's bit for bit on Linux x86-64 with the exact FFT backend (FFTW
 libraries built elsewhere, [install.md](install.md)), apart from the exceptions listed in
 [parity/index.md](../parity/index.md). With the default and supported (permissive) FFT backend,
-results of FFT-based steps differ in the last bits, within the tolerances of record 0006. The same
-code gives the same bits on Linux, macOS and Windows wherever the port computes them itself
-([platforms.md](../platforms.md)).
+results of FFT-based steps differ in the last bits, within the tolerances of record 0006. The
+port's own arithmetic gives the same bits on Linux, macOS and Windows; where it calls the C library
+or NumPy the last bits can differ (double-precision FFTs on macOS by up to 5 ulp, point
+detection's Anderson-Darling statistics on Windows by up to 8.3e-13 relative):
+[platforms.md](../platforms.md).
 
 Some functions take two parameters MATLAB doesn't have (marked Python-only in `pk5d doc`):
 `num_threads`, the threads of the call, and `out`, an array to reuse for the result where a

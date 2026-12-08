@@ -112,8 +112,12 @@ compare exactly ([matlabcompat.md](matlabcompat.md), puncta removal).
 
 ## 4. GPU
 
-The GPU paths use cuFFT 11.0.8, the version MATLAB R2024b bundles, and are MATLAB's bits by
-default ([decisions/0003](../decisions/0003-gpu.md)).
+The GPU paths use cuFFT 11.0.8, the version MATLAB R2024b bundles, so their GPU FFTs give
+MATLAB's bits ([decisions/0003](../decisions/0003-gpu.md)). With the exact CPU FFT backend the
+GPU deconvolution is MATLAB's bit for bit; with the default backend the OTFs and back projectors,
+made on the CPU, differ in their last bits, which the iterations carry on: on the real-data
+workflow (2 OMW iterations) the deconvolved uint16 voxels were off by 1 in at most 0.00055% of
+voxels ([realdata.md](realdata.md), row 5), and many iterations amplify it as on the CPU (P3).
 
 | # | Output | Tolerance | Measured | Status | Source |
 |---|---|---|---|---|---|
@@ -125,7 +129,7 @@ default ([decisions/0003](../decisions/0003-gpu.md)).
 |---|---|---|---|
 | T2 | figures (back projector and OTF masks, FSC, PSF, MIP masks) | the `figures` extra is installed | [demos.md](demos.md), row 5; with the extra, the Phase 2 demos' figures are all drawn ([phase2.md](phase2.md)) |
 | T3 | the phase flat field (`ff_corrected_*/`, `_flatfield.mat`) | the `basic` extra is installed | [demos.md](demos.md), row 7; with the extra within N8 ([phase2.md](phase2.md)) |
-| T4 | a box with a NaN end (`[... NaN]`) is refused where MATLAB passes it on | the fix of 2026-11-18: accepted where MATLAB accepts it | [cli.md](../cli.md) |
+| T4 | a box with a NaN end (`[... NaN]`) was refused where MATLAB passes it on | done (the fix of 2026-11-18): a NaN end reaches the function as `math.nan`, which takes it where MATLAB does and raises MATLAB's error elsewhere (`petakit5d.core.bbox`); the corpus case `edge_nan_box_end` gets MATLAB's values | [cli.md](../cli.md) |
 | T5 | the Imaris file of demo_useful_tools (`matlab_decon_omw/DSR_for_useful_tools/imaris/`: the `.ims` file, `parameters.json`, `parameters.mat`, `timepoints.txt`) | the `imaris` extra is installed (Parallel_Imaris_Writer 1.3.1 or newer); with it, the file of 1.2.0 and later (I1) | [phase2.md](phase2.md), row 4 |
 
 T1 (the tile registration and its per-pair results `xcorr/<volume>/xcorr_tile_*.mat`) was

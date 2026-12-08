@@ -31,10 +31,12 @@ Hooks:
 
 Results are written under ``<name>_<uuid>`` and moved into place with one rename; a result
 another writer published first is kept (``jobs.publish``), also with ``overwrite`` (MATLAB
-then deleted it). Until cpp-zarr releases the dev branch's options, the port's zarr writes
-skip all-zero chunks (MATLAB writes them; the data read back is the same) and always write
-each chunk to a temporary file (MATLAB writes a temporary result its call named in place,
-``uuid`` false), as ``petakit5d.io.zarr`` describes.
+then deleted it). The zarr writes write all-zero chunks too, as MATLAB's do. Into a temporary
+result this call named itself with a full uuid (Linux and macOS) they write each chunk in place
+(cpp-zarr's ``uuid`` false, as MATLAB does); on Windows, whose uuids are 4 characters, and with a
+``uuid`` the caller gave, each chunk goes to a temporary file first (``petakit5d.io.zarr``).
+(With cpp-zarr 1.7.3, which had neither option, all-zero chunks were left out and every chunk
+went to a temporary file.)
 
 The dataset wrapper's local mode can convert several files at once on the job framework's
 local pool (``local_workers``: ``local_worker_num``, or by default for files on network storage,

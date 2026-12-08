@@ -47,15 +47,22 @@ composition and constant offsets, and the dark subtraction
 anything else needs a Python function, given as `"package.module:function"`. The generic framework's tasks are Python functions or bash
 commands, not MATLAB code strings.
 
-Not ported in Phase 1 (also in the mapping table's "Not ported" list where they are MATLAB
-functions):
+Point detection, tracking and lifetime analysis (`petakit5d.detection`) and SIM reconstruction
+(`petakit5d.sim`) are ported, with the deskew and rotation, deconvolution, stitching, tools,
+pipeline and job framework: the mapping table lists their functions, and
+[parity/detection.md](parity/detection.md), [parity/phase3.md](parity/phase3.md) and
+[parity/sim.md](parity/sim.md) what differs and which options take MATLAB's default only.
+
+Not ported (the MATLAB functions among them are in the mapping table's "Not ported" list, with
+each one's reason):
 
 | | Why | Instead |
 |---|---|---|
-| point detection, tracking, lifetime analysis, SIM reconstruction | later phases | MATLAB |
 | the Wiener-Butterworth back projector of demo_RL_deconvolution (`BackProjector`) | WBDeconvolution is GPL | OMW (`RLMethod 'omw'`) |
 | the Java and Spark stitching wrappers, the cudaDecon and cppDecon wrappers | external tools | the tools themselves |
-| legacy code without callers (`XR_stitching_frame_v1`, `XR_deskewRotateFrame_old`, ...) | not used | the current functions |
+| legacy code without callers and development copies (`XR_stitching_frame_v1`, `XR_deskewRotateFrame_old`, `DGXsimReconFrame`, ...) | not used | the current functions (`DGXsimReconFrame`: `simReconFrame`) |
+| point detection's methods other than `'speedup'` and `'lowSNR'` (`XR_runDetection3D_frame_parallel`'s default `'update_1'`, `'original'`, `'adaptive'`) | not ported | `'speedup'` or `'lowSNR'` |
+| the figures of the lifetime analysis and the intensity cohorts, and of the SIM OTF's fit (`displayFit`) | figures | the results the functions return and write (`lftRes`, the cohorts, the OTF) |
 | `setup.m`, the mcc and mex machinery, MATLAB-only readers (`readtiff_matlab`, blockedImage, the zarr-python adapters) | MATLAB-only | `pip install`; `petakit5d.io` |
 | `get_uuid` | a utility | `petakit5d.core.ids.get_uuid` |
 
@@ -119,9 +126,9 @@ pk5d mcc-shim /opt/PetaKit5D-GUI/PetaKit5D/mcc/linux/run_mccMaster.sh
 3. For the GUI, do the same for `linux_with_jvm/run_mccMaster.sh`, which it uses for the OTF mask
    figures, the FSC analysis and the PSF analysis.
 
-Nothing in the GUI changes; its jobs now run in Python. Functions that are not ported (SIM
-reconstruction) give MATLAB's "The parser for function ... does not
-exist!" error with the reason: keep the original launcher for them. On Windows the GUI starts
+Nothing in the GUI changes; its jobs now run in Python. A function that is not ported (the
+mapping table's "Not ported" list) gives MATLAB's "The parser for function ... does not exist!"
+error with the reason: keep the original launcher for such a call. On Windows the GUI starts
 `mcc/windows/mccMaster.exe` without a Runtime folder: a copy of the `pk5d-master.exe` console
 script under that name has the same convention (not tested yet). The full grammar and the
 tests of the GUI's and PyPetaKit5D's calls are in [cli.md](cli.md).

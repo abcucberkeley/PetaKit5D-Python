@@ -55,9 +55,10 @@ pk5d = "petakit5d.cli.main:main"
 pk5d-master = "petakit5d.cli.master:main"
 
 [project.optional-dependencies]
-# the GPU paths (decon, its OTFs and back projectors): CuPy, CUDA 12.9's runtime and NVRTC, which
-# compile for every GPU from Volta to Blackwell, and cuFFT 11.0.8, MATLAB R2024b's, with which the
-# GPU FFTs give MATLAB's bits (docs/decisions/0003-gpu.md); no CUDA toolkit is needed
+# the GPU paths (decon with its OTFs and back projectors, and SIM reconstruction on the GPU): CuPy,
+# CUDA 12.9's runtime and NVRTC, which compile for every GPU from Volta to Blackwell, and cuFFT
+# 11.0.8, MATLAB R2024b's, with which the GPU FFTs give MATLAB's bits (docs/decisions/0003-gpu.md);
+# no CUDA toolkit is needed
 gpu = [
     "cupy-cuda12x>=14.2,<15",
     "nvidia-cuda-runtime-cu12>=12.9.79,<12.10",

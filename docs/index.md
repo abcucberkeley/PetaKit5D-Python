@@ -7,8 +7,9 @@ microscopy, with MATLAB PetaKit5D's results and files.
 
 - [guide/index.md](guide/index.md): the user guide, and the three ways to call a function
   (Python API, MATLAB names, command line);
-  - [guide/install.md](guide/install.md): the base package, the extras (`figures`, `n5`,
-    `formats`, `basic`, `imaris`), the GPU packages, the CPU FFT backends and FFTW's GPL note;
+  - [guide/install.md](guide/install.md): the package from PyPI (wheels) or from source, the
+    extras (`figures`, `n5`, `formats`, `basic`, `imaris`), the GPU packages, the CPU FFT
+    backends and FFTW's GPL note;
   - [guide/examples.md](guide/examples.md): the MATLAB demos in Python, on the demo datasets;
   - [guide/cluster.md](guide/cluster.md): Slurm jobs and cluster configuration files.
   - [guide/imaris.md](guide/imaris.md): the Imaris conversion (the `imaris` extra).

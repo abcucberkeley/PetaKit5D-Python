@@ -24,8 +24,14 @@ For each wheel:
   --forbid patterns), and no compiled Python file;
 - Windows, built with MinGW-w64 (binaries that GNU ld linked: the linker version in their PE
   header): the toolchain's notices that the build copies in as the toolchain ships them (GCC's
-  runtime, MinGW-w64's runtime, winpthreads; the profile's mingw_notices), present and text; at
-  those exact paths, and only there, a member is left out of the folder and --forbid search;
+  runtime, MinGW-w64's runtime, winpthreads; the profile's mingw_notices), present and text;
+- the bundled libraries' license texts: each library the wheel carries has its texts in the
+  wheel, non-empty text (the profile's notices: GCC's COPYING3 and COPYING.RUNTIME with libgomp
+  and libgcc_s, LLVM's LICENSE.TXT with libomp, winpthreads' COPYING with libwinpthread-1.dll);
+  a library without an entry fails, except a Microsoft-signed redistributable (MSVC's libomp140
+  and C++ runtime, under Visual Studio's license terms). At the paths of these texts and the
+  MinGW-w64 notices, and only there, a member that is no binary is left out of the folder and
+  --forbid search;
 - no FFTW (GPL) in petakit5d's binaries: no fftw symbol defined, no FFTW version string;
 - the license: METADATA's License-Expression, and every License-File (the project's own among
   them) in .dist-info/licenses.
@@ -73,10 +79,16 @@ class Profile:
     # build copies into the wheel as the toolchain ships them (their exact paths; required, and left
     # out of the folder and --forbid search: third-party texts, kept as they are)
     mingw_notices: tuple[str, ...] = ()
+    # per system (as libraries), the license texts that go with each bundled library: (pattern of
+    # the library's path, the texts' exact paths); a bundled library that no entry names fails,
+    # except a vendor's redistributable with its vendor's signature (under the vendor's terms)
+    notices: dict[str, tuple[tuple[str, tuple[str, ...]], ...]] = field(default_factory=dict)
 
 
 # the notices of MinGW-builds' GCC that a MinGW-w64 build carries, under its licenses/ folder
 _MINGW_NOTICES = ("gcc/COPYING3", "gcc/COPYING.RUNTIME", "mingw-w64/COPYING.MinGW-w64-runtime.txt")
+# GCC's runtime license texts: the GPL, version 3, and the GCC Runtime Library Exception
+_GCC_TEXTS = tuple(f"petakit5d/_ext/licenses/gcc/{n}" for n in ("COPYING3", "COPYING.RUNTIME"))
 
 PROFILES = {
     "petakit5d": Profile(
@@ -121,6 +133,26 @@ PROFILES = {
         mingw_notices=tuple(
             f"petakit5d/_ext/licenses/{n}" for n in (*_MINGW_NOTICES, "winpthreads/COPYING")
         ),
+        # the OpenMP runtimes' texts (cmake/Pk5dExtension.cmake): GCC's for libgomp (Linux:
+        # licenses/gcc/ of the repository; MinGW-w64: the toolchain's), LLVM's openmp/LICENSE.TXT
+        # for libomp (tools/build_libomp.sh), winpthreads' COPYING; MSVC's libomp140 and C++
+        # runtime are Microsoft's redistributables (Visual Studio's license terms)
+        notices={
+            "linux": ((r"petakit5d/_ext/libgomp-[0-9a-f]{8}\.so\.1\.0\.0", _GCC_TEXTS),),
+            "macos": (
+                (
+                    r"petakit5d/\.dylibs/libomp\.dylib",
+                    ("petakit5d/_ext/licenses/llvm-openmp/LICENSE.TXT",),
+                ),
+            ),
+            "windows-mingw": (
+                (r"petakit5d/_ext/(?:libgomp-1|libgcc_s_seh-1)\.dll", _GCC_TEXTS),
+                (
+                    r"petakit5d/_ext/libwinpthread-1\.dll",
+                    ("petakit5d/_ext/licenses/winpthreads/COPYING",),
+                ),
+            ),
+        },
     ),
 }
 
@@ -766,14 +798,38 @@ def check_wheel(path: str, patterns, profile_name: str | None, quiet: bool, forb
                 sha = hashlib.sha256(data[n]).hexdigest()[:16]
                 r.info(f"{n}: the toolchain's notice, {len(data[n])} bytes, sha256 {sha}")
 
-    # the folder check of the binaries' compressed sections and every member's bytes; a vendor's
-    # signed redistributable gets the --forbid patterns only; the toolchain's notices, by their
-    # exact paths, are not searched (third-party texts, as the toolchain ships them)
+    # every bundled library with its license texts in the wheel (a vendor's signed
+    # redistributable: under its vendor's terms, which ask for none)
     redist = profile.redistributables.get(system)
+    for m in libs:
+        texts = next((t for p, t in profile.notices.get(variant, ()) if re.fullmatch(p, m)), None)
+        if texts is None:
+            if redist and re.fullmatch(redist, m) and binaries[m].signer == "Microsoft Corporation":
+                r.info(f"{m}: Microsoft's redistributable, under Visual Studio's license terms")
+            else:
+                r.fail(f"{m}: a bundled library whose license texts the check doesn't know")
+            continue
+        for n in texts:
+            if n not in members:
+                r.fail(f"{m} is carried without its license text {n}")
+            elif not data[n].strip() or b"\0" in data[n]:
+                r.fail(f"{n}: not a license text (empty, or not a text file)")
+        found = [n for n in texts if n in members]
+        r.info(f"{PurePosixPath(m).name}: license texts {' '.join(found) or '-'}")
+
+    # the folder check of the binaries' compressed sections and every member's bytes; a vendor's
+    # signed redistributable gets the --forbid patterns only; the toolchain's notices and the
+    # bundled libraries' license texts, by their exact paths, are not searched (third-party texts,
+    # as their projects ship them)
+    notice_paths = {n for rules in profile.notices.values() for _, t in rules for n in t}
+    notice_paths.update(profile.mingw_notices)
     for m in sorted(members):
         b = binaries.get(m)
-        if m in profile.mingw_notices and b is None:
+        if m in profile.mingw_notices and b is None and gnu:
             r.info(f"{m}: a notice of MinGW-w64's toolchain, as it ships it (not searched)")
+            continue
+        if m in notice_paths and b is None:
+            r.info(f"{m}: a bundled library's license text, as its project ships it (not searched)")
             continue
         if redist and b is not None and re.fullmatch(redist, m):
             if b.signer == "Microsoft Corporation":
