@@ -182,10 +182,23 @@ with MinGW-w64's GCC link libstdc++ and libgcc statically too, and their wheels 
 [decisions/0011](docs/decisions/0011-windows-toolchain.md)). These libraries are under the GNU
 General Public License, version 3, with the GCC Runtime Library Exception, version 3.1, which
 allows programs compiled with GCC and linked with them to be distributed under licenses of their
-own (https://www.gnu.org/licenses/gcc-exception-3.1.html). The Windows wheels built with
-MinGW-w64 carry both texts as the toolchain ships them, copied from it by the build:
-`petakit5d/_ext/licenses/gcc/COPYING3` and `petakit5d/_ext/licenses/gcc/COPYING.RUNTIME`. GCC's
-sources are at https://gcc.gnu.org.
+own (https://www.gnu.org/licenses/gcc-exception-3.1.html). The wheels that carry these libraries
+carry both texts, `petakit5d/_ext/licenses/gcc/COPYING3` and
+`petakit5d/_ext/licenses/gcc/COPYING.RUNTIME`: the Linux wheels the repository's copies
+(`licenses/gcc/`), the texts of the GCC 8.5.0 sources, which built that libgomp (AlmaLinux 8's
+GCC 8.5.0 runtime, of the manylinux_2_28 image); the Windows wheels built with MinGW-w64 the texts
+as the toolchain ships them, copied from it by the build. Both are the same two files, byte for
+byte. GCC's sources are at https://gcc.gnu.org.
+
+## LLVM's OpenMP runtime (macOS)
+
+The macOS wheels carry LLVM's OpenMP runtime libomp (`petakit5d/.dylibs/libomp.dylib`), built by
+`tools/build_libomp.sh` from LLVM's release sources (21.1.8). It is under the Apache License 2.0
+with LLVM Exceptions, and parts of it, from Intel's OpenMP runtime, under the legacy LLVM
+licenses (the University of Illinois/NCSA and MIT licenses), which ask binary distributions to
+reproduce their notices. The wheels carry its license file as LLVM's sources ship it
+(`openmp/LICENSE.TXT`): `petakit5d/_ext/licenses/llvm-openmp/LICENSE.TXT`, copied by the build
+from the runtime's install folder. LLVM's sources are at https://github.com/llvm/llvm-project.
 
 ## MinGW-w64's runtime and winpthreads (Windows, built with MinGW-w64)
 

@@ -184,6 +184,9 @@ PLATFORMS = {
     "windows": "win_amd64",
 }
 OMP = "@loader_path/../.dylibs/libomp.dylib"
+# the license texts that go with the bundled OpenMP runtimes (cmake/Pk5dExtension.cmake)
+GCC_TEXTS = ["petakit5d/_ext/licenses/gcc/COPYING3", "petakit5d/_ext/licenses/gcc/COPYING.RUNTIME"]
+LLVM_TEXT = "petakit5d/_ext/licenses/llvm-openmp/LICENSE.TXT"
 # a sample home folder, composed so that the repository's text scans don't take it for a real one
 HOME = "/".join(("", "home", "builder", ""))
 
@@ -217,12 +220,14 @@ def petakit5d_files(system: str) -> dict[str, bytes]:
     if system == "linux":
         files["petakit5d/_ext/core.abi3.so"] = linux_module(symbols=["PyInit_core"])
         files[f"petakit5d/_ext/{GOMP}"] = elf(needed=["libc.so.6"], soname=GOMP)
+        files.update(dict.fromkeys(GCC_TEXTS, b"GCC's license text\n"))
     elif system == "macos":
         libcxx = "/usr/lib/libc++.1.dylib"
         files["petakit5d/_ext/core.abi3.so"] = macho(dylibs=[OMP, libcxx], symbols=["_PyInit_core"])
         files["petakit5d/.dylibs/libomp.dylib"] = macho(
             ident="/DLC/petakit5d/.dylibs/libomp.dylib", dylibs=["/usr/lib/libSystem.B.dylib"]
         )
+        files[LLVM_TEXT] = b"LLVM's license text\n"
     else:
         files["petakit5d/_ext/core.pyd"] = windows_module()
         # Microsoft's redistributables, signed, naming Microsoft's own build folders
@@ -564,13 +569,17 @@ def test_windows_findings(tmp_path, capsys, change, message):
 
 def test_windows_runtime_next_to_the_modules(tmp_path, capsys):
     # a build that copies libomp140 next to the modules, and delvewheel that leaves it there
-    def copied(files):
+    # (Microsoft's file, signed)
+    def copied(files, signer=MS):
         files.pop(f"petakit5d.libs/{OMP140}")
-        files["petakit5d/_ext/libomp140.x86_64.dll"] = pe(imports=["KERNEL32.dll"])
+        files["petakit5d/_ext/libomp140.x86_64.dll"] = pe(imports=["KERNEL32.dll"], signer=signer)
         files[WIN] = windows_module(omp="libomp140.x86_64.dll")
 
     rc, out = run(capsys, wheel_of(tmp_path, "windows", copied))
     assert rc == 0, out
+    # without Microsoft's signature it is no redistributable of Microsoft's: no license known
+    rc, out = run(capsys, wheel_of(tmp_path, "windows", lambda f: copied(f, signer=None)))
+    assert rc == 1 and "libomp140.x86_64.dll: a bundled library whose license texts" in out, out
 
 
 # a wheel of modules built with MinGW-w64's GCC: its libgomp-1.dll and the DLLs that loads, next to
@@ -746,6 +755,118 @@ def test_readers_on_signatures():
     assert cw.parse_pe(pe(signer=MS)).signer == MS
     assert cw.parse_pe(pe(signer="Example Corp")).signer == "another publisher"
     assert cw.parse_pe(pe()).signer == ""
+
+
+# --- the bundled libraries' license texts ---
+
+
+def test_the_bundled_libraries_license_texts_are_listed(tmp_path, capsys):
+    rc, out = run(capsys, wheel_of(tmp_path, "linux"))
+    assert rc == 0, out
+    assert f"{GOMP}: license texts {' '.join(GCC_TEXTS)}" in out
+    assert f"{GCC_TEXTS[1]}: a bundled library's license text, as its project ships it" in out
+    rc, out = run(capsys, wheel_of(tmp_path, "macos"))
+    assert rc == 0, out
+    assert f"libomp.dylib: license texts {LLVM_TEXT}" in out
+    rc, out = run(capsys, wheel_of(tmp_path, "windows", mingw()))
+    assert rc == 0, out
+    assert f"libgomp-1.dll: license texts {' '.join(GCC_TEXTS)}" in out
+    assert f"libgcc_s_seh-1.dll: license texts {' '.join(GCC_TEXTS)}" in out
+    assert f"libwinpthread-1.dll: license texts {NOTICES[3]}" in out
+    rc, out = run(capsys, wheel_of(tmp_path, "windows"))
+    assert rc == 0, out
+    assert f"petakit5d.libs/{OMP140}: Microsoft's redistributable, under Visual Studio's" in out
+
+
+@pytest.mark.parametrize(
+    "system, change, message",
+    [
+        # the 1.0.0rc1 wheels: libgomp without GCC's texts, libomp without LLVM's
+        pytest.param(
+            "linux",
+            lambda f: [f.pop(n) for n in GCC_TEXTS],
+            rf"_ext/{GOMP} is carried without its license text {GCC_TEXTS[0]}",
+            id="linux-none",
+        ),
+        pytest.param(
+            "linux",
+            drop(GCC_TEXTS[1]),
+            rf"_ext/{GOMP} is carried without its license text {GCC_TEXTS[1]}",
+            id="linux-runtime-exception",
+        ),
+        pytest.param(
+            "linux",
+            put(GCC_TEXTS[0], b" \n"),
+            rf"{GCC_TEXTS[0]}: not a license text \(empty",
+            id="linux-empty",
+        ),
+        pytest.param(
+            "linux",
+            rename(GCC_TEXTS[0], "petakit5d-0.1.0.dist-info/licenses/COPYING3"),
+            rf"is carried without its license text {GCC_TEXTS[0]}",
+            id="linux-elsewhere",
+        ),
+        pytest.param(
+            "macos",
+            drop(LLVM_TEXT),
+            rf"libomp\.dylib is carried without its license text {LLVM_TEXT}",
+            id="macos-none",
+        ),
+        pytest.param(
+            "macos",
+            put(LLVM_TEXT, b"LLVM\0"),
+            rf"{LLVM_TEXT}: not a license text",
+            id="macos-binary",
+        ),
+        pytest.param(
+            "windows",
+            mingw(drop(NOTICES[3])),
+            rf"libwinpthread-1\.dll is carried without its license text {NOTICES[3]}",
+            id="mingw-winpthreads",
+        ),
+        pytest.param(
+            "windows",
+            mingw(drop(NOTICES[1])),
+            rf"libgomp-1\.dll is carried without its license text {NOTICES[1]}",
+            id="mingw-gcc",
+        ),
+        # a redistributable without Microsoft's signature is no redistributable of Microsoft's
+        pytest.param(
+            "windows",
+            put(f"petakit5d.libs/{OMP140}", pe(imports=["KERNEL32.dll"], extra=MS_PATH)),
+            rf"{OMP140}: a bundled library whose license texts the check doesn't know",
+            id="msvc-unsigned",
+        ),
+        # a library the wheel should not carry has no texts either
+        pytest.param(
+            "linux",
+            put("petakit5d/_ext/libfoo.so.1", elf(needed=["libc.so.6"], soname="libfoo.so.1")),
+            r"libfoo\.so\.1: a bundled library whose license texts the check doesn't know",
+            id="unknown",
+        ),
+    ],
+)
+def test_license_text_findings(tmp_path, capsys, system, change, message):
+    rc, out = run(capsys, wheel_of(tmp_path, system, change))
+    assert rc == 1, out
+    assert re.search(message, out), out
+
+
+def test_license_texts_are_left_out_of_the_search_by_their_paths(tmp_path, capsys):
+    # GCC's and LLVM's texts cite URLs that a site's pattern can match: a made-up one here
+    url = b"<http://www.example.org/rack07/licenses/>\n"
+    forbid = r"rack[0-9]{2}"
+    for system, path in (("linux", GCC_TEXTS[1]), ("macos", LLVM_TEXT)):
+        rc, out = run(capsys, "--forbid", forbid, wheel_of(tmp_path, system, put(path, url)))
+        assert rc == 0, out
+        assert f"{path}: a bundled library's license text, as its project ships it" in out
+        # beside them it is searched, and a binary at that path too
+        other = path.rsplit("/", 1)[0] + "/README.txt"
+        rc, out = run(capsys, "--forbid", forbid, wheel_of(tmp_path, system, put(other, url)))
+        assert rc == 1 and f"{other}: " in out and "[--forbid 1]" in out, out
+    home = (HOME + "x.c\0").encode()
+    rc, out = run(capsys, wheel_of(tmp_path, "linux", put(GCC_TEXTS[0], elf(extra=home))))
+    assert rc == 1 and "[POSIX home folder]" in out, out
 
 
 def test_a_cp311_wheel_has_its_versions_modules(tmp_path, capsys):

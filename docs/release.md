@@ -58,14 +58,18 @@ against an installed wheel in CI (below).
   the copy in place and bundles nothing else: the modules need only the C library, libm,
   libpthread, libdl and the loader (libstdc++ and libgcc are linked statically and hidden). The
   name depends on the image, so the image is pinned in all three projects and changes in all three
-  together.
+  together. With it the build puts GCC's `COPYING3` and `COPYING.RUNTIME` (the repository's
+  `licenses/gcc/`, whose SHA-256 it checks) into `petakit5d/_ext/licenses/gcc/`
+  (THIRD_PARTY_NOTICES.md).
 - **macOS:** LLVM's libomp (21.1.8), built by `tools/build_libomp.sh` (cibuildwheel's
   before-all) from LLVM's release sources, fetched by URL and SHA-256, for the wheel's deployment
   target, macOS 13.0, the target of the cpp-zarr and cpp-tiff wheels; delocate copies it into
   `petakit5d/.dylibs/`. Homebrew's libomp would not do: a bottle is built for the machine's macOS
   (15.0 on the macOS 15 runners, and Homebrew has none for macOS 13 or 14), so the wheel's target
   would follow it, and a `macosx_15_0` wheel installs on no older macOS, though every dependency
-  supports macOS 13.
+  supports macOS 13. The script also copies the sources' `openmp/LICENSE.TXT` into the install
+  folder, from where the build puts it into `petakit5d/_ext/licenses/llvm-openmp/`
+  (THIRD_PARTY_NOTICES.md).
 - **Windows (the release's wheels, MinGW-w64):** GCC's `libgomp-1.dll` of the toolchain, with the
   DLLs it loads (`libwinpthread-1.dll`, `libgcc_s_seh-1.dll`), next to the modules under their own
   names (delvewheel finds nothing to copy in). The cpp-zarr and cpp-tiff libraries load the same
@@ -140,10 +144,19 @@ archive it can't read. The distribution comes from the file name: petakit5d.
 - **MinGW-w64's notices:** a Windows wheel whose binaries GNU ld linked (the linker version in their
   PE header: GNU ld writes its own, 2.x, MSVC's linker 14.x) carries the toolchain's notices that
   the build copies in, as text: GCC's `COPYING3` and `COPYING.RUNTIME`, MinGW-w64's runtime notice
-  and winpthreads' `COPYING` in `petakit5d/_ext/licenses/`. Those exact paths, and only they, are
-  left out of the search above: the texts are third-party ones, kept as the toolchain ships them
-  (the runtime notice cites a mailing-list URL that a site's node-name pattern can match); every
-  other member is searched, a binary put at one of those paths too.
+  and winpthreads' `COPYING` in `petakit5d/_ext/licenses/`.
+- **The bundled libraries' license texts:** every library the wheel carries has its license
+  texts in the wheel, as non-empty text: libgomp (Linux), `libgomp-1.dll` and
+  `libgcc_s_seh-1.dll` (MinGW-w64) GCC's `COPYING3` and `COPYING.RUNTIME` in
+  `petakit5d/_ext/licenses/gcc/`; libomp (macOS) LLVM's `LICENSE.TXT` in
+  `petakit5d/_ext/licenses/llvm-openmp/`; `libwinpthread-1.dll` winpthreads' `COPYING` in
+  `petakit5d/_ext/licenses/winpthreads/`. A library the check knows no texts for fails, except
+  Microsoft's redistributables of MSVC's wheels (`libomp140`, `msvcp140*`) with Microsoft's
+  signature, which come under Visual Studio's license terms. The paths of these texts and of
+  MinGW-w64's notices, and only they, are left out of the search above: the texts are third-party
+  ones, kept as their projects ship them (MinGW-w64's runtime notice cites a mailing-list URL
+  that a site's node-name pattern can match); every other member is searched, a binary put at one
+  of those paths too.
 - **No FFTW** (GPL) in petakit5d's binaries: no symbol `fftw*_` defined, no FFTW version string.
 - **The license:** METADATA's `License-Expression` (`BSD-3-Clause`), and every `License-File`,
   the project's three among them, in `.dist-info/licenses/`.
@@ -231,17 +244,21 @@ shipping them with code under any license.
 | petakit5d (Python, C++, CUDA sources) | everything | BSD-3-Clause |
 | pocketfft | compiled into the `fft` module | BSD-3-Clause |
 | nanobind and its `tsl::robin_map` | compiled into every module | BSD-3-Clause; MIT |
-| fdlibm and FreeBSD msun algorithms | `matlabcompat.elementary`, the `decon` module | the Sun notice ("freely granted, provided that this notice is preserved"), kept in the sources |
-| normxcorr3 (method of J. P. Lewis) | `kernels.xcorr`, the `xcorr` module | BSD (`THIRD_PARTY_NOTICES.md`) |
+| fdlibm and FreeBSD msun algorithms | `matlabcompat.elementary`, `matlabcompat.special` (`erf`, `erfc`), the `decon`, `detection` and `resize` modules | the Sun notice ("freely granted, provided that this notice is preserved"), kept in the sources and `THIRD_PARTY_NOTICES.md` |
+| normxcorr3 (Daniel Eaton's, the method of J. P. Lewis) | `kernels.xcorr`, the `xcorr` module | BSD-3-Clause (`THIRD_PARTY_NOTICES.md`) |
+| MINPACK-1 (Levenberg-Marquardt) | the `detection` module's fit (`cpp/detection/mexfit.hpp`) | the Minpack notice (University of Chicago, 1999; BSD-style with an acknowledgment clause), in the sources and `THIRD_PARTY_NOTICES.md` |
 | libstdc++, libgcc (Linux) | linked statically | GPL-3.0 with the GCC Runtime Library Exception |
-| libgomp (Linux) | `petakit5d/_ext/libgomp-e985bcbb.so.1.0.0` | GPL-3.0 with the GCC Runtime Library Exception |
-| libomp (macOS) | `petakit5d/.dylibs/` | Apache-2.0 with LLVM exceptions |
+| libgomp (Linux) | `petakit5d/_ext/libgomp-e985bcbb.so.1.0.0` | GPL-3.0 with the GCC Runtime Library Exception; GCC's texts in `petakit5d/_ext/licenses/gcc/` |
+| libomp (macOS) | `petakit5d/.dylibs/` | Apache-2.0 with LLVM exceptions, parts under the legacy LLVM licenses (NCSA, MIT); LLVM's `openmp/LICENSE.TXT` in `petakit5d/_ext/licenses/llvm-openmp/` |
 | libgomp-1, libgcc_s_seh-1 (Windows, MinGW-w64); libstdc++, libgcc linked statically | `petakit5d/_ext/` | GPL-3.0 with the GCC Runtime Library Exception; the toolchain's texts in `petakit5d/_ext/licenses/gcc/` |
 | MinGW-w64's runtime (linked statically), winpthreads (`libwinpthread-1.dll`) (Windows, MinGW-w64) | the modules; `petakit5d/_ext/` | the mingw-w64 project's BSD-style license with its parts' notices; MIT with a BSD notice: the toolchain's texts in `petakit5d/_ext/licenses/mingw-w64/` and `winpthreads/` |
 
 MSVC's Windows wheels, which are built and checked but not published, carry `libomp140` and
 MSVC's C++ runtime instead (`petakit5d.libs/`, or `petakit5d/_ext/`), under Microsoft's
-redistributable terms (the Visual Studio that builds them: 2026 on the windows-2025 runners).
+redistributable terms (the Visual Studio that builds them: 2026 on the windows-2025 runners), and
+no license text. `libomp140` is Microsoft's build of LLVM's OpenMP runtime (its version
+resource says so): before MSVC's wheels were ever published, the question whether they must carry
+LLVM's `LICENSE.TXT` too would need an answer.
 
 ### Required packages
 
@@ -414,7 +431,8 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    it alone passes the smoke tests. It is a check that the source builds on its own; the sdist is
    not published (step 8).
 6. **The licenses:** the tables above against the installed packages' metadata; new bundled
-   libraries go into `THIRD_PARTY_NOTICES.md`.
+   libraries go into `THIRD_PARTY_NOTICES.md`, and their license texts into the wheels and the
+   check's profile (`tools/check_wheel.py` fails a library it knows no texts for).
 7. **The new repository:** done on 2026-12-01 (above): the move with the history, the
    workflows' layout, `[project.urls]`. The CI's first runs there passed (Linux and Windows gate;
    macOS reports, see `platforms.md`), and so did the wheel workflow.

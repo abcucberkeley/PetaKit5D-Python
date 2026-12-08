@@ -9,6 +9,8 @@
 #
 # The sources are fetched by URL and SHA-256; the build folders are left out of the library's
 # file names (its assertions name their source files). Nothing is done when <prefix> holds it.
+# The sources' openmp/LICENSE.TXT goes to <prefix>/LICENSE.TXT, where the build takes it into the
+# wheel (petakit5d/_ext/licenses/llvm-openmp/, cmake/Pk5dExtension.cmake).
 set -euo pipefail
 VERSION=21.1.8
 SHA256_OPENMP=856b023748b41ac7b2c83fd8e9f765ff48a4df2fe6777d2811ef7c7ed8f2f977
@@ -16,7 +18,8 @@ SHA256_CMAKE=85735f20fd8c81ecb0a09abb0c267018475420e93b65050cc5b7634eab744de9
 URL=https://github.com/llvm/llvm-project/releases/download/llvmorg-$VERSION
 PREFIX=${OpenMP_ROOT:?set OpenMP_ROOT to the folder to install libomp in}
 TARGET=${MACOSX_DEPLOYMENT_TARGET:?set MACOSX_DEPLOYMENT_TARGET}
-if [ -f "$PREFIX/lib/libomp.dylib" ] && [ "$(cat "$PREFIX/TARGET" 2>/dev/null)" = "$VERSION $TARGET" ]; then
+if [ -f "$PREFIX/lib/libomp.dylib" ] && [ -f "$PREFIX/LICENSE.TXT" ] &&
+    [ "$(cat "$PREFIX/TARGET" 2>/dev/null)" = "$VERSION $TARGET" ]; then
     echo "libomp $VERSION for macOS $TARGET is in $PREFIX"
     exit 0
 fi

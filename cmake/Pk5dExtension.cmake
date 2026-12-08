@@ -183,6 +183,47 @@ if(PK5D_MINGW)
   endif()
 endif()
 
+# The license texts of the OpenMP runtime the wheels carry, next to the modules
+# (petakit5d/_ext/licenses/), as the MinGW-w64 notices are:
+# - Linux, the modules sharing the cpp-zarr wheel's libgomp (a copy next to them): GCC's
+#   COPYING3 and COPYING.RUNTIME, from the repository's licenses/gcc/ (the texts of the GCC 8.5.0
+#   sources, which built that libgomp; byte for byte those MinGW-builds' GCC 12.2.0 ships)
+# - macOS, libomp (delocate copies it into .dylibs/): LLVM's openmp/LICENSE.TXT from the
+#   runtime's install prefix (tools/build_libomp.sh copies it there from the sources it builds;
+#   Homebrew's keg has it too)
+#   PK5D_OPENMP_NOTICES  "<file>|<path under licenses/>" of each, for pk5d_finalize
+set(PK5D_OPENMP_NOTICES "")
+if(PK5D_OPENMP_SHARED AND NOT PK5D_OPENMP_SHARED STREQUAL "off")
+  foreach(_e "COPYING3=8ceb4b9ee5adedde47b31e975c1d90c73ad27b6b165a1dcd80c7c545eb65b903"
+             "COPYING.RUNTIME=9d6b43ce4d8de0c878bf16b54d8e7a10d9bd42b75178153e3af6a815bdc90f74")
+    string(REPLACE "=" ";" _kv "${_e}")
+    list(GET _kv 0 _name)
+    list(GET _kv 1 _sha)
+    set(_f "${PROJECT_SOURCE_DIR}/licenses/gcc/${_name}")
+    if(NOT EXISTS "${_f}")
+      message(FATAL_ERROR "no ${_f}: the wheels carry it with ${PK5D_OPENMP_SHARED}")
+    endif()
+    file(SHA256 "${_f}" _got)
+    if(NOT _got STREQUAL _sha)
+      message(FATAL_ERROR "${_f} has SHA-256 ${_got}, not GCC's ${_sha}")
+    endif()
+    list(APPEND PK5D_OPENMP_NOTICES "${_f}|gcc/${_name}")
+  endforeach()
+  message(STATUS "petakit5d OpenMP: GCC's COPYING3 and COPYING.RUNTIME go with ${PK5D_OPENMP_SHARED}")
+elseif(PK5D_LIBOMP_LIBRARY)
+  get_filename_component(_f "${PK5D_LIBOMP_LIBRARY}" REALPATH)
+  get_filename_component(_f "${_f}" DIRECTORY)
+  get_filename_component(_f "${_f}/../LICENSE.TXT" ABSOLUTE)
+  if(EXISTS "${_f}")
+    file(SHA256 "${_f}" _got)
+    list(APPEND PK5D_OPENMP_NOTICES "${_f}|llvm-openmp/LICENSE.TXT")
+    message(STATUS "petakit5d OpenMP: libomp's license ${_f}, SHA-256 ${_got}")
+  else()
+    message(WARNING "petakit5d OpenMP: no ${_f}: a wheel would carry libomp without its license "
+                    "(tools/check_wheel.py fails such a wheel)")
+  endif()
+endif()
+
 # flags from the environment (CFLAGS, CXXFLAGS, toolchain files) that change results
 set(_pk5d_bad_flags
     "-march=native" "-mtune=native" "-mcpu=native" "-ffast-math" "-Ofast" "-mfma"
@@ -285,8 +326,8 @@ function(pk5d_finalize)
     file(COPY "${_dll}" DESTINATION "${PK5D_EXT_OUTPUT_DIR}")
     install(FILES "${_dll}" DESTINATION petakit5d/_ext)
   endforeach()
-  # MinGW-w64: the toolchain's notices, as it ships them
-  foreach(_e IN LISTS PK5D_MINGW_NOTICES)
+  # MinGW-w64: the toolchain's notices, as it ships them; the OpenMP runtime's license texts
+  foreach(_e IN LISTS PK5D_MINGW_NOTICES PK5D_OPENMP_NOTICES)
     string(REPLACE "|" ";" _kv "${_e}")
     list(GET _kv 0 _file)
     list(GET _kv 1 _rel)
