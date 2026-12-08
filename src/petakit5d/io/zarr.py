@@ -17,16 +17,16 @@ arrays are refused (they would mix the layouts).
 
 As in MATLAB, a new array is created first (``create_zarr``: the ``.zarray`` text, written to
 a temporary name and renamed, as the mex does) and the data is then written into it as a
-region. Until cpp-zarr closes the gaps of decision 0004:
+region. Around cpp-zarr (decision 0004):
 
 - region writes into an array of another type convert as MATLAB's mex does
   (``core.dtypes.cast``: rounding half away from zero, saturating, NaN to 0) before cpp-zarr
   sees the data;
-- all-zero chunks are not written (cpp-zarr 1.7.3 has no ``sparse`` option; it is passed
-  as soon as the installed cpp-zarr takes it): the same data, fewer chunk files than
-  MATLAB's ``writezarr`` writes;
-- ``uuid=False`` is passed only when cpp-zarr takes it (chunks are always written to a
-  temporary name and renamed otherwise, the default).
+- ``sparse_data`` is passed on as cpp-zarr's ``sparse`` (cpp-zarr 1.8 and newer take it; the
+  required 1.8.4 does): by default, as MATLAB's ``writezarr``, all-zero chunks are written
+  too. With cpp-zarr 1.7.3, which had no ``sparse`` option, they were left out;
+- ``uuid=False`` is passed on as cpp-zarr's ``uuid`` (chunks written in place); by default
+  each chunk is written to a temporary name and renamed.
 
 Sharded arrays (``shard_size``, stitching's ``shardSize``) are written as standard Zarr v3 with
 the ``sharding_indexed`` codec (the user's decision), not as MATLAB's v2 ``.zarray`` with that

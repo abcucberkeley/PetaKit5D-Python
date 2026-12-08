@@ -135,7 +135,10 @@ settings would make the copy unnecessary (PLAN open question 5).
 
 ## What the corpus test covers
 
-`tests/cli/test_corpus.py` runs, for every Phase 1 function the GUI and PyPetaKit5D start,
+`tests/cli/test_corpus.py` runs, for the processing functions the GUI's tabs and PyPetaKit5D's
+wrappers start (crop, deconvolution, deskew and rotation, image list, stitching, the microscope
+pipeline, MIPs, resampling, resaving and the tiff and zarr conversions; the GUI's figure tools
+on the `linux_with_jvm` launcher, the OTF masks and the FSC and PSF analyses, are not in it),
 the calls they make (built as they build them: `tests/cli/callers.py`, from the GUI's
 `mainwindow.cpp` submit functions and PyPetaKit5D's generated wrappers in
 `tests/cli/data/pypetakit5d_wrappers.json`) plus the grammar's edge cases, through MATLAB's

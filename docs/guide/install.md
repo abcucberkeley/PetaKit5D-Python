@@ -1,8 +1,9 @@
 # Installing petakit5d
 
 petakit5d is installed from PyPI as a wheel, or built from source from a clone of the
-repository. Both need Python 3.11 or newer on one of the supported systems
-([platforms.md](../platforms.md)).
+repository. Both need Python 3.11 to 3.14 on one of the supported systems
+([platforms.md](../platforms.md)). Python 3.15 needs cpp-tiff and cpp-zarr wheels for it, which
+don't exist yet, so petakit5d does not install there.
 
 ## From PyPI
 
@@ -19,7 +20,7 @@ The wheels need no compiler:
 
 | System | Wheel | Python |
 |---|---|---|
-| Linux x86-64, glibc 2.28 or newer | `manylinux_2_28_x86_64` | CPython 3.11; CPython 3.12 and newer (one stable-ABI wheel, `cp312-abi3`) |
+| Linux x86-64, glibc 2.28 or newer | `manylinux_2_28_x86_64` | CPython 3.11; CPython 3.12 to 3.14 (one stable-ABI wheel, `cp312-abi3`, which serves later versions once cpp-tiff and cpp-zarr have wheels for them) |
 | macOS on Apple silicon, 13 or newer | `macosx_13_0_arm64` | the same |
 | Windows x86-64 | `win_amd64` | the same |
 
@@ -130,7 +131,7 @@ commands for PyPI from 1.0.0 on: for a release candidate add `--pre`
 | `formats` | `pip install "petakit5d[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
 | `imaris` | `pip install "petakit5d[imaris]"` | the Imaris conversion (`petakit5d.tools.imaris_conversion_dataset`, [imaris.md](imaris.md)): Parallel_Imaris_Writer 1.3.1 or newer | Apache-2.0 |
 | `basic` | `pip install "petakit5d[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
-| `gpu` | `pip install "petakit5d[gpu]"` | the GPU paths (deconvolution, its OTFs and back projectors): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8 ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's CUDA license for the CUDA libraries |
+| `gpu` | `pip install "petakit5d[gpu]"` | the GPU paths (deconvolution with its OTFs and back projectors, and SIM reconstruction on the GPU): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8 ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's CUDA license for the CUDA libraries |
 | `test` | in a clone: `pip install ".[test]"` | pytest, to run the test suite (the tests are in the repository, not in the wheels) | MIT |
 | `dev` | in a clone: `pip install ".[dev]"` | pytest and ruff, for development | MIT |
 
@@ -144,8 +145,9 @@ a percent, not bit for bit (`parity/flatfield.md`).
 ## GPU
 
 A GPU is optional: every CPU path imports and runs without CuPy and without a GPU. The GPU paths
-(deconvolution, its OTFs and back projectors) need an NVIDIA GPU, a driver for CUDA 12 and the
-`gpu` extra's packages, all from PyPI (no CUDA toolkit is needed):
+(deconvolution with its OTFs and back projectors, and SIM reconstruction on the GPU) need an
+NVIDIA GPU, a driver for CUDA 12 and the `gpu` extra's packages, all from PyPI (no CUDA toolkit
+is needed):
 
 ```
 pip install "petakit5d[gpu]>=1.0.0rc1"   # a release candidate; from 1.0.0 on "petakit5d[gpu]"
@@ -200,8 +202,10 @@ FFTs accept `backend="exact"` per call. The loader doesn't check which FFTW it w
 MATLAB's bits, `petakit5d.fft.info("exact")` must report `fftw-3.3.8-sse2-avx` for both
 libraries (another build or version, such as a distribution's FFTW, gives other last bits).
 
-**License note.** FFTW is GPL-2.0-or-later. petakit5d is BSD-3-Clause and contains no GPL code, and
-the project puts no FFTW in its repository or on PyPI. Using such libraries on your own machines
+**License note.** FFTW is GPL-2.0-or-later. petakit5d is BSD-3-Clause and its own code contains no
+GPL code (its Linux and Windows wheels carry GCC's runtime libraries, under the GPL with the GCC
+Runtime Library Exception: `THIRD_PARTY_NOTICES.md`), and the project puts no FFTW in its
+repository or on PyPI. Using such libraries on your own machines
 puts no obligation on you; a program or environment that you distribute together with them is
 covered by the GPL. The GPU path uses NVIDIA's cuFFT, which is not GPL.
 

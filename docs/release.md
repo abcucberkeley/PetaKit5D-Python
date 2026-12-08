@@ -36,7 +36,8 @@ package moved into this repository. What waits for a decision of the user is mar
 For each platform two wheels: **CPython 3.11** (`cp311-cp311`) and **CPython 3.12 and newer**
 (`cp312-abi3`), with nanobind's stable ABI. The modules use no Python API outside the limited API
 (a capsule is the only direct call), so one abi3 wheel serves 3.12, 3.13, 3.14 and later
-versions. Free-threaded Pythons (`cp314t`) get no wheel: they have no stable ABI.
+versions (Python 3.15 once cpp-tiff and cpp-zarr have wheels for it; until then petakit5d does
+not install there). Free-threaded Pythons (`cp314t`) get no wheel: they have no stable ABI.
 `[tool.cibuildwheel]` in `pyproject.toml` holds the matrix; `cibuildwheel` builds it on each
 platform (the workflow below), or, on Linux machines with Apptainer only, the same recipe that
 builds the cpp-zarr and cpp-tiff wheels (a script that runs cibuildwheel's steps in the same

@@ -82,8 +82,10 @@ pip install --pre petakit5d        # while only the release candidates of 1.0.0 
 pip install petakit5d              # from 1.0.0 on
 ```
 
-There are wheels for CPython 3.11 and for 3.12 and newer (one stable-ABI wheel) on Linux x86-64
-(glibc 2.28 or newer), macOS on Apple silicon (13 or newer) and Windows x86-64. `--pre` also lets
+It runs on Python 3.11 to 3.14: there are wheels for CPython 3.11 and for 3.12 and newer (one
+stable-ABI wheel) on Linux x86-64 (glibc 2.28 or newer), macOS on Apple silicon (13 or newer) and
+Windows x86-64. Python 3.15 needs cpp-tiff and cpp-zarr wheels for it, which don't exist yet, so
+petakit5d does not install there. `--pre` also lets
 pip take pre-releases of the dependencies; `pip install "petakit5d>=1.0.0rc1"` takes a candidate
 of petakit5d alone, and is the form for the GPU extra (`"petakit5d[gpu]>=1.0.0rc1"`), whose CuPy
 and CUDA packages should stay releases. The optional extras go in brackets, quoted for the
@@ -91,7 +93,7 @@ shell: `pip install --pre "petakit5d[figures,n5,imaris]"`. The extras, the GPU p
 FFT backends are in `docs/guide/install.md`, the supported systems in `docs/platforms.md`.
 
 From source, from a clone of this repository, on the same systems (the cpp-tiff and cpp-zarr
-wheels it needs exist for those only). It needs Python 3.11 or newer and a C/C++17 compiler with
+wheels it needs exist for those only). It needs Python 3.11 to 3.14 and a C/C++17 compiler with
 OpenMP:
 
 | System | Compiler | Before `pip install .` |
@@ -204,7 +206,10 @@ day; no release was made under it.) The notices of the third-party work the pack
 bundles are in `THIRD_PARTY_NOTICES.md` (included with the package).
 
 The CPU FFTs use pocketfft (BSD 3-Clause, `cpp/fft/third_party/pocketfft/LICENSE.md`, included
-with the package). The repository and the package contain no GPL code. FFTW, which gives
+with the package). petakit5d's own code contains no GPL code. The Linux and Windows wheels carry
+GCC's runtime libraries (libgomp on both, libgcc_s_seh-1 on Windows; libstdc++ and libgcc linked
+statically), which are under the GPL with the GCC Runtime Library Exception, as in the cpp-tiff
+and cpp-zarr wheels; `THIRD_PARTY_NOTICES.md` lists every bundled component. FFTW, which gives
 MATLAB's exact FFT bits, is GPL-2.0-or-later; the project doesn't ship it, and the `exact` backend
 only loads FFTW libraries that are built elsewhere. A program that is distributed together with
 such libraries is covered by the GPL. The GPU path uses NVIDIA's cuFFT, which is not GPL.
