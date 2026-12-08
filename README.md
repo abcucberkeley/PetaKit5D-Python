@@ -2,15 +2,16 @@
 
 petakit5d is the newer, faster successor of MATLAB PetaKit5D, in Python: petabyte-scale 5D image
 processing for light-sheet microscopy (deskew and rotation, deconvolution, stitching,
-conversions and the cluster job framework), with the same results and the same files on disk as
+conversions and tools, the microscope pipeline, point detection and tracking, SIM reconstruction
+and the cluster job framework), with the same results and the same files on disk as
 MATLAB PetaKit5D, and no MATLAB or MATLAB Runtime. The hot paths are C++ and CUDA kernels behind
 Python bindings. Where results differ from MATLAB's, the differences are listed in
 `docs/parity/index.md`.
 
-Status: in development, before its first release. This repository holds the port. The MATLAB
-PetaKit5D repository stays the reference: the port's oracle tests compare its results with
-MATLAB's, made from checkouts of that repository at the commit `tests/oracle_matlab/ORACLE_COMMIT`
-names (`docs/testing.md`).
+Status: a release candidate of the first release, 1.0.0 (on PyPI as a pre-release). This
+repository holds the port. The MATLAB PetaKit5D repository stays the reference: the port's
+oracle tests compare its results with MATLAB's, made from checkouts of that repository at the
+commit `tests/oracle_matlab/ORACLE_COMMIT` names (`docs/testing.md`).
 
 petakit5d replaces PyPetaKit5D, the Python wrapper of the compiled MATLAB package (PyPI
 `pypetakit5d`), and the compiled package itself: `pk5d mcc-shim` lets PetaKit5D-GUI and
@@ -22,7 +23,7 @@ guide starts at `docs/guide/index.md`.
 
 Measured on 2026-11-18 on the port of that date, against MATLAB R2024b running MATLAB
 PetaKit5D's code of that date, CPU only, on nodes with two Intel Xeon Gold 6146 (24 cores).
-These numbers will be measured again on the release commit. The method and the full tables are
+They will be measured again before the release of 1.0.0. The method and the full tables are
 in `docs/benchmarks_e2e.md`.
 
 **One task as its own process,** as a cluster job runs it (the deskew and rotation of one demo
@@ -74,14 +75,24 @@ slower than MATLAB.
 
 ## Install
 
-petakit5d is not published on PyPI yet. Once it is:
+From PyPI, as wheels (no compiler needed):
 
 ```
-pip install petakit5d
+pip install --pre petakit5d        # while only the release candidates of 1.0.0 are out
+pip install petakit5d              # from 1.0.0 on
 ```
 
-Until then, install it from a clone of this repository. It needs Python 3.11 or newer and a
-C/C++17 compiler with OpenMP:
+There are wheels for CPython 3.11 and for 3.12 and newer (one stable-ABI wheel) on Linux x86-64
+(glibc 2.28 or newer), macOS on Apple silicon (13 or newer) and Windows x86-64. `--pre` also lets
+pip take pre-releases of the dependencies; `pip install "petakit5d>=1.0.0rc1"` takes a candidate
+of petakit5d alone, and is the form for the GPU extra (`"petakit5d[gpu]>=1.0.0rc1"`), whose CuPy
+and CUDA packages should stay releases. The optional extras go in brackets, quoted for the
+shell: `pip install --pre "petakit5d[figures,n5,imaris]"`. The extras, the GPU packages and the
+FFT backends are in `docs/guide/install.md`, the supported systems in `docs/platforms.md`.
+
+From source, from a clone of this repository, on the same systems (the cpp-tiff and cpp-zarr
+wheels it needs exist for those only). It needs Python 3.11 or newer and a C/C++17 compiler with
+OpenMP:
 
 | System | Compiler | Before `pip install .` |
 |---|---|---|
@@ -95,7 +106,7 @@ pip install .                   # or: pip install ".[test]" for the test tools
 
 The build uses scikit-build-core, CMake and nanobind; pip fetches them. A GPU is optional:
 the package imports and runs every CPU path without CuPy and without a GPU. The extras and the
-GPU packages are in `docs/guide/install.md`.
+GPU packages are in `docs/guide/install.md`; from a clone the extras are `".[gpu]"` and so on.
 
 On Linux the modules share the OpenMP runtime of the cpp-zarr and cpp-tiff wheels, so that a
 process has one pool of threads: the build links the libgomp that the cpp-zarr wheel bundles
@@ -144,8 +155,9 @@ with `ruff check .` and `ruff format .`.
 ### Layout
 
 ```
-src/petakit5d/   the package: core, params, matlabcompat, io, kernels, gpu, jobs, tools,
-                 flatfield, deskew_rotate, decon, stitch, pipeline, cli, testing
+src/petakit5d/   the package: core, params, matlab, matlabcompat, io, fft, kernels, gpu,
+                 jobs, tools, flatfield, deskew_rotate, decon, stitch, pipeline, detection,
+                 sim, cli, testing
 cpp/             C++ kernels, one folder per kernel group; common/ shared headers;
                  cuda/ GPU kernel sources (compiled at run time)
 tests/           pytest, one folder per area

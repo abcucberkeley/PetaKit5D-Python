@@ -1,6 +1,6 @@
 # Releasing petakit5d
 
-The plan for the first release (Phase 1) and the checklist for every release: the version, the
+The plan for the first release and the checklist for every release: the version, the
 wheels, the licenses of everything the wheels bundle or require, the release notes, and how the
 package moved into this repository. What waits for a decision of the user is marked **(user)**.
 

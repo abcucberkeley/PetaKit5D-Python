@@ -88,7 +88,7 @@ The numbers of the README's "Speed" section, in full. The port as of 2026-11-18 
 MATLAB-written zarr read in the kernels' layout, and NumPy's huge-page advice off in the port's
 task processes); MATLAB R2024b with MATLAB PetaKit5D at 4a3bef3; the compiled MATLAB package a
 build of 4ecac7c (2026-11-02). Nodes with two Intel Xeon Gold 6146 (24 cores), CPU only. They
-will be measured again on the release commit.
+will be measured again before the release of 1.0.0.
 
 **One task as a process** (`task_costs.json`; 24 CPUs; the tile on node-local disk; one warm-up
 run, then 5 interleaved rounds on one node; medians, seconds):

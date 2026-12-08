@@ -1,11 +1,13 @@
 # User guide
 
 petakit5d is the Python port of PetaKit5D: deskew and rotation, deconvolution, stitching, the
-conversions and tools, the microscope pipeline and the cluster job framework, with MATLAB's
-results and MATLAB's files on disk. This guide covers:
+conversions and tools, the microscope pipeline, point detection and tracking, SIM reconstruction
+and the cluster job framework, with MATLAB's results and MATLAB's files on disk. This guide
+covers:
 
-- [install.md](install.md): the base package, the optional extras (`figures`, `n5`, `formats`,
-  `basic`, `imaris`), the GPU packages, and the CPU FFT backends with FFTW's GPL note;
+- [install.md](install.md): the package from PyPI or from source, the optional extras
+  (`figures`, `n5`, `formats`, `basic`, `imaris`), the GPU packages, and the CPU FFT backends
+  with FFTW's GPL note;
 - [imaris.md](imaris.md): the Imaris conversion (the `imaris` extra);
 - [examples.md](examples.md): the Python versions of the MATLAB demos, and how to run them on
   the demo datasets;

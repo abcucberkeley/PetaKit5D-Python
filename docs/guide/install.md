@@ -1,9 +1,45 @@
 # Installing petakit5d
 
-The package is installed from source until wheels are published. It needs Python 3.11 or newer,
-a C/C++17 compiler with OpenMP and about a minute to build its C++ modules.
+petakit5d is installed from PyPI as a wheel, or built from source from a clone of the
+repository. Both need Python 3.11 or newer on one of the supported systems
+([platforms.md](../platforms.md)).
 
-## The base package
+## From PyPI
+
+In a fresh virtual environment:
+
+```
+python -m venv /opt/envs/petakit5d
+source /opt/envs/petakit5d/bin/activate        # Windows: \opt\envs\petakit5d\Scripts\activate
+pip install --pre petakit5d                    # while only the release candidates of 1.0.0 are out
+pip install petakit5d                          # from 1.0.0 on
+```
+
+The wheels need no compiler:
+
+| System | Wheel | Python |
+|---|---|---|
+| Linux x86-64, glibc 2.28 or newer | `manylinux_2_28_x86_64` | CPython 3.11; CPython 3.12 and newer (one stable-ABI wheel, `cp312-abi3`) |
+| macOS on Apple silicon, 13 or newer | `macosx_13_0_arm64` | the same |
+| Windows x86-64 | `win_amd64` | the same |
+
+Free-threaded Pythons (`3.14t`) get no wheel; the port is not tested on them. The project
+publishes no source distribution, so where no wheel fits pip finds no petakit5d to install; a
+source build ([below](#from-source)) needs the same systems, for the cpp-tiff and cpp-zarr wheels
+([platforms.md](../platforms.md)).
+
+`--pre` lets pip take pre-releases of every package it installs, the dependencies too; a
+version specifier with a pre-release in it takes one for petakit5d alone:
+`pip install "petakit5d>=1.0.0rc1"`.
+
+The [optional extras](#optional-extras) go in brackets after the name, quoted so that the shell
+does not expand them: `pip install --pre "petakit5d[figures,n5]"` (from 1.0.0 on without
+`--pre`).
+
+## From source
+
+A source build takes about a minute to build the C++ modules, and needs a C/C++17 compiler with
+OpenMP:
 
 | System | Compiler | Before `pip install` |
 |---|---|---|
@@ -11,16 +47,18 @@ a C/C++17 compiler with OpenMP and about a minute to build its C++ modules.
 | macOS (Apple silicon) | Apple Clang (Xcode command line tools) | `brew install libomp` |
 | Windows x86-64 | MinGW-builds' GCC 12.2.0 with the UCRT (`bash tools/get_mingw.sh` fetches it), else MSVC from Visual Studio 2022 ("Desktop development with C++"): [platforms](../platforms.md), "Windows: the toolchain of a source build" | nothing |
 
-From a clone of the repository, in a fresh virtual environment:
+From a clone of the repository, in a fresh virtual environment as above:
 
 ```
-python -m venv /opt/envs/petakit5d
-source /opt/envs/petakit5d/bin/activate        # Windows: \opt\envs\petakit5d\Scripts\activate
 pip install .
 ```
 
-This installs NumPy, SciPy, scikit-image, h5py, cpp-tiff and cpp-zarr, and the two commands
-`pk5d` and `pk5d-master` ([cli.md](../cli.md)). Check the install with
+The extras are then `pip install ".[figures,n5]"` and so on.
+
+## Checking the install
+
+Either way, pip installs NumPy, SciPy, scikit-image, h5py, cpp-tiff and cpp-zarr, and the two
+commands `pk5d` and `pk5d-master` ([cli.md](../cli.md)). Check the install with
 
 ```
 pk5d list                     # the ported functions, by Python and MATLAB name
@@ -80,20 +118,23 @@ of more than 300 characters.
 ## Optional extras
 
 Each extra adds the dependencies of a group of functions. Without it the rest of the package
-works, and a function that needs the extra says which one to install.
+works, and a function that needs the extra says which one to install. The table gives the
+commands for PyPI from 1.0.0 on: for a release candidate add `--pre`
+(`pip install --pre "petakit5d[figures]"`), and from a clone write `".[figures]"` for
+`"petakit5d[figures]"`.
 
 | Extra | Install | For | Licenses |
 |---|---|---|---|
-| `figures` | `pip install ".[figures]"` | the figures of the decon wrappers (back projector and OTF masks), the MIP masks, the PSF and FSC plots, tile positions (`petakit5d.tools.figures`): matplotlib | matplotlib (PSF-based, permissive) |
-| `n5` | `pip install ".[n5]"` | N5 with blosc, MATLAB's N5 compression, and zstd before Python 3.14 (`petakit5d.io.n5`): numcodecs | MIT |
-| `formats` | `pip install ".[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
-| `imaris` | `pip install ".[imaris]"` | the Imaris conversion (`petakit5d.tools.imaris_conversion_dataset`, [imaris.md](imaris.md)): Parallel_Imaris_Writer 1.3.1 or newer | Apache-2.0 |
-| `basic` | `pip install ".[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
-| `gpu` | `pip install ".[gpu]"` | the GPU paths (deconvolution, its OTFs and back projectors): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8 ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's CUDA license for the CUDA libraries |
-| `test` | `pip install ".[test]"` | pytest, to run the test suite | MIT |
-| `dev` | `pip install ".[dev]"` | pytest and ruff, for development | MIT |
+| `figures` | `pip install "petakit5d[figures]"` | the figures of the decon wrappers (back projector and OTF masks), the MIP masks, the PSF and FSC plots, tile positions (`petakit5d.tools.figures`): matplotlib | matplotlib (PSF-based, permissive) |
+| `n5` | `pip install "petakit5d[n5]"` | N5 with blosc, MATLAB's N5 compression, and zstd before Python 3.14 (`petakit5d.io.n5`): numcodecs | MIT |
+| `formats` | `pip install "petakit5d[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
+| `imaris` | `pip install "petakit5d[imaris]"` | the Imaris conversion (`petakit5d.tools.imaris_conversion_dataset`, [imaris.md](imaris.md)): Parallel_Imaris_Writer 1.3.1 or newer | Apache-2.0 |
+| `basic` | `pip install "petakit5d[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
+| `gpu` | `pip install "petakit5d[gpu]"` | the GPU paths (deconvolution, its OTFs and back projectors): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8 ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's CUDA license for the CUDA libraries |
+| `test` | in a clone: `pip install ".[test]"` | pytest, to run the test suite (the tests are in the repository, not in the wheels) | MIT |
+| `dev` | in a clone: `pip install ".[dev]"` | pytest and ruff, for development | MIT |
 
-Extras combine: `pip install ".[figures,n5,formats]"`.
+Extras combine: `pip install "petakit5d[figures,n5,formats]"`.
 
 **BaSiCPy:** BaSiCPy 2.0.0 declares `scipy<1.13`, which this package's `scipy>=1.13` rules out,
 although it uses only `scipy.fft`. The `basic` extra therefore installs its dependencies, and
@@ -107,8 +148,11 @@ A GPU is optional: every CPU path imports and runs without CuPy and without a GP
 `gpu` extra's packages, all from PyPI (no CUDA toolkit is needed):
 
 ```
-pip install ".[gpu]"
+pip install "petakit5d[gpu]>=1.0.0rc1"   # a release candidate; from 1.0.0 on "petakit5d[gpu]"
 ```
+
+(The version specifier, rather than `--pre`, takes a candidate of petakit5d alone and keeps
+CuPy and the CUDA packages to their releases; from a clone the extra is `".[gpu]"`.)
 
 The extra pins cuFFT to 11.0.8.103 and keeps CuPy, CUDA's runtime and NVRTC and cuda-pathfinder
 within the releases the GPU results were measured with (CuPy 14, CUDA 12.9). The measured
