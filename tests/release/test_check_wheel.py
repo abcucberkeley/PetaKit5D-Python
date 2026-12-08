@@ -4,6 +4,7 @@ run on every platform; and its readers on this build's own modules."""
 
 from __future__ import annotations
 
+import hashlib
 import importlib.util
 import io
 import platform
@@ -184,9 +185,35 @@ PLATFORMS = {
     "windows": "win_amd64",
 }
 OMP = "@loader_path/../.dylibs/libomp.dylib"
-# the license texts that go with the bundled OpenMP runtimes (cmake/Pk5dExtension.cmake)
+# the license texts that go with the bundled OpenMP runtimes (cmake/Pk5dExtension.cmake), and the
+# repository's copies of them (licenses/), which the wheels here carry
 GCC_TEXTS = ["petakit5d/_ext/licenses/gcc/COPYING3", "petakit5d/_ext/licenses/gcc/COPYING.RUNTIME"]
 LLVM_TEXT = "petakit5d/_ext/licenses/llvm-openmp/LICENSE.TXT"
+ITT_TEXT = "petakit5d/_ext/licenses/llvm-openmp/ittnotify/LICENSE.txt"
+LLVM_TEXTS = [LLVM_TEXT, ITT_TEXT]
+REPO = Path(__file__).resolve().parents[2]
+REPO_TEXTS = {
+    GCC_TEXTS[0]: "licenses/gcc/COPYING3",
+    GCC_TEXTS[1]: "licenses/gcc/COPYING.RUNTIME",
+    LLVM_TEXT: "licenses/llvm-openmp/LICENSE.TXT",
+    ITT_TEXT: "licenses/llvm-openmp/ittnotify/LICENSE.txt",
+}
+TEXTS = {k: (REPO / v).read_bytes() for k, v in REPO_TEXTS.items()}
+# made-up texts that these tests put at the texts' paths, known to the check there (_made_up_texts)
+NOTICE_TEXT = b"notice text, as the toolchain ships it\n"
+URL_TEXTS = (
+    b"<http://lists.example.org/legal/2004/12/rack07.html>\n",
+    b"<http://www.example.org/rack07/licenses/>\n",
+)
+
+
+@pytest.fixture(autouse=True)
+def _made_up_texts(monkeypatch):
+    for known in cw.PROFILES["petakit5d"].known_texts.values():
+        for t in (NOTICE_TEXT, *URL_TEXTS):
+            monkeypatch.setitem(known, hashlib.sha256(t).hexdigest(), "a test's text")
+
+
 # a sample home folder, composed so that the repository's text scans don't take it for a real one
 HOME = "/".join(("", "home", "builder", ""))
 
@@ -220,20 +247,22 @@ def petakit5d_files(system: str) -> dict[str, bytes]:
     if system == "linux":
         files["petakit5d/_ext/core.abi3.so"] = linux_module(symbols=["PyInit_core"])
         files[f"petakit5d/_ext/{GOMP}"] = elf(needed=["libc.so.6"], soname=GOMP)
-        files.update(dict.fromkeys(GCC_TEXTS, b"GCC's license text\n"))
+        files.update({n: TEXTS[n] for n in GCC_TEXTS})
     elif system == "macos":
         libcxx = "/usr/lib/libc++.1.dylib"
         files["petakit5d/_ext/core.abi3.so"] = macho(dylibs=[OMP, libcxx], symbols=["_PyInit_core"])
         files["petakit5d/.dylibs/libomp.dylib"] = macho(
             ident="/DLC/petakit5d/.dylibs/libomp.dylib", dylibs=["/usr/lib/libSystem.B.dylib"]
         )
-        files[LLVM_TEXT] = b"LLVM's license text\n"
+        files.update({n: TEXTS[n] for n in LLVM_TEXTS})
     else:
         files["petakit5d/_ext/core.pyd"] = windows_module()
         # Microsoft's redistributables, signed, naming Microsoft's own build folders
         omp = pe(imports=["KERNEL32.dll", "PSAPI.DLL"], extra=MS_PATH, signer=MS)
         files[f"petakit5d.libs/{OMP140}"] = omp
         files[f"petakit5d.libs/msvcp140-{HASH}.dll"] = pe(extra=MS_PATH, signer=MS)
+        # libomp140 is Microsoft's build of LLVM's runtime: LLVM's texts
+        files.update({n: TEXTS[n] for n in LLVM_TEXTS})
     return files
 
 
@@ -577,9 +606,13 @@ def test_windows_runtime_next_to_the_modules(tmp_path, capsys):
 
     rc, out = run(capsys, wheel_of(tmp_path, "windows", copied))
     assert rc == 0, out
-    # without Microsoft's signature it is no redistributable of Microsoft's: no license known
+    assert f"libomp140.x86_64.dll: license texts {' '.join(LLVM_TEXTS)}" in out
+    # LLVM's texts go with it, signed or not
     rc, out = run(capsys, wheel_of(tmp_path, "windows", lambda f: copied(f, signer=None)))
-    assert rc == 1 and "libomp140.x86_64.dll: a bundled library whose license texts" in out, out
+    assert rc == 0, out
+    no_texts = lambda f: (copied(f), [f.pop(n) for n in LLVM_TEXTS])  # noqa: E731
+    rc, out = run(capsys, wheel_of(tmp_path, "windows", no_texts))
+    assert rc == 1 and f"libomp140.x86_64.dll is carried without its license text {ITT_TEXT}" in out
 
 
 # a wheel of modules built with MinGW-w64's GCC: its libgomp-1.dll and the DLLs that loads, next to
@@ -622,7 +655,7 @@ def mingw(*changes):
         for name, imports in MINGW_DLLS.items():
             files[name] = pe(imports=imports, linker=GNU_LD)
         for n in NOTICES:
-            files[n] = b"notice text, as the toolchain ships it\n"
+            files[n] = NOTICE_TEXT
         for c in changes:
             c(files)
 
@@ -641,7 +674,7 @@ def test_a_mingw_wheel_passes(tmp_path, capsys):
 def test_the_mingw_notices_are_left_out_of_the_search_by_their_paths(tmp_path, capsys):
     # the toolchain's runtime notice cites a URL that a site's pattern of node names can match:
     # here a made-up site pattern and text
-    url = b"<http://lists.example.org/legal/2004/12/rack07.html>\n"
+    url = URL_TEXTS[0]
     forbid = r"rack[0-9]{2}"
     path = wheel_of(tmp_path, "windows", mingw(put(NOTICES[2], url)))
     rc, out = run(capsys, "--forbid", forbid, path)
@@ -765,9 +798,13 @@ def test_the_bundled_libraries_license_texts_are_listed(tmp_path, capsys):
     assert rc == 0, out
     assert f"{GOMP}: license texts {' '.join(GCC_TEXTS)}" in out
     assert f"{GCC_TEXTS[1]}: a bundled library's license text, as its project ships it" in out
+    for n, what in ((GCC_TEXTS[0], "GPL-3.0"), (GCC_TEXTS[1], "GCC RLE 3.1")):
+        sha = hashlib.sha256(TEXTS[n]).hexdigest()[:16]
+        assert f"{n}: {len(TEXTS[n])} bytes, sha256 {sha} (known: {what})" in out
     rc, out = run(capsys, wheel_of(tmp_path, "macos"))
     assert rc == 0, out
-    assert f"libomp.dylib: license texts {LLVM_TEXT}" in out
+    assert f"libomp.dylib: license texts {' '.join(LLVM_TEXTS)}" in out
+    assert f"{ITT_TEXT}: {len(TEXTS[ITT_TEXT])} bytes, sha256 cf48cdd9ed87c203 (known: LLVM" in out
     rc, out = run(capsys, wheel_of(tmp_path, "windows", mingw()))
     assert rc == 0, out
     assert f"libgomp-1.dll: license texts {' '.join(GCC_TEXTS)}" in out
@@ -775,7 +812,8 @@ def test_the_bundled_libraries_license_texts_are_listed(tmp_path, capsys):
     assert f"libwinpthread-1.dll: license texts {NOTICES[3]}" in out
     rc, out = run(capsys, wheel_of(tmp_path, "windows"))
     assert rc == 0, out
-    assert f"petakit5d.libs/{OMP140}: Microsoft's redistributable, under Visual Studio's" in out
+    assert f"{OMP140}: license texts {' '.join(LLVM_TEXTS)}" in out
+    assert f"msvcp140-{HASH}.dll: Microsoft's own redistributable, under Visual Studio's" in out
 
 
 @pytest.mark.parametrize(
@@ -818,6 +856,39 @@ def test_the_bundled_libraries_license_texts_are_listed(tmp_path, capsys):
             rf"{LLVM_TEXT}: not a license text",
             id="macos-binary",
         ),
+        # the trial's macOS wheels of 5d25a14: LLVM's text, not ittnotify's
+        pytest.param(
+            "macos",
+            drop(ITT_TEXT),
+            rf"libomp\.dylib is carried without its license text {ITT_TEXT}",
+            id="macos-ittnotify",
+        ),
+        # another text at a text's path: its SHA-256 is none the check knows there
+        pytest.param(
+            "linux",
+            put(GCC_TEXTS[0], b"LLVM\n"),
+            rf"{GCC_TEXTS[0]}: sha256 [0-9a-f]{{16}}, not a text the check knows at that path",
+            id="linux-wrong-text",
+        ),
+        pytest.param(
+            "macos",
+            put(LLVM_TEXT, TEXTS[GCC_TEXTS[0]]),
+            rf"{LLVM_TEXT}: sha256 8ceb4b9ee5adedde, not a text the check knows at that path",
+            id="macos-gpl-as-llvm",
+        ),
+        pytest.param(
+            "windows",
+            mingw(put(NOTICES[2], b"another runtime notice\n")),
+            rf"{NOTICES[2]}: sha256 [0-9a-f]{{16}}, not a text the check knows",
+            id="mingw-wrong-notice",
+        ),
+        # the trial's MSVC wheels of 5d25a14: Microsoft's libomp140 is LLVM's runtime
+        pytest.param(
+            "windows",
+            lambda f: [f.pop(n) for n in LLVM_TEXTS],
+            rf"{OMP140} is carried without its license text {LLVM_TEXT}",
+            id="msvc-libomp140",
+        ),
         pytest.param(
             "windows",
             mingw(drop(NOTICES[3])),
@@ -830,11 +901,11 @@ def test_the_bundled_libraries_license_texts_are_listed(tmp_path, capsys):
             rf"libgomp-1\.dll is carried without its license text {NOTICES[1]}",
             id="mingw-gcc",
         ),
-        # a redistributable without Microsoft's signature is no redistributable of Microsoft's
+        # the C++ runtime without Microsoft's signature is no code of Microsoft's
         pytest.param(
             "windows",
-            put(f"petakit5d.libs/{OMP140}", pe(imports=["KERNEL32.dll"], extra=MS_PATH)),
-            rf"{OMP140}: a bundled library whose license texts the check doesn't know",
+            put(f"petakit5d.libs/msvcp140-{HASH}.dll", pe(imports=["KERNEL32.dll"])),
+            rf"msvcp140-{HASH}\.dll: a bundled library whose license texts the check doesn't know",
             id="msvc-unsigned",
         ),
         # a library the wheel should not carry has no texts either
@@ -854,7 +925,7 @@ def test_license_text_findings(tmp_path, capsys, system, change, message):
 
 def test_license_texts_are_left_out_of_the_search_by_their_paths(tmp_path, capsys):
     # GCC's and LLVM's texts cite URLs that a site's pattern can match: a made-up one here
-    url = b"<http://www.example.org/rack07/licenses/>\n"
+    url = URL_TEXTS[1]
     forbid = r"rack[0-9]{2}"
     for system, path in (("linux", GCC_TEXTS[1]), ("macos", LLVM_TEXT)):
         rc, out = run(capsys, "--forbid", forbid, wheel_of(tmp_path, system, put(path, url)))
@@ -867,6 +938,24 @@ def test_license_texts_are_left_out_of_the_search_by_their_paths(tmp_path, capsy
     home = (HOME + "x.c\0").encode()
     rc, out = run(capsys, wheel_of(tmp_path, "linux", put(GCC_TEXTS[0], elf(extra=home))))
     assert rc == 1 and "[POSIX home folder]" in out, out
+    # only the texts of the wheel's own system: another system's text path is searched
+    home_text = (HOME + "notes\n").encode()
+    for system, path in (("linux", LLVM_TEXT), ("windows", GCC_TEXTS[0])):
+        rc, out = run(capsys, wheel_of(tmp_path, system, put(path, home_text)))
+        assert rc == 1 and f"{path}: " in out and "[POSIX home folder]" in out, (system, out)
+
+
+def test_the_known_texts_are_the_repositorys_and_the_builds():
+    # the check's SHA-256 of the texts = the repository's copies = cmake/Pk5dExtension.cmake's pins
+    known = cw.PROFILES["petakit5d"].known_texts
+    cmake = (REPO / "cmake" / "Pk5dExtension.cmake").read_text()
+    pins = dict(re.findall(r"set\(PK5D_SHA256_(\w+) ([0-9a-f]{64})\)", cmake))
+    names = {GCC_TEXTS[0]: "GCC_COPYING3", GCC_TEXTS[1]: "GCC_RUNTIME", LLVM_TEXT: "LLVM_OPENMP",
+             ITT_TEXT: "ITTNOTIFY"}  # fmt: skip
+    for path, data in TEXTS.items():
+        sha = hashlib.sha256(data).hexdigest()
+        assert sha in known[path], path
+        assert pins[names[path]] == sha, path
 
 
 def test_a_cp311_wheel_has_its_versions_modules(tmp_path, capsys):

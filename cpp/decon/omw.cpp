@@ -393,8 +393,9 @@ bool omw_sortdesc(const float* a, idx_t n, double* out, int nThreads) {
 //
 // MATLAB's elementary functions as petakit5d.matlabcompat.elementary writes them out: hypot is FreeBSD
 // msun's e_hypot.c, atan2, atan, sin and cos fdlibm 5.3's (e_atan2.c, s_atan.c, e_rem_pio2.c, k_sin.c,
-// k_cos.c), single hypotf msun's e_hypotf.c, with MATLAB's rules for NaN and two zeros; one IEEE
-// operation per C operation (the module is built without fused multiply-adds). Their notice:
+// k_cos.c), with MATLAB's rules for NaN and two zeros (single hypotf, msun's e_hypotf.c, is the
+// core module's: cpp/core/ops/ops_abs.cpp); one IEEE operation per C operation (the module is
+// built without fused multiply-adds). Their notice:
 //   Copyright (C) 1993 by Sun Microsystems, Inc. All rights reserved.
 //   Developed at SunSoft, a Sun Microsystems, Inc. business.
 //   Permission to use, copy, modify, and distribute this software is freely granted, provided
