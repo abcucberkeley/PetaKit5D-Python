@@ -839,12 +839,17 @@ def memory_need(
 
 def _check_memory(need: MemoryNeed, cached: int) -> None:
     """GPUOutOfMemoryError (parallel:gpu:array:OOM) before anything is allocated when the GPU
-    lacks the call's memory (cached: bytes of the call already on the GPU)"""
+    lacks the call's memory (cached: bytes of the call already on the GPU, the data among them
+    when it was read there). The GPU memory cpp-tiff keeps for its reads is given back first
+    when the call wouldn't fit otherwise."""
+    from petakit5d.gpu import tiff
     from petakit5d.gpu.memory import available_bytes
     from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
 
     avail = available_bytes()
     more = need.total - cached
+    if more + _SLACK > avail and tiff.release():
+        avail = available_bytes()
     if more + _SLACK > avail:
         raise GPUOutOfMemoryError(
             _OOM,
@@ -876,6 +881,14 @@ def _run(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
     except GPUOutOfMemoryError as e:
         traceback.clear_frames(e.__traceback__)
         err = e
+    # (cpp-tiff's kept read buffers too, after the queued work, for the CPU decon that follows)
+    from petakit5d.gpu import tiff
+
+    try:
+        cp.cuda.get_current_stream().synchronize()
+    except Exception:  # noqa: BLE001 (the error to raise is err)
+        pass
+    tiff.release()
     raise err
 
 
@@ -974,6 +987,14 @@ def _to_host(a: Any) -> np.ndarray:
     pe.synchronize()
     _copy(dst[po : po + pn], bufs[pb][:pn], pool)
     return out
+
+
+def _retire(a: Any) -> None:
+    """a tile read into GPU memory is no longer needed once the queued kernels have run"""
+    if a is not None:
+        from petakit5d.gpu import tiff
+
+        tiff.retire(a)
 
 
 def _prep(g: _Geom, raw: Any, bg: Any, scalar: bool, matlab_layout: bool) -> Any:
@@ -1287,7 +1308,8 @@ def _decon(method: str, i, psfs, numit, kw: dict) -> Any:
     if layout not in ("matlab", "native"):
         raise ValueError(f"layout must be 'matlab' or 'native', not {layout!r}")
     shape_in = np.shape(i)
-    data = rl._data(i)
+    # (a tile read into GPU memory, petakit5d.gpu.tiff, is used as it is)
+    data = i if rl._is_tile(i) else rl._data(i)
     scalar_bg, bg = rl._background(kw["background"])
     ps = tuple(rl._psf(p) for p in psfs)
     debug = bool(kw["debug"])
@@ -1328,19 +1350,27 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     need = memory_need(
         method, g.shape, data.dtype, use_mex=use, mask=need_mask, plan_bytes=plan_bytes
     )
-    _check_memory(need, _cached_otf_bytes(method) + (fft.cached_plan_bytes() if keep else 0))
+    # (a tile read into GPU memory is held already)
+    tile = rl._is_tile(data)
+    held = data.nbytes if tile else 0
+    _check_memory(need, _cached_otf_bytes(method) + (fft.cached_plan_bytes() if keep else 0) + held)
     data_first = use and method == "omw"
     if data_first:
-        raw = _to_gpu(data)
+        raw = data.take() if tile else _to_gpu(data)
         mask = (raw != 0) if need_mask else None
     otfs = _otfs(method, ps, g, use, layout, keep)
     supported = data.dtype in (np.uint16, np.float32, np.float64)
-    im = None
+    im = kept = None
     if not data_first:
-        raw = _to_gpu(data)
+        raw = data.take() if tile else _to_gpu(data)
         mask = (raw != 0) if need_mask else None
         if supported:
             im = _prep(g, raw, bg, scalar_bg, not native)
+            if tile and im is not raw:
+                # (the next read-ahead reuses its memory after these kernels)
+                _retire(raw)
+            elif tile:
+                kept = raw
             raw = None
     n_iter = rl._iterations(numit)
     if not supported:
@@ -1360,10 +1390,14 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
         k = LucyRFFTGPU(g.shape, layout=layout, keep_plans=keep)
         j = k.omw(raw, otfs[0], otfs[1], numit, bg)
         damp_in = k.omw(raw, otfs[0], otfs[1], 0, bg) if damp else None
+        # (a tile read into GPU memory is kept to the end: its memory, freed while the
+        # iterations run, would make the read-ahead wait for them)
+        kept = raw if tile else None
         del raw
         err_mat = np.zeros((rl._iterations(numit), 4))
         overlap = overlap_fcn() if overlap_fcn is not None else None
         res = _post(g, j, False, damp_in, mask, **_post_kw(kw))
+        _retire(kept)
         return res, err_mat, n_iter, overlap
     dbg = _DebugGPU(n_iter, kw["save_step"], kw["debug_folder"], g.n, not native) if debug else None
     if use:
@@ -1403,8 +1437,10 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
         res = rl._post(
             jh, lambda: jh, mh, **_post_kw(kw), shape_in=data.shape, threads=rl._threads(None)
         )
+        _retire(kept)
         return res, err_mat, n_iter, overlap
     res = _post(g, j, not native, im if damp else None, mask, **_post_kw(kw))
+    _retire(kept)
     return res, err_mat, n_iter, overlap
 
 

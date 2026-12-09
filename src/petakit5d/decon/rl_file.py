@@ -77,6 +77,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from petakit5d.core.forks import renew_in_child
+from petakit5d.gpu.tiff import is_tile, releases_after
 from petakit5d.params import Param, register
 
 __all__ = ["RLDeconResult", "rl_decon_file"]
@@ -158,6 +159,59 @@ def _read(path: str, threads: int) -> np.ndarray:
     return None
 
 
+# the read-ahead's tile in GPU memory for the next file (decon.file): one slot, taken once by
+# that file's decon, dropped by the task loop otherwise
+_staged: tuple[str, Any] | None = None
+_staged_lock = threading.Lock()
+renew_in_child(globals(), _staged_lock=threading.Lock)
+
+
+def stage_tile(path: str, tile: Any) -> None:
+    """keep ``tile`` (``gpu.tiff.DeviceTile``) for the decon of ``path`` (replaces another)"""
+    global _staged
+    with _staged_lock:
+        old, _staged = _staged, (path, tile)
+    if old is not None:
+        old[1].drop()
+
+
+def take_staged(path: str) -> Any:
+    """the tile staged for ``path``, or None; the slot is empty afterwards either way"""
+    global _staged
+    with _staged_lock:
+        st, _staged = _staged, None
+    if st is None:
+        return None
+    if st[0] != path:
+        st[1].drop()
+        return None
+    return st[1]
+
+
+def drop_staged(keep: str | None = None) -> None:
+    """drop the staged tile (unless it is for ``keep``)"""
+    global _staged
+    with _staged_lock:
+        st = _staged
+        if st is None or st[0] == keep:
+            return
+        _staged = None
+    st[1].drop()
+
+
+def _gpu_tile(path: str, threads: int) -> Any:
+    """the file as a tile in GPU memory (the read-ahead's, or read now), or None for the CPU read
+    (``petakit5d.gpu.tiff``; never in a forked child, where a staged tile is the parent's)"""
+    from petakit5d.gpu import tiff
+
+    if tiff._forked:
+        return None
+    tile = take_staged(path)
+    if tile is not None and not tile.taken:
+        return tile
+    return tiff.read_tile(path, num_threads=threads)
+
+
 def _flip_z(a: np.ndarray, own: bool) -> np.ndarray:
     """MATLAB's ``flip(a, 3)``: z planes reversed (an image as it is); in place for an array of
     our own"""
@@ -176,6 +230,10 @@ def _flip_z(a: np.ndarray, own: bool) -> np.ndarray:
 
 def _any_nonzero(a: np.ndarray) -> bool:
     """MATLAB's ``any(a, 'all')`` (NaN counts): the first plane first"""
+    if is_tile(a):
+        from petakit5d.gpu import tiff
+
+        return tiff.any_nonzero(a._a)
     if a.size == 0:
         return False
     flat = a.reshape(-1)
@@ -671,10 +729,10 @@ def _decon_call(rawdata, psf, psf_b, n_iter, method, kw, threads):
         "overlap_fcn": kw["overlap_fcn"],
     }
     if method == "simplified":
-        r = rl.decon_lucy(rawdata, psf, n_iter, **common)
+        r = _registered(rl.decon_lucy, (rawdata, psf, n_iter), common)
         return r.decon, r.err_mat, r.iterations, r.overlap_out
     if method == "omw":
-        r = rl.decon_lucy_omw(rawdata, psf, psf_b, n_iter, **common)
+        r = _registered(rl.decon_lucy_omw, (rawdata, psf, psf_b, n_iter), common)
         return r.decon, r.err_mat, None, r.overlap_out
     if method == "original":
         from petakit5d.decon.other_methods import rl_decon_original
@@ -688,6 +746,18 @@ def _decon_call(rawdata, psf, psf_b, n_iter, method, kw, threads):
         _UNDEFINED,
         "Undefined function 'decon_lucy_cuda_function' for input arguments of type 'single'.",
     )
+
+
+def _registered(fn: Callable[..., Any], args: tuple, kw: dict) -> Any:
+    """``fn(*args, **kw)`` of a registered decon function; a tile in GPU memory as the data goes
+    past the registry's checks (which take NumPy arrays): they check a stand-in of its shape and
+    class, and the function gets the tile"""
+    if not is_tile(args[0]):
+        return fn(*args, **kw)
+    spec = fn.__pk5d_spec__
+    bound = spec.bind_python((args[0].stand_in(), *args[1:]), kw)
+    bound["i"] = args[0]
+    return spec.func(**bound)
 
 
 def _scale(dec: np.ndarray, scale: float) -> np.ndarray:
@@ -859,6 +929,7 @@ def _matlab_out(r: RLDeconResult):
     task="R05",
     matlab_out=_matlab_out,
 )
+@releases_after  # (cpp-tiff's GPU read buffers given back at the end of an outermost call)
 def rl_decon_file(
     input_fn,
     output_fn,
@@ -1041,9 +1112,21 @@ def rl_decon_file(
             shapes = bp_shapes(full, [im_size, *(file_shapes or ())])
         psf_b = _backprojector(psf, psfgen_path, psf_fsn, psf_fn, im_size, opts, full, shapes)
 
+    n_iter = _scalar(decon_iter, 15)
     own = False
+    raw = None
     if rawdata is None:
-        raw = _read(input_fn, t)
+        # a tiff read into GPU memory for a decon on the GPU (petakit5d.gpu.tiff: when it can)
+        if (
+            use_gpu is not False
+            and method in ("omw", "simplified")
+            and not flip_zstack
+            and n_iter >= 1
+            and not exists[0]
+        ):
+            raw = _gpu_tile(input_fn, t)
+        if raw is None:
+            raw = _read(input_fn, t)
         if raw is None:
             raise ValueError(f"RLdecon reads tiff and zarr files, not {input_fn}")
         own = True
@@ -1054,7 +1137,6 @@ def rl_decon_file(
     if method not in ("omw", "simplified"):
         raw = _subtract_background(raw, background, t)
 
-    n_iter = _scalar(decon_iter, 15)
     use_mask_file = (
         _scalar(edge_erosion, 0) > 0 and bool(erode_maskfile) and _exist(str(erode_maskfile))
     )
@@ -1101,7 +1183,7 @@ def rl_decon_file(
             if use_mask_file:
                 decon = _apply_mask_file(decon, str(erode_maskfile), t)
         else:
-            decon = raw
+            decon = raw.to_host() if is_tile(raw) else raw
             if decon_bbox is not None and len(decon_bbox) > 0:
                 decon = _crop(decon, decon_bbox)
     elif deskew or rotate:
