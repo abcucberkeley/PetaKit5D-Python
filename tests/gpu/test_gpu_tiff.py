@@ -674,8 +674,9 @@ def _rl_decon_file(fn, out, root, **kw):
 
 
 def _same_files(a, b):
-    """byte for byte, except the time in a MAT file's header text (its first 116 bytes), which
-    differs when the two runs end in different seconds"""
+    """byte for byte, except a MAT file's platform and time in its header text (its first 116
+    bytes): the time differs when the two runs end in different seconds, and the platform when a
+    test stands in for Linux's GPU read on another system"""
     for dirpath, _, names in os.walk(a):
         for name in names:
             p = os.path.join(dirpath, name)
@@ -683,7 +684,7 @@ def _same_files(a, b):
             with open(p, "rb") as f, open(q, "rb") as g:
                 x, y = f.read(), g.read()
             if name.endswith(".mat"):
-                cut = x.find(b"Created on: ")
+                cut = x.find(b", Platform: ")
                 assert 0 < cut < 116, os.path.relpath(p, a)
                 assert x[:cut] == y[:cut] and x[116:] == y[116:], os.path.relpath(p, a)
             else:
