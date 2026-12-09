@@ -264,16 +264,22 @@ class _Reads:
         self.outs = []
 
 
+def _same_path(p) -> str:
+    return os.path.normcase(os.path.normpath(os.fspath(p)))
+
+
 def _gpu_read_stand_ins(
     monkeypatch, *, fail=None, oom=False, available=(True, ""), damaged=(), nvcomp=("6.1.0", "")
 ):
     """the GPU read with stand-ins: a selected GPU, CuPy's arrays as FakeArray, cpp-zarr's read
     into them from its CPU read (or raising ``fail``); the CPU reads of the arrays in ``damaged``
-    raise as for a damaged array"""
+    raise as for a damaged array (paths compared as the system spells them: io.read_zarr hands
+    cpp-zarr its path with forward slashes, which Windows' tmp_path doesn't have)"""
     import cppzarr
 
     real = cppzarr.read_zarr
     log = _Reads()
+    damaged = {_same_path(p) for p in damaged}
 
     def read(path, *a, out=None, stream=None, **kw):
         if isinstance(out, H.FakeArray):
@@ -283,7 +289,7 @@ def _gpu_read_stand_ins(
                 raise fail
             out.a[...] = real(path, *a, **kw).reshape(out.shape)
             return out
-        if os.fspath(path) in damaged:
+        if _same_path(path) in damaged:
             raise RuntimeError("blosc decompression failed (stand-in of a damaged array)")
         return real(path, *a, out=out, **kw)
 

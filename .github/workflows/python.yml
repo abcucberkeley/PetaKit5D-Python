@@ -197,7 +197,7 @@ jobs:
         if: runner.os != 'macOS'
         env:
           PETAKIT5D_LOCKED_ENV: ${{ runner.os == 'Linux' && matrix.python == '3.12' && '1' || '' }}
-        run: python -m pytest -v -s -rx --timeout=900 tests/gpu/test_zz_windebug.py "tests/gpu/test_gpu_zarr.py::test_damaged_array_leaves_the_gpu_read_on"
+        run: python -m pytest -v -rx --timeout=900
 
       # macOS: with the cpp-tiff and cpp-zarr 1.7.3 wheels, whichever is imported second crashes
       # on its first write (weak C++ symbols merged across the two modules; fixed in cpp-zarr's
@@ -208,7 +208,7 @@ jobs:
         timeout-minutes: 110
         run: |
           python -m pip install pytest-xdist
-          python -m pytest -v -s --timeout=900 tests/gpu/test_zz_windebug.py
+          python -m pytest -v --timeout=900 -n 3 --max-worker-restart=2000
 
       # macOS, when the tests failed: if test_kernel_hashes.py's pinned cases fail too, every
       # case's outputs (_kernel_cases.py --save) as an artifact, to measure against Linux's with
