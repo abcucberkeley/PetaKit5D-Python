@@ -694,6 +694,33 @@ def _region_write(path: str, data: np.ndarray, box, sparse_data: bool, uuid: boo
     cppzarr.write_zarr(path, data, start, stop, num_threads=n, **kw)
 
 
+def _write_zarr_region_gpu(data, filepath, box, *, num_threads, stream) -> None:
+    """``write_zarr(data, filepath, bbox=box, create=False)`` with the data in GPU memory (a
+    C-contiguous CuPy array of the array's class): cpp-zarr writes the region from GPU memory with
+    its GPU work on ``stream`` (other chunk bytes than the CPU writer's, the same voxels). Private:
+    the block tasks of the in-place large-file decon (``decon.block``)."""
+    import cppzarr
+
+    path = path_str(filepath)
+    meta = zarr_meta(path)
+    _refuse_matlab_layout(path, meta)
+    shape = [int(v) for v in meta["shape"]]
+    start, stop = _region(box, shape)
+    region = [e - s for s, e in zip(start, stop, strict=True)]
+    dshape = [1] * max(0, len(region) - data.ndim) + list(data.shape)
+    if dshape != region:
+        raise ValueError(f"The box {list(box)} does not match the data size {list(data.shape)}")
+    want = np.dtype(meta["dtype"] if "dtype" in meta else meta["data_type"]).newbyteorder("=")
+    if np.dtype(data.dtype) != want:
+        raise ValueError(f"{path} holds {want}, the GPU data is {data.dtype}")
+    kw = {}
+    if "sparse" in _write_options():
+        kw["sparse"] = False
+    cppzarr.write_zarr(
+        path, data.reshape(region), start, stop, num_threads=num_threads, stream=stream, **kw
+    )
+
+
 @register(
     "writezarr",
     Param("data", "{mustBeNumeric}", "Image (y, x) or volume (z, y, x).", convert="volume"),
@@ -764,8 +791,42 @@ def write_zarr(
             "writezarr takes (z, y, x) data; this array is Fortran-ordered (MATLAB's layout? "
             "use core.arrays.from_matlab)"
         )
+    path, bbox, new_file = _prepare_write(
+        a.shape,
+        a.dtype,
+        filepath,
+        overwrite=overwrite,
+        block_size=block_size,
+        shard_size=shard_size,
+        zarr_sub_size=zarr_sub_size,
+        bbox=bbox,
+        dim_separator=dim_separator,
+        create=create,
+    )
+    _region_write(path, a, bbox, sparse_data, uuid, threads(num_threads))
+    if group_write and new_file and os.name != "nt":
+        from petakit5d.io.tiff import group_writable
+
+        group_writable(path)
+
+
+def _prepare_write(
+    shape,
+    dtype,
+    filepath,
+    *,
+    overwrite,
+    block_size,
+    shard_size,
+    zarr_sub_size,
+    bbox,
+    dim_separator,
+    create,
+) -> tuple[str, Sequence[int], bool]:
+    """write_zarr's steps before the data: the array made where it is missing (or replaced with
+    ``overwrite``); (path, box, whether it is new)"""
     path = path_str(filepath)
-    sz = list(a.shape)
+    sz = [int(v) for v in shape]
     block = _ints(block_size, "blockSize")
     if len(sz) == 2:
         sz, block = _fit2d(block, sz, True)
@@ -787,14 +848,50 @@ def write_zarr(
             data_size=sz,
             block_size=block,
             shard_size=shard_size,
-            dtype=matlab_class(a.dtype),
+            dtype=matlab_class(np.dtype(dtype)),
             zarr_sub_size=zarr_sub_size,
             dim_separator=dim_separator,
             group_write=False,
         )
         new_file = True
-    _region_write(path, a, bbox, sparse_data, uuid, threads(num_threads))
-    if group_write and new_file and os.name != "nt":
+    return path, bbox, new_file
+
+
+def _write_zarr_gpu(
+    data, filepath, *, block_size, num_threads, stream, sparse_data: bool = False
+) -> None:
+    """``write_zarr(data, filepath, block_size=block_size)`` of a new native array, the data in
+    GPU memory (a C-contiguous CuPy uint16, single or double volume ``(z, y, x)``): the array is
+    made as write_zarr makes it, then cpp-zarr writes the data from GPU memory with its GPU work
+    on ``stream`` (chunks compressed by nvCOMP: other bytes than the CPU writer's, the same
+    voxels). Private: the GPU decon's results (``gpu.zarr``)."""
+    import cppzarr
+
+    if data.ndim != 3:
+        raise ValueError(f"GPU zarr writes take a volume (z, y, x), not {data.ndim}D data")
+    path, bbox, new_file = _prepare_write(
+        data.shape,
+        data.dtype,
+        filepath,
+        overwrite=False,
+        block_size=block_size,
+        shard_size=None,
+        zarr_sub_size=None,
+        bbox=None,
+        dim_separator=".",
+        create=True,
+    )
+    meta = zarr_meta(path)
+    want = np.dtype(meta["dtype"] if "dtype" in meta else meta["data_type"]).newbyteorder("=")
+    if np.dtype(data.dtype) != want:
+        raise ValueError(f"{path} holds {want}, the GPU data is {data.dtype}")
+    start, stop = _region(bbox, [int(v) for v in meta["shape"]])
+    kw = {}
+    opts = _write_options()
+    if "sparse" in opts:
+        kw["sparse"] = bool(sparse_data)
+    cppzarr.write_zarr(path, data, start, stop, num_threads=num_threads, stream=stream, **kw)
+    if new_file and os.name != "nt":
         from petakit5d.io.tiff import group_writable
 
         group_writable(path)

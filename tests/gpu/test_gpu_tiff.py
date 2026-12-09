@@ -30,7 +30,9 @@ import pytest
 from petakit5d.decon import file as FR
 from petakit5d.decon import rl
 from petakit5d.decon import rl_file as F
+from petakit5d.gpu import io as gio
 from petakit5d.gpu import tiff
+from petakit5d.gpu import zarr as gzarr
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff
 
 XY, DZ, BG = 0.108, 0.2, 100
@@ -40,14 +42,22 @@ IM = (24, 40, 36)
 @pytest.fixture(autouse=True)
 def _fresh(monkeypatch):
     """each test sees the module's per-process state as new, and its own switch"""
-    monkeypatch.setattr(tiff, "_available", None)
-    monkeypatch.setattr(tiff, "_off", "")
-    monkeypatch.setattr(tiff, "_printed", False)
-    monkeypatch.setattr(tiff, "_forked", False)
-    monkeypatch.setattr(tiff, "_fences", {})
-    monkeypatch.setattr(tiff, "_lost", [])
-    monkeypatch.setattr(tiff, "_warned", set())
-    monkeypatch.setattr(tiff, "_depth", 0)
+    for mod in (tiff, gzarr):
+        monkeypatch.setattr(mod, "_available", None)
+        monkeypatch.setattr(mod, "_off", "")
+        monkeypatch.setattr(mod, "_write_off", "")
+        monkeypatch.setattr(mod, "_printed", False)
+    monkeypatch.setattr(gzarr, "_nvcomp", None)
+    monkeypatch.setattr(gio, "_forked", False)
+    monkeypatch.setattr(gio, "_fences", {})
+    monkeypatch.setattr(gio, "_lost", [])
+    monkeypatch.setattr(gio, "_warned", set())
+    monkeypatch.setattr(gio, "_depth", 0)
+    monkeypatch.setattr(gio, "_zarr_used", False)
+    monkeypatch.setattr(gio, "_wprinted", False)
+    monkeypatch.setattr(gio, "_lost_libs", set())
+    monkeypatch.setattr(gio, "_wpath", set())
+    monkeypatch.setattr(gio, "_streams", {})
     F.drop_staged()
     yield
     F.drop_staged()
@@ -99,6 +109,8 @@ def make(folder, n=1, data=frame):
         ("0", "off"),
         ("FALSE", "off"),
         ("required", "required"),
+        ("read", "read"),
+        ("READ", "read"),
     ],
 )
 def test_switch(monkeypatch, value, mode):
@@ -195,7 +207,7 @@ def test_usable_asks_gpu_available_once(monkeypatch):
 
 def test_usable_in_a_forked_child(monkeypatch):
     spy = _fake_cpptiff(monkeypatch)
-    monkeypatch.setattr(tiff, "_forked", True)
+    monkeypatch.setattr(gio, "_forked", True)
     ok, why = tiff.usable()
     assert not ok and "forked" in why and spy.calls == 0
 
@@ -302,6 +314,14 @@ class _Stream:
         pass
 
 
+class _Event:
+    def __init__(self, *a, **kw):
+        pass
+
+    def record(self, stream=None):
+        pass
+
+
 def _fake_cupy(oom=False):
     def empty(shape, dtype):
         if oom:
@@ -311,6 +331,7 @@ def _fake_cupy(oom=False):
     cuda = types.SimpleNamespace(
         get_current_stream=lambda: _Stream(),
         Stream=lambda non_blocking=True: _Stream(),
+        Event=_Event,
         Device=lambda: types.SimpleNamespace(id=0),
         memory=types.SimpleNamespace(OutOfMemoryError=_FakeOOM),
     )
@@ -355,7 +376,9 @@ def _gpu_read_stand_ins(monkeypatch, *, fail=None, oom=False, available=(True, "
     monkeypatch.setattr(tiff, "_MIN_BYTES", 0)
     monkeypatch.setattr(tiff, "_select", lambda: True)
     monkeypatch.setattr(tiff, "_cupy", lambda: _fake_cupy(oom))
-    monkeypatch.setattr(tiff, "any_nonzero", lambda a: bool(np.any(a.a != 0)))
+    monkeypatch.setattr(gio, "any_nonzero", lambda a: bool(np.any(a.a != 0)))
+    # (the decon on the CPU whatever GPU is there: it gets FakeArrays)
+    monkeypatch.setattr(rl, "_gpu_device", lambda *a, **kw: None)
     monkeypatch.delenv("PETAKIT5D_GPU_IO", raising=False)
     monkeypatch.delenv("PETAKIT5D_GPU_IO_MIN_BYTES", raising=False)
     return log
@@ -422,7 +445,8 @@ def test_read_tile_failure_reads_on_the_cpu_and_stays_off(tmp_path, monkeypatch,
     log = _gpu_read_stand_ins(monkeypatch, fail=RuntimeError("the kernel timed out"))
     fns = make(tmp_path, 2)
     assert tiff.read_tile(fns[0]) is None
-    assert log.gpu == 1 and log.released == 1
+    # (1.8.2: work that may still run; cpp-tiff off, its buffers no longer released)
+    assert log.gpu == 1 and log.released == 0
     assert "timed out" in tiff._off
     out = capsys.readouterr().out
     assert "read on the CPU" in out and "the results are the same" in out
@@ -441,7 +465,7 @@ def test_failed_read_keeps_its_out(tmp_path, monkeypatch, ahead):
     (fn,) = make(tmp_path)
     assert tiff.read_tile(fn, ahead=ahead) is None
     gc.collect()
-    assert len(log.outs) == 1 and len(tiff._lost) == 1 and tiff._lost[0] is log.outs[0]
+    assert len(log.outs) == 1 and len(gio._lost) == 1 and gio._lost[0] is log.outs[0]
 
 
 def test_allocation_error_after_a_timed_out_wait_keeps_its_out(tmp_path, monkeypatch):
@@ -458,22 +482,27 @@ def test_allocation_error_after_a_timed_out_wait_keeps_its_out(tmp_path, monkeyp
     (fn,) = make(tmp_path)
     assert tiff.read_tile(fn) is None
     gc.collect()
-    assert len(tiff._lost) == 1 and tiff._lost[0] is log.outs[0]
+    assert len(gio._lost) == 1 and gio._lost[0] is log.outs[0]
 
 
-def test_required_reads_stop_after_the_bound(tmp_path, monkeypatch):
-    """required mode: each failure keeps a tile; after _MAX_LOST of them a read raises without
-    trying the GPU (the kept tiles stay bounded)"""
+def test_required_turns_cpptiff_off_after_lost_work(tmp_path, monkeypatch):
+    """required mode: work that may still run keeps the tile and turns cpp-tiff off too; the next
+    read raises without a GPU call; kept arrays stay bounded"""
     log = _gpu_read_stand_ins(monkeypatch, fail=RuntimeError("the kernel timed out"))
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "required")
     (fn,) = make(tmp_path)
-    for _ in range(tiff._MAX_LOST):
-        with pytest.raises(tiff.GPUTiffReadError, match="timed out"):
-            tiff.read_tile(fn)
-    assert len(tiff._lost) == tiff._MAX_LOST and log.gpu == tiff._MAX_LOST
-    with pytest.raises(tiff.GPUTiffReadError, match="off after 4 failed reads"):
+    with pytest.raises(tiff.GPUTiffReadError, match="timed out"):
         tiff.read_tile(fn)
-    assert len(tiff._lost) == tiff._MAX_LOST and log.gpu == tiff._MAX_LOST
+    with pytest.raises(tiff.GPUTiffReadError, match="timed out"):
+        tiff.read_tile(fn)
+    assert len(gio._lost) == 1 and log.gpu == 1 and "cpptiff" in gio._lost_libs
+    monkeypatch.setattr(tiff, "_off", "")
+    monkeypatch.setattr(gio, "_lost_libs", set())
+    for _ in range(gio._MAX_LOST):
+        gio.keep(object())
+    with pytest.raises(tiff.GPUTiffReadError, match="off after"):
+        tiff.read_tile(fn)
+    assert log.gpu == 1
 
 
 @pytest.mark.parametrize(
@@ -491,20 +520,48 @@ def test_allocation_failure_frees_its_out(tmp_path, monkeypatch):
         monkeypatch, fail=RuntimeError("Could not allocate GPU memory (cuMemAlloc): out of memory")
     )
     (fn,) = make(tmp_path)
-    assert tiff.read_tile(fn) is None and log.gpu == 1 and tiff._lost == []
+    assert tiff.read_tile(fn) is None and log.gpu == 1 and gio._lost == []
+
+
+class _GpuError(RuntimeError):
+    def __init__(self, text, work_may_still_run=False):
+        super().__init__(text)
+        self.work_may_still_run = work_may_still_run
 
 
 def test_damaged_file_leaves_the_gpu_read_on(tmp_path, monkeypatch, capsys):
-    """a file the CPU can't read either is damaged: the GPU read stays on for the next files
-    (and the caller's CPU read reports the file); after _MAX_LOST failed reads it is off"""
+    """with 1.9's GpuError, a plain error on a file the CPU can't read either is the data's: the
+    GPU read stays on for the next files (the caller's CPU read reports the file), nothing kept"""
+    import cpptiff
+
+    monkeypatch.setattr(cpptiff, "GpuError", _GpuError, raising=False)
     fns = make(tmp_path, 2)
     log = _gpu_read_stand_ins(monkeypatch, fail=RuntimeError("bad strip"), damaged={fns[0]})
-    for k in range(tiff._MAX_LOST - 1):
+    for _ in range(gio._MAX_LOST + 1):
         assert tiff.read_tile(fns[0]) is None
-        assert tiff._off == "" and len(tiff._lost) == k + 1
+    assert tiff._off == "" and gio._lost == [] and log.gpu == gio._MAX_LOST + 1
     assert capsys.readouterr().out == ""
-    assert tiff.read_tile(fns[0]) is None and "bad strip" in tiff._off
-    assert log.gpu == tiff._MAX_LOST
+
+
+@pytest.mark.parametrize(
+    "text",
+    [
+        "the GPU did not finish this read within CPPTIFF_GPU_TIMEOUT (1 s); its work may still "
+        "write into out (keep out alive and do not reuse it)",
+        "could not confirm that the GPU finished this read (CUDA_ERROR_LAUNCH_FAILED); its work "
+        "may still write into out",
+    ],
+)
+def test_work_that_may_still_run_turns_the_read_off_also_for_a_damaged_file(
+    tmp_path, monkeypatch, text
+):
+    """the F5 rule (a damaged file keeps the GPU read on) does not hold after work that may
+    still run: off at once, the next file on the CPU with no GPU call"""
+    fns = make(tmp_path, 2)
+    log = _gpu_read_stand_ins(monkeypatch, fail=RuntimeError(text), damaged={fns[0]})
+    assert tiff.read_tile(fns[0]) is None
+    assert tiff._off and tiff._write_off and "cpptiff" in gio._lost_libs
+    assert tiff.read_tile(fns[1]) is None and log.gpu == 1
 
 
 def test_good_file_after_a_failed_read_turns_it_off(tmp_path, monkeypatch):
@@ -515,15 +572,15 @@ def test_good_file_after_a_failed_read_turns_it_off(tmp_path, monkeypatch):
 
 _FORK = """
 import os, sys
-from petakit5d.gpu import tiff
+from petakit5d.gpu import io as gio
 class Cuda:  # (a CUDA object's stand-in: destroying it in a child would be a CUDA call)
     def __del__(self):
         os.write(2, b"destroyed in the child\\n")
-tiff._streams[0] = Cuda()
-tiff._fences[0] = Cuda()
+gio._streams[0] = Cuda()
+gio._fences[0] = Cuda()
 pid = os.fork()
 if pid == 0:
-    os.write(1, f"child forked={tiff._forked} streams={len(tiff._streams)}\\n".encode())
+    os.write(1, f"child forked={gio._forked} streams={len(gio._streams)}\\n".encode())
     os._exit(0)
 _, st = os.waitpid(pid, 0)
 print("status", st, flush=True)
@@ -551,7 +608,7 @@ def test_forked_child_does_not_take_a_staged_tile(tmp_path, monkeypatch):
     (fn,) = make(tmp_path)
     t = tiff.read_tile(fn)
     F.stage_tile(fn, t)
-    monkeypatch.setattr(tiff, "_forked", True)
+    monkeypatch.setattr(gio, "_forked", True)
     assert F._gpu_tile(fn, 1) is None and not t.taken
 
 
@@ -1193,7 +1250,7 @@ def test_read_ahead_runs_on_its_stream_while_the_gpu_computes(gpu, tmp_path, mon
         t = real(path, ahead=ahead, **kw)
         if ahead:
             state["tile"] = t
-            state["stream"] = tiff._streams.get(cp.cuda.Device().id)
+            state["stream"] = gio._streams.get((cp.cuda.Device().id, "cpptiff", "ahead"))
         return t
 
     monkeypatch.setattr(tiff, "read_tile", spy)
@@ -1332,7 +1389,7 @@ def test_timed_out_read_keeps_its_out_out_of_the_pool(gpu, tmp_path, monkeypatch
     if t is not None:
         cp.cuda.Device().synchronize()
         pytest.skip("this cpp-tiff build finished the read within the timeout")
-    assert len(tiff._lost) == 1 and tiff._lost[0].data.ptr == ptrs[-1]
+    assert len(gio._lost) == 1 and gio._lost[0].data.ptr == ptrs[-1]
     b = cp.empty(shape, dtype=cp.uint16)
     assert b.data.ptr != ptrs[-1]
     b.fill(0)
@@ -1341,7 +1398,7 @@ def test_timed_out_read_keeps_its_out_out_of_the_pool(gpu, tmp_path, monkeypatch
     from petakit5d.gpu import memory
 
     memory.release_cached()  # (the task's end: the kept out is not freed under the late work)
-    assert cp.get_default_memory_pool().used_bytes() >= tiff._lost[0].nbytes
+    assert cp.get_default_memory_pool().used_bytes() >= gio._lost[0].nbytes
 
 
 _GPU_FORK = """
@@ -1349,6 +1406,7 @@ import os, sys
 import numpy as np
 import cpptiff
 from petakit5d.gpu import device, tiff
+from petakit5d.gpu import io as gio
 device.select_device()
 p = sys.argv[1]
 cpptiff.write_tiff(p, (np.arange(16 * 128 * 128) % 4000).astype(np.uint16).reshape(16, 128, 128))
@@ -1362,7 +1420,7 @@ if pid == 0:
     os.write(1, b"child ran\\n")
     os._exit(0)
 _, st = os.waitpid(pid, 0)
-print("status", st, len(tiff._streams), len(tiff._fences), flush=True)
+print("status", st, len(gio._streams), len(gio._fences), flush=True)
 os._exit(0)
 """
 
@@ -1389,7 +1447,7 @@ def test_forked_child_after_a_read_ahead_prints_nothing(gpu, tmp_path):
     )
     assert p.returncode == 0, p.stderr[-3000:]
     assert p.stderr == "", p.stderr[-3000:]
-    assert "child ran" in p.stdout and "status 0 1 1" in p.stdout
+    assert "child ran" in p.stdout and "status 0 1 2" in p.stdout
 
 
 @pytest.mark.gpu

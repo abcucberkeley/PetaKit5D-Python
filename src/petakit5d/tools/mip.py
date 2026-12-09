@@ -254,6 +254,22 @@ def project_3d_image_to_2d(frame: np.ndarray, method: str) -> np.ndarray:
     return a
 
 
+def _gpu_mips(result, flags) -> list | None:
+    """the flagged MIPs of a uint16 result in GPU memory (``gpu.io.axis_max``), or None when the
+    GPU has no memory for them (after giving back the libraries' buffers and the pool's cached
+    blocks once): the host copy's then"""
+    from petakit5d.gpu import io as gpu_io
+
+    for attempt in (0, 1):
+        try:
+            return [gpu_io.axis_max(result.array, _AXES[i]) if flags[i] else None for i in range(3)]
+        except MemoryError:  # (CuPy's OutOfMemoryError)
+            if attempt == 0:
+                gpu_io.release()
+                gpu_io._free_pool()
+    return None
+
+
 def save_mip_frame(
     im: np.ndarray, mip_fullname: str, *, dtype: str = "uint16", axis: Sequence[float] = (1, 0, 0)
 ) -> None:
@@ -280,6 +296,21 @@ def save_mip_frame(
             from petakit5d.io.tiff import group_writable
 
             group_writable(mip_path)
+    from petakit5d.gpu.io import is_result
+
+    if is_result(im):
+        # a uint16 result in GPU memory (gpu.io.DeviceResult): its MIPs taken there (the same
+        # values, shapes and class as axis_max's); another class through a host copy
+        if im.ndim == 3 and str(im.dtype) == "uint16" and dtype == "uint16":
+            mips = _gpu_mips(im, flags)
+            if mips is not None:
+                uuid = get_uuid()
+                for i in range(3):
+                    if flags[i]:
+                        final = f"{mip_fullname[:-10]}_MIP_{_LABELS[i]}.tif"
+                        _publish_tiff(mips[i], final, uuid)
+                return
+        im = im.host()
     a = _cast(np.asarray(im), dtype)
     uuid = get_uuid()
     for i in range(3):

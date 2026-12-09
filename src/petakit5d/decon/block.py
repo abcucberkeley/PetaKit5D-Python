@@ -57,6 +57,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from petakit5d.gpu.io import releases_after
 from petakit5d.params import Param, register
 
 __all__ = ["decon_zarr_block"]
@@ -97,6 +98,148 @@ def _overlap_threads(use_gpu: bool) -> tuple[int, int] | None:
     if not use_gpu or n < 2:
         return None
     return n - n // 2, n // 2
+
+
+class _GPUIO:
+    """A GPU block task's reads into GPU memory and writes from it (``gpu.zarr``): its batches
+    read on the GPU (the read ahead on the read-ahead's stream, when the GPU has room for the batch
+    and the read's buffers beside the running decon), its results left on the GPU (``gpu.io``'s
+    result sink) and written into the result zarr on a writer stream of their own, with their
+    block MIPs taken there. Each batch falls back to the host path where the GPU's can't run.
+    Off for CPU tasks, methods the GPU doesn't run, no iterations, single results."""
+
+    def __init__(self, use_gpu: bool, method: str, decon_iter, uint16: bool):
+        self.reads = self.writes = False
+        self.dev = None
+        self.stream = None
+        self.refuse = None
+        if not use_gpu or method.lower() not in ("omw", "simplified"):
+            return
+        from petakit5d.gpu import io as gpu_io
+
+        try:
+            n_iter = float(np.asarray(decon_iter, dtype=np.float64).reshape(-1)[0])
+        except (TypeError, ValueError, IndexError):
+            return
+        if n_iter < 1 or gpu_io.mode() == "off" or gpu_io.forked() or not gpu_io.select():
+            return
+        cp = gpu_io.cupy()
+        self.dev = cp.cuda.Device().id
+        self.reads = True
+        if not uint16 or not gpu_io.writes_on():
+            return
+        from petakit5d.gpu import zarr as gpu_zarr
+
+        ok, why, failure = gpu_zarr.write_usable()
+        if ok:
+            self.writes = True
+            self.stream = cp.cuda.Stream(non_blocking=True)
+        elif failure and gpu_io.mode() == "required":
+            self.refuse = why
+        elif failure:
+            gpu_io._say_write(why)
+
+    def use_device(self) -> None:
+        """make the task's GPU current in this thread (the reader's and the writer's)"""
+        if self.dev is not None:
+            from petakit5d.gpu import io as gpu_io
+
+            gpu_io.cupy().cuda.Device(self.dev).use()
+
+    def read(self, path: str, box, ahead: bool, nt: int | None):
+        if not self.reads:
+            return None
+        from petakit5d.gpu import io as gpu_io
+        from petakit5d.gpu import zarr as gpu_zarr
+
+        if ahead and not self.room(path, box):
+            return None
+        del gpu_io
+        return gpu_zarr.read_box(path, box, ahead=ahead, num_threads=nt)
+
+    def room(self, path: str, box) -> bool:
+        """whether the GPU has room for a read-ahead of the box beside the running decon: the
+        driver's free memory (not CuPy's cached blocks, which the decon is about to reuse)
+        against the tile and cpp-zarr's read buffers (about 3.6 times the tile, G3's
+        measurement; 5 times and 256 MiB here); else the CPU read, never a failed task"""
+        from petakit5d.gpu import io as gpu_io
+        from petakit5d.gpu import zarr as gpu_zarr
+
+        rule = gpu_zarr._file_rule(path, box)
+        if rule is None:
+            return True  # (the read itself declines it)
+        nbytes = int(np.prod(rule[0])) * np.dtype(rule[1]).itemsize
+        try:
+            free, _ = gpu_io.cupy().cuda.runtime.memGetInfo()
+        except Exception:  # noqa: BLE001
+            return False
+        return int(free) >= 5 * nbytes + (256 << 20)
+
+    def off(self) -> None:
+        """GPU reads and writes off for the rest of the task (after a capacity error)"""
+        self.reads = self.writes = False
+        self.refuse = None
+
+    def sink(self, nbytes: int | None = None):
+        """around a batch's decon: its uint16 result left in GPU memory when it is written from
+        there. Under ``required``, a write that should run but can't raises before the decon
+        when the batch's result (``nbytes``) is one the rule takes."""
+        from contextlib import nullcontext
+
+        from petakit5d.gpu import io as gpu_io
+
+        if self.writes and self._writes_on():
+            return gpu_io.result_sink("batch")
+        if self.refuse is not None:
+            text = (
+                f"a batch is not written from GPU memory: {self.refuse} (PETAKIT5D_GPU_IO=required)"
+            )
+            if nbytes is not None and nbytes >= gpu_io.min_bytes():
+                raise gpu_io.GPUWriteError(text)
+
+            def refuse(shape, dtype, nbytes):
+                raise gpu_io.GPUWriteError(text)
+
+            return gpu_io.result_sink("batch", refuse)
+        return nullcontext()
+
+    def _writes_on(self) -> bool:
+        """GPU writes still on (off for the process after a failed one, and after work that
+        may still run on the writer stream: the stream is not used again)"""
+        from petakit5d.gpu import zarr as gpu_zarr
+
+        return not gpu_zarr._write_off
+
+    def write(self, result, path: str, box, nt: int | None) -> bool:
+        from petakit5d.core.threads import resolve_threads
+        from petakit5d.gpu import io as gpu_io
+
+        if not self._writes_on():
+            return False
+
+        return gpu_io.write_region(result, path, box, resolve_threads(nt), self.stream)
+
+    def mips(self, result, box, mbs) -> list[np.ndarray]:
+        """the block MIPs of a result in GPU memory, taken there; out of GPU memory, the
+        libraries' buffers and the pool's blocks are given back and it is tried once more, then
+        from the host copy (``tools.mip.block_mips``): never a failed task"""
+        from petakit5d.gpu import io as gpu_io
+
+        for attempt in (0, 1):
+            try:
+                return gpu_io.block_mips(result.array, box, mbs, self.stream)
+            except MemoryError:  # (CuPy's OutOfMemoryError)
+                if attempt == 0:
+                    gpu_io.release()
+                    gpu_io._free_pool()
+        from petakit5d.tools.mip import block_mips
+
+        return block_mips(self.host(result), box, mbs, "uint16")
+
+    def host(self, result) -> np.ndarray:
+        if result.done is not None:
+            result.done.synchronize()
+        return result.host()
 
 
 @register(
@@ -177,6 +320,7 @@ def _overlap_threads(use_gpu: bool) -> tuple[int, int] | None:
     ),
     task="R07",
 )
+@releases_after  # (the libraries' GPU buffers given back once, at the end of an outermost task)
 def decon_zarr_block(
     batch_inds: Sequence[int],
     zarr_fullpath: str,
@@ -219,6 +363,7 @@ def decon_zarr_block(
     zarr and write the task's flag (see the module). Returns the batches' done flags (None if
     nothing was done)."""
     from petakit5d.core.arrays import numpy_dtype
+    from petakit5d.decon.file import is_gpu_capacity_error
     from petakit5d.decon.large import (
         DeconLargeError,
         _local_box,
@@ -228,6 +373,7 @@ def decon_zarr_block(
         check_wrapper_method,
         masks_empty,
     )
+    from petakit5d.gpu.io import is_result, is_tile
     from petakit5d.io import ReadBuffer, get_image_dtype, read_zarr, write_zarr
     from petakit5d.jobs import writers
     from petakit5d.jobs.files import exist
@@ -297,6 +443,7 @@ def decon_zarr_block(
         )
 
     n_b = len(inds)
+    gpu = _GPUIO(bool(use_gpu), str(rl_method), decon_iter, bool(save_16bit) and dtype == "uint16")
     mips: list[list[np.ndarray] | None] = [None] * n_b
     done = [False] * n_b
     # the overlapped loop's reader and writer threads (None: MATLAB's sequential loop)
@@ -308,17 +455,34 @@ def decon_zarr_block(
         ob = [int(v) for v in out_boxes[i]]
         return bool(masks) and masks_empty(masks, ob, num_threads=nt)
 
-    def read(i: int, nt: int | None) -> np.ndarray:
+    def read(i: int, nt: int | None, ahead: bool = False) -> np.ndarray:
         ib = [int(v) for v in in_boxes[i]]
+        # (into GPU memory where gpu.zarr reads it: a DeviceTile)
+        tile = gpu.read(zarr_fullpath, ib, ahead, nt)
+        if tile is not None:
+            return tile
         return read_zarr(zarr_fullpath, input_bbox=ib, out=bufs[i % len(bufs)], num_threads=nt)
 
     def read_ahead(i: int, nt: int) -> tuple[bool, np.ndarray | None]:
         if is_empty(i, nt):
             return True, None
-        return False, read(i, nt)
+        return False, read(i, nt, True)
 
     def write(i: int, out: np.ndarray, nt: int | None) -> None:
         ob = [int(v) for v in out_boxes[i]]
+        if is_result(out):
+            # a result in GPU memory: written from there (its MIPs taken there), else from a
+            # host copy by the CPU writer
+            try:
+                if gpu.write(out, decon_fullpath, ob, nt):
+                    if mbs is not None:
+                        mips[i] = gpu.mips(out, ob, mbs)
+                    done[i] = True
+                    return
+                out = gpu.host(out)
+            finally:
+                if is_result(out):
+                    out.drop()
         write_zarr(out, decon_fullpath, bbox=ob, create=False, num_threads=nt)
         if mbs is not None:
             mips[i] = block_mips(out, ob, mbs, dtype, num_threads=nt)
@@ -328,8 +492,13 @@ def decon_zarr_block(
     if io_threads is not None:
         from concurrent.futures import ThreadPoolExecutor
 
-        reader = ThreadPoolExecutor(1, thread_name_prefix="pk5d-decon-read")
-        writer = ThreadPoolExecutor(1, thread_name_prefix="pk5d-decon-write")
+        # (the reader and the writer work on the task's GPU, when they use one)
+        reader = ThreadPoolExecutor(
+            1, thread_name_prefix="pk5d-decon-read", initializer=gpu.use_device
+        )
+        writer = ThreadPoolExecutor(
+            1, thread_name_prefix="pk5d-decon-write", initializer=gpu.use_device
+        )
     rt, wt = io_threads if io_threads is not None else (None, None)
     ahead = None  # (batch, future) of the read ahead
     behind = None  # future of the write behind
@@ -356,20 +525,88 @@ def decon_zarr_block(
                 if reader is not None and i + 1 < n_b:
                     ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
                 ib = [int(v) for v in in_boxes[i]]
-                out = _rl_batch(
-                    in_batch,
-                    decon_fullpath,
-                    psf_fullpath,
-                    xy_pixel_size,
-                    dz,
-                    dz_psf,
-                    _local_box(ob, ib),
-                    kw,
-                )
-                out = np.asarray(out)
+                # (whether this batch's decon runs beside the GPU I/O)
+                io_on = gpu.reads or (gpu.writes and gpu._writes_on())
+                args = (decon_fullpath, psf_fullpath, xy_pixel_size, dz, dz_psf, _local_box(ob, ib))
+                fell = None  # (the capacity error of the batch's first decon)
+                try:
+                    with gpu.sink(2 * int(np.prod([ob[q + 3] - ob[q] for q in range(3)]))):
+                        out = _rl_batch(in_batch, *args, kw)
+                except Exception as e:
+                    if not (use_gpu and is_gpu_capacity_error(e)):
+                        raise
+                    fell = e
+                if fell is not None and not io_on:
+                    # no GPU I/O beside it (off for the task, or the switch off), the switch off's
+                    # path: the batch, on the host already, runs again on the GPU once the
+                    # pool's cached blocks are given back, then on the CPU
+                    if is_tile(in_batch):
+                        in_batch.drop()
+                        in_batch = read(i, nt)
+                    from petakit5d.gpu import io as gpu_io
+
+                    gpu_io._free_pool()
+                    try:
+                        out = _rl_batch(in_batch, *args, kw)
+                    except Exception as e2:
+                        if not is_gpu_capacity_error(e2):
+                            raise
+                        print(
+                            f"Batch {bi + 1} does not fit on the GPU ({e2}); run it on the CPU...",
+                            flush=True,
+                        )
+                        out = _rl_batch(in_batch, *args, {**kw, "use_gpu": False})
+                elif fell is not None:
+                    # the batch doesn't fit beside the GPU I/O's memory: the write behind ends,
+                    # the read ahead is dropped, the libraries' buffers and the pool's blocks
+                    # are given back, and the batch runs again on the GPU with the GPU I/O off
+                    # for the rest of the task; then on the CPU (today's host path)
+                    print(
+                        f"Batch {bi + 1} does not fit on the GPU beside the GPU reads and writes "
+                        f"({fell}); run it again without them...",
+                        flush=True,
+                    )
+                    if behind is not None:
+                        behind.result()
+                    if ahead is not None:
+                        # (a tile read ahead is dropped and read again on the CPU; a batch read
+                        # ahead on the CPU is kept)
+                        _, nxt = ahead[1].result()
+                        if is_tile(nxt):
+                            nxt.drop()
+                            ahead = None
+                    if is_tile(in_batch):
+                        in_batch.drop()
+                    in_batch = None
+                    gpu.off()
+                    from petakit5d.gpu import io as gpu_io
+
+                    gpu_io.release()
+                    gpu_io._free_pool()
+                    in_batch = read(i, nt)
+                    try:
+                        out = _rl_batch(in_batch, *args, kw)
+                    except Exception as e2:
+                        if not is_gpu_capacity_error(e2):
+                            raise
+                        print(
+                            f"Batch {bi + 1} does not fit on the GPU; run it on the CPU...",
+                            flush=True,
+                        )
+                        gpu_io._free_pool()
+                        out = _rl_batch(in_batch, *args, {**kw, "use_gpu": False})
+                    if ahead is None and reader is not None and i + 1 < n_b:
+                        ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
+                if not is_result(out):
+                    out = np.asarray(out)
                 # a result on the read buffer would be written from a copy: the buffer gets the
                 # batch after next while it is written
-                if writer is not None and np.may_share_memory(out, in_batch):
+                if (
+                    writer is not None
+                    and not is_tile(in_batch)
+                    and not is_result(out)
+                    and np.may_share_memory(out, in_batch)
+                ):
                     out = out.copy()
                 del in_batch
             if writer is None:

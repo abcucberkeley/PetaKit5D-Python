@@ -462,10 +462,11 @@ def _reseed_random() -> None:
 
 
 def _free_gpu_pools() -> None:
-    # (cpp-tiff's buffers of GPU tiff reads, where cpp-tiff is loaded; it starts nothing)
-    from petakit5d.gpu import tiff
+    # (cpp-tiff's and cpp-zarr's buffers of GPU reads and writes, where they are loaded; it starts
+    # nothing)
+    from petakit5d.gpu import io as gpu_io
 
-    tiff.release()
+    gpu_io.release()
     cp = sys.modules.get("cupy")
     if cp is None:
         return
