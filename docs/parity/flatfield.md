@@ -9,6 +9,12 @@ The light-sheet flat-field correction (`flatfield.correction`, D01) and the came
 estimation (`flatfield.estimation`, B07: `XR_flatfield_background_estimation` and
 `XR_flatfield_background_wrapper`) need no tolerance: all their oracle cases are bit-identical.
 
+## The wrapper's backgrounds take their tasks by file name (FB1; approved by the user 2026-12-09)
+
+| # | Output | MATLAB | The port | Evidence |
+|---|---|---|---|---|
+| FB1 | `<prefix>Scan_Cam<c>_ch<n>_CAM1_background.tif` of `flatfield_background_dataset` (`XR_flatfield_background_wrapper`) | the tasks of a camera and channel are those whose output paths contain `Cam<c>_ch<n>` (`ch<n>` without cameras), `contains` on the whole path: when a folder of the path holds the key (a data path or result folder named `.../ch1_dark/`, or a temp folder such as macOS's `/private/var/folders/xx/...ch0...gn/T/`), the background is the mean of other channels' or cameras' tasks too | the key is looked for in the outputs' file names only, so the folders do not count; file names that hold another channel's key (`ch1` in `ch10`) are still taken, as in MATLAB | the oracle case `wrapper.no_cam` gave MATLAB's background in every run but one on a macOS runner whose temp folder held `ch0` (1,908 of 1,920 voxels the weighted mean of both channels' tasks); with `ch0`, `ch1` or `CamA_ch0` in the folder above the dataset the port at 9d89b40 reproduced it on Linux every time, and gives MATLAB's background with the fix; `test_background_takes_its_tasks_by_file_name_not_folder` |
+
 ## The phase-image flat field (`flatfield.basic`, B07; approved 2026-11-18)
 
 `XR_phase_image_flat_field_correction` estimates the flat field of a time point's phase tiles
