@@ -1,7 +1,7 @@
-# petakit5d
+# PetaKit5D-Python
 
-petakit5d is the newer, faster successor of MATLAB PetaKit5D, in Python: petabyte-scale 5D image
-processing for light-sheet microscopy (deskew and rotation, deconvolution, stitching,
+PetaKit5D-Python is the newer, faster successor of MATLAB PetaKit5D, in Python: petabyte-scale 5D
+image processing for light-sheet microscopy (deskew and rotation, deconvolution, stitching,
 conversions and tools, the microscope pipeline, point detection and tracking, SIM reconstruction
 and the cluster job framework), with the same results and the same files on disk as
 MATLAB PetaKit5D, and no MATLAB or MATLAB Runtime. The hot paths are C++ and CUDA kernels behind
@@ -13,7 +13,7 @@ repository holds the port. The MATLAB PetaKit5D repository stays the reference: 
 oracle tests compare its results with MATLAB's, made from checkouts of that repository at the
 commit `tests/oracle_matlab/ORACLE_COMMIT` names (`docs/testing.md`).
 
-petakit5d replaces PyPetaKit5D, the Python wrapper of the compiled MATLAB package (PyPI
+PetaKit5D-Python replaces PyPetaKit5D, the Python wrapper of the compiled MATLAB package (PyPI
 `pypetakit5d`), and the compiled package itself: `pk5d mcc-shim` lets PetaKit5D-GUI and
 PyPetaKit5D run the port in place of the MATLAB Runtime, and `pk5d-master` takes the compiled
 master's calls (`docs/migration.md`, "PetaKit5D-GUI and PyPetaKit5D: the switch"). The user
@@ -32,7 +32,7 @@ rounds after a warm-up run). The start-up and teardown of the process:
 
 | | start-up + teardown |
 |---|---|
-| petakit5d (`python -m petakit5d.jobs.exec`) | 0.19 s |
+| PetaKit5D-Python (`python -m petakit5d.jobs.exec`) | 0.19 s |
 | MATLAB job (`matlab -batch`) | 6.5 s |
 | compiled MATLAB job (`run_mccMaster.sh`, a build of 2026-11-02) | 3.8 s |
 
@@ -44,22 +44,22 @@ with 1 CPU, worker jobs on nodes of the same type; data on network storage; the 
 implementations interleaved in two rounds, wall time of each run; the compiled jobs ran the
 build of 2026-11-02, older than the MATLAB jobs' code):
 
-| workflow | petakit5d | MATLAB jobs | compiled MATLAB jobs |
+| workflow | PetaKit5D-Python | MATLAB jobs | compiled MATLAB jobs |
 |---|---|---|---|
 | the generic computing framework demo (16 tasks) | 14.3-15.2 s | 37.4-43.6 s | 28.3-31.8 s |
 | the demo dataset's deskew and rotation (16 tiles, zarr results) | 11.4-12.4 s | 37.7 s | 20.0-22.6 s |
 | a large-file deskew and rotation of real data (two channels of 10,700 x 1,481 x 763) | 65.8-76.0 s | 99.8-102.5 s | 76.6-79.9 s |
 
 Most of the difference is the start-up of each job, which in these real jobs (1 CPU each, the
-software on network storage) took 0.06-0.09 s for petakit5d, 18-22 s for MATLAB jobs and
+software on network storage) took 0.06-0.09 s for PetaKit5D-Python, 18-22 s for MATLAB jobs and
 5.5-6.4 s for compiled jobs.
 
 **The paper's demos in one process** (local mode, 24 CPUs, data on network storage, both sides
-interleaved on one node; MATLAB's time leaves out the steps the examples don't port; petakit5d's
-range is its two configurations, NumPy's default and `NUMPY_MADVISE_HUGEPAGE=0`, each the median
-of two runs):
+interleaved on one node; MATLAB's time leaves out the steps the examples don't port;
+PetaKit5D-Python's range is its two configurations, NumPy's default and `NUMPY_MADVISE_HUGEPAGE=0`,
+each the median of two runs):
 
-| demo | petakit5d | MATLAB |
+| demo | PetaKit5D-Python | MATLAB |
 |---|---|---|
 | eight of the nine paper demos, in total (without the fast tiff and zarr readers and writers demo, whose two sides did not do the same work) | 766.0-784.0 s | 1,643.6 s |
 | RL deconvolution | 408.1-416.8 s | 1,033.9 s |
@@ -73,7 +73,7 @@ geometric transformation and zarr stitching demos 0.91 to 1.02, the useful tools
 phase and 2-photon stitching 0.49. The two stitching demos (zarr
 stitching, phase and 2-photon stitching) were given MATLAB's registration results, because the
 port had not ported the registration then: their MATLAB times (67.5 s and 32.3 s, in the total)
-include that computation, and petakit5d's do not. The two microscope pipelines were 4-21 %
+include that computation, and PetaKit5D-Python's do not. The two microscope pipelines were 4-21 %
 slower than MATLAB.
 
 ## Install
@@ -88,9 +88,9 @@ pip install petakit5d              # from 1.0.0 on
 It runs on Python 3.11 to 3.14: there are wheels for CPython 3.11 and for 3.12 and newer (one
 stable-ABI wheel) on Linux x86-64 (glibc 2.28 or newer), macOS on Apple silicon (13 or newer) and
 Windows x86-64. Python 3.15 needs cpp-tiff and cpp-zarr wheels for it, which don't exist yet, so
-petakit5d does not install there. `--pre` also lets
+PetaKit5D-Python does not install there. `--pre` also lets
 pip take pre-releases of the dependencies; `pip install "petakit5d>=1.0.0rc1"` takes a candidate
-of petakit5d alone, and is the form for the GPU extra (`"petakit5d[gpu]>=1.0.0rc1"`), whose CuPy
+of `petakit5d` alone, and is the form for the GPU extra (`"petakit5d[gpu]>=1.0.0rc1"`), whose CuPy
 and CUDA packages should stay releases. The optional extras go in brackets, quoted for the
 shell: `pip install --pre "petakit5d[figures,n5,imaris]"`. The extras, the GPU packages and the
 FFT backends are in `docs/guide/install.md`, the supported systems in `docs/platforms.md`.
@@ -196,7 +196,7 @@ Markers: `gpu` (skipped without a usable GPU), `cluster` (skipped unless
 
 ## Citation
 
-petakit5d is the Python successor of MATLAB PetaKit5D. Please cite the PetaKit5D paper if you
+PetaKit5D-Python is the Python successor of MATLAB PetaKit5D. Please cite the PetaKit5D paper if you
 find the software useful for your research:
 
 `Ruan, X., Mueller, M., Liu, G., Görlitz, F., Fu, T., Milkie, D.E., Lillvis, J.L., Kuhn, A., Chong, J.G., Hong, J.L., Herr, C.Y.A., Hercule, W., Nienhaus, M., Killilea, A.N., Betzig, E. and Upadhyayula, S. Image processing tools for petabyte-scale light sheet microscopy data. Nature Methods 21, 2342–2352 (2024). https://doi.org/10.1038/s41592-024-02475-4`
@@ -209,10 +209,10 @@ day; no release was made under it.) The notices of the third-party work the pack
 bundles are in `THIRD_PARTY_NOTICES.md` (included with the package).
 
 The CPU FFTs use pocketfft (BSD 3-Clause, `cpp/fft/third_party/pocketfft/LICENSE.md`, included
-with the package). petakit5d's own code contains no GPL code. The Linux and Windows wheels carry
-GCC's runtime libraries (libgomp on both, libgcc_s_seh-1 on Windows; libstdc++ and libgcc linked
-statically), which are under the GPL with the GCC Runtime Library Exception, as in the cpp-tiff
-and cpp-zarr wheels; `THIRD_PARTY_NOTICES.md` lists every bundled component. FFTW, which gives
-MATLAB's exact FFT bits, is GPL-2.0-or-later; the project doesn't ship it, and the `exact` backend
-only loads FFTW libraries that are built elsewhere. A program that is distributed together with
-such libraries is covered by the GPL. The GPU path uses NVIDIA's cuFFT, which is not GPL.
+with the package). PetaKit5D-Python's own code contains no GPL code. The Linux and Windows wheels
+carry GCC's runtime libraries (libgomp on both, libgcc_s_seh-1 on Windows; libstdc++ and libgcc
+linked statically), which are under the GPL with the GCC Runtime Library Exception, as in the
+cpp-tiff and cpp-zarr wheels; `THIRD_PARTY_NOTICES.md` lists every bundled component. FFTW, which
+gives MATLAB's exact FFT bits, is GPL-2.0-or-later; the project doesn't ship it, and the `exact`
+backend only loads FFTW libraries that are built elsewhere. A program that is distributed together
+with such libraries is covered by the GPL. The GPU path uses NVIDIA's cuFFT, which is not GPL.

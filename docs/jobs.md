@@ -270,7 +270,7 @@ A task record is JSON:
 ```
 
 - `func` names a callable that the job can import: module, a colon, the qualified name.
-  `Task.of` fills `path` with the import root of a module outside petakit5d, which a job
+  `Task.of` fills `path` with the import root of a module outside `petakit5d`, which a job
   adds to `sys.path` only if the module can't be imported without it. A function of the
   script run as `__main__` is imported by the script's name (guard its top-level code with
   `if __name__ == "__main__":`, as for multiprocessing). Lambdas and nested functions can't

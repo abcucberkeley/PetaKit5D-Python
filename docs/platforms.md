@@ -18,7 +18,7 @@ how much, and how the port keeps the results the same. The build flags are in
 | also tested on | the reference cluster (glibc 2.28, AVX-512); a runner-like container (glibc 2.39, AVX2) | an M2 Pro Mac, macOS 13.7 | |
 
 - **Python:** 3.11 to 3.14. `requires-python` says 3.11 or newer, but Python 3.15 needs cpp-tiff
-  and cpp-zarr wheels for it, which don't exist yet, so petakit5d does not install there. CI
+  and cpp-zarr wheels for it, which don't exist yet, so PetaKit5D-Python does not install there. CI
   tests 3.12, with the pinned environment on Linux (`requirements/linux-x86_64-py312.txt`), and
   3.14 with the newest packages. cpp-tiff and cpp-zarr have wheels for 3.9 to 3.14 and for the
   free-threaded 3.14t; the port is not tested on free-threaded Python.
