@@ -22,7 +22,7 @@ dependencies = [
     "scipy>=1.13",
     "scikit-image>=0.24",
     "cpp-zarr>=1.8.4,<2",
-    "cpp-tiff>=1.8.1,<2",
+    "cpp-tiff>=1.8.2,<2",
     "h5py>=3.11",
 ]
 keywords = ["light-sheet microscopy", "deskew", "deconvolution", "stitching", "zarr", "tiff"]
