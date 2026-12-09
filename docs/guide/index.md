@@ -1,6 +1,6 @@
 # User guide
 
-petakit5d is the Python port of PetaKit5D: deskew and rotation, deconvolution, stitching, the
+PetaKit5D-Python is the Python port of PetaKit5D: deskew and rotation, deconvolution, stitching, the
 conversions and tools, the microscope pipeline, point detection and tracking, SIM reconstruction
 and the cluster job framework, with MATLAB's results and MATLAB's files on disk. This guide
 covers:

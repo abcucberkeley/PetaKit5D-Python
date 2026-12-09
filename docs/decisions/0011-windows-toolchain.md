@@ -32,7 +32,7 @@ Studio and no MinGW-w64; and **"Sure"** to the Anderson-Darling statistics takin
 `erf`, `erfc` and `log` with MinGW-w64 (below).
 
 - **Released:** the wheel workflow's MinGW-w64 builds, MinGW-builds' GCC 12.2.0 with the UCRT
-  (`tools/get_mingw.sh` fetches it by URL and SHA-256): petakit5d's abi3 and cp311 wheels
+  (`tools/get_mingw.sh` fetches it by URL and SHA-256): PetaKit5D-Python's abi3 and cp311 wheels
   (artifact `petakit5d-Windows-X64`). (Until 2026-12-01 also the exact add-on's.)
 - **Built and tested, not released:** MSVC's wheels, the check of a source build with
   Visual Studio (`...-Windows-X64-msvc`: the same test commands and release checks); the Python

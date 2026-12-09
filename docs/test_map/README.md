@@ -122,9 +122,8 @@ By fate (all):
 | na+oracle+pytest | 3 |
 | na+pytest | 11 |
 | oracle | 222 |
-| oracle+pytest | 823 |
-| pending | 9 |
-| pytest | 593 |
+| oracle+pytest | 830 |
+| pytest | 595 |
 
 ## Classes
 
@@ -134,7 +133,7 @@ By fate (all):
 | analysis/FFTSpectrumTest | data | B04 | 5 | 11 | yes | oracle+pytest 11 |
 | analysis/FSCAnalysisTest | data | B05 | 10 | 17 | yes | oracle+pytest 16, pytest 1 |
 | analysis/FlatfieldBackgroundEstimationTest | data | B07 | 4 | 4 | yes | oracle+pytest 4 |
-| analysis/ImarisConversionTest | data | B01 | 9 | 9 | no | pending 9 |
+| analysis/ImarisConversionTest | data | B01 | 9 | 9 | yes | oracle+pytest 7, pytest 2 |
 | analysis/PSFAnalysisTest | data | B06 | 3 | 6 | yes | oracle 4, oracle+pytest 2 |
 | analysis/PunctaRemovalTest | data | B08 | 6 | 6 | yes | oracle 1, oracle+pytest 4, pytest 1 |
 | analysis/UnmixChannelsTest | data | B02 | 19 | 22 | yes | oracle+pytest 17, pytest 5 |

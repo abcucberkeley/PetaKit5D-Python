@@ -1,6 +1,6 @@
-# petakit5d documentation
+# PetaKit5D-Python documentation
 
-petakit5d is the Python port of PetaKit5D: petabyte-scale 5D image processing for light-sheet
+PetaKit5D-Python is the Python port of PetaKit5D: petabyte-scale 5D image processing for light-sheet
 microscopy, with MATLAB PetaKit5D's results and files.
 
 ## For users

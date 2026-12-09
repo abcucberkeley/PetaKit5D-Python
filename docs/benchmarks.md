@@ -131,7 +131,7 @@ JSON (or a Python file that defines `SPEC`), in `benchmarks/<area>/`:
 | `python`, `python_flags` | another interpreter; flags before `-c` |
 | `code`, `paths`, `setup`, `flags`, `launch`, `matlab` | MATLAB: statements, folders to add (relative to the repository's root), `setup([])` first (default true), launcher flags (default the framework's `-nodisplay -nosplash -nodesktop -nojvm`), `batch` (default) or `r` (`-r` with `exit`, as the framework launched before), the MATLAB command (default `PETAKIT5D_MATLAB` or `matlab`) |
 | `argv` | a command (`command`): only launch and exit are known |
-| `env`, `cwd` | more environment variables (a variant gets the harness's environment, MATLAB without the `GOMP_SPINCOUNT` that importing petakit5d set, as the user's shell starts it: decision 0007; `env` can set it); the folder to start in (MATLAB: the oracle tree; others: the work folder) |
+| `env`, `cwd` | more environment variables (a variant gets the harness's environment, MATLAB without the `GOMP_SPINCOUNT` that importing `petakit5d` set, as the user's shell starts it: decision 0007; `env` can set it); the folder to start in (MATLAB: the oracle tree; others: the work folder) |
 | `cache`, `evict`, `env_copy` | `cold`, the files to drop from the cache, `local` (above) |
 | `timeout` | seconds; a process past it is stopped with its process group (`rc` != 0, `timed_out`) |
 | `when` | run the variant only when this environment variable is set (e.g. a compiled build) |
@@ -215,7 +215,7 @@ way; the processes it starts inherit the policy). Without it, single-threaded fi
 a process's arrays on one socket. The result records the policy the driver ran under
 (`node.numa_policy`).
 
-**OpenMP spin.** Importing petakit5d sets `GOMP_SPINCOUNT` (decision 0007), and MATLAB's
+**OpenMP spin.** Importing `petakit5d` sets `GOMP_SPINCOUNT` (decision 0007), and MATLAB's
 Linux mex files use libgomp too. So the harness starts MATLAB variants without the port's
 value, as the user's shell starts MATLAB (`_variant_env` drops `GOMP_SPINCOUNT` where
 `PETAKIT5D_GOMP_SPINCOUNT` marks it as the port's); a user's own value and a variant's `env`

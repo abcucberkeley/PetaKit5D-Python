@@ -1,9 +1,9 @@
-# Installing petakit5d
+# Installing PetaKit5D-Python
 
-petakit5d is installed from PyPI as a wheel, or built from source from a clone of the
+PetaKit5D-Python is installed from PyPI as a wheel, or built from source from a clone of the
 repository. Both need Python 3.11 to 3.14 on one of the supported systems
 ([platforms.md](../platforms.md)). Python 3.15 needs cpp-tiff and cpp-zarr wheels for it, which
-don't exist yet, so petakit5d does not install there.
+don't exist yet, so PetaKit5D-Python does not install there.
 
 ## From PyPI
 
@@ -25,12 +25,12 @@ The wheels need no compiler:
 | Windows x86-64 | `win_amd64` | the same |
 
 Free-threaded Pythons (`3.14t`) get no wheel; the port is not tested on them. The project
-publishes no source distribution, so where no wheel fits pip finds no petakit5d to install; a
+publishes no source distribution, so where no wheel fits pip finds no `petakit5d` to install; a
 source build ([below](#from-source)) needs the same systems, for the cpp-tiff and cpp-zarr wheels
 ([platforms.md](../platforms.md)).
 
 `--pre` lets pip take pre-releases of every package it installs, the dependencies too; a
-version specifier with a pre-release in it takes one for petakit5d alone:
+version specifier with a pre-release in it takes one for `petakit5d` alone:
 `pip install "petakit5d>=1.0.0rc1"`.
 
 The [optional extras](#optional-extras) go in brackets after the name, quoted so that the shell
@@ -153,7 +153,7 @@ is needed):
 pip install "petakit5d[gpu]>=1.0.0rc1"   # a release candidate; from 1.0.0 on "petakit5d[gpu]"
 ```
 
-(The version specifier, rather than `--pre`, takes a candidate of petakit5d alone and keeps
+(The version specifier, rather than `--pre`, takes a candidate of `petakit5d` alone and keeps
 CuPy and the CUDA packages to their releases; from a clone the extra is `".[gpu]"`.)
 
 The extra pins cuFFT to 11.0.8.103 and keeps CuPy, CUDA's runtime and NVRTC and cuda-pathfinder
@@ -202,9 +202,9 @@ FFTs accept `backend="exact"` per call. The loader doesn't check which FFTW it w
 MATLAB's bits, `petakit5d.fft.info("exact")` must report `fftw-3.3.8-sse2-avx` for both
 libraries (another build or version, such as a distribution's FFTW, gives other last bits).
 
-**License note.** FFTW is GPL-2.0-or-later. petakit5d is BSD-3-Clause and its own code contains no
-GPL code (its Linux and Windows wheels carry GCC's runtime libraries, under the GPL with the GCC
-Runtime Library Exception: `THIRD_PARTY_NOTICES.md`), and the project puts no FFTW in its
+**License note.** FFTW is GPL-2.0-or-later. PetaKit5D-Python is BSD-3-Clause and its own code
+contains no GPL code (its Linux and Windows wheels carry GCC's runtime libraries, under the GPL with
+the GCC Runtime Library Exception: `THIRD_PARTY_NOTICES.md`), and the project puts no FFTW in its
 repository or on PyPI. Using such libraries on your own machines
 puts no obligation on you; a program or environment that you distribute together with them is
 covered by the GPL. The GPU path uses NVIDIA's cuFFT, which is not GPL.

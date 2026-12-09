@@ -643,6 +643,32 @@ def test_accepts_mcc_mode_false(tmp_path):
     )
 
 
+@pytest.mark.parametrize(
+    "folder, cams, chans",
+    [
+        ("ckch0000gn", ("", ""), (0, 1)),
+        ("dark_ch1", ("", ""), (0, 1)),
+        ("CamB_ch0_dark", ("CamA_", "CamB_"), (0, 0)),
+    ],
+)
+def test_background_takes_its_tasks_by_file_name_not_folder(tmp_path, folder, cams, chans):
+    """FB1: MATLAB matches the tasks of a camera and channel with contains on the whole output
+    paths, so a folder whose name holds 'ch0' (as a macOS temp folder can) gave the ch0
+    background the mean of every channel's task; the port matches the file names"""
+    root = tmp_path / folder / "d"
+    root.mkdir(parents=True)
+    names = [fsn(c, ch) for c, ch in zip(cams, chans, strict=True)]
+    for i, n in enumerate(names):
+        _write(root / n, dark_stack(f"t/fb1_{i}", nz=40 - 10 * i))
+    pats = [f"{c}ch{ch}" for c, ch in zip(cams, chans, strict=True)]
+    fe.flatfield_background_dataset(str(root), channel_patterns=pats, parse_cluster=False)
+    res = f"{root}/matlab_flat_field_estimation"
+    for c, ch, n in zip(cams, chans, names, strict=True):
+        mu = np.asarray(read_mat(f"{res}/{n[:-4]}.mat", ["mu"])["mu"])
+        bg = read_tiff(f"{res}/Scan_Cam{c[3:-1] or 'N'}_ch{ch}_CAM1_background.tif")
+        np.testing.assert_array_equal(bg, mu)
+
+
 def test_estimate_of_a_file_in_the_current_folder_stays_there(tmp_path, monkeypatch):
     fn = FSN0.format("CamA")
     _write(tmp_path / fn, dark_stack("t/cur"))

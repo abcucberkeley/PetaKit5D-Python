@@ -1,4 +1,4 @@
-# Releasing petakit5d
+# Releasing PetaKit5D-Python
 
 The plan for the first release and the checklist for every release: the version, the
 wheels, the licenses of everything the wheels bundle or require, the release notes, and how the
@@ -38,8 +38,8 @@ package moved into this repository. What waits for a decision of the user is mar
 For each platform two wheels: **CPython 3.11** (`cp311-cp311`) and **CPython 3.12 and newer**
 (`cp312-abi3`), with nanobind's stable ABI. The modules use no Python API outside the limited API
 (a capsule is the only direct call), so one abi3 wheel serves 3.12, 3.13, 3.14 and later
-versions (Python 3.15 once cpp-tiff and cpp-zarr have wheels for it; until then petakit5d does
-not install there). Free-threaded Pythons (`cp314t`) get no wheel: they have no stable ABI.
+versions (Python 3.15 once cpp-tiff and cpp-zarr have wheels for it; until then PetaKit5D-Python
+does not install there). Free-threaded Pythons (`cp314t`) get no wheel: they have no stable ABI.
 `[tool.cibuildwheel]` in `pyproject.toml` holds the matrix; `cibuildwheel` builds it on each
 platform (the workflow below), or, on Linux machines with Apptainer only, the same recipe that
 builds the cpp-zarr and cpp-tiff wheels (a script that runs cibuildwheel's steps in the same
@@ -103,7 +103,7 @@ every CPU path works. The cuFFT pin can conflict with other packages that pin th
 
 The exact FFT add-on (FFTW 3.3.8, GPL-2.0-or-later) left the repository on 2026-12-01 (the
 user's decision): the project builds, packages and publishes no FFTW, and CI tests none; the
-release's exact run (step 3) uses libraries built outside the repository. petakit5d keeps the
+release's exact run (step 3) uses libraries built outside the repository. PetaKit5D-Python keeps the
 exact backend's loader, which uses such libraries (`PETAKIT5D_FFTW`,
 [guide/install.md](guide/install.md)). The checks below find no FFTW symbol in the modules.
 
@@ -119,7 +119,7 @@ python tools/check_wheel.py [--forbid REGEX]... [--forbid-file FILE] [-q] <wheel
 
 It prints each wheel's inventory (its bundled libraries, and the libraries and search paths of
 its modules), then every finding, and exits with 0 if all are clean, 1 on a finding and 2 for an
-archive it can't read. The distribution comes from the file name: petakit5d.
+archive it can't read. The distribution comes from the file name: `petakit5d`.
 
 - **The tags:** the WHEEL file has the file name's tags; every binary is of the platform's format
   and architecture; the modules are built for the tags (abi3: `<group>.abi3.so`, or a `.pyd` that
@@ -165,7 +165,8 @@ archive it can't read. The distribution comes from the file name: petakit5d.
   above: the texts are third-party ones, kept as their projects ship them (MinGW-w64's runtime
   notice cites a mailing-list URL that a site's node-name pattern can match); every other member
   is searched, a binary put at one of those paths too.
-- **No FFTW** (GPL) in petakit5d's binaries: no symbol `fftw*_` defined, no FFTW version string.
+- **No FFTW** (GPL) in PetaKit5D-Python's binaries: no symbol `fftw*_` defined, no FFTW
+  version string.
 - **The license:** METADATA's `License-Expression` (`BSD-3-Clause`), and every `License-File`,
   the project's three among them, in `.dist-info/licenses/`.
 
@@ -241,15 +242,15 @@ check wheels anywhere else, run
 
 ## Licenses
 
-petakit5d is BSD-3-Clause. **No code under the GPL without the GCC Runtime Library Exception is in
-its wheels**: the GCC runtime parts that are linked or carried are under the GPL with that
+PetaKit5D-Python is BSD-3-Clause. **No code under the GPL without the GCC Runtime Library Exception
+is in its wheels**: the GCC runtime parts that are linked or carried are under the GPL with that
 exception, which allows shipping them with code under any license.
 
 ### In the wheels
 
 | Component | Where | License |
 |---|---|---|
-| petakit5d (Python, C++, CUDA sources) | everything | BSD-3-Clause |
+| PetaKit5D-Python (Python, C++, CUDA sources) | everything | BSD-3-Clause |
 | pocketfft | compiled into the `fft` module | BSD-3-Clause |
 | nanobind and its `tsl::robin_map` | compiled into every module | BSD-3-Clause; MIT |
 | fdlibm and FreeBSD msun algorithms | `matlabcompat.elementary`, `matlabcompat.special` (`erf`, `erfc`), `kernels.ops` (`complex_abs`: msun's `hypotf`), the `core` module's complex abs (`cpp/core/ops/ops_abs.cpp`), the `decon`, `detection` and `resize` modules | the Sun notice ("freely granted, provided that this notice is preserved"), kept in the sources and `THIRD_PARTY_NOTICES.md` |
@@ -385,10 +386,10 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    approval, with Parallel_Imaris_Writer 1.3.0 below); cpp-tiff stays at 1.8.1. Its Linux wheels
    bundle the same `libgomp-e985bcbb.so.1.0.0` (one SHA-256) and the same license files (only
    the notices' pybind11 sentence names 1.8.4), and the OpenMP runtime tests pass against it.
-   **Parallel_Imaris_Writer 1.2.0** was published on PyPI on 2026-12-02, before petakit5d, which
-   waits for it: the `imaris` extra requires `parallel-imaris-writer>=1.2.0`, and the install line
-   that the Imaris conversion's error prints must work. It has wheels only (no sdist), 20 of them:
-   CPython 3.9 to 3.14 on manylinux_2_28 x86_64, win_amd64 and macosx_13_0_arm64, and 3.14t on
+   **Parallel_Imaris_Writer 1.2.0** was published on PyPI on 2026-12-02, before PetaKit5D-Python,
+   which waits for it: the `imaris` extra requires `parallel-imaris-writer>=1.2.0`, and the install
+   line that the Imaris conversion's error prints must work. It has wheels only (no sdist), 20 of
+   them: CPython 3.9 to 3.14 on manylinux_2_28 x86_64, win_amd64 and macosx_13_0_arm64, and 3.14t on
    Linux and macOS. Installed from PyPI into the pinned environment (the hashes in
    `requirements/linux-x86_64-py312-imaris.txt` are PyPI's), the Imaris tests and their oracle
    cases pass on the reference cluster with and without the golden store; its Linux wheel
@@ -472,7 +473,7 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
 7. **The new repository:** done on 2026-12-01 (above): the move with the history, the
    workflows' layout, `[project.urls]`. The CI's first runs there passed (Linux and Windows gate;
    macOS reports, see `platforms.md`), and so did the wheel workflow.
-8. **Publishing:** petakit5d alone (no FFTW package), its wheels only, with no sdist, as the
+8. **Publishing:** `petakit5d` alone (no FFTW package), its wheels only, with no sdist, as the
    lab's other projects publish (the user, 2026-12-02). They are uploaded with twine from a
    maintainer's machine with the project's API tokens (never a CI secret): to TestPyPI first, and
    to PyPI after the GitHub release (step 11), after the libraries and PIW

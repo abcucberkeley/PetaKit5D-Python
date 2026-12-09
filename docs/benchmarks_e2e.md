@@ -100,24 +100,24 @@ before the release of 1.0.0. The process's start-up and teardown:
 |---|---|
 | MATLAB job (`matlab -batch`, `setup([])`, the task) | 6.49 |
 | compiled job (`run_mccMaster.sh`) | 3.78 |
-| petakit5d, marked (`task_probe.py`) | 0.173 |
-| petakit5d job (`python -u -m petakit5d.jobs.exec`) | 0.19 |
+| PetaKit5D-Python, marked (`task_probe.py`) | 0.173 |
+| PetaKit5D-Python job (`python -u -m petakit5d.jobs.exec`) | 0.19 |
 
 **Cluster mode** (`e2e_cluster_workflow.{m,py}`; a master job with 8 CPUs, worker jobs with 1
 CPU on nodes of the same type, one task per job; data on network storage; the implementations
 interleaved, the order reversed in the second round; wall seconds of the two rounds, and the
 per-job start-up / teardown):
 
-| workflow | petakit5d | MATLAB jobs | compiled jobs |
+| workflow | PetaKit5D-Python | MATLAB jobs | compiled jobs |
 |---|---|---|---|
 | `generic` | 15.2, 14.3 (0.06-0.09 / 0.03) | 43.6, 37.4 (18.4-22.2 / 2.1-2.2) | 28.3, 31.8 (6.4 / 0.5) |
 | `dsr` | 12.4, 11.4 (0.06 / 0.03) | 37.7, 37.7 (19.3-20.3 / 2.2-2.6) | 20.0, 22.6 (5.5-6.4 / 0.7-0.9) |
 | `dsr_large` (real data, two channels of 10,700 x 1,481 x 763) | 65.8, 76.0 (0.06-0.09 / 0.03) | 99.8, 102.5 (18.2-21.3 / 1.7-1.8) | 79.9, 76.6 (5.5-5.9 / 0.5) |
 
 **The demos in local mode** (24 CPUs, 500 GB, data on network storage; the arms MATLAB,
-petakit5d with NumPy's default (P0), petakit5d with `NUMPY_MADVISE_HUGEPAGE=0` (P1) interleaved on
-one node as M P0 P1 P1 P0 M; medians of the two runs of each arm, seconds; MATLAB's time without
-the steps the examples leave out):
+PetaKit5D-Python with NumPy's default (P0), PetaKit5D-Python with `NUMPY_MADVISE_HUGEPAGE=0` (P1)
+interleaved on one node as M P0 P1 P1 P0 M; medians of the two runs of each arm, seconds; MATLAB's
+time without the steps the examples leave out):
 
 | demo | MATLAB | P0 | ratio | P1 | ratio |
 |---|---|---|---|---|---|
@@ -125,7 +125,7 @@ the steps the examples leave out):
 | fast_tiff_zarr_readers_writers (not like for like: the two sides' writers differ) | 203.4 | 25.4 | 0.12 | 26.5 | 0.13 |
 | geometric_transformation | 31.1 | 30.6 | 0.99 | 31.6 | 1.02 |
 | RL_deconvolution | 1033.9 | 416.8 | 0.40 | 408.1 | 0.39 |
-| zarr_stitching (registration: MATLAB's results given to petakit5d) | 67.5 | 64.1 | 0.95 | 61.9 | 0.92 |
+| zarr_stitching (registration: MATLAB's results given to PetaKit5D-Python) | 67.5 | 64.1 | 0.95 | 61.9 | 0.92 |
 | large_scale_processing | 254.3 | 108.3 | 0.43 | 106.5 | 0.42 |
 | useful_tools | 144.2 | 110.2 | 0.76 | 105.1 | 0.73 |
 | phase_and_2photon_stitching (registration as above) | 32.3 | 15.9 | 0.49 | 15.9 | 0.49 |

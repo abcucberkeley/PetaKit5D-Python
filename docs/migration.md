@@ -1,4 +1,4 @@
-# Moving from MATLAB PetaKit5D to petakit5d
+# Moving from MATLAB PetaKit5D to PetaKit5D-Python
 
 For users of MATLAB PetaKit5D, of PetaKit5D-GUI and of PyPetaKit5D. The port runs the same
 functions with the same parameters and defaults, and writes the same folders and files, so most
@@ -120,7 +120,7 @@ pk5d mcc-shim /opt/PetaKit5D-GUI/PetaKit5D/mcc/linux/run_mccMaster.sh
 ```
 
 1. Keep a copy of the original file (to switch back).
-2. Run `pk5d mcc-shim <path>` from the environment that has petakit5d (or pass
+2. Run `pk5d mcc-shim <path>` from the environment that has PetaKit5D-Python (or pass
    `--command`). The launcher ignores the Runtime folder, handles the callers' quoting as
    MATLAB's launcher does, and runs `python -m petakit5d.cli.master`.
 3. For the GUI, do the same for `linux_with_jvm/run_mccMaster.sh`, which it uses for the OTF mask
@@ -160,7 +160,7 @@ LZW, byte for byte the mex writer's), MIP names and orientation, `parameters.jso
 `jsonencode` prints it, flag folders, temporary names and job logs. The differences are
 deliberate choices or follow from the language:
 
-| File | MATLAB | petakit5d | Reading across |
+| File | MATLAB | PetaKit5D-Python | Reading across |
 |---|---|---|---|
 | zarr arrays written | `(y, x, z)`: shape `[ny, nx, nz]`, `"order": "F"`, chunk files `iy.ix.iz` | native `(z, y, x)`: shape `[nz, ny, nx]`, `"order": "C"`, chunk files `iz.iy.ix` (what zarr-python, napari and OME-Zarr readers expect) | the port reads MATLAB's arrays (detected by `"order": "F"`, or in Zarr v3 by a transpose codec reversing the axes); MATLAB reads the port's with its axes permuted ([decisions/0004](decisions/0004-io-bindings.md)) |
 | sharded zarr (`shardSize`) | Zarr v2 `.zarray` with a `sharding_indexed` codec | standard Zarr v3 with sharding (`zarr.json`) | the port reads MATLAB's through cpp-zarr |

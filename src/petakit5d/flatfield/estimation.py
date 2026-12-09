@@ -27,9 +27,10 @@ current folder's ``MIPs`` (the caller makes that folder, as the wrapper does); t
 dataset: the last dataset's task of a channel and camera is the one run, written under the
 last dataset's result folder, and ``came_ch_iter`` takes the files of every dataset with the
 current dataset's folder); a background averages the tasks of its camera and channel of every
-dataset (MATLAB's ``contains`` on the task output paths); ``cam_ch_iter_stack`` and unknown modes
-raise MATLAB's errors; a retry of failed tasks (twice the memory) is not counted, so the call
-raises ``Some output files are missing!`` after it even when it succeeds (known issue).
+dataset (MATLAB's ``contains`` on the task outputs' file names, not on their folders: FB1);
+``cam_ch_iter_stack`` and unknown modes raise MATLAB's errors; a retry of failed tasks (twice
+the memory) is not counted, so the call raises ``Some output files are missing!`` after it even
+when it succeeds (known issue).
 
 Arrays are the port's: stacks ``(z, y, x)``, images ``(y, x)``. Sums over the 4,096-element
 blocks of planes of 89,000 pixels or more are MATLAB's at one thread (``matlabcompat.reduce``);
@@ -528,6 +529,11 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
     write_json_file(pr, result_path + "/parameters.json")
 
 
+def _file_name(path: str) -> str:
+    """the name of a task's output after its last folder separator"""
+    return path[max(path.rfind("/"), path.rfind("\\")) + 1 :]
+
+
 def _background_images(
     paths: list[str],
     result_dir: str,
@@ -539,7 +545,9 @@ def _background_images(
     uuid: str,
 ) -> None:
     """each dataset's background of a camera and a channel: the tasks' ``mu`` weighted by their
-    ``numSlice`` (tasks without slices left out), ``sum(z .* w, 3)`` in single"""
+    ``numSlice`` (tasks without slices left out), ``sum(z .* w, 3)`` in single; a task belongs
+    to a camera and channel when its output's file name contains ``Cam<c>_ch<n>`` (``ch<n>``
+    without cameras), its folders left out (FB1)"""
     from petakit5d.core import dtypes
     from petakit5d.io import read_mat
     from petakit5d.jobs.files import exist
@@ -553,7 +561,9 @@ def _background_images(
                 if exist(bg_fname):
                     continue
                 key = f"Cam{cam}_ch{ch}" if specify_cam else f"ch{ch}"
-                cur = [o for o in outs if key in o]
+                # MATLAB's contains on the whole output paths also takes the tasks of other
+                # channels when a folder's name holds the key (parity row FB1): the file names
+                cur = [o for o in outs if key in _file_name(o)]
                 if not cur:
                     continue
                 mus, sizes = [], []
