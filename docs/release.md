@@ -18,8 +18,10 @@ package moved into this repository. What waits for a decision of the user is mar
   cpp-zarr 1.8.4 since 2026-12-07 (1.8.2's Windows file handling, whole-or-nothing `.zarray`
   write and one zlib, zlib-ng 2.0.7, 1.8.3's errors for an all-zero chunk or a `.zarray`
   that can't be removed, and 1.8.4's error that names a chunk file that can't be read and its
-  fix of the crash after a failed allocation) and cpp-tiff 1.8.1 since 2026-12-01 (its zstd 1.6.0 security
-  release), in both `[project] dependencies` and `[build-system] requires`
+  fix of the crash after a failed allocation) and cpp-tiff 1.8.2 since 2026-12-09 (1.8.1's zstd
+  1.6.0 security release, 1.8.2's fix of forked children that hung at their first call of more
+  than one thread, and its GPU API, which `gpu/tiff.py` uses: reads into GPU memory and writes
+  from it, `gpu_available()`), in both `[project] dependencies` and `[build-system] requires`
   (the Linux build links cpp-zarr's OpenMP runtime, below).
 
 ## Wheels
@@ -421,6 +423,33 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    and direct conversions from TIFF and Zarr; parity `tools.md`), its Linux wheel bundles the same
    `libgomp-e985bcbb.so.1.0.0` (one SHA-256), and the Imaris tests, their oracle cases and the
    one-runtime test pass against it.
+   **cpp-tiff 1.8.2** was published on 2026-12-09 (20 wheels, no sdist: CPython 3.9 to 3.14 on
+   manylinux_2_28 x86_64 and macosx_13_0_arm64, 3.14t on both, and 3.9 to 3.14 on win_amd64), and
+   the floor and the lock file moved to it the same day (the user's choice), with NumPy 2.5.5 in
+   the lock file. A child made by `fork()` no longer hangs at its first call of more than one
+   thread (every earlier release could): it runs its regions on a thread of its own in the child,
+   so such calls take a little longer there (cpp-tiff's measurements: up to 1.45 times on 24
+   cores, 4.9 times on 48, for calls under a millisecond on every core). The port's workers are
+   not forked without exec (the local pool and the Slurm jobs start new interpreters, and the task
+   runners run tasks in their own process), so they don't meet it. Parallel_Imaris_Writer 1.3.1
+   keeps its own copy of cpp-tiff 1.8.1's reader (no fork fix); the port calls it in the task's
+   own process, and a conversion worked in a child forked after the parent's conversion (3 of 3,
+   with and without the package loaded first). Its release notes say a
+   crafted ImageJ-style file no longer has other bytes read as image data or written past the
+   output (the read fails; the library prints "File ... ends before its image data does", and
+   the exception is the usual "the file is damaged or uses an unsupported layout"). With
+   cpp-tiff's own crafted stacks (its `python/tests/test_python.py` at v1.8.2), the port's
+   `io.read_tiff` on 1.8.1 returned the file's header bytes as a slice of a BigTIFF stack whose
+   data offset wraps past 2^64, and a process reading a stack whose `images=` (2^52 + 1) wraps
+   the output's size died (SIGSEGV); on 1.8.2 every crafted stack raises. No test or path of the
+   port writes such files. It adds the GPU API (`read_tiff(out=, gpu=, stream=)`,
+   `read_tiff_batch`, `write_tiff` of GPU data, `gpu_available()`, `gpu_nvcomp_version()`,
+   `gpu_release_buffers()`) and the `cpp-tiff[gpu]` extra (nvCOMP, `nvidia-libnvcomp-cu12>=5,<7`,
+   for zstd and deflate strips on the GPU). Its Linux wheels bundle the same
+   `libgomp-e985bcbb.so.1.0.0` (one SHA-256) and the same license files, `libcppTiff` needs
+   `libdl.so.2` too (it loads the CUDA driver and nvCOMP when asked), and the OpenMP runtime and
+   fork tests pass against it, as do the GPU tests on a Volta, an A100 and a Blackwell GPU with
+   nvCOMP and without it.
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the

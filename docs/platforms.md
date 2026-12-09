@@ -540,9 +540,9 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
     no team came and clears the mark. Import `petakit5d` before cpp-zarr and cpp-tiff in every
     process, and before forking, or use `spawn` or `forkserver`.
   - **Two OpenMP runtimes** (`PK5D_OPENMP_SHARE=OFF`, or I/O wheels with another libgomp,
-    decision 0008): the release covers the modules' runtime only; cpp-tiff's calls in a child
-    hang after the parent's cpp-tiff regions (cpp-tiff has no fork handling of its own; cpp-zarr's
-    calls work, it runs them on a new thread in a child).
+    decision 0008): the release covers the modules' runtime only; before cpp-tiff 1.8.2, cpp-tiff's
+    calls in a child hung after the parent's cpp-tiff regions (it had no fork handling of its own);
+    1.8.2 runs them on a new thread in a child, as cpp-zarr does, so they work.
   - **A libgomp without `omp_pause_resource_all`** (GCC 8 or older as the runtime): the build
     warns, the modules still share the runtime, and each forked child warns once
     (`petakit5d:core:forkUnguarded`); its kernels of more than one thread can hang.
@@ -550,10 +550,10 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
     fork test of tests/platform/test_fork.py passed, the kernels' cases in children included;
     the modules use LLVM's libomp there, whose fork handling is observed, not read. pocketfft's
     pools and the planner lock are guarded as on Linux. cpp-tiff and cpp-zarr each bundle a
-    libgomp of their own on macOS, which the package can't release: `io.read_tiff` and
-    `io.write_tiff` with more than one thread hang in a forked child after the parent's tiff
-    calls of more than one thread on the forking thread (not tested there). Windows has no
-    `fork`.
+    libgomp of their own on macOS, which the package can't release: before cpp-tiff 1.8.2,
+    `io.read_tiff` and `io.write_tiff` with more than one thread hung in a forked child after the
+    parent's tiff calls of more than one thread on the forking thread (not tested there; 1.8.2
+    runs its calls on a new thread in a child, per its release notes). Windows has no `fork`.
   - Python 3.12 and later warn (`DeprecationWarning`) at a fork of a process with threads,
     such as cpp-zarr's I/O threads: Python's warning, not the package's.
 - **x86-64: where NaNs of other bits meet, the filters' one-value plain sums and the deskew
