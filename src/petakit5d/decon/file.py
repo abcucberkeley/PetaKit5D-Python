@@ -50,7 +50,7 @@ from typing import Any
 
 import numpy as np
 
-from petakit5d.gpu.tiff import is_tile, releases_after
+from petakit5d.gpu.io import is_tile, releases_after
 from petakit5d.params import Param, register
 
 __all__ = ["decon_file"]
@@ -163,14 +163,16 @@ def next_frame_needs_decon(
 
 def read_frame(fn: str, gpu: bool = False) -> Any:
     """the raw data of a file as RLdecon reads it (None if it can't be read: RLdecon then reads it
-    itself). ``gpu``: a tiff its decon will read into GPU memory is read there first, on the
-    read-ahead's stream (``petakit5d.gpu.tiff``; a ``DeviceTile`` then, None where it can't)."""
+    itself). ``gpu``: a tiff or zarr file its decon will read into GPU memory is read there
+    first, on the read-ahead's stream (``petakit5d.gpu.tiff``, ``petakit5d.gpu.zarr``; a
+    ``DeviceTile`` then, None where it can't)."""
     from petakit5d import io
 
     if gpu:
-        from petakit5d.gpu import tiff
+        from petakit5d.decon.rl_file import _gpu_reader
 
-        tile = tiff.read_tile(fn, ahead=True)
+        reader = _gpu_reader(fn)
+        tile = reader(fn, ahead=True) if reader is not None else None
         if tile is not None:
             return tile
     try:
@@ -368,7 +370,7 @@ def decon_file(
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.decon import rl_file as F
-    from petakit5d.gpu import tiff as gpu_tiff
+    from petakit5d.gpu import io as gpu_io
     from petakit5d.io import get_image_size
 
     _ = edge_soften, z_edge_soften, master_cpu, max_trial_num, unit_wait_time
@@ -506,13 +508,16 @@ def decon_file(
                 del rawdata
                 next_data = None
                 try:
-                    if overlap_fcn is None:
-                        F.rl_decon_file(*args, **kw, use_gpu=bool(gpu_job))
-                    else:
-                        r = F.rl_decon_file(
-                            *args, **kw, use_gpu=bool(gpu_job), overlap_fcn=overlap_fcn
-                        )
-                        next_data = r.overlap_out if r is not None else None
+                    # (a result written from GPU memory is not copied back: the call's array is
+                    # not used here)
+                    with gpu_io.discard_results():
+                        if overlap_fcn is None:
+                            F.rl_decon_file(*args, **kw, use_gpu=bool(gpu_job))
+                        else:
+                            r = F.rl_decon_file(
+                                *args, **kw, use_gpu=bool(gpu_job), overlap_fcn=overlap_fcn
+                            )
+                            next_data = r.overlap_out if r is not None else None
                 except Exception as e:
                     # a file that doesn't fit on the GPU (memory or the gpuArray size limit) is
                     # deconvolved on the CPU instead of failing
@@ -521,10 +526,10 @@ def decon_file(
                     _warn(
                         f"{fn} does not fit on the GPU ({e}), deconvolve it on the CPU instead..."
                     )
-                    # (the next file's staged tile and cpp-tiff's read buffers are given back; the
-                    # failed call's own tile goes with the error when this block ends)
+                    # (the next file's staged tile and the libraries' GPU buffers are given back;
+                    # the failed call's own tile goes with the error when this block ends)
                     F.drop_staged()
-                    gpu_tiff.release()
+                    gpu_io.release()
                     F.rl_decon_file(*args, **kw, use_gpu=False)
                 kw = None
                 if is_tile(next_data):

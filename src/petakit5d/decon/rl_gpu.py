@@ -841,14 +841,14 @@ def _check_memory(need: MemoryNeed, cached: int) -> None:
     """GPUOutOfMemoryError (parallel:gpu:array:OOM) before anything is allocated when the GPU
     lacks the call's memory (cached: bytes of the call already on the GPU, the data among them
     when it was read there). The GPU memory cpp-tiff keeps for its reads is given back first
-    when the call wouldn't fit otherwise."""
-    from petakit5d.gpu import tiff
+    when the call wouldn't fit otherwise (and cpp-zarr's)."""
+    from petakit5d.gpu import io as gpu_io
     from petakit5d.gpu.memory import available_bytes
     from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
 
     avail = available_bytes()
     more = need.total - cached
-    if more + _SLACK > avail and tiff.release():
+    if more + _SLACK > avail and gpu_io.release():
         avail = available_bytes()
     if more + _SLACK > avail:
         raise GPUOutOfMemoryError(
@@ -881,14 +881,15 @@ def _run(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
     except GPUOutOfMemoryError as e:
         traceback.clear_frames(e.__traceback__)
         err = e
-    # (cpp-tiff's kept read buffers too, after the queued work, for the CPU decon that follows)
-    from petakit5d.gpu import tiff
+    # (cpp-tiff's and cpp-zarr's kept buffers too, after the queued work, for the CPU decon that
+    # follows)
+    from petakit5d.gpu import io as gpu_io
 
     try:
         cp.cuda.get_current_stream().synchronize()
     except Exception:  # noqa: BLE001 (the error to raise is err)
         pass
-    tiff.release()
+    gpu_io.release()
     raise err
 
 
@@ -899,6 +900,9 @@ def _run(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
 _CHUNK = 64 << 20  # bytes per pinned staging buffer (two, reused by every call of the process)
 _staging: list[Any] = []
 _staging_lock = threading.Lock()
+# one transfer through the two staging buffers at a time: the block tasks' writer thread copies a
+# result to the host (a GPU write's fallback) while the task's thread uploads the next batch
+_transfer_lock = threading.Lock()
 _pool: Any = None
 _workers = 1
 # a forked child: new locks (another thread may hold one at the fork) and a new copy pool (the
@@ -908,6 +912,7 @@ renew_in_child(
     _modules_lock=threading.Lock,
     _CACHE_LOCK=threading.Lock,
     _staging_lock=threading.Lock,
+    _transfer_lock=threading.Lock,
     _pool=lambda: None,
 )
 
@@ -946,6 +951,11 @@ def _to_gpu(a: np.ndarray) -> Any:
     a = np.ascontiguousarray(a)
     if a.nbytes <= _CHUNK:
         return cp.asarray(a)
+    with _transfer_lock:
+        return _to_gpu_staged(cp, a)
+
+
+def _to_gpu_staged(cp: Any, a: np.ndarray) -> Any:
     out = cp.empty(a.shape, dtype=a.dtype)
     bufs, ptrs, pool = _buffers()
     src = a.reshape(-1).view(np.uint8)
@@ -968,6 +978,11 @@ def _to_host(a: Any) -> np.ndarray:
     cp = _cp()
     if a.nbytes <= _CHUNK:
         return a.get()
+    with _transfer_lock:
+        return _to_host_staged(cp, a)
+
+
+def _to_host_staged(cp: Any, a: Any) -> np.ndarray:
     out = np.empty(a.shape, dtype=a.dtype)
     dst = out.reshape(-1).view(np.uint8)
     bufs, ptrs, pool = _buffers()
@@ -992,9 +1007,9 @@ def _to_host(a: Any) -> np.ndarray:
 def _retire(a: Any) -> None:
     """a tile read into GPU memory is no longer needed once the queued kernels have run"""
     if a is not None:
-        from petakit5d.gpu import tiff
+        from petakit5d.gpu import io as gpu_io
 
-        tiff.retire(a)
+        gpu_io.retire(a)
 
 
 def _prep(g: _Geom, raw: Any, bg: Any, scalar: bool, matlab_layout: bool) -> Any:
@@ -1241,7 +1256,9 @@ def _post(
     bbox: Any,
 ) -> np.ndarray:
     """dampFactor, EdgeErosion, scaleFactor, deconOffset, save16bit and bbox as MATLAB's GPU code
-    applies them, on the GPU, and the result copied to the host"""
+    applies them, on the GPU, and the result copied to the host; or, inside ``gpu.io``'s result
+    sink when it takes the result (uint16, 3D), the result left on the GPU as a
+    ``gpu.io.DeviceResult`` (its caller writes it from there)"""
     cp = _cp()
     damp, scale, offset, erosion = (
         _scalar(v) for v in (damp_factor, scale_factor, decon_offset, edge_erosion)
@@ -1286,6 +1303,11 @@ def _post(
             _mod()[name](_tiles(oy, ox, oz), (_TILE, _ROWS), args)
         else:
             _mod()[name](_grid(out.size), _THREADS, args)
+    if len(g.shape) == 3 and out.size:
+        from petakit5d.gpu import io as gpu_io
+
+        if gpu_io.sink_takes(out):
+            return gpu_io.device_result(out)
     h = _to_host(out)
     return h.reshape(h.shape[1:]) if len(g.shape) == 2 else h
 
@@ -1308,7 +1330,7 @@ def _decon(method: str, i, psfs, numit, kw: dict) -> Any:
     if layout not in ("matlab", "native"):
         raise ValueError(f"layout must be 'matlab' or 'native', not {layout!r}")
     shape_in = np.shape(i)
-    # (a tile read into GPU memory, petakit5d.gpu.tiff, is used as it is)
+    # (a tile read into GPU memory, petakit5d.gpu.io.DeviceTile, is used as it is)
     data = i if rl._is_tile(i) else rl._data(i)
     scalar_bg, bg = rl._background(kw["background"])
     ps = tuple(rl._psf(p) for p in psfs)
