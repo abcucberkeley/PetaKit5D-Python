@@ -115,8 +115,8 @@ def _matlab_2d(a: np.ndarray) -> np.ndarray:
 
 
 def _is_tile(i: Any) -> bool:
-    """a tile read into GPU memory (``petakit5d.gpu.tiff.DeviceTile``)"""
-    from petakit5d.gpu.tiff import is_tile
+    """a tile read into GPU memory (``petakit5d.gpu.io.DeviceTile``)"""
+    from petakit5d.gpu.io import is_tile
 
     return is_tile(i)
 

@@ -4,8 +4,10 @@ Reports the CuPy, CUDA, NVRTC and cuFFT versions and libraries, the GPUs and the
 (with its free memory), runs a kernel compiled at run time and FFT round trips of a (z, y, x)
 volume against NumPy (the half spectrum along x, and MATLAB's fftn and ifftn), reports cpp-tiff's
 GPU read (its version, nvCOMP's, ``gpu_available`` with its reason, ``PETAKIT5D_GPU_IO``) with a
-small LZW round trip read into GPU memory, and times each step. Exit status 0 when all checks
-pass, 1 when one fails, 2 without a usable GPU.
+small LZW round trip read into GPU memory, and cpp-zarr's GPU read and write (its version,
+nvCOMP's, ``gpu_available``, whether results are written from GPU memory here) with a small
+blosc zstd array read into GPU memory and written from it, and times each step. Exit status 0
+when all checks pass, 1 when one fails, 2 without a usable GPU.
 """
 
 from __future__ import annotations
@@ -135,9 +137,17 @@ def run(size: tuple[int, ...] = (72, 96, 80)) -> dict[str, Any]:
     t0 = time.perf_counter()
     r["tiff"] = _tiff_check()
     t["tiff"] = time.perf_counter() - t0
+    t0 = time.perf_counter()
+    r["zarr"] = _zarr_check()
+    t["zarr"] = time.perf_counter() - t0
     free, total = cp.cuda.runtime.memGetInfo()
     r["memory_after"] = {"free": int(free), "total": int(total)}
-    r["ok"] = r["kernel_ok"] and r["fft_ok"] and r["tiff"].get("roundtrip_ok", True)
+    r["ok"] = (
+        r["kernel_ok"]
+        and r["fft_ok"]
+        and r["tiff"].get("roundtrip_ok", True)
+        and r["zarr"].get("roundtrip_ok", True)
+    )
     return r
 
 
@@ -189,6 +199,69 @@ def _tiff_check() -> dict[str, Any]:
             out["roundtrip_ok"] = False
             out["error"] = f"{type(e).__name__}: {e}"
     tiff.release()
+    return out
+
+
+def _zarr_check() -> dict[str, Any]:
+    """cpp-zarr's GPU read and write: versions, whether they can run (and why not), and a small
+    blosc zstd array read into GPU memory and written from it, against the CPU read (a failed
+    round trip fails the selftest; a GPU path that can't run here doesn't: the arrays are then
+    read and written on the CPU)"""
+    from importlib import metadata
+
+    import cupy as cp
+    import numpy as np
+
+    from petakit5d.gpu import io as gpu_io
+    from petakit5d.gpu import zarr as gpu_zarr
+
+    out: dict[str, Any] = {}
+    for name in ("cpp-zarr", "nvidia-libnvcomp-cu12"):
+        try:
+            out[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            out[name] = None
+    out["mode"] = gpu_io.mode()
+    ok, why = gpu_zarr.usable()
+    out["usable"] = ok
+    out["reason"] = why
+    if not ok:
+        return out
+    try:
+        out["nvcomp_loaded"] = list(gpu_zarr.nvcomp())
+    except Exception as e:  # (report it)
+        out["nvcomp_loaded"] = f"{type(e).__name__}: {e}"
+    wok, wwhy, _ = gpu_zarr.write_usable()
+    out["write_usable"] = wok
+    out["write_reason"] = wwhy
+    import tempfile
+
+    import cppzarr
+
+    from petakit5d import io
+    from petakit5d.io.zarr import _write_zarr_gpu
+
+    a = (np.arange(3 * 40 * 56, dtype=np.uint32) * 2654435761 % 65521).astype(np.uint16)
+    a = a.reshape(3, 40, 56)
+    with tempfile.TemporaryDirectory() as d:
+        src = os.path.join(d, "selftest.zarr")
+        io.write_zarr(a, src, block_size=(2, 32, 32))
+        g = cp.empty(a.shape, dtype=a.dtype)
+        try:
+            s = cp.cuda.get_current_stream()
+            cppzarr.read_zarr(src, [0, 0, 0], list(a.shape), order="C", out=g, stream=s)
+            ok = bool((g.get() == a).all())
+            if wok:
+                # (written from GPU memory only where results would be)
+                dst = os.path.join(d, "written.zarr")
+                _write_zarr_gpu(g, dst, block_size=(2, 32, 32), num_threads=1, stream=s)
+                ok = ok and bool((io.read_zarr(dst) == a).all())
+            out["roundtrip_ok"] = ok
+        except Exception as e:  # (report it)
+            out["roundtrip_ok"] = False
+            out["error"] = f"{type(e).__name__}: {e}"
+    gpu_io.zarr_used()
+    gpu_io.release()
     return out
 
 

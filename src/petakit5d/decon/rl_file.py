@@ -77,7 +77,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from petakit5d.core.forks import renew_in_child
-from petakit5d.gpu.tiff import is_tile, releases_after
+from petakit5d.gpu.io import is_result, is_tile, releases_after
 from petakit5d.params import Param, register
 
 __all__ = ["RLDeconResult", "rl_decon_file"]
@@ -199,17 +199,34 @@ def drop_staged(keep: str | None = None) -> None:
     st[1].drop()
 
 
+def _gpu_reader(path: str) -> Callable[..., Any] | None:
+    """the GPU read of the file's format (``gpu.tiff.read_tile``, ``gpu.zarr.read_tile``), or
+    None for another format"""
+    ext = os.path.splitext(os.fspath(path).rstrip("/\\"))[1].lower()
+    if ext in (".tif", ".tiff"):
+        from petakit5d.gpu import tiff
+
+        return tiff.read_tile
+    if ext == ".zarr":
+        from petakit5d.gpu import zarr
+
+        return zarr.read_tile
+    return None
+
+
 def _gpu_tile(path: str, threads: int) -> Any:
     """the file as a tile in GPU memory (the read-ahead's, or read now), or None for the CPU read
-    (``petakit5d.gpu.tiff``; never in a forked child, where a staged tile is the parent's)"""
-    from petakit5d.gpu import tiff
+    (``petakit5d.gpu.tiff``, ``petakit5d.gpu.zarr``; never in a forked child, where a staged tile
+    is the parent's)"""
+    from petakit5d.gpu import io as gpu_io
 
-    if tiff._forked:
+    if gpu_io._forked:
         return None
     tile = take_staged(path)
     if tile is not None and not tile.taken:
         return tile
-    return tiff.read_tile(path, num_threads=threads)
+    reader = _gpu_reader(path)
+    return reader(path, num_threads=threads) if reader is not None else None
 
 
 def _flip_z(a: np.ndarray, own: bool) -> np.ndarray:
@@ -231,9 +248,9 @@ def _flip_z(a: np.ndarray, own: bool) -> np.ndarray:
 def _any_nonzero(a: np.ndarray) -> bool:
     """MATLAB's ``any(a, 'all')`` (NaN counts): the first plane first"""
     if is_tile(a):
-        from petakit5d.gpu import tiff
+        from petakit5d.gpu import io as gpu_io
 
-        return tiff.any_nonzero(a._a)
+        return gpu_io.any_nonzero(a._a)
     if a.size == 0:
         return False
     flat = a.reshape(-1)
@@ -320,12 +337,76 @@ def _publish(write: Callable[[str], None], tmp: str, final: str, zarr: bool) -> 
 
 
 def _write(data: np.ndarray, path: str, zarr: bool, block_size, threads: int) -> None:
+    """the result as a zarr or an LZW tiff; a result in GPU memory (``gpu.io.DeviceResult``)
+    written from there, or, where that fails, from a host copy by the CPU writer"""
     from petakit5d import io
 
+    if is_result(data):
+        from petakit5d.gpu import io as gpu_io
+
+        if gpu_io.write_result(data, path, zarr, block_size, threads):
+            return
+        data = data.host()
     if zarr:
         io.write_zarr(data, path, block_size=block_size, num_threads=threads)
     else:
         io.write_tiff(data, path, num_threads=threads)
+
+
+def _result_bytes(im_size, decon_bbox) -> int | None:
+    """the bytes of a uint16 volume result of data of ``im_size`` cropped to ``decon_bbox``
+    (None for an image, or a box this can't read: the decon decides)"""
+    try:
+        size = [int(v) for v in im_size]
+        if len(size) != 3 or size[0] < 2:
+            return None
+        if decon_bbox is not None and len(decon_bbox) > 0:
+            b = list(decon_bbox)
+            lo = [0 if b[q] is None else int(b[q]) for q in range(3)]
+            hi = [size[q] if b[q + 3] is None else int(b[q + 3]) for q in range(3)]
+            size = [max(0, h - lo_) for lo_, h in zip(lo, hi, strict=True)]
+        n = 2
+        for v in size:
+            n *= v
+        return n
+    except (TypeError, ValueError, IndexError):
+        return None
+
+
+def _write_sink(zarr: bool, output_fn: str, im_size=None, decon_bbox=None) -> Any:
+    """``gpu.io.result_sink`` for a result this call writes (uint16, nothing after the decon
+    needs it on the host) when the GPU write of its format can run here, else None (with one
+    printed line when it should run but can't). Under ``PETAKIT5D_GPU_IO=required`` a write
+    that should run but can't raises ``GPUWriteError``: before the decon when the result's size
+    is known to be taken, else as the GPU decon hands its result over."""
+    from petakit5d.gpu import io as gpu_io
+
+    if not gpu_io.writes_on():
+        return None
+    if zarr:
+        from petakit5d.gpu import zarr as gpu_zarr
+
+        ok, why, failure = gpu_zarr.write_usable()
+    else:
+        from petakit5d.gpu import tiff as gpu_tiff
+
+        ok, why, failure = gpu_tiff.write_usable("lzw")
+    if ok:
+        return gpu_io.result_sink("file")
+    if not failure:
+        return None
+    text = f"{output_fn} is not written from GPU memory: {why} (PETAKIT5D_GPU_IO=required)"
+    if gpu_io.mode() != "required":
+        gpu_io._say_write(why)
+        return None
+    nbytes = _result_bytes(im_size, decon_bbox)
+    if nbytes is not None and nbytes > 0 and nbytes >= gpu_io.min_bytes():
+        raise gpu_io.GPUWriteError(text)
+
+    def refuse(shape, dtype, nbytes):
+        raise gpu_io.GPUWriteError(text)
+
+    return gpu_io.result_sink("file", refuse)
 
 
 def _save_mip(im: np.ndarray, mip_fn: str, mip_axis) -> None:
@@ -1074,7 +1155,7 @@ def rl_decon_file(
     else:
         if rawdata is None:
             raise ValueError("RLdecon needs an input file or rawdata")
-        im_size = _image_size("", rawdata)
+        im_size = _image_size("", rawdata.stand_in() if is_tile(rawdata) else rawdata)
 
     # (without a folder, the PSF and the back projector are made without their files)
     psfgen_path = ""
@@ -1116,7 +1197,8 @@ def rl_decon_file(
     own = False
     raw = None
     if rawdata is None:
-        # a tiff read into GPU memory for a decon on the GPU (petakit5d.gpu.tiff: when it can)
+        # a tiff or zarr read into GPU memory for a decon on the GPU (petakit5d.gpu.tiff and
+        # petakit5d.gpu.zarr: when they can)
         if (
             use_gpu is not False
             and method in ("omw", "simplified")
@@ -1131,7 +1213,8 @@ def rl_decon_file(
             raise ValueError(f"RLdecon reads tiff and zarr files, not {input_fn}")
         own = True
     else:
-        raw = np.asarray(rawdata)
+        # (a batch read into GPU memory, gpu.zarr.read_box, by the block tasks: as it is)
+        raw = rawdata if is_tile(rawdata) else np.asarray(rawdata)
     if flip_zstack:
         raw = _flip_z(raw, own)
     if method not in ("omw", "simplified"):
@@ -1174,9 +1257,29 @@ def rl_decon_file(
                 "save_step": n_save,
                 "overlap_fcn": overlap_fcn,
             }
-            decon, err_mat, iterations, overlap_out = _decon_call(
-                raw, psf, psf_b, decon_iter, method, kw, t
-            )
+            # the result written from GPU memory where nothing after the decon needs it on the
+            # host (gpu.io's result sink; petakit5d.gpu.zarr and petakit5d.gpu.tiff decide)
+            sink = None
+            if (
+                use_gpu is not False
+                and method in ("omw", "simplified")
+                and bool(save_16bit)
+                and save3[0]
+                and output_fn
+                and not deskew
+                and not rotate
+                and not use_mask_file
+            ):
+                sink = _write_sink(bool(save_zarr), output_fn, im_size, decon_bbox)
+            if sink is None:
+                decon, err_mat, iterations, overlap_out = _decon_call(
+                    raw, psf, psf_b, decon_iter, method, kw, t
+                )
+            else:
+                with sink:
+                    decon, err_mat, iterations, overlap_out = _decon_call(
+                        raw, psf, psf_b, decon_iter, method, kw, t
+                    )
             raw = None
             if method not in ("simplified", "omw") and _scalar(sf, 1) != 1:
                 decon = _scale(decon, sf)
@@ -1284,7 +1387,7 @@ def rl_decon_file(
             debug,
             iterations,
         )
-    if save_16bit:
+    if save_16bit and not is_result(decon):
         decon = _uint16(decon, t)
     if any(bool(v) for v in np.asarray(mip_axis).reshape(-1)):
         if fsname is None:
@@ -1293,4 +1396,11 @@ def rl_decon_file(
     if save3[0]:
         tmp = f"{output_fn[:-4]}_{uuid}{ext}"
         _publish(lambda p: _write(decon, p, save_zarr, block_size, t), tmp, output_fn, save_zarr)
+    if is_result(decon):
+        # (a direct caller gets the host copy, made after the write; decon_file none)
+        from petakit5d.gpu import io as gpu_io
+
+        host = None if gpu_io.results_discarded() else decon.host()
+        decon.drop()
+        decon = host
     return RLDeconResult(decon, ds, dsr, overlap_out)

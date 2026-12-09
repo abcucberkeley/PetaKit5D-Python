@@ -413,25 +413,30 @@ def _rl_batch(
     local_box,
     kw: dict[str, Any],
 ) -> np.ndarray:
-    """RLdecon of one batch, as the large-file functions call it (no file written)"""
+    """RLdecon of one batch, as the large-file functions call it (no file written). A batch read
+    into GPU memory (``gpu.io.DeviceTile``) goes past the registry's checks (they check a
+    stand-in of its shape and class); inside ``gpu.io.result_sink`` the result may come back in
+    GPU memory (``gpu.io.DeviceResult``)."""
     from petakit5d.decon import rl_file as F
+    from petakit5d.gpu.io import is_tile
 
-    r = F.rl_decon_file(
-        "",
-        output_fn,
-        psf_fn,
-        xy_pixel_size,
-        dz,
-        dz_psf,
-        rawdata=rawdata,
-        dsr_combined=True,
-        reverse=True,
-        decon_bbox=local_box,
-        debug=False,
-        save_3d_stack=(False, False, False),
-        mip_axis=(0, 0, 0),
+    args = ("", output_fn, psf_fn, xy_pixel_size, dz, dz_psf)
+    call = {
+        "dsr_combined": True,
+        "reverse": True,
+        "decon_bbox": local_box,
+        "debug": False,
+        "save_3d_stack": (False, False, False),
+        "mip_axis": (0, 0, 0),
         **kw,
-    )
+    }
+    if is_tile(rawdata):
+        spec = F.rl_decon_file.__pk5d_spec__
+        bound = spec.bind_python(args, {**call, "rawdata": rawdata.stand_in()})
+        bound["rawdata"] = rawdata
+        r = spec.func(**bound)
+    else:
+        r = F.rl_decon_file(*args, rawdata=rawdata, **call)
     return r.decon
 
 

@@ -435,10 +435,14 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    keeps its own copy of cpp-tiff 1.8.1's reader (no fork fix); the port calls it in the task's
    own process, and a conversion worked in a child forked after the parent's conversion (3 of 3,
    with and without the package loaded first). Its release notes say a
-   crafted ImageJ-style file no longer has other bytes read as image data (the read fails, "File
-   ... ends before its image data does"); no test or path of the port reads such a file, and
-   with the crafted files tried here (slices past the file's end, slices over the IFD, `images=`
-   values that overflow 32 and 64 bits) 1.8.1 and 1.8.2 behave the same. It adds the GPU API (`read_tiff(out=, gpu=, stream=)`,
+   crafted ImageJ-style file no longer has other bytes read as image data or written past the
+   output (the read fails; the library prints "File ... ends before its image data does", and
+   the exception is the usual "the file is damaged or uses an unsupported layout"). With
+   cpp-tiff's own crafted stacks (its `python/tests/test_python.py` at v1.8.2), the port's
+   `io.read_tiff` on 1.8.1 returned the file's header bytes as a slice of a BigTIFF stack whose
+   data offset wraps past 2^64, and a process reading a stack whose `images=` (2^52 + 1) wraps
+   the output's size died (SIGSEGV); on 1.8.2 every crafted stack raises. No test or path of the
+   port writes such files. It adds the GPU API (`read_tiff(out=, gpu=, stream=)`,
    `read_tiff_batch`, `write_tiff` of GPU data, `gpu_available()`, `gpu_nvcomp_version()`,
    `gpu_release_buffers()`) and the `cpp-tiff[gpu]` extra (nvCOMP, `nvidia-libnvcomp-cu12>=5,<7`,
    for zstd and deflate strips on the GPU). Its Linux wheels bundle the same
