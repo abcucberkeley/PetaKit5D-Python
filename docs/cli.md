@@ -100,8 +100,8 @@ its traceback first; the last line is its MATLAB error identifier when it has on
 it. `pk5d parse <function> <strings>` prints the bound values in both forms as JSON.
 
 Start-up: only the registry is imported before the function's module, so a task starts in
-about 0.1 s (process start to the function's first line, environment on network storage;
-0.08 s on local disk), where the compiled master takes 3.4 to 3.8 s.
+about 0.1 s (process start to the function's first line, environment on network storage),
+where the compiled master takes 3.4 to 3.8 s.
 
 ## The run_mccMaster.sh shim: GUI and PyPetaKit5D
 

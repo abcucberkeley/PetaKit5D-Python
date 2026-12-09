@@ -1,5 +1,6 @@
 """Deconvolution of the files of a job (``XR_RLdeconFrame3D``): each file in one piece
-(``decon.rl_file.rl_decon_file``) or, when it is large, with the large-file functions (task R07).
+(``decon.rl_file.rl_decon_file``) or, when it is large, with the large-file functions
+(``decon.large``).
 
 ``decon_file`` is XR_RLdeconFrame3D.m at the oracle commit:
 
@@ -11,9 +12,8 @@
 - **Large files**: a file needs ``10 x 4`` bytes per voxel; above ``cpu_max_mem`` GB it, and every
   later file of the call, goes to the large-file functions (``large_file``), as does a file whose
   one-piece decon wrote neither result. ``large_method`` 'inplace' or 'inmemory' then returns
-  from the call, as MATLAB's; another method does nothing. These functions are task R07's
-  (``petakit5d.decon.decon_large_in_place`` and ``decon_large_in_memory``): until it lands they
-  raise ``NotImplementedError``.
+  from the call, as MATLAB's; another method does nothing. These functions are
+  ``petakit5d.decon.decon_large_in_place`` and ``decon_large_in_memory``.
 - **First-time-point masks**: with ``edge_erosion`` > 0 and ``save_maskfile``, the mask of the
   file's nonzero voxels (flipped with ``flip_zstack``) eroded by ``edge_erosion`` is saved as
   ``<decon_path>/Masks/<name>_eroded.zarr`` (uint8, replacing an older one) and used as the eroded
@@ -214,18 +214,6 @@ def _save_mask(fn: str, ext: str, decon_path: str, fsname: str, kw: dict) -> str
 
 
 _UNDEFINED = "MATLAB:UndefinedFunction"
-
-
-def _large(name: str):
-    """R07's large-file function (through the decon package)"""
-    from petakit5d import decon
-
-    try:
-        return getattr(decon, name)
-    except AttributeError:
-        raise NotImplementedError(
-            f"the large-file deconvolution (petakit5d.decon.{name}, task R07) is not ported yet"
-        ) from None
 
 
 @register(
@@ -547,7 +535,9 @@ def decon_file(
         if not matlab_quirks and str(rl_method) != method:
             common["wrapper_method"] = str(rl_method)
         if str(large_method).lower() == "inplace":
-            _large("decon_large_in_place")(
+            from petakit5d import decon
+
+            decon.decon_large_in_place(
                 frame_fullpaths=fn,
                 pixel_size=xy_pixel_size,
                 dz=dz,
@@ -566,7 +556,9 @@ def decon_file(
             )
             return
         if str(large_method).lower() == "inmemory":
-            _large("decon_large_in_memory")(
+            from petakit5d import decon
+
+            decon.decon_large_in_memory(
                 frame_fullpaths=fn,
                 psf_fullpath=psf_file,
                 decon_fullpath=result,

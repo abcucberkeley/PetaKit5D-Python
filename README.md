@@ -27,14 +27,17 @@ They will be measured again before the release of 1.0.0. The method and the full
 in `docs/benchmarks_e2e.md`.
 
 **One task as its own process,** as a cluster job runs it (the deskew and rotation of one demo
-tile of 500 frames, tiff in and out, on node-local disk; 24 CPUs; the three interleaved on one
-node, medians of 5 rounds after a warm-up run):
+tile of 500 frames, tiff in and out; 24 CPUs; the three interleaved on one node, medians of 5
+rounds after a warm-up run). The start-up and teardown of the process:
 
-| | start-up + teardown | whole task |
-|---|---|---|
-| petakit5d (`python -m petakit5d.jobs.exec`) | 0.19 s | 1.0 s |
-| MATLAB job (`matlab -batch`) | 6.5 s | 7.5 s |
-| compiled MATLAB job (`run_mccMaster.sh`, a build of 2026-11-02) | 3.8 s | 4.7 s |
+| | start-up + teardown |
+|---|---|
+| petakit5d (`python -m petakit5d.jobs.exec`) | 0.19 s |
+| MATLAB job (`matlab -batch`) | 6.5 s |
+| compiled MATLAB job (`run_mccMaster.sh`, a build of 2026-11-02) | 3.8 s |
+
+The whole task's time will be measured again with the tile on network storage (the earlier
+run kept it on a node's local disk, which is no longer used for timings).
 
 **Cluster mode** (the job framework on Slurm: a master job with 8 CPUs, one task per worker job
 with 1 CPU, worker jobs on nodes of the same type; data on network storage; the three

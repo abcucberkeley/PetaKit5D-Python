@@ -39,13 +39,7 @@ def __getattr__(name: str):
         raise AttributeError(f"module {__name__!r} has no attribute {name!r}")
     import importlib
 
-    try:
-        mod = importlib.import_module(f"{__name__}.{module}")
-    except ModuleNotFoundError as err:
-        if err.name != f"{__name__}.{module}":
-            raise
-        raise AttributeError(f"{name} is not ported yet ({__name__}.{module})") from None
-    value = getattr(mod, name)
+    value = getattr(importlib.import_module(f"{__name__}.{module}"), name)
     globals()[name] = value
     return value
 

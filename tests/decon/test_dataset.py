@@ -1579,15 +1579,6 @@ def test_cluster_mode_without_slurm_runs_here(tmp_path):
 # ---------------------------------------------------------------------------------------------
 
 
-def _need_r07():
-    from petakit5d import decon
-
-    if not hasattr(
-        decon, "in_place_controller_resources"
-    ) and "in_place_controller_resources" not in getattr(decon, "_EXPORTS", {}):
-        pytest.skip("R07's large-file functions are not in this tree")
-
-
 @POSIX
 @pytest.mark.parametrize(
     "case",
@@ -1603,7 +1594,6 @@ def test_in_place_controllers_ask_for_what_they_hold(
 ):
     """(MATLAB: largeFileInPlaceControllersAskForWhatTheyHold, the sbatch line) a 34 G-voxel
     header; the controller's CPUs, its masterCompute and its nice"""
-    _need_r07()
     import shutil
 
     from petakit5d.io import create_zarr
@@ -1637,7 +1627,6 @@ def test_cluster_mode_waits_for_a_controller_of_another_call(
     tmp_path, fake_slurm, monkeypatch, submitted
 ):
     """a writer record of another uuid whose job is running: no controller is submitted"""
-    _need_r07()
     from petakit5d.jobs import writers
 
     d = DS(tmp_path, zarr=True)

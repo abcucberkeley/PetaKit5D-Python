@@ -141,50 +141,14 @@ follows them (row 12).
 
 ## Speed
 
-Per step, the median of the rounds (and their range), on one node each (24 cores, Xeon
-Gold 6146, 512 GB), both sides with 24 threads under `numactl --interleave=all`, MATLAB R2024b
-with the parallel pool its settings start (24 workers, from deskewData's `parfor`; its start
-is part of MATLAB's deskew). Times include each step's file reading and writing.
+The demos' times are not given: their runs above (both sides, step by step, with each step's
+file reading and writing) kept the data on the local disk of 24-core nodes, which is no longer
+used for timings. The parity results above stand; only the timings are withdrawn. They will be
+measured again on network storage or on a 48-core node's local disk.
 
-**demo_point_detection_3d_by_step** (2 rounds of each side, alternating):
-
-| Step | MATLAB (s) | Python (s) | Python / MATLAB |
-|---|---|---|---|
-| Step 1: load data | 0.42 (0.34-0.49) | 0.19 (0.11-0.26) | 0.45 |
-| Step 2: PSF sigmas | 1.79 (1.72-1.87) | 1.11 (1.06-1.16) | 0.62 |
-| Step 3: deskew | 32.3 (31.3-33.4) | 4.08 (4.03-4.12) | 0.13 |
-| Step 3: XZ offsets | 77.8 (65.2-90.4) | 64.0 (62.7-65.3) | 0.82 |
-| Step 4: detection | 182.0 (177.1-186.9) | 103.3 (103.1-103.4) | 0.57 |
-| Step 5.1: tracking | 33.8 (33.5-34.1) | 7.43 (7.36-7.49) | 0.22 |
-| Step 5.2: track processing | 193.0 (192.5-193.5) | 77.7 (77.5-77.9) | 0.40 |
-| Step 5.3: rotate tracks | 18.6 (18.2-18.9) | 6.75 (6.72-6.77) | 0.36 |
-| all steps | 539.7 | 264.5 | 0.49 |
-
-**demo_point_detection_3d_integrated** (2 rounds of each side, alternating):
-
-| Step | MATLAB (s) | Python (s) | Python / MATLAB |
-|---|---|---|---|
-| Step 1: load data | 0.36 (0.36-0.36) | 0.17 (0.10-0.23) | 0.47 |
-| Step 2: PSF sigmas | 1.86 (1.65-2.06) | 1.10 (1.06-1.13) | 0.59 |
-| Step 3: `XR_runDetTrack3d` | 586.8 (576.1-597.6) | 264.8 (261.8-267.7) | 0.45 |
-
-**demo_point_detection_3d_multiple_experiments** (2 rounds of each side, in two jobs on one
-node; Python's step 4 also run 3 times more on its second round's processed tracks, on the same
-node):
-
-| Step | MATLAB (s) | Python (s) | Python / MATLAB |
-|---|---|---|---|
-| Step 1: load data | 0.43 (0.41-0.45) | 0.22 (0.22-0.22) | 0.52 |
-| Step 2: PSF sigmas | 1.75 (1.69-1.81) | 1.06 (1.06-1.06) | 0.61 |
-| Step 3: `XR_runDetTrack3d` of the three experiments | 1853.2 (1844.3-1862.2) | 772.7 (761.1-784.3) | 0.42 |
-| Step 4: lifetime analysis | 20.5 (20.1-20.9) | 9.30 (9.25-9.65) | 0.45 |
-| Step 4: intensity cohorts | 0.67 (0.65-0.69) | 0.17 (0.17-0.17) | 0.26 |
-
-The stages' own benchmarks (`benchmarks/detection/`: five or more interleaved repeats per
-stage on one node) gave the same picture: a detection frame 0.62 of MATLAB's time at 4
-threads and 0.41 at 24, tracking 0.24, track processing 0.42, rotation 0.35, the offsets
-0.82. The XZ offsets are the one step near MATLAB's time: their 165 correlations per frame
-pair are summed in MATLAB's order.
+The detection's compute alone (`benchmarks/detection/`, the frame read before the timer starts,
+five or more interleaved repeats on one node): a detection frame takes 0.62 of MATLAB's time at
+4 threads and 0.41 at 24.
 
 ## Differences
 
