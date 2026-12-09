@@ -90,15 +90,18 @@ task processes); MATLAB R2024b with MATLAB PetaKit5D at 4a3bef3; the compiled MA
 build of 4ecac7c (2026-11-02). Nodes with two Intel Xeon Gold 6146 (24 cores), CPU only. They
 will be measured again before the release of 1.0.0.
 
-**One task as a process** (`task_costs.json`; 24 CPUs; the tile on node-local disk; one warm-up
-run, then 5 interleaved rounds on one node; medians, seconds):
+**One task as a process** (`task_costs.json`; 24 CPUs; one warm-up run, then 5 interleaved
+rounds on one node; medians, seconds). The total, the task's own time included, is withdrawn:
+the run kept the tile on the node's local disk, which on these 24-core nodes is no longer used
+for timings. It will be measured again on network storage (or a 48-core node's local disk)
+before the release of 1.0.0. The process's start-up and teardown:
 
-| process | start-up + teardown | total |
-|---|---|---|
-| MATLAB job (`matlab -batch`, `setup([])`, the task) | 6.49 | 7.46 |
-| compiled job (`run_mccMaster.sh`) | 3.78 | 4.72 |
-| petakit5d, marked (`task_probe.py`) | 0.173 | 1.00 |
-| petakit5d job (`python -u -m petakit5d.jobs.exec`) | 0.19 | 1.006 |
+| process | start-up + teardown |
+|---|---|
+| MATLAB job (`matlab -batch`, `setup([])`, the task) | 6.49 |
+| compiled job (`run_mccMaster.sh`) | 3.78 |
+| petakit5d, marked (`task_probe.py`) | 0.173 |
+| petakit5d job (`python -u -m petakit5d.jobs.exec`) | 0.19 |
 
 **Cluster mode** (`e2e_cluster_workflow.{m,py}`; a master job with 8 CPUs, worker jobs with 1
 CPU on nodes of the same type, one task per job; data on network storage; the implementations

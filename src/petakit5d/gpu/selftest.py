@@ -2,9 +2,10 @@
 
 Reports the CuPy, CUDA, NVRTC and cuFFT versions and libraries, the GPUs and the one chosen
 (with its free memory), runs a kernel compiled at run time and FFT round trips of a (z, y, x)
-volume against NumPy (the half spectrum along x, and MATLAB's fftn and ifftn), and times each
-step. Exit status 0 when all checks pass, 1 when one fails, 2 without a
-usable GPU.
+volume against NumPy (the half spectrum along x, and MATLAB's fftn and ifftn), reports cpp-tiff's
+GPU read (its version, nvCOMP's, ``gpu_available`` with its reason, ``PETAKIT5D_GPU_IO``) with a
+small LZW round trip read into GPU memory, and times each step. Exit status 0 when all checks
+pass, 1 when one fails, 2 without a usable GPU.
 """
 
 from __future__ import annotations
@@ -39,6 +40,7 @@ def run(size: tuple[int, ...] = (72, 96, 80)) -> dict[str, Any]:
                 "PETAKIT5D_CACHE_DIR",
                 "PETAKIT5D_GPU_TARGET",
                 "PETAKIT5D_CUFFT_LIBRARY",
+                "PETAKIT5D_GPU_IO",
             )
         },
     }
@@ -130,10 +132,64 @@ def run(size: tuple[int, ...] = (72, 96, 80)) -> dict[str, Any]:
         **errs,
     }
     r["fft_ok"] = s.shape == half.shape and all(v < 1e-5 for v in errs.values())
+    t0 = time.perf_counter()
+    r["tiff"] = _tiff_check()
+    t["tiff"] = time.perf_counter() - t0
     free, total = cp.cuda.runtime.memGetInfo()
     r["memory_after"] = {"free": int(free), "total": int(total)}
-    r["ok"] = r["kernel_ok"] and r["fft_ok"]
+    r["ok"] = r["kernel_ok"] and r["fft_ok"] and r["tiff"].get("roundtrip_ok", True)
     return r
+
+
+def _tiff_check() -> dict[str, Any]:
+    """cpp-tiff's GPU read: versions, whether it can run (and why not), and a small LZW file read
+    into GPU memory against the CPU read (a failed round trip fails the selftest; a GPU read that
+    can't run here doesn't: the tiles are then read on the CPU)"""
+    from importlib import metadata
+
+    import cupy as cp
+    import numpy as np
+
+    from petakit5d.gpu import tiff
+
+    out: dict[str, Any] = {}
+    for name in ("cpp-tiff", "nvidia-libnvcomp-cu12"):
+        try:
+            out[name] = metadata.version(name)
+        except metadata.PackageNotFoundError:
+            out[name] = None
+    try:
+        import cpptiff
+
+        # (the nvCOMP cpp-tiff loads, where it says: installed is not the same as loadable)
+        if hasattr(cpptiff, "gpu_nvcomp_version"):
+            out["nvcomp_loaded"] = cpptiff.gpu_nvcomp_version()
+    except Exception as e:  # (report it)
+        out["nvcomp_loaded"] = f"{type(e).__name__}: {e}"
+    out["mode"] = tiff.mode()
+    ok, why = tiff.usable()
+    out["usable"] = ok
+    out["reason"] = why
+    if not ok:
+        return out
+    import tempfile
+
+    import cpptiff
+
+    a = (np.arange(3 * 40 * 56, dtype=np.uint32) * 2654435761 % 65521).astype(np.uint16)
+    a = a.reshape(3, 40, 56)
+    with tempfile.TemporaryDirectory() as d:
+        path = os.path.join(d, "selftest.tif")
+        cpptiff.write_tiff(path, a, compression="lzw")
+        g = cp.empty(a.shape, dtype=a.dtype)
+        try:
+            cpptiff.read_tiff(path, out=g, stream=cp.cuda.get_current_stream())
+            out["roundtrip_ok"] = bool((g.get() == a).all())
+        except Exception as e:  # (report it)
+            out["roundtrip_ok"] = False
+            out["error"] = f"{type(e).__name__}: {e}"
+    tiff.release()
+    return out
 
 
 def main(argv: list[str] | None = None) -> int:

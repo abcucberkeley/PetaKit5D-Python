@@ -717,6 +717,7 @@ def versions() -> dict:
         "h5py",
         "cupy-cuda12x",
         "nvidia-cufft-cu12",
+        "nvidia-libnvcomp-cu12",
     ):
         try:
             d[name] = metadata.version(name)

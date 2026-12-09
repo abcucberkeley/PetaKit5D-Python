@@ -399,14 +399,9 @@ def _read_single(fn: str) -> np.ndarray:
 def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
     from petakit5d import decon
 
-    try:
-        fn = decon.in_place_controller_resources
-    except AttributeError:
-        raise NotImplementedError(
-            "the in-place large-file deconvolution (petakit5d.decon.decon_large_in_place, task "
-            "R07) is not ported yet"
-        ) from None
-    return fn(size, kw["batch_size"], kw["block_size"], **kw["opts"])
+    return decon.in_place_controller_resources(
+        size, kw["batch_size"], kw["block_size"], **kw["opts"]
+    )
 
 
 # ---------------------------------------------------------------------------------------------

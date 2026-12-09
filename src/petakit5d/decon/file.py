@@ -1,5 +1,6 @@
 """Deconvolution of the files of a job (``XR_RLdeconFrame3D``): each file in one piece
-(``decon.rl_file.rl_decon_file``) or, when it is large, with the large-file functions (task R07).
+(``decon.rl_file.rl_decon_file``) or, when it is large, with the large-file functions
+(``decon.large``).
 
 ``decon_file`` is XR_RLdeconFrame3D.m at the oracle commit:
 
@@ -11,9 +12,8 @@
 - **Large files**: a file needs ``10 x 4`` bytes per voxel; above ``cpu_max_mem`` GB it, and every
   later file of the call, goes to the large-file functions (``large_file``), as does a file whose
   one-piece decon wrote neither result. ``large_method`` 'inplace' or 'inmemory' then returns
-  from the call, as MATLAB's; another method does nothing. These functions are task R07's
-  (``petakit5d.decon.decon_large_in_place`` and ``decon_large_in_memory``): until it lands they
-  raise ``NotImplementedError``.
+  from the call, as MATLAB's; another method does nothing. These functions are
+  ``petakit5d.decon.decon_large_in_place`` and ``decon_large_in_memory``.
 - **First-time-point masks**: with ``edge_erosion`` > 0 and ``save_maskfile``, the mask of the
   file's nonzero voxels (flipped with ``flip_zstack``) eroded by ``edge_erosion`` is saved as
   ``<decon_path>/Masks/<name>_eroded.zarr`` (uint8, replacing an older one) and used as the eroded
@@ -50,6 +50,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.gpu.tiff import is_tile, releases_after
 from petakit5d.params import Param, register
 
 __all__ = ["decon_file"]
@@ -160,11 +161,18 @@ def next_frame_needs_decon(
     return _mem_required(get_image_size(fn)) <= cpu_max_mem
 
 
-def read_frame(fn: str) -> np.ndarray | None:
+def read_frame(fn: str, gpu: bool = False) -> Any:
     """the raw data of a file as RLdecon reads it (None if it can't be read: RLdecon then reads it
-    itself)"""
+    itself). ``gpu``: a tiff its decon will read into GPU memory is read there first, on the
+    read-ahead's stream (``petakit5d.gpu.tiff``; a ``DeviceTile`` then, None where it can't)."""
     from petakit5d import io
 
+    if gpu:
+        from petakit5d.gpu import tiff
+
+        tile = tiff.read_tile(fn, ahead=True)
+        if tile is not None:
+            return tile
     try:
         ext = os.path.splitext(fn.rstrip("/\\"))[1]
         if ext in (".tif", ".tiff"):
@@ -214,18 +222,6 @@ def _save_mask(fn: str, ext: str, decon_path: str, fsname: str, kw: dict) -> str
 
 
 _UNDEFINED = "MATLAB:UndefinedFunction"
-
-
-def _large(name: str):
-    """R07's large-file function (through the decon package)"""
-    from petakit5d import decon
-
-    try:
-        return getattr(decon, name)
-    except AttributeError:
-        raise NotImplementedError(
-            f"the large-file deconvolution (petakit5d.decon.{name}, task R07) is not ported yet"
-        ) from None
 
 
 @register(
@@ -307,6 +303,7 @@ def _large(name: str):
     ),
     task="R05",
 )
+@releases_after  # (cpp-tiff's GPU read buffers given back at the end of the call)
 def decon_file(
     frame_fullpaths,
     xy_pixel_size,
@@ -371,6 +368,7 @@ def decon_file(
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.decon import rl_file as F
+    from petakit5d.gpu import tiff as gpu_tiff
     from petakit5d.io import get_image_size
 
     _ = edge_soften, z_edge_soften, master_cpu, max_trial_num, unit_wait_time
@@ -402,178 +400,209 @@ def decon_file(
         )
     large = bool(large_file)
     mask_file = erode_maskfile
+    # the read-ahead reads in GPU memory where the next file's decon would (rl_file)
+    gpu_read = (
+        bool(gpu_job)
+        and method in ("omw", "simplified")
+        and not flip_zstack
+        and F._scalar(decon_iter, 15) >= 1
+    )
     n = len(files)
     prefetched: tuple[str, Any] | None = None
     erosion = float(np.asarray(edge_erosion, dtype=np.float64).reshape(-1)[0])
-    for f, fn in enumerate(files):
-        if not _exist(fn):
-            _warn(f"{fn} does not exist! Skip it!")
-            continue
-        pathstr, fsname, ext = fileparts(fn)
-        # a file name without a folder is in the current folder (not the root)
-        if not pathstr:
-            pathstr = "."
-        dpath = decon_path
-        if not dpath:
-            dpath = f"{pathstr}/matlab_decon"
-            os.makedirs(dpath, exist_ok=True)
-        dsr_folder = f"{dpath}/DSR/"
-        if save3[2]:
-            os.makedirs(dsr_folder, exist_ok=True)
-        im_size = tuple(int(v) for v in get_image_size(fn))
-        if _mem_required(im_size) > float(cpu_max_mem):
-            large = True
-        result = _result_path(dpath, fsname, save_zarr)
-        dsr_result = f"{dsr_folder}/{fsname}{'.zarr' if save_zarr else '.tif'}"
-        if _exist(result):
-            if not overwrite:
-                print("Deconvolution results already exist, skip it!", flush=True)
+    # (a tile the read-ahead staged in GPU memory is not kept past the call)
+    try:
+        for f, fn in enumerate(files):
+            if not _exist(fn):
+                _warn(f"{fn} does not exist! Skip it!")
                 continue
-            # the decon functions skip existing results, so remove them
-            _remove(result)
+            pathstr, fsname, ext = fileparts(fn)
+            # a file name without a folder is in the current folder (not the root)
+            if not pathstr:
+                pathstr = "."
+            dpath = decon_path
+            if not dpath:
+                dpath = f"{pathstr}/matlab_decon"
+                os.makedirs(dpath, exist_ok=True)
+            dsr_folder = f"{dpath}/DSR/"
             if save3[2]:
-                _remove(dsr_result)
-        if not large:
-            if erosion > 0 and save_maskfile:
-                mask_file = _save_mask(
-                    fn,
-                    ext,
-                    dpath,
-                    fsname,
-                    {
-                        "flip_zstack": flip_zstack,
-                        "edge_erosion": edge_erosion,
-                        "uuid": uuid,
-                        "block_size": block_size,
-                    },
-                )
-            t0 = time.perf_counter()
-            rawdata = None
-            if prefetched is not None and prefetched[0] == fn:
-                rawdata = prefetched[1]
-            prefetched = None
-            # with several files on the GPU, the next file is read during the decon, if the GPU
-            # has room for the decon twice over
-            overlap_fcn = None
-            next_fn = None
-            if gpu_job and f < n - 1 and gpu_has_room(im_size, method):
-                next_fn = files[f + 1]
-                if next_frame_needs_decon(next_fn, decon_path, save_zarr, overwrite, cpu_max_mem):
-                    overlap_fcn = lambda p=next_fn: read_frame(p)  # noqa: E731
-            args = (fn, result, psf_file, xy_pixel_size, dz, dz_psf)
-            kw = {
-                "rawdata": rawdata,
+                os.makedirs(dsr_folder, exist_ok=True)
+            im_size = tuple(int(v) for v in get_image_size(fn))
+            if _mem_required(im_size) > float(cpu_max_mem):
+                large = True
+            result = _result_path(dpath, fsname, save_zarr)
+            dsr_result = f"{dsr_folder}/{fsname}{'.zarr' if save_zarr else '.tif'}"
+            if _exist(result):
+                if not overwrite:
+                    print("Deconvolution results already exist, skip it!", flush=True)
+                    continue
+                # the decon functions skip existing results, so remove them
+                _remove(result)
+                if save3[2]:
+                    _remove(dsr_result)
+            if not large:
+                if erosion > 0 and save_maskfile:
+                    mask_file = _save_mask(
+                        fn,
+                        ext,
+                        dpath,
+                        fsname,
+                        {
+                            "flip_zstack": flip_zstack,
+                            "edge_erosion": edge_erosion,
+                            "uuid": uuid,
+                            "block_size": block_size,
+                        },
+                    )
+                t0 = time.perf_counter()
+                rawdata = None
+                if prefetched is not None and prefetched[0] == fn:
+                    rawdata = prefetched[1]
+                prefetched = None
+                F.drop_staged(keep=fn)
+                # with several files on the GPU, the next file is read during the decon, if the GPU
+                # has room for the decon twice over
+                overlap_fcn = None
+                next_fn = None
+                if gpu_job and f < n - 1 and gpu_has_room(im_size, method):
+                    next_fn = files[f + 1]
+                    if next_frame_needs_decon(
+                        next_fn, decon_path, save_zarr, overwrite, cpu_max_mem
+                    ):
+                        overlap_fcn = lambda p=next_fn: read_frame(p, gpu_read)  # noqa: E731
+                args = (fn, result, psf_file, xy_pixel_size, dz, dz_psf)
+                kw = {
+                    "rawdata": rawdata,
+                    "save_16bit": save_16bit,
+                    "skew_angle": skew_angle,
+                    "deskew": deskew,
+                    "rotate": rotate,
+                    "dsr_combined": True,
+                    "reverse": reverse,
+                    "background": bg,
+                    "decon_iter": decon_iter,
+                    "rl_method": method,
+                    "skewed": skewed,
+                    "wiener_alpha": wiener_alpha,
+                    "otf_cum_thresh": otf_cum_thresh,
+                    "hann_win_bounds": hann_win_bounds,
+                    "save_zarr": save_zarr,
+                    "block_size": block_size,
+                    "fix_iter": fix_iter,
+                    "damp_factor": damp_factor,
+                    "scale_factor": scale_factor,
+                    "decon_offset": decon_offset,
+                    "edge_erosion": edge_erosion,
+                    "erode_maskfile": mask_file,
+                    "err_thresh": err_thresh,
+                    "save_step": save_step,
+                    "psf_gen": psf_gen,
+                    "debug": debug,
+                    "save_3d_stack": tuple(save3),
+                    "mip_axis": mip_axis,
+                    "flip_zstack": flip_zstack,
+                    "task_psf": task_psf,
+                }
+                del rawdata
+                next_data = None
+                try:
+                    if overlap_fcn is None:
+                        F.rl_decon_file(*args, **kw, use_gpu=bool(gpu_job))
+                    else:
+                        r = F.rl_decon_file(
+                            *args, **kw, use_gpu=bool(gpu_job), overlap_fcn=overlap_fcn
+                        )
+                        next_data = r.overlap_out if r is not None else None
+                except Exception as e:
+                    # a file that doesn't fit on the GPU (memory or the gpuArray size limit) is
+                    # deconvolved on the CPU instead of failing
+                    if not (gpu_job and is_gpu_capacity_error(e)):
+                        raise
+                    _warn(
+                        f"{fn} does not fit on the GPU ({e}), deconvolve it on the CPU instead..."
+                    )
+                    # (the next file's staged tile and cpp-tiff's read buffers are given back; the
+                    # failed call's own tile goes with the error when this block ends)
+                    F.drop_staged()
+                    gpu_tiff.release()
+                    F.rl_decon_file(*args, **kw, use_gpu=False)
+                kw = None
+                if is_tile(next_data):
+                    # (a tile in GPU memory waits for its own decon, past the registry)
+                    F.stage_tile(next_fn, next_data)
+                elif next_data is not None:
+                    prefetched = (next_fn, next_data)
+                next_data = None
+                if (save3[0] and _exist(result)) or (save3[2] and _exist(dsr_result)):
+                    print(
+                        f"Done! Elapsed time is {time.perf_counter() - t0:f} seconds.", flush=True
+                    )
+                    continue
+
+            # large-file deconvolution: the file is too large, or the decon in one piece wrote no
+            # result
+            common = {
                 "save_16bit": save_16bit,
-                "skew_angle": skew_angle,
                 "deskew": deskew,
-                "rotate": rotate,
-                "dsr_combined": True,
-                "reverse": reverse,
+                "skew_angle": skew_angle,
+                "flip_zstack": flip_zstack,
                 "background": bg,
+                "dz_psf": dz_psf,
                 "decon_iter": decon_iter,
                 "rl_method": method,
                 "skewed": skewed,
                 "wiener_alpha": wiener_alpha,
                 "otf_cum_thresh": otf_cum_thresh,
                 "hann_win_bounds": hann_win_bounds,
-                "save_zarr": save_zarr,
-                "block_size": block_size,
                 "fix_iter": fix_iter,
+                "batch_size": batch_size,
+                "block_size": block_size,
                 "damp_factor": damp_factor,
                 "scale_factor": scale_factor,
                 "decon_offset": decon_offset,
                 "edge_erosion": edge_erosion,
-                "erode_maskfile": mask_file,
-                "err_thresh": err_thresh,
-                "save_step": save_step,
-                "psf_gen": psf_gen,
+                "mask_fullpaths": mask_fullpaths,
+                "uuid": uuid,
                 "debug": debug,
-                "save_3d_stack": tuple(save3),
-                "mip_axis": mip_axis,
-                "flip_zstack": flip_zstack,
-                "task_psf": task_psf,
+                "psf_gen": psf_gen,
+                "matlab_quirks": bool(matlab_quirks),
             }
-            del rawdata
-            next_data = None
-            try:
-                if overlap_fcn is None:
-                    F.rl_decon_file(*args, **kw, use_gpu=bool(gpu_job))
-                else:
-                    r = F.rl_decon_file(*args, **kw, use_gpu=bool(gpu_job), overlap_fcn=overlap_fcn)
-                    next_data = r.overlap_out if r is not None else None
-            except Exception as e:
-                # a file that doesn't fit on the GPU (memory or the gpuArray size limit) is
-                # deconvolved on the CPU instead of failing
-                if not (gpu_job and is_gpu_capacity_error(e)):
-                    raise
-                _warn(f"{fn} does not fit on the GPU ({e}), deconvolve it on the CPU instead...")
-                F.rl_decon_file(*args, **kw, use_gpu=False)
-            kw = None
-            if next_data is not None:
-                prefetched = (next_fn, next_data)
-            next_data = None
-            if (save3[0] and _exist(result)) or (save3[2] and _exist(dsr_result)):
-                print(f"Done! Elapsed time is {time.perf_counter() - t0:f} seconds.", flush=True)
-                continue
+            if not matlab_quirks and str(rl_method) != method:
+                common["wrapper_method"] = str(rl_method)
+            if str(large_method).lower() == "inplace":
+                from petakit5d import decon
 
-        # large-file deconvolution: the file is too large, or the decon in one piece wrote no
-        # result
-        common = {
-            "save_16bit": save_16bit,
-            "deskew": deskew,
-            "skew_angle": skew_angle,
-            "flip_zstack": flip_zstack,
-            "background": bg,
-            "dz_psf": dz_psf,
-            "decon_iter": decon_iter,
-            "rl_method": method,
-            "skewed": skewed,
-            "wiener_alpha": wiener_alpha,
-            "otf_cum_thresh": otf_cum_thresh,
-            "hann_win_bounds": hann_win_bounds,
-            "fix_iter": fix_iter,
-            "batch_size": batch_size,
-            "block_size": block_size,
-            "damp_factor": damp_factor,
-            "scale_factor": scale_factor,
-            "decon_offset": decon_offset,
-            "edge_erosion": edge_erosion,
-            "mask_fullpaths": mask_fullpaths,
-            "uuid": uuid,
-            "debug": debug,
-            "psf_gen": psf_gen,
-            "matlab_quirks": bool(matlab_quirks),
-        }
-        if not matlab_quirks and str(rl_method) != method:
-            common["wrapper_method"] = str(rl_method)
-        if str(large_method).lower() == "inplace":
-            _large("decon_large_in_place")(
-                frame_fullpaths=fn,
-                pixel_size=xy_pixel_size,
-                dz=dz,
-                decon_path=dpath,
-                psf=psf_file,
-                **common,
-                parse_cluster=parse_cluster,
-                parse_parfor=parse_parfor,
-                master_compute=master_compute,
-                job_log_dir=job_log_dir,
-                cpus_per_task=cpus_per_task,
-                gpu_job=gpu_job,
-                mcc_mode=mcc_mode,
-                config_file=config_file,
-                gpu_config_file=gpu_config_file,
-            )
-            return
-        if str(large_method).lower() == "inmemory":
-            _large("decon_large_in_memory")(
-                frame_fullpaths=fn,
-                psf_fullpath=psf_file,
-                decon_fullpath=result,
-                xy_pixel_size=xy_pixel_size,
-                dz=dz,
-                **common,
-                save_zarr=save_zarr,
-                use_gpu=gpu_job,
-            )
-            return
+                decon.decon_large_in_place(
+                    frame_fullpaths=fn,
+                    pixel_size=xy_pixel_size,
+                    dz=dz,
+                    decon_path=dpath,
+                    psf=psf_file,
+                    **common,
+                    parse_cluster=parse_cluster,
+                    parse_parfor=parse_parfor,
+                    master_compute=master_compute,
+                    job_log_dir=job_log_dir,
+                    cpus_per_task=cpus_per_task,
+                    gpu_job=gpu_job,
+                    mcc_mode=mcc_mode,
+                    config_file=config_file,
+                    gpu_config_file=gpu_config_file,
+                )
+                return
+            if str(large_method).lower() == "inmemory":
+                from petakit5d import decon
+
+                decon.decon_large_in_memory(
+                    frame_fullpaths=fn,
+                    psf_fullpath=psf_file,
+                    decon_fullpath=result,
+                    xy_pixel_size=xy_pixel_size,
+                    dz=dz,
+                    **common,
+                    save_zarr=save_zarr,
+                    use_gpu=gpu_job,
+                )
+                return
+    finally:
+        F.drop_staged()

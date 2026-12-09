@@ -9,6 +9,7 @@ Modules:
     kernels   CUDA sources compiled at run time by NVRTC and cached on disk (load_module)
     fft       single precision real-to-complex cuFFT plans with one shared work area, a plan cache
     memory    the memory pool between tasks, free memory, peak use
+    tiff      tiff files read straight into GPU memory by cpp-tiff (the GPU decon's tiles)
     selftest  a check of the installation: python -m petakit5d.gpu.selftest
 
 The decisions behind this are in docs/decisions/0003-gpu.md.

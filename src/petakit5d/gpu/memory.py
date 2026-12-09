@@ -1,10 +1,11 @@
 """GPU memory between tasks: CuPy's pool, free memory, peak use.
 
 Policy: inside a task, arrays come from CuPy's memory pool (freed arrays are reused at once).
-Between tasks of one process, task_scope returns the pool's cached blocks to the GPU, so the
-next task's free-memory check sees what is really free and other processes on a shared GPU
-get it back; the CUDA context (the costly part to make) stays, and so do the cached FFT plans
-unless asked (consecutive tasks usually have the same size). All of it acts on the current GPU.
+Between tasks of one process, task_scope returns the pool's cached blocks (and cpp-tiff's
+buffers of GPU tiff reads) to the GPU, so the next task's free-memory check sees what is really
+free and other processes on a shared GPU get it back; the CUDA context (the costly part to
+make) stays, and so do the cached FFT plans unless asked (consecutive tasks usually have the
+same size). All of it acts on the current GPU.
 """
 
 from __future__ import annotations
@@ -41,10 +42,13 @@ def available_bytes() -> int:
 
 
 def release_cached(*, plans: bool = False) -> int:
-    """Return the pool's cached blocks (and pinned host blocks) to the system; with plans, also
-    drop the cached FFT plans first (ours and cupy.fft's). Returns the bytes given back."""
+    """Return the pool's cached blocks (and pinned host blocks) to the system, and the memory
+    cpp-tiff keeps for GPU reads (``gpu.tiff.release``); with plans, also drop the cached FFT
+    plans first (ours and cupy.fft's). Returns the bytes of the pool given back."""
     cp = import_cupy()
-    from petakit5d.gpu import fft
+    from petakit5d.gpu import fft, tiff
+
+    tiff.release()
 
     pool = cp.get_default_memory_pool()
     before = pool.total_bytes()

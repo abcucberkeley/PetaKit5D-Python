@@ -730,7 +730,7 @@ def test_a_second_writer_keeps_the_published_result(tmp_path):
 )
 def test_one_openmp_runtime_after_a_conversion(tmp_path):
     # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux: 1.3.1's,
-    # cpp-tiff 1.8.1's and cpp-zarr 1.8.4's bundle libgomp-e985bcbb.so.1.0.0), so the process
+    # cpp-tiff 1.8.2's and cpp-zarr 1.8.4's bundle libgomp-e985bcbb.so.1.0.0), so the process
     # maps one OpenMP runtime
     path = dataset(tmp_path, series("tif", nt=1, tag="gomp"))
     code = (

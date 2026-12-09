@@ -114,6 +114,13 @@ def _matlab_2d(a: np.ndarray) -> np.ndarray:
     return a.reshape(a.shape[1:]) if a.ndim == 3 and a.shape[0] == 1 else a
 
 
+def _is_tile(i: Any) -> bool:
+    """a tile read into GPU memory (``petakit5d.gpu.tiff.DeviceTile``)"""
+    from petakit5d.gpu.tiff import is_tile
+
+    return is_tile(i)
+
+
 def _data(i: Any) -> np.ndarray:
     a = np.asarray(i)
     if a.dtype.kind not in "iuf":
@@ -753,7 +760,10 @@ def lucy(
     t = _threads(threads)
     be = fft.backend() if backend is None else backend
     shape_in = np.shape(i)
-    data = _data(i)
+    # (a tile read into GPU memory goes to the GPU path as it is; the checks before see its shape
+    # and class)
+    tile = i if _is_tile(i) else None
+    data = _data(i if tile is None else tile.stand_in())
     scalar_bg, bg = _background(background)
     p = _psf(psf)
     rule = ("simplified", data, debug, None if scalar_bg else bg)
@@ -765,6 +775,10 @@ def lucy(
             return r
         use, _ = use_rfft_kernels(use_mex, *rule)
         otfs, _ = _otfs("simplified", (p,), data.shape, use, False, be, layout, t)
+    if tile is not None:
+        # (the GPU path wasn't taken after all)
+        data = _data(tile.to_host())
+        tile = None
     h = otfs[0]
 
     x = _single_input(data, t)
@@ -907,7 +921,10 @@ def lucy_omw(
     t = _threads(threads)
     be = fft.backend() if backend is None else backend
     shape_in = np.shape(i)
-    data = _data(i)
+    # (a tile read into GPU memory goes to the GPU path as it is; the checks before see its shape
+    # and class)
+    tile = i if _is_tile(i) else None
+    data = _data(i if tile is None else tile.stand_in())
     scalar_bg, bg = _background(background)
     pf, pb = _psf(psf_f), _psf(psf_b)
     rule = ("omw", data, debug, None if scalar_bg else bg)
@@ -919,6 +936,10 @@ def lucy_omw(
             return r
         use, _ = use_rfft_kernels(use_mex, *rule)
         otfs, _ = _otfs("omw", (pf, pb), data.shape, use, False, be, layout, t)
+    if tile is not None:
+        # (the GPU path wasn't taken after all)
+        data = _data(tile.to_host())
+        tile = None
     hf, hb = otfs
 
     if use:

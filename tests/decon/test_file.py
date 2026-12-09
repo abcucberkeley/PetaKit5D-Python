@@ -771,15 +771,6 @@ def test_large_files_go_to_the_large_file_functions(root, monkeypatch):
     assert not (root / "decon" / (FSN + ".tif")).exists()
 
 
-def test_without_the_large_file_port_a_large_file_raises(root, monkeypatch):
-    from petakit5d import decon
-
-    monkeypatch.delattr(decon, "decon_large_in_memory", raising=False)
-    monkeypatch.delitem(decon._EXPORTS, "decon_large_in_memory", raising=False)
-    with pytest.raises(NotImplementedError, match="R07"):
-        run(_fn(root), str(root / "decon"), root, large_file=True)
-
-
 def test_matlab_errors(root):
     with pytest.raises(FR.DeconFileError):
         run(_fn(root), "", root, psf_file="")

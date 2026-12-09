@@ -1,6 +1,7 @@
 # 0001: Build system, compilers and flags
 
-Status: accepted for Linux; macOS and Windows chosen, to be confirmed by CI (see the end).
+Status: accepted for Linux; macOS and Windows confirmed by CI (see the end), Windows' toolchain
+as amended by 0011.
 
 ## Context
 
@@ -99,5 +100,10 @@ tests; ruff.
 
 ## What CI showed
 
-Pending: the first push of this skeleton. To fill in from the CI run: compilers and OpenMP
-versions per system (`build_info()`), the libomp140 DLL found on Windows, test results.
+The Python workflow (`.github/workflows/python.yml`) builds the package and runs the tests on
+Ubuntu 24.04, macOS 15 and Windows Server 2025; each job prints `build_info()` (the compiler and
+OpenMP runtime of that system). The wheel workflow (`.github/workflows/wheels.yml`) builds, tests
+and checks the release wheels of all three systems ([release.md](../release.md)). Both passed on
+the commit of the first release, v1.0.0rc1. On Windows the release wheels and source builds take
+MinGW-w64's GCC (0011); MSVC with `libomp140` is the fallback of a source build, built and tested
+in CI but not released.
