@@ -1,0 +1,299 @@
+# 0013: The GPU deconvolution reads into GPU memory and writes from it (cpp-tiff and cpp-zarr)
+
+Status: accepted (the user's choices of 2026-12-08 and 2026-12-09: the GPU reads and writes are on
+by default, zarr results are written from GPU memory by default with `PETAKIT5D_GPU_IO=read` to keep
+the CPU writer's bytes, and the block tasks of large files are in the same release). In 1.0.0rc2,
+on cpp-tiff 1.8.2 and cpp-zarr 1.8.4. Measured on NVIDIA Titan V (compute capability 7.0), A100
+(8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15 (`nvidia-libnvcomp-cu12`). The
+user's side: [guide/gpu_io.md](../guide/gpu_io.md).
+
+## Context
+
+The GPU deconvolution of 1.0.0rc1 read each file on the CPU, copied it to the GPU, copied the
+result back and wrote it on the CPU. For `decon_file` in a GPU job (OMW, 2 iterations, the demo
+tile: 500 x 1800 x 512 uint16, 0.92 GB; zarr blosc zstd level 1 in 256^3 chunks; one A100, 4
+CPUs, files in memory-backed storage) the steady-state file took 1.23-1.25 s from zarr to zarr, half
+of it the zarr write (0.61-0.62 s), and 3.0-3.25 s from tiff to tiff, of which the LZW write took
+1.9-2.0 s and the tiff read 0.61-0.65 s (read ahead, beside the GPU's work).
+
+cpp-tiff 1.8.2 and cpp-zarr 1.8.4 read into GPU memory (`read_tiff(out=, stream=)`,
+`read_zarr(out=, stream=)`) and write GPU data (`write_tiff`, `write_zarr` of a CuPy array, with
+`stream=`), and say whether their GPU path can run (`gpu_available()`) and give back their buffers
+(`gpu_release_buffers()`); cpp-tiff also reports the nvCOMP it loads (`gpu_nvcomp_version()`).
+Single calls on the A100: the tile's zarr read 0.075-0.078 s on the GPU against 0.28-0.35 s plus a
+0.08-0.15 s upload; its uint16 zarr write 0.16 s against a 0.10-0.27 s download plus 0.36-0.41 s;
+its LZW tiff write 1.45-1.47 s against a 0.10-0.16 s download plus 1.77-1.84 s, the same bytes.
+
+What had to hold: a GPU stays optional, and is used where it helps (the user's direction); the
+results stay the same; no parameter changes and the MATLAB-name layer (`readtiff`, `readzarr`,
+`writetiff`, `writezarr`) stays on the CPU; outside `required`, a failure of the libraries' GPU
+path never fails a task that the CPU path would finish.
+
+## Decision
+
+### 1. Where: the GPU deconvolution only
+
+- **The one-piece decon** (`decon.rl_file.rl_decon_file`, through `decon_file`): the input tile is
+  read into GPU memory, and with several files in a GPU job the next file is read ahead into GPU
+  memory while the GPU deconvolves (when the GPU has room for the decon twice over); a uint16
+  result that nothing after the decon needs in host memory (no deskew or rotation, no eroded mask
+  file) is written from GPU memory to zarr (cpp-zarr) or LZW tiff (cpp-tiff), and its MIPs are
+  taken on the GPU.
+- **The block tasks of the in-place large-file decon** (`decon.block.decon_zarr_block`): each
+  batch's box is read into GPU memory (the read ahead on the task's reader thread), each uint16
+  batch result is written into the result zarr from GPU memory on the task's writer thread, and
+  the block MIPs are taken on the GPU.
+- The methods the GPU decon runs (`'omw'`, `'simplified'`), at least one iteration, no
+  `flip_zstack`. Nothing else: `petakit5d.io` keeps its CPU readers and writers.
+
+### 2. The switch and the size bound
+
+`PETAKIT5D_GPU_IO`, one execution switch as `PETAKIT5D_FFT` is, read at each call: `auto` (default;
+reads and writes where the rules hold), `read` (the reads, with the CPU writers: every file the
+CPU path's), `off` (`0`, `false`) and `required` (tests and benchmarks: a file or result the rules
+take must go through the GPU, else `GPUTiffReadError`, `GPUZarrReadError` or `GPUWriteError`, all
+`GPUIORequiredError`, with identifiers `petakit5d:gpu:tiffReadRequired`,
+`petakit5d:gpu:zarrReadRequired`, `petakit5d:gpu:writeRequired` and `petakit5d:gpu:ioRequired`).
+An unknown value warns once (`GPUIOSettingWarning`) and
+means `auto`: a typing slip never stops a run. Inputs and results under 64 MiB
+(`PETAKIT5D_GPU_IO_MIN_BYTES`, for tests) take the CPU path: below that the decon's upload is a
+single copy, and there is little to gain.
+
+### 3. The rules
+
+- **Reads:** Linux; not a forked child; the library has the GPU API; tiff: one sample, uint16,
+  single or double, not an ImageJ hyperstack; zarr: the native layout (`(z, y, x)`, order C),
+  uint16, single or double, 3D (an image stored `[1, ny, nx]` comes back `(ny, nx)`), and nvCOMP
+  loaded or the array uncompressed; the decon's GPU selected (`gpu.device.select_device`) with
+  compute capability 7.0 or more, and `gpu_available()` true (asked once per process, after the
+  selection, since it starts CUDA).
+- **Writes:** the switch `auto` or `required`; the GPU decon made the result; uint16, 3D, saved,
+  and not needed in host memory afterwards; zarr: as `io.write_zarr` makes a new native array, with
+  nvCOMP; tiff: LZW, cpp-tiff with `write_tiff(stream=)`. Single results keep the CPU writer.
+- **Compute capability 7.0.** cpp-tiff 1.8.2's `gpu_available()` checks only the driver and a GPU,
+  and the libraries' GPU code needs Volta or newer: the port refuses a selected GPU below 7.0
+  itself, for both formats, with the reason (`gpu.io.cc_usable`).
+- **nvCOMP.** A compressed zarr array is read and written on the GPU only with nvCOMP: without it
+  cpp-zarr's own route on its GPU path decodes on the host, which was slower than the port's plain
+  CPU path on the A100 (reads 0.55-0.56 s against 0.36-0.50 s, writes 0.83-0.86 s against
+  0.51-0.56 s). With cpp-zarr 1.8.4 `gpu_available()` is false without nvCOMP; 1.9's
+  `gpu_nvcomp_version()` is asked where it exists. LZW and uncompressed tiff need none.
+- **No rule by GPU model for zarr writes.** A rule against writes on GPUs below 8.0 (Volta's zstd
+  compression is slow) was dropped: on a Titan V with 4 CPUs the GPU write (0.53-0.56 s) still beat
+  the download and CPU writer (0.60-0.70 s), and the balance depends on the CPUs, the node's load
+  and the class. `gpu.zarr._gpu_rule` is the one place for such a rule if the benchmarks call for
+  one, and it must not depend on timings (the chunk bytes would).
+
+### 4. A tile and a result in GPU memory
+
+- **`DeviceTile`** holds a read's CuPy array down the call chain and hands it over once
+  (`take()`), so no caller keeps it alive. The registry's checks of `rl_decon_file` and the decon
+  functions run on a stand-in of the tile's shape and class (a broadcast view), so the tile passes
+  them without a trip to the host.
+- **`DeviceResult`**: inside `gpu.io.result_sink`, the GPU decon's post-processing hands its uint16
+  result over in GPU memory with an event recorded after the kernel that made it (`done`), instead
+  of copying it to the host. The caller writes it from there; where that fails, `host()` copies it
+  to the host (on a new stream after `done`, once) for the CPU writer. `decon_file` asks for no host
+  copy (`discard_results`); a direct `rl_decon_file` call returns the host copy made after the
+  write.
+
+### 5. Devices and streams
+
+- Every read goes into a CuPy array allocated on the selected device (`out=`), so the libraries
+  use the decon's device and context.
+- No library call runs on the decon's stream. Per device and library there are non-blocking
+  streams of the port's: the **read stream** of a file's start, which waits for the decon's queued
+  work (an event) and which the decon's stream then waits for (an event); the **read-ahead
+  stream**, which runs beside the decon and waits on the GPU for the kernels of the last retired
+  tile (`retire`, a fence per library) before it reuses that memory from its part of CuPy's pool;
+  and the **write stream**, which waits for the result's `done` event. A block task has a writer
+  stream of its own (cpp-zarr's write synchronizes the whole stream it is given). The libraries
+  order their work after what was queued on the stream they are given and return when their work
+  is done (both libraries' documented contract).
+- **The known limit:** the decon itself runs on CuPy's current stream, the legacy default stream.
+  cpp-zarr measured that a copy on the legacy default stream waited until stuck nvCOMP work ended,
+  so a truly hung nvCOMP call can still hold up the decon's own work. Moving the decon to a
+  non-blocking stream of its own is a change of every kernel, copy and FFT plan in `rl_gpu`, not
+  part of this decision.
+
+### 6. Failures: keep, lose, fall back
+
+`gpu.io.classify` decides for every failed GPU read or write:
+
+- **An allocation error** (CuPy's out-of-memory error, the libraries' "could not allocate" or "not
+  enough GPU memory"): the library's work is done, so the array is freed; a read gives back both
+  libraries' buffers and reads on the CPU, a write frees CuPy's cached blocks and tries once more,
+  then writes from host memory. Not sticky.
+- **Work that may still run** (cpp-zarr's and cpp-tiff's 1.9 `GpuError.work_may_still_run`, the
+  libraries' timeout texts "may still write into out", "may still read the data", "did not
+  finish", "timed out"; and with the 1.8 libraries, which say nothing more, every other error):
+  the read's `out` or the write's data is **kept for the life of the process**, and the library is
+  **lost**: its GPU reads and writes are off for the process at once (in every mode, whatever a CPU
+  read of the file gives), its streams are retired, and `release()` no longer calls into it (a
+  buffer free can wait for the whole device). Texts may only add keeps, never free more. Why keep:
+  a review showed on a V100 that a failed read's `out`, back in CuPy's pool while cpp-tiff's
+  timed-out work still wrote into it, can put another file's voxels into a result.
+- **Data at fault** (1.9: a plain `RuntimeError`): the CPU read of the same file decides; a file
+  the CPU can't read either is damaged and the GPU read stays on, else it is off for the process.
+- **A broken GPU path** (1.9: another error type; cpp-tiff 1.8.2's refusal while an earlier call's
+  timed-out work runs): off for the process, one `GPUIOPathWarning`.
+- **A bound:** after 4 kept arrays (`_MAX_LOST`, reads and writes of both libraries together) every
+  GPU read and write is off for the process; `required` raises without calling the library.
+- **What can't be contained:** after GPU work that truly hangs, any wait for the whole device
+  (CuPy's pool flushes, a task's end, the other library's buffer frees, cuFFT's plans) waits for it
+  without a limit. The port adds no wait of its own behind lost work, but such a process's GPU is
+  not usable any more.
+
+### 7. Memory
+
+- **The libraries' buffers** (outside CuPy's pool) and pinned host memory stay between calls and
+  are given back by `gpu.io.release()`: at the end of the outermost decon call that read or wrote
+  on the GPU (`releases_after` on `rl_decon_file`, `decon_file` and `decon_zarr_block`, never
+  between the files of one call), at a task's end, when the decon's memory check would fail
+  otherwise, and after an out-of-memory error. A loop of direct `rl_decon_file` calls pays a
+  release and new buffers per call (0.06-0.13 s, and the next first read 0.25 s instead of 0.10 s
+  on an A100): the price of not leaving GiB of GPU memory behind a direct call.
+- **A write's room is checked first:** the device's free memory, counting what CuPy's pool can
+  give back (given back first when that makes room), against `write_need` = min(a x bytes + b,
+  cap): cpp-zarr 14 x, 0.5 GiB, 6 GiB; cpp-tiff 0.25 x, 0.25 GiB, 2 GiB (the measurements below,
+  with a margin). Without room the result goes to the CPU writer, with no attempt.
+- **The block tasks' read-ahead** checks the driver's free memory (not CuPy's cached blocks, which
+  the running decon reuses) against 5 x the batch plus 256 MiB (the tile and cpp-zarr's read
+  buffers, about 3.6 x the tile); else the CPU read. A batch whose decon doesn't fit beside the
+  GPU I/O runs again with the GPU I/O off for the rest of the task (after one pool flush), then on
+  the CPU.
+
+### 8. Fork and release
+
+A forked child does no GPU I/O and makes no CUDA call for it: only the module's lock is renewed in
+the child (the parent's streams and events stay referenced; destroying them would be CUDA calls),
+and `release()` does nothing there (decision [0012](0012-fork.md)).
+
+### 9. The files
+
+Tiff results written from GPU memory are the CPU writer's files byte for byte (cpp-tiff encodes
+the LZW strips with the CPU writer's encoder). Zarr results written from GPU memory have the CPU
+writer's `.zarray`, chunk-file set and decoded voxels, and nvCOMP's chunk bytes (about 0.08% larger;
+the same on Titan V, A100 and B200, run to run and process to process): the port compares zarr
+outputs by voxels and metadata ([testing.md](../testing.md)), so this keeps what the port promises,
+but it changes files on disk, and the user chose it as the default, with `read` to keep the
+CPU writer's bytes ([0004](0004-io-bindings.md)).
+
+## Measurements
+
+Single runs on shared nodes unless said; they size the gains and are not benchmarks.
+
+**Correctness** (published cpp-tiff 1.8.2 and cpp-zarr 1.8.4, nvCOMP 6.1.0.15, `required` with
+both libraries' strict modes, `CPPZARR_GPU_TIMEOUT=600`): the `-m gpu` suite passed on the A100
+(822 tests), B200 (818) and Titan V (817), and on two A100s in one job. `off`, `read` and
+`required` gave the same files on 13 `decon_file` setups for zarr and tiff inputs and results,
+on `decon_bbox` and on the in-place large-file decon (OMW and simplified, edge erosion 0 and 3):
+tiff, text and MAT files byte for byte (a MAT header's time and platform aside), zarr `.zarray`,
+chunk-file sets and voxels equal, and `read`'s chunk bytes equal to `off`'s. GPU reads equal CPU
+reads over tiff compressions, layouts, predictors and byte orders. A build of cpp-zarr 1.9.0's GPU
+code passed the same suite (823), and a real `GpuError` was classified by its class; with nvCOMP
+turned off, `auto` made no GPU zarr read or write and gave `off`'s results.
+
+**One-piece decon, steady-state file** (A100, 4 CPUs, files in memory-backed storage, 4 whole demo
+tiles, OMW 2 iterations, 2 rounds; `off` -> `required`):
+
+| input -> result | `off` | GPU reads and writes |
+|---|---|---|
+| zarr -> zarr | 1.26 / 1.30 s | 0.50 / 0.49 s |
+| tiff -> tiff | 3.04 / 2.84 s | 1.94 / 1.92 s |
+| tiff -> zarr | 1.61 / 1.51 s | 0.49 / 0.49 s |
+| zarr -> tiff | 2.56 / 2.58 s | 1.89 / 1.87 s |
+
+The GPU tiff read alone (before the writes): 2.52 s per file against 3.18-3.25 s, the read ahead
+0.13-0.21 s against 0.62-0.68 s on the CPU. Voxel hashes equal in every cell.
+
+**Block tasks** (A100, 4 CPUs, a 1000 x 1800 x 512 uint16 zarr, OMW 2 iterations; device memory
+polled every 20 ms):
+
+| | `off` | `required` |
+|---|---|---|
+| task, `batch_size` (512, 1024, 512): 4 batches | 6.86 / 6.60 s | 6.13 / 6.35 s |
+| steady batch | 0.73 s | 0.55-0.65 s |
+| task, `batch_size` (1024, 1024, 1024): 2 batches | 6.19 s | 4.96 s |
+| device memory peak, (512, 1024, 512) | 9.6 GiB | 20.7 GiB |
+| device memory peak, (1024, 1024, 1024) | 16.8 GiB | 22.8 GiB |
+
+The batches are bound by the decon's own GPU work (about 0.5 s per batch with its border), not by
+the reads and writes: the write waits 0.28-0.35 s for the batch's kernels, and cpp-zarr's write
+itself takes 0.07-0.18 s.
+
+**Peaks of the one-piece decon** (A100, the demo tile as zarr, 460.8 Mvoxel; device bytes per
+voxel; the decon's memory check counts 38 for OMW and 42 for RL):
+
+| | read on the host | GPU read, buffers given back | GPU read, buffers kept | and the result written from GPU memory, buffers kept |
+|---|---|---|---|---|
+| OMW | 30.05 | 30.20 | 37.19 | 40.83 |
+| simplified | 34.06 | 34.20 | 41.19 | 42.72 |
+
+With both libraries' buffers kept the peak passes the memory check's figure by up to 2.8 bytes per
+voxel; the check gives the buffers back before a decon that would not fit, and a write whose
+buffers don't fit gives back and retries once (section 7). A near-capacity sweep (free memory set
+just above the decon's need) completed every file on the GPU and every block task with `off`'s
+voxels. With the tiff read alone the peaks stayed within the check (A100 OMW 32.24, Titan V's
+250-plane tile 34.20).
+
+**What a write leaves behind** (each size in a fresh process, one write of a uint16 result; the
+device memory the library holds afterwards):
+
+| result | cpp-zarr: A100 / B200 / Titan V | cpp-tiff (all three) |
+|---|---|---|
+| 64 x 512 x 512 (32 MiB) | 984 / 1278 / 530 MiB | 2-4 MiB |
+| 256 x 1024 x 512 (256 MiB) | 3078 / 3664 / 2170 MiB | 2-4 MiB |
+| 500 x 1800 x 512 (879 MiB) | 4186 / 4772 / 3282 MiB | 4-6 MiB |
+| 1000 x 1800 x 512 (1.76 GiB) | 4558 / 5144 / 3650 MiB | 4-6 MiB |
+
+After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB (LZW).
+
+## Consequences
+
+- The default changes zarr results' chunk bytes (not their voxels or metadata); `read` and `off`
+  keep the CPU writer's. Tiff files are unchanged.
+- More GPU memory while a call runs and between the files of a call: GiB of the libraries'
+  buffers outside CuPy's pool, and in block tasks a peak about 6 to 11 GiB higher in the measured
+  settings; pinned host memory (about 0.3 GiB for a cpp-zarr read of the demo tile) counts in a
+  job's memory.
+- nvCOMP decides whether zarr goes through the GPU; it is the user's to install in 1.0.0rc2.
+- A failed GPU read or write costs that library's GPU path for the rest of the process, and with
+  the 1.8 libraries a damaged or truncated input does too (they can't say that their work ended).
+- Linux only, as the libraries' GPU paths; macOS and Windows read and write on the CPU.
+
+## Alternatives considered
+
+- **Off by default (opt-in):** no gain for users who don't know the switch; the results are the
+  same, so the user chose on by default.
+- **`read` as the default** (no change of zarr bytes): gives up most of the gain for zarr results,
+  where the write was half the time; kept as a value.
+- **A `gpu=` parameter** on the decon functions: a new parameter in the registry and the MATLAB
+  mapping for what is an execution choice; the switch is enough, as for the FFT backend.
+- **Two independent modules for tiff and zarr:** a tiff tile and a zarr tile read ahead share the
+  read-ahead stream's part of CuPy's pool and its fence; two copies of that state would not order
+  each other's reuse. One shared module (`gpu.io`) and one per format.
+- **Freeing a failed read's `out`:** rejected (section 6).
+- **Releasing the libraries' buffers after every file:** costs about 0.2-0.3 s per file; they are
+  kept within a call.
+- **A host-side wait before the next read-ahead** instead of the GPU-side fence: the host would
+  wait for the decon's kernels before it reads the next file.
+- **The libraries' own `[gpu]` extras for nvCOMP:** one definition, theirs; but they install nvCOMP
+  on Windows too, where the port does no GPU I/O, and admit versions no port test ran.
+
+## What is left
+
+- **cpp-tiff and cpp-zarr 1.9.0:** `GpuError` with `work_may_still_run` (the port already uses it
+  where it exists), cpp-zarr's GPU path without nvCOMP and its `gpu_nvcomp_version()`, a time
+  limit on writes and a timeout clock that starts after the work queued before the call (then the
+  tests' `CPPZARR_GPU_TIMEOUT=600` goes), the floors `>=1.9`, and their new libgomp file
+  (decision [0008](0008-openmp-runtime.md)); the GPU tests written to skip what needs nvCOMP when it
+  is missing.
+- **The `gpu` extra with nvCOMP** (`nvidia-libnvcomp-cu12`, Linux x86-64 only), and a GPU lock file.
+- **A rule for zarr writes on Volta**, to be decided by measurement (the Titan V cells of the speed
+  check at 4 and 16 CPUs), in `gpu.zarr._gpu_rule`.
+- **The decon on a non-blocking stream of its own** (section 5's limit).
+- **A tighter write estimate** (per result size, per GPU model, and not asking again for buffers a
+  library already holds): today a write can go to the CPU writer although it would have fit.
+- **Block tasks:** a batch's time is the decon's GPU time; a further gain needs a shorter decon or
+  no host synchronization at a batch's start (the all-zero check).

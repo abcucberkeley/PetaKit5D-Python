@@ -272,7 +272,8 @@ tiff_bytes=False, zarr_chunks='note', text_format=True, masks=[(regex, replaceme
   exact; `zarray_to_matlab` gives what MATLAB writes), the chunk files by their grid indices
   permuted, the voxels mapped with `to_matlab` (a note says so); a Python zarr with MATLAB's
   shape in order C is named as a volume written without its mapping. Two zarrs of the same
-  layout compare as before;
+  layout compare as before. A zarr the GPU decon wrote from GPU memory (nvCOMP's chunk bytes,
+  `guide/gpu_io.md`) compares as any zarr: by its voxels and metadata;
 - **empty results**: a tiff of no bytes or a zarr folder without files (as `save3DStack` off
   leaves) has no voxels; manifests record it as empty, two empty ones are equal and an empty one
   against a written one is a difference;

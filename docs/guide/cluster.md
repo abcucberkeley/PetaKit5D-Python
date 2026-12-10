@@ -145,6 +145,13 @@ gets its own GPU (`CUDA_VISIBLE_DEVICES`). CPU jobs may also use GPU nodes throu
 `SlurmAlternatives` entries with `"cpuJobs": true`, which leave each idle GPU its share of the
 node.
 
+On Linux a GPU job's decon reads its files into GPU memory and writes its results from it
+([gpu_io.md](gpu_io.md)). cpp-tiff and cpp-zarr then keep GiB of GPU memory outside CuPy's pool
+between the files of a call, and some pinned host memory (about 0.3 GiB for a cpp-zarr read of
+a 0.92 GB tile), which counts in the job's memory; the in-place large-file decon's block tasks
+peak higher on the GPU than without them. `export PETAKIT5D_GPU_IO=off` (or `read`, which keeps
+the reads) in the GPU configuration file's `PythonLaunchStr` turns them off for its jobs.
+
 ## Testing a cluster setup
 
 The test suite has tests that submit real jobs (`cluster` marker). They run when

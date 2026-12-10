@@ -22,7 +22,10 @@ package moved into this repository. What waits for a decision of the user is mar
   1.6.0 security release, 1.8.2's fix of forked children that hung at their first call of more
   than one thread, and its GPU API, which `gpu/tiff.py` uses: reads into GPU memory and writes
   from it, `gpu_available()`), in both `[project] dependencies` and `[build-system] requires`
-  (the Linux build links cpp-zarr's OpenMP runtime, below).
+  (the Linux build links cpp-zarr's OpenMP runtime, below). Since 1.0.0rc2 the GPU deconvolution
+  uses both libraries' GPU reads and writes, cpp-zarr 1.8.4's (`gpu/zarr.py`) as well as cpp-tiff
+  1.8.2's ([decisions/0013](decisions/0013-gpu-io.md)); nvCOMP, which cpp-zarr's need, is not a
+  dependency ("The GPU extra", below).
 
 ## Wheels
 
@@ -98,6 +101,15 @@ against an installed wheel in CI (below).
 sources in `petakit5d/_ext/cuda/`, so the wheels carry no GPU binaries, and without the extra
 every CPU path works. The cuFFT pin can conflict with other packages that pin their own cuFFT
 (PyTorch's CUDA wheels): an environment with both needs one of them installed with `--no-deps`.
+
+**nvCOMP is not in the extra in 1.0.0rc2.** The GPU deconvolution's zarr reads and writes on the
+GPU need it with cpp-zarr 1.8.4 (cpp-tiff needs it only for zstd and deflate strips, not for
+LZW): without it zarr files are read and written on the CPU, with the same results. Users add it
+themselves (`pip install nvidia-libnvcomp-cu12==6.1.0.15`, the version the GPU tests ran with;
+[guide/gpu_io.md](guide/gpu_io.md)). It is NVIDIA's software under NVIDIA's license, as the
+extra's CUDA libraries. It goes into the extra with cpp-tiff and cpp-zarr 1.9.0, for Linux x86-64
+only, its version range decided then ([decisions/0013](decisions/0013-gpu-io.md), "What is
+left").
 
 ### FFTW (GPL): not in the repository, not on PyPI
 
@@ -451,11 +463,20 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    `libdl.so.2` too (it loads the CUDA driver and nvCOMP when asked), and the OpenMP runtime and
    fork tests pass against it, as do the GPU tests on a Volta, an A100 and a Blackwell GPU with
    nvCOMP and without it.
+   **For 1.0.0rc2** (the user's choice of 2026-12-09): the same libraries, cpp-tiff 1.8.2, cpp-zarr
+   1.8.4 and Parallel_Imaris_Writer 1.3.1, with the floors and lock files as above; cpp-tiff and
+   cpp-zarr 1.9.0 (cpp-zarr's GPU path without nvCOMP, their `GpuError`, a new image and libgomp
+   file) go into a later candidate. rc2 is the first release that reads into GPU memory and writes
+   from it with both (decision 0013): its GPU tests ran against the published 1.8.2 and 1.8.4
+   wheels with nvCOMP 6.1.0.15 on a Volta, an A100 and a Blackwell GPU.
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the
    libraries are not part of the project), the GPU tests on a Volta, an A100-class and a Blackwell
-   GPU, and the CI on Linux, macOS and Windows, all on the release commit.
+   GPU, and the CI on Linux, macOS and Windows, all on the release commit. The GPU tests run with
+   nvCOMP installed and `PETAKIT5D_GPU_IO=required`, so that a file or result that should go
+   through the GPU and fell back to the CPU fails them (with cpp-zarr 1.8.4 also
+   `CPPZARR_GPU_TIMEOUT=600`: its clock counts the GPU work a read waits for first).
 4. **The wheels:** the wheel workflow's run for the release tag (or a `wheels-trial` run of the
    release commit) is green: every wheel of the matrix passes its test command
    and the checks; one Linux wheel installed into a fresh environment on another machine passes
@@ -480,6 +501,25 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    (Parallel_Imaris_Writer) (the user's decision of 2026-12-01). The history's authors and their
    e-mail addresses stay as they are, and so does `[project] authors`. The tag on the release
    commit.
+   - **The published wheels on GPUs:** after the upload to TestPyPI and before the GitHub release,
+     on a node of each GPU kind of step 3, in a fresh environment, `petakit5d` from TestPyPI
+     alone and everything else from PyPI (TestPyPI is never an index for dependencies: a package
+     of the same name there need not be PyPI's):
+
+     ```
+     pip install --no-deps --index-url https://test.pypi.org/simple/ petakit5d==1.0.0rcN
+     pip install --index-url https://pypi.org/simple/ "petakit5d[gpu,test]==1.0.0rcN" \
+         nvidia-libnvcomp-cu12==6.1.0.15
+     ```
+
+     (the second line finds `petakit5d` installed and takes its dependencies and the `gpu`
+     extra's from PyPI; nvCOMP while the extra has none). Then `python -m pytest -m gpu` from a
+     copy of the release commit's `tests/`, with no source tree on the path (`petakit5d` must be
+     imported from the environment's site-packages, at the version uploaded), with the oracle
+     tree, the golden store and the demo data, passes with nothing failed. A source build can
+     hide a GPU kernel source missing from the wheel, and only this checks the `gpu` extra's
+     resolution from PyPI. After the upload to PyPI the same check runs on an install from PyPI
+     alone (`pip install "petakit5d[gpu,test]==1.0.0rcN" nvidia-libnvcomp-cu12==6.1.0.15`).
 9. **The switch (user):** PetaKit5D-GUI and PyPetaKit5D move to `pk5d mcc-shim` / `pk5d-master`
    ([migration.md](migration.md)); the compiled MATLAB package is retired after the first release.
 10. **The MATLAB PetaKit5D repository (user):** no pointer in its README for now; whether PetaKit5D

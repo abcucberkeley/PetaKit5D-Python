@@ -25,7 +25,9 @@ how much, and how the port keeps the results the same. The build flags are in
 - **Not supported:** macOS on Intel processors, Linux on ARM, Windows on ARM and 32-bit systems:
   there are no cpp-tiff and cpp-zarr wheels for them.
 - **The GPU paths** (CuPy, CUDA) are tested on Linux only (`docs/decisions/0003-gpu.md`); without
-  a usable GPU the CPU paths run.
+  a usable GPU the CPU paths run. The GPU deconvolution's reads into GPU memory and writes from it
+  run on Linux only, as cpp-tiff's and cpp-zarr's GPU paths do; on macOS and Windows its files
+  are read and written on the CPU (`docs/guide/gpu_io.md`).
 
 ## Toolchains
 

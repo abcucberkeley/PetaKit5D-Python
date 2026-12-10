@@ -23,7 +23,9 @@ and per-axis values (block, shard and subfolder sizes) are `(z, y, x)`.
   and the `.` separator by default; an image is stored as `[1, ny, nx]`. The `.zarray` text is
   the one cpp-zarr and the mex write for those values; zarr-python, napari and the OME-Zarr
   readers read the same `(z, y, x)` array. No OME-Zarr metadata is written (open with the
-  user).
+  user). The GPU deconvolution's zarr results written from GPU memory (cpp-zarr's GPU write,
+  since 1.0.0rc2) have the same `.zarray`, chunk-file set and voxels, with chunks compressed by
+  nvCOMP: other bytes ([0013](0013-gpu-io.md)).
 - **Zarr written by MATLAB is still read**: an array with `"order": "F"` is taken as MATLAB's
   `[ny, nx, nz]` (or `[ny, nx]`) and returned as `(z, y, x)`. So is a Zarr v3 array whose
   `transpose` codec reverses the axes, at the top of its codecs or inside `sharding_indexed`

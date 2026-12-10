@@ -12,6 +12,8 @@ covers:
 - [examples.md](examples.md): the Python versions of the MATLAB demos, and how to run them on
   the demo datasets;
 - [cluster.md](cluster.md): running on a Slurm cluster with a cluster configuration file;
+- [gpu_io.md](gpu_io.md): the GPU deconvolution's reads into GPU memory and writes from it, and
+  `PETAKIT5D_GPU_IO`, which turns them off;
 - coming from MATLAB, the GUI or PyPetaKit5D: [../migration.md](../migration.md).
 
 ## Three ways to call a function

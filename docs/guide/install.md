@@ -170,6 +170,13 @@ CUDA 12.9's NVRTC compiles for every GPU from Volta to Blackwell. The reasons an
 are in [decisions/0003](../decisions/0003-gpu.md); `python -m petakit5d.gpu.selftest` checks a
 GPU environment.
 
+On Linux the GPU deconvolution also reads its tiff and zarr files straight into GPU memory and
+writes its results from it, with cpp-tiff's and cpp-zarr's GPU paths ([gpu_io.md](gpu_io.md)).
+Zarr files go that way only with NVIDIA's nvCOMP, which the `gpu` extra does not install in
+1.0.0rc2: `pip install nvidia-libnvcomp-cu12==6.1.0.15` adds it (the version the GPU tests ran
+with; NVIDIA's license, as the CUDA libraries). Without it zarr files are read and written on the
+CPU, with the same results.
+
 ## The CPU FFT backends
 
 The CPU FFTs run MATLAB's FFT driver on one of two backends:
