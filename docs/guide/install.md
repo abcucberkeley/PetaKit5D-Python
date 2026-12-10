@@ -27,7 +27,10 @@ The wheels need no compiler:
 Free-threaded Pythons (`3.14t`) get no wheel; the port is not tested on them. The project
 publishes no source distribution, so where no wheel fits pip finds no `petakit5d` to install; a
 source build ([below](#from-source)) needs the same systems, for the cpp-tiff and cpp-zarr wheels
-([platforms.md](../platforms.md)).
+([platforms.md](../platforms.md)). The Linux wheels need pip 20.3 or newer, which knows their
+`manylinux_2_28` tag: Python 3.11 and newer come with one, but an older pip in the environment
+finds no wheel of `petakit5d` (and installs old versions of cpp-tiff and cpp-zarr when asked for
+them alone), so update it first: `python -m pip install --upgrade pip`.
 
 `--pre` lets pip take pre-releases of every package it installs, the dependencies too; a
 version specifier with a pre-release in it takes one for `petakit5d` alone:

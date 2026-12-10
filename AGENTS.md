@@ -31,8 +31,8 @@ pk5d list                                # check: prints the ported functions, b
 python -c "import petakit5d; print(petakit5d.__version__)"
 ```
 
-PyPI has wheels only: no compiler needed. Extras: `gpu`, `figures`, `n5`, `formats`, `imaris`, `basic` (then
-`pip install --no-deps basicpy==2.0.0`), in a clone also `test`, `dev`. What each adds: `docs/guide/install.md`.
+PyPI has wheels only: no compiler, but on Linux pip 20.3 or newer. Extras: `gpu`, `figures`, `n5`, `formats`,
+`imaris`, `basic` (then `pip install --no-deps basicpy==2.0.0`), in a clone `test`, `dev`: `docs/guide/install.md`.
 
 ### Main entry points
 
@@ -68,7 +68,7 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
 |---|---|
 | `PETAKIT5D_FFT` | CPU FFT backend: `permissive` (default, built in), `exact` (FFTW libraries you supply) or `auto` |
 | `PETAKIT5D_FFTW` | the folder (or the two paths) of the FFTW libraries for `exact` (`docs/guide/install.md`) |
-| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution: `auto` (default: writes from GPU memory where its timings say it is faster), `on` (always), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
+| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution: `auto` (default: writes from GPU memory where its timings say it is faster), `on` (wherever the write can run), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
 | `PETAKIT5D_CACHE_DIR` | where the CUDA kernels compiled at run time are cached |
 | `CUDA_VISIBLE_DEVICES` | the GPUs that may be used; empty: none |
 
@@ -78,8 +78,8 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
   driver for CUDA 12 and the `gpu` extra; no CUDA toolkit; tested on Linux only (`docs/decisions/0003-gpu.md`).
 - Check it: `python -m petakit5d.gpu.selftest` (exit status 0: all checks passed; 1: one failed; 2: no GPU).
 - Use it: `gpu_job=True` in the deconvolution (`pk5d doc decon_dataset`), also with `parse_cluster=False`; it
-  reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which the extra does not
-  install: `pip install nvidia-libnvcomp-cu12==6.1.0.15`.
+  reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which the extra installs on
+  Linux x86-64 (`docs/guide/gpu_io.md`, "Getting nvCOMP").
 - `auto` decides each write by the process's own timings, so zarr chunk bytes can vary run to run (`read`, `off`: never).
 - The extra pins cuFFT, which can conflict with PyTorch's CUDA wheels (`docs/release.md`, "The GPU extra").
 
@@ -156,7 +156,7 @@ python tools/gen_mapping.py --check                                     # the ge
 
 | Tests | Need | Run |
 |---|---|---|
-| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"`; nvCOMP (under "GPU") | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu`: after a change to GPU code (`src/petakit5d/gpu/`, `cpp/cuda/`), and before a release |
+| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu`: after a change to GPU code (`src/petakit5d/gpu/`, `cpp/cuda/`), and before a release |
 | a real cluster (marker `cluster`; CI uses a one-node Slurm) | `PETAKIT5D_TEST_SLURM_CONFIG`: a cluster configuration file; `PETAKIT5D_TEST_SLURM_SCRATCH`: a folder every node sees | `python -m pytest tests -m cluster` |
 | the reference store, MATLAB's sources, the exact FFT backend | `PETAKIT5D_GOLDEN_DIR`, `PETAKIT5D_ORACLE_DIR` (`docs/testing.md`); FFTW libraries, `PETAKIT5D_FFTW` and `PETAKIT5D_FFT=exact` | the suite with them set |
 | demo data (marker `demodata`) | the demo datasets; `PETAKIT5D_DEMO_DATA` | `python -m pytest -m demodata` |
