@@ -414,9 +414,11 @@ def test_gds_in_use_follows_cpp_zarrs_rule(tmp_path, monkeypatch, env, driver):
     assert R.nvidia_fs_loaded() is driver
 
 
+@pytest.mark.skipif(
+    sys.platform == "win32" or (hasattr(os, "geteuid") and os.geteuid() == 0),
+    reason="chmod(0) leaves the file readable (Windows, root); the nvidia-fs driver is Linux's",
+)
 def test_nvidia_fs_version_file_must_be_readable(tmp_path, monkeypatch):
-    if os.geteuid() == 0:
-        pytest.skip("root reads every file")
     fs = tmp_path / "version"
     fs.write_text("v2.20\n")
     fs.chmod(0)
