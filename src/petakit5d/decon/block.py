@@ -108,6 +108,8 @@ class _GPUIO:
     block MIPs taken there. Each batch falls back to the host path where the GPU's can't run.
     Off for CPU tasks, methods the GPU doesn't run, no iterations, single results."""
 
+    batches = 0  # (the task's batch count, set by decon_zarr_block: auto's block rule)
+
     def __init__(self, use_gpu: bool, method: str, decon_iter, uint16: bool):
         self.reads = self.writes = False
         self.dev = None
@@ -195,7 +197,14 @@ class _GPUIO:
             if gpu_io.mode() == "auto" and (
                 nbytes is None
                 or nbytes < gpu_io.min_bytes()
-                or not gpu_io.plan_write("cppzarr", nbytes, resolve_threads(threads), left)
+                or not gpu_io.plan_write(
+                    "cppzarr",
+                    nbytes,
+                    resolve_threads(threads),
+                    left,
+                    beside=True,
+                    batches=self.batches,
+                )
             ):
                 return nullcontext()
             return gpu_io.result_sink("batch")
@@ -226,7 +235,10 @@ class _GPUIO:
         if not self._writes_on():
             return False
 
-        return gpu_io.write_region(result, path, box, resolve_threads(nt), self.stream)
+        # (untimed where auto writes the batches by this GPU's measured rate: no host wait for the
+        # batch's kernel beside the next decon)
+        timed = not gpu_io.beside_by_prior("cppzarr", self.batches)
+        return gpu_io.write_region(result, path, box, resolve_threads(nt), self.stream, timed)
 
     def mips(self, result, box, mbs) -> list[np.ndarray]:
         """the block MIPs of a result in GPU memory, taken there; out of GPU memory, the
@@ -246,8 +258,13 @@ class _GPUIO:
         return block_mips(self.host(result), box, mbs, "uint16")
 
     def host(self, result) -> np.ndarray:
+        """the result on the host (the writer thread's fallback): its kernel waited for by
+        polling, as gpu.io's write timing does (a blocking wait beside the next batch's decon
+        slowed that decon on an A100)"""
+        from petakit5d.gpu import io as gpu_io
+
         if result.done is not None:
-            result.done.synchronize()
+            gpu_io._wait_done(result.done)
         return result.host()
 
 
@@ -453,6 +470,7 @@ def decon_zarr_block(
 
     n_b = len(inds)
     gpu = _GPUIO(bool(use_gpu), str(rl_method), decon_iter, bool(save_16bit) and dtype == "uint16")
+    gpu.batches = n_b  # (the task's batches: auto's block rule, gpu.io.beside_by_prior)
     mips: list[list[np.ndarray] | None] = [None] * n_b
     done = [False] * n_b
     # the overlapped loop's reader and writer threads (None: MATLAB's sequential loop)

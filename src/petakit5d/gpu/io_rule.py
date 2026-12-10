@@ -10,7 +10,7 @@ tiff results). For the next result of ``n`` bytes, in seconds:
   timed in this process at this thread count (the median of the last ``KEEP``), or before that
   ``n / (threads x PRIOR_CPU_RATE)``: a fast CPU's rate, so that the prior errs toward the CPU
   writer.
-- ``g``, the GPU write: timed in this process after the result's kernel was waited for (the
+- ``g``, the GPU write: timed in this process after the host polled for the result's kernel (the
   median of the last ``KEEP`` that were not a call's first), or from a call's first write less
   the set-up in it (``FIRST_SETUP`` of the one-time prior, at least ``FIRST_FLOOR`` of the time),
   or a prior by compute capability where one was measured (``PRIOR_GPU_RATE``), else unknown.
@@ -22,12 +22,29 @@ tiff results). For the next result of ``n`` bytes, in seconds:
 
 From GPU memory when ``left x (c - g) x MARGIN > once``; once the call writes from GPU memory it
 stays there while ``g x MARGIN < c`` (until its write takes more than 1.11 times the CPU way;
-within a
-call that has written from GPU memory, ``once`` is 0, so the way back needs ``g < c``). With
-``g`` unknown: the CPU writer, and one trial write from GPU memory per process when a CPU write
-was timed and ``TRY_MIN_LEFT`` results or more are left. A wrong prior costs at most one
-result's difference (then the timing replaces it); so does the trial; without a timing and a
-prior the rule is ``read``'s.
+within a call that has written from GPU memory, ``once`` is 0, so the way back needs ``g < c``).
+
+With ``g`` unknown: the CPU writer, and one trial write from GPU memory per process when a CPU
+write was timed, ``TRY_MIN_LEFT`` results or more are left, and the results left could repay the
+one-time cost even at the most a GPU write of the library was measured to save:
+``left x GAIN_MAX x c x MARGIN > once`` (``GAIN_MAX``: cpp-tiff encodes LZW on the host, so its
+GPU write saved at most 22% of the CPU way at 4 and 16 threads, and a quarter is used; at 2
+threads it saved about 60-70%, where the gate can only forfeit a trial, so that ``auto`` writes as
+``read`` does, never slower than ``off``; cpp-zarr compresses on the GPU, so no bound). The
+trial pays the set-up of the call's first GPU write, so its worst case is that set-up plus one
+result's difference; the gate keeps it to calls whose results could repay it.
+A wrong prior costs at most one result's difference (then the timing replaces it); without a
+timing and a prior the rule is ``read``'s.
+
+**Block tasks** (``plan_write(..., beside=True)``): a batch's write runs on the writer thread
+beside the next batch's decon, so its wall time is neither the write's cost nor alone. In a task
+of ``BLOCK_MIN_BATCHES`` batches or more on a GPU whose compute capability is in
+``BLOCK_BY_PRIOR_CC`` (block tasks timed there: the Titan V and the A100, 4 and 16 CPUs), with
+``BLOCK_BY_PRIOR``, ``auto`` writes the batches from GPU memory as ``on`` does, untimed (no host
+wait for the batch's kernel): ``on`` was measured no slower than ``off`` there. Shorter tasks
+(whose last write and release nothing hides) and other GPUs, the B200 included until its block
+tasks are timed, follow the rule above, with its timings. The task's batch count decides, not the
+batches left, so a long task never switches midway.
 
 **U2** (the user's open question, 2026-12-09): with ``DETERMINISTIC_ZARR`` True, ``auto`` writes
 every zarr result with the CPU writer (``on`` and ``required`` still from GPU memory), so which
@@ -61,9 +78,22 @@ DETERMINISTIC_ZARR = False
 MARGIN = 0.9  # (the GPU write must save more than once / 0.9 over the results left)
 KEEP = 3  # the median of the last KEEP timings
 TRY_MIN_LEFT = 3  # the results left for a trial write when no GPU write was timed or has a prior
+# the most a library's GPU write saved of the CPU way (download + CPU writer) in the measurements,
+# with a margin: cpp-tiff (LZW encoded on the host) 7-22% at 4 and 16 threads (G7's g5micro, A100
+# and Titan V, 2026-12-10), about 60-70% at 2 threads, where an underestimate only forfeits a
+# trial; cpp-zarr (compressed on the GPU) unbounded
+GAIN_MAX = {"cppzarr": 1.0, "cpptiff": 0.25}
 # the share of PRIOR_ONCE in a call's first write (its set-up; the rest is the release), per
-# library (G5's trial value for both; the campaign sets them)
-FIRST_SETUP = {"cppzarr": 0.7, "cpptiff": 0.7}
+# library: a first write less a steady one, A100 cpp-zarr 0.247-0.259 s (0.71-0.74 of 0.35),
+# cpp-tiff 0.24-0.28 s (0.80-0.92 of 0.30); Titan V 0.14 s and 0.10-0.13 s (0.34-0.45). The A100's
+# lower ends: on a GPU that sets up faster the trial's estimate is too fast for one more result
+# (the next timing corrects it), while too slow an estimate would forfeit the gain for the process
+FIRST_SETUP = {"cppzarr": 0.7, "cpptiff": 0.8}
+# block tasks of BLOCK_MIN_BATCHES batches or more on these compute capabilities write from GPU
+# memory, untimed (see the module): block tasks were timed on the Titan V (7.0) and the A100 (8.0)
+BLOCK_BY_PRIOR = True
+BLOCK_BY_PRIOR_CC = frozenset({70, 80})
+BLOCK_MIN_BATCHES = 3
 # plans bridged on the GPU after the trial while its write is not timed yet (a block task's
 # overlapped loop plans the next batch before the writer thread has written the trial)
 TRIAL_BRIDGE = 1
@@ -77,7 +107,8 @@ PRIOR_CPU_RATE = {"cppzarr": 1.3e9, "cpptiff": 0.35e9}
 # encoded on the host: the rule times it)
 PRIOR_GPU_RATE = {("cppzarr", 70): 1.7e9, ("cppzarr", 80): 5.9e9, ("cppzarr", 100): 16e9}
 # a call's one-time cost of GPU writes: the set-up at its first write and the release at its
-# end, s (A100: 0.247 s set-up + 0.12-0.19 s release for cpp-zarr)
+# end, s (A100: 0.25 s set-up + 0.12-0.19 s release for cpp-zarr; 0.24-0.28 s set-up for cpp-tiff,
+# whose buffers are small)
 PRIOR_ONCE = {"cppzarr": 0.35, "cpptiff": 0.30}
 # the read guard: the CPU read's rate per thread, bytes/s (A100 node: cpp-zarr 0.7-0.8, LZW
 # 0.36), and its bounds
@@ -180,7 +211,8 @@ class WriteRule:
                     f"{'s' if left != 1 else ''} left"
                 )
             elif g is None:
-                p.trial = p.gpu = timed and left >= TRY_MIN_LEFT and not self.tried
+                repay = left * GAIN_MAX[self.lib] * c * MARGIN > once
+                p.trial = p.gpu = timed and left >= TRY_MIN_LEFT and not self.tried and repay
                 if p.gpu:
                     self.tried = True
                     self.bridge = TRIAL_BRIDGE
@@ -193,6 +225,11 @@ class WriteRule:
                         "no GPU write timed yet and none measured on this GPU"
                         + ("" if timed else ", no CPU write timed yet")
                         + f", {left} result{'s' if left != 1 else ''} left"
+                        + (
+                            f", which could not repay {once:.2f} s of one-time costs"
+                            if timed and not repay and not self.tried
+                            else ""
+                        )
                     )
             else:
                 if self.staying:

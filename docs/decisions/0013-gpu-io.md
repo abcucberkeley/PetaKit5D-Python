@@ -217,28 +217,74 @@ written from there). For the next result it estimates the CPU way (the copy to t
 8 GB/s plus the CPU writer: the median of this process's last 3 timings at this thread count,
 before any `bytes / (threads x 1.3 GB/s)` for zarr and `0.35 GB/s` for LZW, a fast host's rates
 so that the prior errs toward the CPU writer), the GPU write (the median of its last 3 steady
-timings, taken after the result's kernel was waited for; or a call's first write less 70% of the
-one-time prior, at least 30% of it; or a rate by compute capability where one was measured:
+timings, taken after the host polled for the result's kernel; or a call's first write less the
+library's set-up share of the one-time prior, 70% for cpp-zarr and 80% for cpp-tiff, at least 30%
+of it; or a rate by compute capability where one was measured:
 cpp-zarr 1.7, 5.9 and 16 GB/s on 7.0, 8.0 and 10.0; none for cpp-tiff, whose LZW is encoded on
 the host), the one-time cost of GPU writes in a call (0.35 s for cpp-zarr, 0.30 s for cpp-tiff
 until a first and a steady write and a release were timed; 0 once the call has written from GPU
 memory) and the results the call still writes (`decon_file`'s files from this one on, a block
 task's batches left, 1 for a direct `rl_decon_file` call). From GPU memory when `left x (c - g) x
 0.9 > once`. A call that writes from GPU memory stays there while `g x 0.9 < c` (until its writes
-take more than 1.11 times the CPU way), so noise never flips it. In a block task's overlapped
-loop a batch is planned before the batch before it is written and timed: the decisions come one
-batch later there, and the plan after the trial stays on the GPU until the trial is timed
-(`TRIAL_BRIDGE`). Without an estimate for the GPU: the CPU writer, and one trial write from GPU
-memory per process once a CPU write was timed and 3 results or more are left. One line per
-library is printed at the first decision and at each change.
+take more than 1.11 times the CPU way), so noise never flips it. Without an estimate for the
+GPU: the CPU writer, and one trial write from GPU memory per process once a CPU write was timed,
+3 results or more are left and `left x GAIN_MAX x c x 0.9 > once`, i.e. the results left could
+repay the one-time cost even at the most such a write was measured to save (`GAIN_MAX`: 0.25 for
+cpp-tiff, whose GPU write still encodes LZW on the host and saved 7-22% of the CPU way on the
+A100 and the Titan V at 4 and 16 threads; 1 for cpp-zarr). One line per library is printed at
+the first decision and at each change.
+
+**Block tasks.** A batch's write runs on the writer thread beside the next batch's decon. In a
+task of `BLOCK_MIN_BATCHES` (3) batches or more on a GPU whose compute capability is in
+`BLOCK_BY_PRIOR_CC` (7.0 and 8.0, where block tasks were timed), with `BLOCK_BY_PRIOR`, `auto`
+writes the batches from GPU memory as `on` does, untimed; the task's batch count decides, not the
+batches left. Shorter tasks (a file's remainder task: GPU block jobs get 20 batches a task) and
+other GPUs, the B200 included until its block tasks are timed, follow the rule, with the batches
+left; its overlapped loop plans a batch before the batch before it is written and timed (the
+decisions come one batch later, and the plan after the trial stays on the GPU until the trial is
+timed, `TRIAL_BRIDGE`). The writer thread's other host waits (the copy back of a batch the GPU
+write declined) poll too.
 
 Bounds: a wrong prior costs at most one result's difference per process (the timing then replaces
-it); the trial costs at most one result's difference per process and library; without a timing
-and without a prior the rule is `read`, which was never slower than `off`. A trial of the rule
-(G5, A100 and Titan V, 8 files) followed the better way in all 8 steady cells and was never
-slower than `off` (0.42-1.00 of its time; one-file calls at most +0.04 s). It is not tuned yet:
-the campaign that measures `auto` against `off`, `on` and `read` on the three GPU models sets its
-priors.
+it); the trial costs at most the set-up of the call's first GPU write plus one result's
+difference, and is made only where the results left could earn the one-time cost back; without a
+timing and without a prior the rule is `read`, which was never slower than `off`. In block tasks
+of 3 batches or more on compute capability 7.0 and 8.0, `auto` is `on`: its bound there is `on`'s
+measured behaviour (A100 and Titan V, 4 and 16 CPUs, tasks of 4 and 16 batches: 0.65-0.89 x
+`off`); tasks of 1 or 2 batches are left to the rule, as `on` would pay the one-time cost there
+(up to +0.25 s, as for one-result file calls at 16 threads). A trial of the
+rule (G5, A100 and Titan V, 8 files) followed the better way in all 8 steady cells and was never
+slower than `off` (0.42-1.00 of its time; one-file calls at most +0.04 s). The campaign that
+measured `auto` against `off`, `on` and `read` on the A100 and the Titan V found two misses, fixed
+in round 4 (below); the B200's cells are not measured.
+
+**Round 4 (2026-12-10), after the campaign of the rule** (G7: tree of the fix and the rule, 1.9.0;
+the before arm below is the rule as of round 3; speed-check method, `off`/`off2` A/A, synchronized
+timers, data in memory-backed storage, nothing beside the jobs):
+
+- *A 3-file LZW call at 16 threads on a Titan V was slower than `off`:* the trial (no cpp-tiff
+  prior) came on the call's first file and paid the GPU write's set-up (0.10-0.13 s on a Titan V)
+  for two results that could gain about 0.015 s each. The trial now needs the results left to be
+  able to repay the one-time cost (`GAIN_MAX`). A measured cpp-tiff prior by compute capability
+  was not chosen: the GPU write still encodes LZW on the host with the call's threads (A100: 1.49 s
+  at 4 threads, 0.42 s at 16), so a per-GPU rate doesn't describe it. Titan V, 3 places (jobs
+  4694674/83, 4694675, 4694676): round 3 1.058-1.062 x `off` (slower in 3 of 3), round 4
+  1.008-1.036 (same in 3 of 3), the CPU writer throughout; at 4 threads the trial still runs and
+  `auto` stays 0.90-0.91 x `off`.
+- *The A100's block task was slower than `on`:* the writer thread's host wait for a batch's kernel
+  (CuPy's `Event.synchronize` on an event without the blocking-sync flag) slowed the next batch's
+  decon from 1.11 to 1.29-1.32 s at 4 threads and from 0.77 to 0.99-1.07 s at 16 (block-task
+  timelines, job 4694670); polling with 0.5 ms sleeps instead brought it to 1.07 s and 0.84-0.85
+  s (measured). A microprobe of a CuPy FFT loop and of a Python loop beside a waiting thread on a
+  Titan V showed no slowdown (job 4694669), so the GIL and a starved core are unlikely; the cause
+  itself was not found [inferred: in how the driver serves the real decon's calls beside a
+  spinning wait]. At 16 threads the last batch was also CPU-written: the batches' GPU writes, timed
+  beside the next decon, took 0.47 s against 0.07 s alone, while the CPU way had only its prior.
+  Block tasks of 3 batches or more on 7.0 and 8.0 now write their batches as `on` does, untimed
+  (bounded so in round 5, after review: no tasks of 1-2 batches, no B200 until timed). A100,
+  3 GPUs (job 4694670): `auto`/`on` 0.99-1.01 at 4 and 16 threads (round 3: 1.03-1.05 and
+  1.12); Titan V (batches of 256 x 512 x 512): `auto` 0.79-0.89 x `off`, as `on` (round 3 at 16
+  threads 0.97-1.00, with mostly CPU-written batches).
 
 **What it costs.** Which zarr results carry the GPU compressor's bytes depends on the timings, so
 it can differ between runs and within a dataset; voxels and metadata are always the CPU writer's
@@ -344,7 +390,8 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
   buffers outside CuPy's pool, and in block tasks a peak about 6 to 11 GiB higher in the measured
   settings; pinned host memory (about 0.3 GiB for a cpp-zarr read of the demo tile) counts in a
   job's memory.
-- nvCOMP decides whether zarr goes through the GPU; it is the user's to install in 1.0.0rc2.
+- nvCOMP decides whether zarr goes through the GPU; from 1.0.0rc2 the `gpu` extra installs it on
+  Linux x86-64 (through the libraries' `[gpu]` extras), the only platform of the port's GPU I/O.
 - A failed GPU read or write costs that library's GPU path for the rest of the process (with the
   1.8 libraries, which can't say that their work ended, a damaged or truncated input did too).
 - Linux only, as the libraries' GPU paths; macOS and Windows read and write on the CPU.
@@ -365,8 +412,9 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
   kept within a call.
 - **A host-side wait before the next read-ahead** instead of the GPU-side fence: the host would
   wait for the decon's kernels before it reads the next file.
-- **The libraries' own `[gpu]` extras for nvCOMP:** one definition, theirs; but they install nvCOMP
-  on Windows too, where the port does no GPU I/O, and admit versions no port test ran.
+- **nvCOMP as a requirement of the port's own** (`nvidia-libnvcomp-cu12` in the `gpu` extra): two
+  definitions to keep in step; the libraries' `[gpu]` extras were taken instead (from 1.0.0rc2),
+  limited by a marker to Linux x86-64, though their range admits nvCOMP versions no port test ran.
 - **For `auto`'s writes (section 10):** a fixed table by GPU class, threads and files
   (reproducible, but the crossover depends on the host's cores as much as on the GPU: about 9
   threads on the Titan V node, 40 on the A100 node, and the table says nothing for GPUs not in
@@ -377,11 +425,10 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
 
 ## What is left
 
-- **The `gpu` extra with nvCOMP** (`nvidia-libnvcomp-cu12`, Linux x86-64 only), and a GPU lock file.
-- **`auto`'s priors** from the campaign on the three GPU models (section 10), the set-up share of a
-  first write per library (`FIRST_SETUP`: 0.7 for both now; measured lower for cpp-tiff on a Titan
-  V), and **U2**: whether
-  `auto` keeps deciding zarr writes by timings or writes them with the CPU writer.
+- **A GPU lock file.**
+- **The B200's cells** (section 10): its block tasks were not timed, so compute capability 10.0
+  joins `BLOCK_BY_PRIOR_CC` only once they are; and **U2**: whether `auto` keeps deciding zarr
+  writes by timings or writes them with the CPU writer.
 - **Timings kept per host** (the cache folder) and a calibration command, so that one-file tasks
   start informed (up to 0.2 s a task at 4 threads on an A100).
 - **GPUDirect Storage reads**, measured on a node with `nvidia_fs`; the read guard's bounds are

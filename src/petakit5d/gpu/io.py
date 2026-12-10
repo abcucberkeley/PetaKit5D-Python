@@ -879,17 +879,20 @@ def write_result(
     return _gpu_write(result, call, path, gpu_zarr if zarr else gpu_tiff, lib)
 
 
-def write_region(result: DeviceResult, path: str, box: Any, threads: int, stream: Any) -> bool:
+def write_region(
+    result: DeviceResult, path: str, box: Any, threads: int, stream: Any, timed: bool = True
+) -> bool:
     """Write ``result`` from GPU memory into the box of the existing zarr array ``path``
     (``gpu.zarr.write_region``, its GPU work on ``stream``); True when it was written there.
     False: the caller writes a host copy with the CPU writer (the same region, all of it). The
-    errors as ``write_result``'s."""
+    errors as ``write_result``'s. ``timed`` False: not timed for ``auto``'s write rule (a block
+    task's batches on a GPU with a measured rate)."""
     from petakit5d.gpu import zarr as gpu_zarr
 
     def call() -> None:
         gpu_zarr.write_region(result, path, box, stream=stream, num_threads=threads)
 
-    return _gpu_write(result, call, None, gpu_zarr, "cppzarr")
+    return _gpu_write(result, call, None, gpu_zarr, "cppzarr", timed)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -930,12 +933,35 @@ def _cc() -> int | None:
 _said_det = False
 
 
-def plan_write(libname: str, nbytes: int, threads: int, n_left: int | None = None) -> bool:
+def beside_by_prior(libname: str, batches: int) -> bool:
+    """whether ``auto`` writes the batches of a block task of ``batches`` batches of ``libname``
+    from GPU memory untimed: ``gpu.io_rule.BLOCK_BY_PRIOR``, cpp-zarr, ``BLOCK_MIN_BATCHES`` or
+    more batches, and this GPU's compute capability in ``BLOCK_BY_PRIOR_CC``"""
+    from petakit5d.gpu import io_rule
+
+    return (
+        io_rule.BLOCK_BY_PRIOR
+        and libname == "cppzarr"
+        and int(batches) >= io_rule.BLOCK_MIN_BATCHES
+        and _cc() in io_rule.BLOCK_BY_PRIOR_CC
+    )
+
+
+def plan_write(
+    libname: str,
+    nbytes: int,
+    threads: int,
+    n_left: int | None = None,
+    beside: bool = False,
+    batches: int = 0,
+) -> bool:
     """whether the next result (``nbytes``, written with ``threads`` threads; ``n_left``
     results left, this one included, default ``left()``) of ``libname`` (cppzarr, cpptiff) is
     written from GPU memory: ``on`` and ``required`` always (where the rules hold), ``read``
     and ``off`` never, ``auto`` by ``gpu.io_rule``'s write rule, with one printed line at its
-    first decision and at each change"""
+    first decision and at each change. ``beside``: a batch of a block task of ``batches``
+    batches, whose write runs beside the next batch's decon: from GPU memory where
+    ``beside_by_prior``, else the rule"""
     global _said_det
     from petakit5d.gpu import io_rule
 
@@ -957,6 +983,17 @@ def plan_write(libname: str, nbytes: int, threads: int, n_left: int | None = Non
             )
         return False
     r = io_rule.rule(libname)
+    if beside and beside_by_prior(libname, batches):
+        if r.changed(True):
+            cc = _cc() or 0
+            print(
+                f"GPU I/O: {what} are written from GPU memory (a block task of {batches} batches "
+                f"on a GPU of compute capability {cc // 10}.{cc % 10}, where block tasks were "
+                f"timed: its writes run beside the next batch's decon); {_ENV}=on, read or off "
+                "overrides.",
+                flush=True,
+            )
+        return True
     p = r.plan(nbytes, threads, left() if n_left is None else n_left, _cc())
     if r.changed(p.gpu):
         where = "from GPU memory" if p.gpu else "by the CPU writer"
@@ -1038,9 +1075,25 @@ def _write_fits(libname: str, nbytes: int) -> bool:
     return free >= need
 
 
-def _gpu_write(result: DeviceResult, call: Any, path: str | None, mod: Any, libname: str) -> bool:
+def _wait_done(ev: Any) -> None:
+    """the host waits for a result's kernel (the event ``ev``) before the write rule times its
+    write: by polling with short sleeps, so the waiting thread neither spins a CPU nor holds one
+    in a driver call"""
+    while not ev.done:
+        time.sleep(0.0005)
+
+
+def _gpu_write(
+    result: DeviceResult,
+    call: Any,
+    path: str | None,
+    mod: Any,
+    libname: str,
+    timed: bool = True,
+) -> bool:
     """``call()`` (a GPU write of ``result``) with the fallbacks of ``write_result``; ``path``:
-    the file or folder to remove after a failure (None for a region of an existing array)"""
+    the file or folder to remove after a failure (None for a region of an existing array);
+    ``timed``: timed for ``auto``'s write rule (under ``auto`` only)"""
     m = mode()
     where = path if path is not None else "a region"
     pre = ""
@@ -1058,11 +1111,11 @@ def _gpu_write(result: DeviceResult, call: Any, path: str | None, mod: Any, libn
             raise GPUWriteError(f"{where} is not written from GPU memory: {pre} ({_ENV}=required)")
         _say_write(pre)
         return False
-    timed = m == "auto"
-    if timed and result.done is not None and hasattr(result.done, "synchronize"):
+    timed = timed and m == "auto"
+    if timed and result.done is not None and hasattr(result.done, "done"):
         # (the write rule times the write alone: the result's kernel is done first; the write
         # would wait for it anyway)
-        result.done.synchronize()
+        _wait_done(result.done)
     for attempt in (0, 1):
         try:
             t0 = time.perf_counter()

@@ -99,7 +99,7 @@ def _block_stand_ins(monkeypatch, fail_writes=()):
             return gio.DeviceResult(H.FakeArray(np.ascontiguousarray(out)))
         return out
 
-    def write_region(result, path, box, threads, stream):
+    def write_region(result, path, box, threads, stream, timed=True):
         log["writes"] += 1
         gio.counted()
         if log["writes"] in fail_writes:
@@ -315,12 +315,12 @@ def test_writer_stream_not_used_after_a_lost_write(tmp_path, monkeypatch):
     log = _block_stand_ins(monkeypatch)
     real = gio.write_region
 
-    def lost_once(result, path, box, threads, stream):
+    def lost_once(result, path, box, threads, stream, timed=True):
         if log["writes"] == 0:
             log["writes"] += 1
             gzarr.lost("a GPU write failed (the GPU did not finish compressing within 30 s)")
             return False
-        return real(result, path, box, threads, stream)
+        return real(result, path, box, threads, stream, timed)
 
     monkeypatch.setattr(gio, "write_region", lost_once)
     res1, _, _ = _run_block(tmp_path, "gpu", True)
@@ -555,9 +555,9 @@ def test_fallback_waits_for_the_write_behind(tmp_path, monkeypatch):
     log = _block_stand_ins(monkeypatch)
     stand_write = gio.write_region
 
-    def slow_write(result, path, box, threads, stream):
+    def slow_write(result, path, box, threads, stream, timed=True):
         _time.sleep(0.5)
-        ok = stand_write(result, path, box, threads, stream)
+        ok = stand_write(result, path, box, threads, stream, timed)
         events.append(("write end", log["writes"], _time.perf_counter()))
         return ok
 

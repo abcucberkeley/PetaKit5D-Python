@@ -154,15 +154,26 @@ A result is written from GPU memory when the time it is expected to save over th
 less a 10% margin, is more than the one-time cost. Once a call writes from GPU memory it stays
 there until its writes take more than 1.11 times as long as the CPU way (the same 10% margin),
 so timings that differ by noise never flip it back and forth. With no estimate for the GPU, the
-first result is the CPU writer's, and once that was timed (and three results or more are left)
-one result is written from GPU memory to time it; the timings decide from then on. Without
-timings and without an estimate for the GPU the results are the CPU writer's, as under `read`.
+first result is the CPU writer's, and once that was timed one result is written from GPU memory
+to time it, if three results or more are left and they could repay the one-time cost even at the
+most such a write was measured to save (for LZW tiff results, whose LZW cpp-tiff encodes on the
+host, a quarter of the CPU way: it saved at most 22% at 4 and 16 threads, though about 60-70% at
+2, where the bound can only forfeit a trial, so that the results are written as under `read`;
+for zarr, the whole CPU way); the timings decide from then on. That
+trial pays the set-up of the call's first GPU write, so it costs at most that set-up plus one
+result's difference, and only where the results left could earn it back. Without timings and
+without an estimate for the GPU the results are the CPU writer's, as under `read`.
 
-In a block task with GPU reads and writes, each batch's write runs beside the next batch's decon,
-so a batch is decided before the batch before it has been written and timed. The first decisions
-therefore come one batch later than in a call of files: the first two batches can be the CPU
-writer's before the trial (two printed lines either way), and the batch after the trial stays on
-the GPU until the trial's time is known.
+**Block tasks.** A block task's batch is written on its writer thread while the next batch is
+deconvolved, so how long the write takes is neither its cost nor its time alone: the two share
+the GPU. In a task of 3 batches or more on a GPU of compute capability 7.0 or 8.0 (block tasks
+were timed on the Titan V and the A100, at 4 and 16 CPUs, where `on` was no slower than `off`),
+`auto` writes the batches from GPU memory, as `on` does, without timing them. The task's batch
+count decides, so a long task never switches midway. Shorter tasks, whose last write and release
+nothing hides, and other GPUs (the B200's block tasks are not timed yet) follow the rule above,
+with the batches left in the task and its timings (there a batch is decided before the batch
+before it has been written and timed, so the first decisions come one batch later than in a call
+of files, and the batch after the trial stays on the GPU until the trial's time is known).
 
 So a call of one file at 16 threads usually writes with the CPU writer (the one-time cost is not
 recovered), a call of several files on an A100 writes from GPU memory, and on a GPU whose writes

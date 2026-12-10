@@ -139,6 +139,51 @@ def test_trial_in_flight_stays_on_the_gpu_for_one_plan():
     assert p.gpu and "not timed yet" not in p.why
 
 
+TITAN_LZW = 128 * 1800 * 512 * 2  # (a Titan V cell's tile: 236 MB)
+
+
+@pytest.mark.parametrize(
+    ("cpu_s", "left", "trial"),
+    [(0.145, 3, False), (0.145, 8, True), (0.643, 3, True), (0.145, 2, False)],
+    ids=["16 threads, 3 left", "16 threads, 8 left", "4 threads, 3 left", "16 threads, 2 left"],
+)
+def test_lzw_trial_only_where_the_results_left_could_repay_the_set_up(cpu_s, left, trial):
+    """G7's miss: a 3-file LZW call at 16 threads on a Titan V made its trial on its first file
+    and paid the GPU write's set-up (1.06 x off). cpp-tiff's GPU write saves at most GAIN_MAX of
+    the CPU way (its LZW is encoded on the host), so 3 results of 0.18 s can't repay 0.30 s;
+    8 can, and at 4 threads (0.68 s each) 3 can"""
+    r = _rule("cpptiff")
+    r.note_cpu(TITAN_LZW, cpu_s, 16)
+    p = r.plan(TITAN_LZW, 16, left, 70)
+    assert p.trial is trial and p.gpu is trial
+    if not trial and left >= R.TRY_MIN_LEFT:
+        assert "could not repay" in p.why
+    c = TITAN_LZW / R.DOWNLOAD_RATE + cpu_s
+    repay = left * R.GAIN_MAX["cpptiff"] * c * R.MARGIN > R.PRIOR_ONCE["cpptiff"]
+    assert (left >= R.TRY_MIN_LEFT and repay) is trial
+
+
+def test_zarr_trial_gate_counts_the_one_time_cost():
+    """cpp-zarr compresses on the GPU (GAIN_MAX 1): a trial unless even the whole CPU way of the
+    results left is less than the one-time cost"""
+    small = 2_000_000
+    r = _rule()
+    r.note_cpu(small, 0.05, 16)  # (3 x 0.05 x 0.9 < 0.35)
+    p = r.plan(small, 16, 3, None)
+    assert not p.trial and "could not repay" in p.why
+    assert r.plan(small, 16, 8, None).trial  # (8 x 0.05 x 0.9 > 0.35)
+
+
+def test_first_setup_is_per_library():
+    """the trial's estimate subtracts each library's measured set-up share of PRIOR_ONCE"""
+    for lib in ("cppzarr", "cpptiff"):
+        r = _rule(lib)
+        r.note_gpu(TILE, 1.0)
+        setup = R.FIRST_SETUP[lib] * R.PRIOR_ONCE[lib]
+        assert r._gpu_s(TILE, None) == pytest.approx(max(1.0 - setup, R.FIRST_FLOOR * 1.0))
+    assert R.FIRST_SETUP["cpptiff"] != R.FIRST_SETUP["cppzarr"]
+
+
 def test_no_cpu_timing_and_no_prior_is_reads_behaviour():
     """without a timing and a prior the rule never writes from GPU memory (``read``)"""
     r = _rule()
@@ -483,6 +528,149 @@ def test_line_printed_at_the_first_decision_and_at_each_change(monkeypatch, caps
     assert "LZW tiff results are written by the CPU writer" in capsys.readouterr().out
 
 
+@pytest.mark.parametrize("cc", [70, 80])
+def test_block_tasks_of_3_batches_or_more_on_7_0_and_8_0_by_prior(monkeypatch, capsys, cc):
+    """a batch of a block task of 3 batches or more (beside=True) on a GPU of compute capability
+    7.0 or 8.0, where block tasks were timed: from GPU memory, one line, no plan of the rule
+    (nothing timed, no trial), whatever the batches left (the task's count decides)"""
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setattr(gio, "_cc", lambda: cc)
+    assert gio.beside_by_prior("cppzarr", 3) and gio.beside_by_prior("cppzarr", 20)
+    assert not gio.beside_by_prior("cpptiff", 20)
+    for left in (4, 3, 2, 1):
+        assert gio.plan_write("cppzarr", TILE, 16, left, beside=True, batches=4)
+    out = capsys.readouterr().out
+    assert out.count("GPU I/O:") == 1 and "a block task of 4 batches" in out
+    assert f"compute capability {cc // 10}.{cc % 10}" in out
+    r = R.rule("cppzarr")
+    assert not r.tried and r.cpu == {} and r.staying is False and r.first is None
+
+
+@pytest.mark.parametrize("batches", [1, 2])
+@pytest.mark.parametrize("cc", [70, 80])
+def test_block_tasks_of_1_or_2_batches_follow_the_timed_rule(monkeypatch, capsys, cc, batches):
+    """a short block task's last write and release are hidden by nothing: the rule decides (the
+    A100's prior at 16 threads: the CPU writer for one or two results)"""
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setattr(gio, "_cc", lambda: cc)
+    assert not gio.beside_by_prior("cppzarr", batches)
+    got = [gio.plan_write("cppzarr", TILE, 16, batches - k, beside=True, batches=batches)
+           for k in range(batches)]  # fmt: skip
+    assert got == [False] * batches
+    out = capsys.readouterr().out
+    assert "a block task of" not in out and "by the CPU writer" in out
+
+
+def test_block_tasks_on_10_0_follow_the_timed_rule(monkeypatch):
+    """the B200 (10.0): its block tasks were not timed, so the rule decides even for long tasks
+    (its prior rate is used by the rule, not as a block bound)"""
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setattr(gio, "_cc", lambda: 100)
+    assert not gio.beside_by_prior("cppzarr", 20)
+    gio.plan_write("cppzarr", TILE, 16, 20, beside=True, batches=20)
+    assert R.rule("cppzarr").said is not None  # (the rule planned)
+    for cc in (75, 86, 90, None):
+        monkeypatch.setattr(gio, "_cc", lambda cc=cc: cc)
+        assert not gio.beside_by_prior("cppzarr", 20)
+
+
+def test_block_by_prior_off_and_u2_come_first(monkeypatch):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setattr(gio, "_cc", lambda: 80)
+    monkeypatch.setattr(R, "BLOCK_BY_PRIOR", False)
+    assert not gio.beside_by_prior("cppzarr", 20)
+    assert not gio.plan_write("cppzarr", TILE, 16, 4, beside=True, batches=20)  # (the rule)
+    monkeypatch.setattr(R, "BLOCK_BY_PRIOR", True)
+    monkeypatch.setattr(R, "DETERMINISTIC_ZARR", True)
+    assert not gio.plan_write("cppzarr", TILE, 4, 4, beside=True, batches=20)  # (U2 first)
+
+
+def test_block_write_untimed_by_prior(monkeypatch):
+    """the block task's write is untimed (no host wait) only where its batches go by prior"""
+    seen = []
+    monkeypatch.setattr(gio, "write_region", lambda *a: seen.append(a[-1]) or True)
+    monkeypatch.setattr(gzarr, "_write_off", "")
+    g = B._GPUIO(False, "omw", 2, True)
+    for cc, batches, timed in ((80, 4, False), (70, 3, False), (80, 2, True), (90, 4, True),
+                               (100, 20, True)):  # fmt: skip
+        g.batches = batches
+        monkeypatch.setattr(gio, "_cc", lambda cc=cc: cc)
+        assert g.write(object(), "x.zarr", (0, 0, 0, 1, 1, 1), 4)
+        assert seen[-1] is timed, (cc, batches)
+
+
+def test_block_host_fallback_waits_by_polling():
+    """the writer thread's host copy of a batch (when the GPU write can't run) waits for the
+    batch's kernel by polling, not in cudaEventSynchronize"""
+    ev = _Event(5)
+
+    class R_:
+        done = ev
+
+        def host(self):
+            return "host copy"
+
+    g = B._GPUIO(False, "omw", 2, True)
+    assert g.host(R_()) == "host copy" and ev.polls < 0
+
+
+def test_staged_download_waits_by_polling_off_the_main_thread(monkeypatch):
+    """rl_gpu's staged download: blocking on the main thread (the decon's own), polling on a
+    writer thread"""
+    from petakit5d.decon import rl_gpu
+
+    polled = []
+    monkeypatch.setattr(gio, "_wait_done", lambda ev: polled.append(threading.current_thread()))
+
+    class Ev:
+        synced = 0
+
+        def synchronize(self):
+            Ev.synced += 1
+
+    rl_gpu._wait_piece(Ev())
+    assert Ev.synced == 1 and polled == []
+    t = threading.Thread(target=rl_gpu._wait_piece, args=(Ev(),), name="pk5d-decon-write_0")
+    t.start()
+    t.join()
+    assert Ev.synced == 1 and len(polled) == 1 and polled[0].name == "pk5d-decon-write_0"
+
+
+class _Event:
+    def __init__(self, polls):
+        self.polls = polls
+
+    @property
+    def done(self):
+        self.polls -= 1
+        return self.polls < 0
+
+    def synchronize(self):
+        raise AssertionError("the host must not block in cudaEventSynchronize")
+
+
+def test_gpu_write_waits_by_polling_and_times_the_write_alone(monkeypatch):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    clock = _Clock()
+    monkeypatch.setattr(gio, "time", types.SimpleNamespace(
+        perf_counter=clock.perf_counter, sleep=lambda s: clock.advance(s)))  # fmt: skip
+    r = gio.DeviceResult(H.FakeArray(np.zeros((4, 4, 4), np.uint16)), _Event(20))
+    r.nbytes = TILE
+
+    def call():
+        clock.advance(0.2)
+
+    assert gio._gpu_write(r, call, None, gzarr, "cppzarr")
+    assert r.done.polls < 0  # (waited for the event)
+    assert R.rule("cppzarr").first == (pytest.approx(0.2), TILE)  # (the wait not in the timing)
+    # untimed: no wait, no timing
+    r2 = gio.DeviceResult(H.FakeArray(np.zeros((4, 4, 4), np.uint16)), _Event(5))
+    r2.nbytes = TILE
+    monkeypatch.setattr(R, "_rules", {})
+    assert gio._gpu_write(r2, call, None, gzarr, "cppzarr", timed=False)
+    assert r2.done.polls == 5 and R._rules == {}
+
+
 def test_results_left_is_per_thread_and_nests():
     assert gio.left() == 1
     seen = []
@@ -785,6 +973,60 @@ def test_block_task_cpu_then_trial_then_gpu(tmp_path, monkeypatch, capsys, loop)
         k = log.index("gpu")
         assert 1 <= k <= 2 and log[:k] == ["cpu"] * k and log[k:] == ["gpu"] * (n - k), log
     assert capsys.readouterr().out.count("GPU I/O:") == 2
+    H.compare_trees(res0, res1, zarr_bytes=True)
+
+
+@pytest.mark.parametrize("k", [1, 2, 3])
+def test_block_task_length_decides_by_prior_or_rule(tmp_path, monkeypatch, capsys, k):
+    """on an A100 (8.0), a task of 3 batches writes every batch from GPU memory untimed; tasks of
+    1 and 2 batches follow the rule (no GPU write timed yet, no trial with so few left: the CPU
+    writer); the CPU task's result either way"""
+    from petakit5d.decon.large import border_psf, border_size, in_place_batches
+
+    shape = (48, 96, 80)
+    os.makedirs(tmp_path / "data")
+    fn = str(tmp_path / "data" / "big.zarr")
+    io.write_zarr(H.frame(3, shape), fn, block_size=(16, 32, 32))
+    os.makedirs(tmp_path / "psf")
+    H.write_tiff(str(tmp_path / "psf" / "psf.tif"), H.psf())
+    psf = str(tmp_path / "psf" / "psf.tif")
+
+    def run(name, use_gpu):
+        out = tmp_path / name
+        os.makedirs(out / "flags", exist_ok=True)
+        p = border_psf(psf, str(out), psf_gen=True, deskew=False, skew_angle=-32.45,
+                       dz_psf=H.DZ, dz=H.DZ, threads=2)  # fmt: skip
+        ib, ob = in_place_batches(shape, (32, 64, 64), (16, 32, 32), border_size(p.shape, 0))
+        res = str(out / "res.zarr")
+        io.create_zarr(res, data_size=shape, block_size=(16, 32, 32), dtype="uint16")
+        done = B.decon_zarr_block(
+            list(range(k)), fn, psf, res, str(out / "flags" / f"b_{k}.mat"), ib.tolist(),
+            ob.tolist(), H.XY, H.DZ, background=H.BG, dz_psf=H.DZ, decon_iter=2,
+            rl_method="omw", edge_erosion=0, use_gpu=use_gpu,
+        )  # fmt: skip
+        assert all(done)
+        return res
+
+    res0 = run("cpu", False)
+    log = _clocked(monkeypatch, 10.0, 3.0)
+    monkeypatch.setattr(gio, "_cc", lambda: 80)
+
+    def init(self, use_gpu, method, decon_iter, uint16):
+        self.reads, self.writes, self.refuse = False, uint16, None
+        self.dev = self.stream = None
+
+    monkeypatch.setattr(B._GPUIO, "__init__", init)
+    monkeypatch.setattr(gio, "block_mips", lambda a, box, mbs, stream=None: None)
+    del log[:]
+    capsys.readouterr()
+    res1 = run("gpu", True)
+    out = capsys.readouterr().out
+    r = R.rule("cppzarr")
+    if k >= 3:
+        assert log == ["gpu"] * k and "a block task of 3 batches" in out
+        assert r.first is None and r.gpu == []  # (untimed)
+    else:
+        assert log == ["cpu"] * k and "a block task of" not in out
     H.compare_trees(res0, res1, zarr_bytes=True)
 
 
