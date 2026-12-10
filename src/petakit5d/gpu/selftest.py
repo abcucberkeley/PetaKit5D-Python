@@ -272,8 +272,8 @@ def _rule_check() -> dict[str, Any]:
     """``PETAKIT5D_GPU_IO=auto``'s write rule and read guard on this GPU (``gpu.io_rule``): the
     mode, the threads, the compute capability, the priors in use and the decisions they give for
     a 0.9 GB result with 1 and with 8 results left, before any timing; and what GPUDirect Storage
-    reads would need (cpp-zarr uses cuFile only where the nvidia_fs module is loaded, unless
-    ``CPPZARR_GDS`` says otherwise)"""
+    reads would need (cpp-zarr uses cuFile where the nvidia-fs driver is loaded, unless
+    ``CPPZARR_GDS`` says otherwise: ``gpu.io_rule.gds_in_use``)"""
     from petakit5d.core.threads import resolve_threads
     from petakit5d.gpu import io as gpu_io
     from petakit5d.gpu import io_rule
@@ -281,7 +281,7 @@ def _rule_check() -> dict[str, Any]:
     threads = resolve_threads(None)
     out: dict[str, Any] = {"mode": gpu_io.mode()}
     out.update(io_rule.describe(threads, gpu_io._cc()))
-    out["nvidia_fs_loaded"] = os.path.isdir("/sys/module/nvidia_fs")
+    out["nvidia_fs_loaded"] = io_rule.nvidia_fs_loaded()
     out["CPPZARR_GDS"] = os.environ.get("CPPZARR_GDS")
     return out
 

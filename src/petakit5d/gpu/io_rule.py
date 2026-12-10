@@ -35,8 +35,8 @@ zarr chunks carry the GPU compressor's bytes never depends on timings. LZW tiff 
 CPU writer's bytes either way (cpp-tiff's contract), so the rule always decides them.
 
 **The read guard** (``ReadGuard``): cpp-zarr's GPU reads are timed while GPUDirect Storage is in
-use (``gds_in_use``: ``CPPZARR_GDS=1``, or the ``nvidia_fs`` module loaded and ``CPPZARR_GDS`` not
-``0``, cpp-zarr's own rule), its stated purpose; other reads are not judged, so slow storage, which
+use (``gds_in_use``: cpp-zarr 1.9.0's rule, ``CPPZARR_GDS`` set to a number not 0, or unset and
+the nvidia-fs driver loaded), its stated purpose; other reads are not judged, so slow storage, which
 slows a CPU read as much, never turns GPU reads off. When ``GUARD_IN_A_ROW``
 in a row take longer than ``GUARD_FACTOR`` x the CPU read's estimate plus ``GUARD_SLACK`` s, the
 library's GPU reads go to the CPU for the rest of the process (``gpu.tiff``/``gpu.zarr`` print
@@ -315,22 +315,45 @@ def guard(lib: str) -> ReadGuard:
         return g
 
 
-NVIDIA_FS = "/sys/module/nvidia_fs"  # (the GPUDirect Storage kernel module, when loaded)
+# the file the nvidia-fs driver (GPUDirect Storage) makes; cpp-zarr 1.9.0 looks for it
+NVIDIA_FS = "/proc/driver/nvidia-fs/version"
+
+
+def _atoi(s: str) -> int:
+    """C's ``atoi``: leading white space, an optional sign, the leading digits; else 0"""
+    i, n = 0, len(s)
+    while i < n and s[i] in " \t\n\v\f\r":
+        i += 1
+    sign = 1
+    if i < n and s[i] in "+-":
+        sign = -1 if s[i] == "-" else 1
+        i += 1
+    j = i
+    while j < n and "0" <= s[j] <= "9":
+        j += 1
+    return sign * int(s[i:j]) if j > i else 0
+
+
+def nvidia_fs_loaded() -> bool:
+    """whether the nvidia-fs driver is loaded (its version file readable), as cpp-zarr checks"""
+    import os
+
+    return os.access(NVIDIA_FS, os.R_OK)
 
 
 def gds_in_use() -> bool:
-    """whether cpp-zarr's GPU reads go through cuFile (GPUDirect Storage), by cpp-zarr's own rule:
-    ``CPPZARR_GDS=1`` forces it, ``0`` turns it off, else where the ``nvidia_fs`` kernel module is
-    loaded (cpp-zarr has no call that says it; a node with the module but without a cuFile
-    library guards reads that don't need it, which costs nothing on a normal read)"""
+    """whether cpp-zarr 1.9.0 reads through cuFile (GPUDirect Storage), by its rule: with
+    ``CPPZARR_GDS`` set and not empty, where C's ``atoi`` of it is not 0 ("1", "01", "2", "-1",
+    "1.0": on; "0", "yes", "true", "on", "0x1": off); else where the nvidia-fs driver's version
+    file is readable. cpp-zarr also needs cuFile to load, which the port can't see (cpp-zarr has
+    no call that reports it): without it the guard judges reads that don't use GDS, which only
+    costs the guard's protection against slow storage there, never results"""
     import os
 
-    v = os.environ.get("CPPZARR_GDS", "").strip()
-    if v == "1":
-        return True
-    if v == "0":
-        return False
-    return os.path.isdir(NVIDIA_FS)
+    v = os.environ.get("CPPZARR_GDS")
+    if v:
+        return _atoi(v) != 0
+    return nvidia_fs_loaded()
 
 
 def released(lib: str, seconds: float | None) -> None:

@@ -185,11 +185,14 @@ were written. Zarr results always have the CPU writer's metadata and voxels, but
 carry the GPU compressor's chunk bytes ([The files](#the-files)) depends on the decisions, so it
 can differ between runs and between the results of one dataset. Where the chunk bytes must be
 the same from run to run, use `read` or `off` (always the CPU writer's). `on` writes the GPU
-compressor's bytes as a rule, but not always: a result is still written by the CPU writer when the GPU has no memory for its write, after a failed GPU write, or after a repeated allocation error (the memory check depends on what else the
-GPU holds at that moment, so on a GPU of 12-16 GB this can differ between runs).
+compressor's bytes as a rule, but not always: a result is still written by the CPU writer when
+the GPU has no memory for its write, after a failed GPU write, or after a repeated allocation
+error (the memory check depends on what else the GPU holds at that moment, so on a GPU of
+12-16 GB this can differ between runs).
 
-**The read guard.** While cpp-zarr reads through GPUDirect Storage (below: `CPPZARR_GDS=1`, or
-the `nvidia_fs` module loaded and `CPPZARR_GDS` not `0`), its GPU reads are timed. When two in a
+**The read guard.** While cpp-zarr reads through GPUDirect Storage (below: `CPPZARR_GDS` set to
+a number other than 0, or, with it unset or empty, the nvidia-fs driver loaded), its GPU reads
+are timed. When two in a
 row take more than three times as long as a CPU read of the file is estimated to take (with its
 copy to the GPU) plus 0.3 s, zarr files are read on the CPU for the rest of the process, with one
 printed line. This applies under `auto`, `on` and `read`, not under `required`. Without GPUDirect
@@ -198,12 +201,16 @@ it never turns GPU reads off. For the demo tile at 16 threads the bound is 0.89 
 beside the decon took 0.2 s on an A100.
 
 **GPUDirect Storage.** cpp-zarr reads stored chunks straight into GPU memory with cuFile where
-the `nvidia_fs` kernel module is loaded (`CPPZARR_GDS=1` forces it, `0` turns it off); writes and
-cpp-tiff never use it. It changes only the read side (no host read of the files; the bytes come
-past the page cache), so it can help cold reads from fast storage and slow down files already in
-the page cache. None of it has been measured: no GPU node the port is tested on has `nvidia_fs`.
-The [self-test](#checking-a-gpu-environment) shows whether the module is loaded, the setting and
-whether the read guard is active (`gds_in_use`).
+the nvidia-fs driver is loaded (`/proc/driver/nvidia-fs/version` readable) and cuFile loads.
+`CPPZARR_GDS` set and not empty decides instead: on where it reads as a number other than 0 (as
+C's `atoi`: `1`, `01`, `2` on; `0`, `yes`, `on`, `off` off). The port follows the same rule to
+know when to guard, but can't see whether cuFile loaded; without it, zarr reads are guarded
+although they don't use GPUDirect Storage, which costs nothing but the guard's tolerance of slow
+storage. Writes and cpp-tiff never use it. It changes only the read side (no host read of the
+files; the bytes come past the page cache), so it can help cold reads from fast storage and slow
+down files already in the page cache. None of it has been measured: no GPU node the port is
+tested on has the nvidia-fs driver. The [self-test](#checking-a-gpu-environment) shows whether
+it is loaded, the setting and whether the read guard is active (`gds_in_use`).
 
 The measured speeds of `auto`, `on`, `read` and `off` are in the release notes of the release
 that measured them.

@@ -342,19 +342,54 @@ def test_read_guard_never_trips_on_reads_beside_a_decon():
         assert g.note_gpu(TILE, s, 4) == ""
 
 
-@pytest.mark.parametrize(
-    ("env", "module", "want"),
-    [("1", False, True), ("1", True, True), ("0", True, False), ("", True, True),
-     ("", False, False), (" 0 ", True, False)],
-)  # fmt: skip
-def test_gds_in_use_follows_cpp_zarrs_rule(tmp_path, monkeypatch, env, module, want):
-    """CPPZARR_GDS=1 forces cuFile, 0 turns it off, else the nvidia_fs module decides"""
-    fs = tmp_path / "nvidia_fs"
-    if module:
-        fs.mkdir()
+# (CPPZARR_GDS's value -> whether cpp-zarr 1.9.0 turns GDS on: C's atoi of it is not 0; None:
+# unset)
+_GDS_ENV = {
+    "1": True, "01": True, "2": True, "-1": True, "1.0": True, " 1": True, "+3x": True,
+    "0": False, " 0 ": False, "yes": False, "true": False, "on": False, "off": False,
+    "no": False, "0x1": False, "  ": False, "-": False,
+}  # fmt: skip
+
+
+@pytest.mark.parametrize("driver", [True, False], ids=["driver", "no driver"])
+@pytest.mark.parametrize("env", [*_GDS_ENV, "", None])
+def test_gds_in_use_follows_cpp_zarrs_rule(tmp_path, monkeypatch, env, driver):
+    """cpp-zarr 1.9.0: CPPZARR_GDS set and not empty decides by C's atoi (not 0: on), whatever
+    the driver; unset or empty, the nvidia-fs driver's version file (readable) decides"""
+    fs = tmp_path / "version"
+    if driver:
+        fs.write_text("v2.20\n")
     monkeypatch.setattr(R, "NVIDIA_FS", str(fs))
-    monkeypatch.setenv("CPPZARR_GDS", env)
+    if env is None:
+        monkeypatch.delenv("CPPZARR_GDS", raising=False)
+    else:
+        monkeypatch.setenv("CPPZARR_GDS", env)
+    want = _GDS_ENV[env] if env else driver
     assert R.gds_in_use() is want
+    assert R.nvidia_fs_loaded() is driver
+
+
+def test_nvidia_fs_version_file_must_be_readable(tmp_path, monkeypatch):
+    if os.geteuid() == 0:
+        pytest.skip("root reads every file")
+    fs = tmp_path / "version"
+    fs.write_text("v2.20\n")
+    fs.chmod(0)
+    monkeypatch.setattr(R, "NVIDIA_FS", str(fs))
+    monkeypatch.delenv("CPPZARR_GDS", raising=False)
+    try:
+        assert not R.nvidia_fs_loaded() and not R.gds_in_use()
+    finally:
+        fs.chmod(0o600)
+
+
+@pytest.mark.parametrize(
+    ("text", "value"),
+    [("12", 12), ("  -7z", -7), ("+0", 0), ("", 0), ("x1", 0), ("\t\n 42", 42), ("- 1", 0),
+     ("007", 7), ("1e3", 1)],
+)  # fmt: skip
+def test_atoi_is_cs(text, value):
+    assert R._atoi(text) == value
 
 
 @pytest.mark.parametrize("mode", ["auto", "on", "read"])

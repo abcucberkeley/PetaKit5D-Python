@@ -251,17 +251,19 @@ result with the CPU writer (one printed line) while LZW tiff results, the CPU wr
 either way, keep the rule.
 
 **The read guard** (`gpu.io_rule.ReadGuard`): while GPUDirect Storage is in use
-(`gpu.io_rule.gds_in_use`, cpp-zarr's own rule: `CPPZARR_GDS=1`, or the `nvidia_fs` module loaded
-and `CPPZARR_GDS` not `0`; cpp-zarr has no call that reports it), cpp-zarr's GPU reads are timed;
+(`gpu.io_rule.gds_in_use`, cpp-zarr 1.9.0's rule: `CPPZARR_GDS` set and not empty with C's `atoi`
+of it not 0, else `/proc/driver/nvidia-fs/version` readable; cpp-zarr also needs cuFile to load,
+which the port can't see, and has no call that reports it), cpp-zarr's GPU reads are timed;
 two in a row longer than 3 times the CPU read's estimate (`bytes / (threads x 0.7 GB/s)` plus the
 upload at 8 GB/s) plus 0.3 s send its reads to the CPU for the process (one line; under `auto`,
 `on` and `read`, not under `required`). The bound is 0.89 s for the demo tile at 16 threads; a
 read-ahead beside the decon took 0.2 s on an A100. Other reads are not judged: the estimate is a
 decode rate, and on slow storage a CPU read is as slow as the GPU read, so judging them would
 turn GPU reads off for nothing (the review of 2026-12-09). It is there for GPUDirect Storage:
-cpp-zarr reads with cuFile where the `nvidia_fs` module is loaded (`CPPZARR_GDS` overrides), which removes the host file read but reads past the page cache, so it can help cold
-reads from fast storage and hurt files in the page cache. No GPU node here has `nvidia_fs`, so
-nothing of it is measured; the self-test's `"io_rule"` block shows the module and the setting.
+cpp-zarr reads with cuFile where the nvidia-fs driver is loaded (`CPPZARR_GDS` overrides),
+which removes the host file read but reads past the page cache, so it can help cold reads from
+fast storage and hurt files in the page cache. No GPU node here has the driver, so nothing of it
+is measured; the self-test's `"io_rule"` block shows the driver and the setting.
 
 ## Measurements
 
