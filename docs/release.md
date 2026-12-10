@@ -509,6 +509,10 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    nvCOMP installed and `PETAKIT5D_GPU_IO=required`, so that a file or result that should go
    through the GPU and fell back to the CPU fails them (with cpp-zarr 1.8.4 also
    `CPPZARR_GPU_TIMEOUT=600`: its clock counts the GPU work a read waits for first).
+   - **The GPU I/O speed check** (`off`, `on`, `read` and `auto`, by the standard method) is run
+     again after any change to `gpu/io.py`, `gpu/zarr.py`, `gpu/tiff.py`, `gpu/io_rule.py` or
+     `rl_gpu`'s post-processing since the last one: rc2's 0.45 s per file came from a fix round
+     after the last timing.
 4. **The wheels:** the wheel workflow's run for the release tag (or a `wheels-trial` run of the
    release commit) is green: every wheel of the matrix passes its test command
    and the checks; one Linux wheel installed into a fresh environment on another machine passes

@@ -17,6 +17,7 @@ the zarr read and write.
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -764,6 +765,12 @@ def gpu(monkeypatch):
     return H.gpu_setup(monkeypatch, H.zarr_usable)
 
 
+@pytest.fixture
+def gpu_any(monkeypatch):
+    """the GPU fixture without the need for nvCOMP"""
+    return H.gpu_setup(monkeypatch, gzarr.usable)
+
+
 def _no_nvcomp() -> bool:
     import cppzarr
 
@@ -1052,6 +1059,69 @@ def test_forked_child_after_a_zarr_read_ahead_prints_nothing(gpu, tmp_path):
     assert p.returncode == 0, p.stderr[-3000:]
     assert p.stderr == "", p.stderr[-3000:]
     assert "child ran" in p.stdout and "status 0 1 2" in p.stdout
+
+
+_NO_NVCOMP = """
+import io as _io, contextlib, json, os, sys
+import numpy as np
+from petakit5d import io
+from petakit5d.gpu import device, zarr as gzarr
+device.select_device()
+d = sys.argv[1]
+out = {"nvcomp": gzarr.nvcomp()[0], "usable": gzarr.usable()[0]}
+a = (np.arange(29 * 66 * 47, dtype=np.uint32) * 2654435761 % 65521).astype(np.uint16)
+a = a.reshape(29, 66, 47)
+plain = os.path.join(d, "plain.zarr")
+io.create_zarr(plain, data_size=a.shape, block_size=(16, 32, 32))
+z = json.load(open(os.path.join(plain, ".zarray")))
+z["compressor"] = None
+json.dump(z, open(os.path.join(plain, ".zarray"), "w"))
+io.write_zarr(a, plain, create=False)
+big = os.path.join(d, "big.zarr")
+io.create_zarr(big, data_size=a.shape, block_size=a.shape)
+z = json.load(open(os.path.join(big, ".zarray")))
+z["compressor"], z["dtype"] = None, ">u2"
+json.dump(z, open(os.path.join(big, ".zarray"), "w"))
+open(os.path.join(big, "0.0.0"), "wb").write(a.astype(">u2").tobytes())
+packed = os.path.join(d, "packed.zarr")
+io.write_zarr(a, packed, block_size=(16, 32, 32))
+os.environ["PETAKIT5D_GPU_IO"] = "required"
+for name, p in (("plain", plain), ("bigendian", big)):
+    t = gzarr.read_tile(p)
+    out[name] = t is not None and t.to_host().tobytes() == io.read_zarr(p).tobytes()
+os.environ["PETAKIT5D_GPU_IO"] = "auto"
+buf = _io.StringIO()
+with contextlib.redirect_stdout(buf):
+    out["packed_tile"] = gzarr.read_tile(packed) is not None
+out["packed_line"] = buf.getvalue()
+ok, why, failure = gzarr.write_usable()
+out["write"] = [ok, why, failure]
+print("RESULT " + json.dumps(out))
+"""
+
+
+@pytest.mark.gpu
+def test_gpu_reads_of_real_cpp_zarr_without_nvcomp(gpu_any, tmp_path):
+    """cpp-zarr 1.9 runs its GPU path without nvCOMP (CPPZARR_NVCOMP=0, a fresh process): the
+    port still reads uncompressed and big-endian arrays into GPU memory (the CPU read's values),
+    reads a compressed one on the CPU with one line, and writes no result from GPU memory"""
+    import cppzarr
+
+    if not hasattr(cppzarr, "gpu_nvcomp_version"):
+        pytest.skip("this cpp-zarr needs nvCOMP for its GPU path (1.8)")
+    env = dict(os.environ, CPPZARR_NVCOMP="0", PETAKIT5D_GPU_IO_MIN_BYTES="0")
+    p = subprocess.run(
+        [sys.executable, "-W", "ignore", "-c", _NO_NVCOMP, str(tmp_path)],
+        capture_output=True, text=True, env=env, timeout=300,
+    )  # fmt: skip
+    assert p.returncode == 0, p.stderr[-3000:]
+    line = [x for x in p.stdout.splitlines() if x.startswith("RESULT ")]
+    r = json.loads(line[-1][7:])
+    assert r["nvcomp"] is None and r["usable"], r
+    assert r["plain"] and r["bigendian"], r
+    assert not r["packed_tile"] and "no nvCOMP" in r["packed_line"], r
+    assert r["packed_line"].count("read on the CPU") == 1, r
+    assert r["write"][0] is False and "nvCOMP" in r["write"][1] and r["write"][2], r
 
 
 @pytest.mark.gpu

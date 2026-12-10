@@ -477,7 +477,7 @@ def decon_zarr_block(
             return True, None
         return False, read(i, nt, True)
 
-    def write(i: int, out: np.ndarray, nt: int | None) -> None:
+    def write(i: int, out: np.ndarray, nt: int | None, timed: bool = True) -> None:
         ob = [int(v) for v in out_boxes[i]]
         if is_result(out):
             # a result in GPU memory: written from there (its MIPs taken there), else from a
@@ -494,8 +494,9 @@ def decon_zarr_block(
                     out.drop()
         tw = time.perf_counter()
         write_zarr(out, decon_fullpath, bbox=ob, create=False, num_threads=nt)
-        if use_gpu:
-            # (the CPU writer's time: a timing for auto's write rule)
+        if use_gpu and timed:
+            # (the CPU writer's time: a timing for auto's write rule; not an empty batch's
+            # zeros, which write faster than data)
             from petakit5d.core.threads import resolve_threads
             from petakit5d.gpu import io as gpu_io
 
@@ -627,12 +628,12 @@ def decon_zarr_block(
                     out = out.copy()
                 del in_batch
             if writer is None:
-                write(i, out, None)
+                write(i, out, None, not empty)
             else:
                 # the batch before is written first (a failed write fails the task here)
                 if behind is not None:
                     behind.result()
-                behind, behind_bi = writer.submit(write, i, out, wt), bi
+                behind, behind_bi = writer.submit(write, i, out, wt, not empty), bi
             del out
             print(f"Elapsed time is {time.perf_counter() - tb:f} seconds.", flush=True)
             # the task may have been finished by another job: look for the flag every five

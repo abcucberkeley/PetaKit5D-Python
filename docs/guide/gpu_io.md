@@ -28,8 +28,8 @@ with `use_gpu` True, or left at None when a GPU is usable), with the method `'om
   (`save_3d_stack`), a volume of 64 MiB or more, and nothing after the decon needs it in host
   memory: a zarr result by cpp-zarr, a tiff result (LZW, the default) by cpp-tiff. Under the
   default `auto` it is, when the write rule expects that to save time
-  ([How `auto` decides](#how-auto-decides)); under `on` always. Its MIPs are then taken on the
-  GPU.
+  ([How `auto` decides](#how-auto-decides)); under `on` wherever the write can run. Its MIPs
+  are then taken on the GPU.
 - **Results needed in host memory go the CPU way**: with the deskew or rotation after the decon
   (`deskew`, `rotate`, the DSR results), with an eroded mask file (`erode_maskfile`, and the
   first time point's mask that `save_maskfile` makes), and single results (`save_16bit=False`).
@@ -92,7 +92,7 @@ unused. nvCOMP comes under NVIDIA's license, as the CUDA libraries of the `gpu` 
 | Value | Reads | Writes |
 |---|---|---|
 | `auto` (the default; also when unset or empty) | on the GPU where the rules above hold | from GPU memory where the rules above hold and the write rule expects a gain ([How `auto` decides](#how-auto-decides)) |
-| `on` | as `auto` | from GPU memory wherever the rules above hold (no write rule; a failure falls back to the CPU as under `auto`) |
+| `on` | as `auto` | from GPU memory wherever the rules above hold (no write rule); as under `auto`, a result without GPU memory for its write, or after a failed GPU write, is the CPU writer's |
 | `read` | on the GPU where the rules hold | the CPU writers: every file is the CPU path's, byte for byte |
 | `off` (also `0`, `false`) | on the CPU | on the CPU (as in 1.0.0rc1) |
 | `required` | a file the rules take must be read on the GPU | a result the rules take must be written from GPU memory |
@@ -152,11 +152,17 @@ estimates both ways for each result:
 
 A result is written from GPU memory when the time it is expected to save over the results left,
 less a 10% margin, is more than the one-time cost. Once a call writes from GPU memory it stays
-there until its writes are more than 10% slower than the CPU way, so timings that differ by
-noise never flip it back and forth. With no estimate for the GPU, the first result is the CPU
-writer's, and once that was timed (and three results or more are left) one result is written
-from GPU memory to time it; the timings decide from then on. Without timings and without an
-estimate for the GPU the results are the CPU writer's, as under `read`.
+there until its writes take more than 1.11 times as long as the CPU way (the same 10% margin),
+so timings that differ by noise never flip it back and forth. With no estimate for the GPU, the
+first result is the CPU writer's, and once that was timed (and three results or more are left)
+one result is written from GPU memory to time it; the timings decide from then on. Without
+timings and without an estimate for the GPU the results are the CPU writer's, as under `read`.
+
+In a block task with GPU reads and writes, each batch's write runs beside the next batch's decon,
+so a batch is decided before the batch before it has been written and timed. The first decisions
+therefore come one batch later than in a call of files: the first two batches can be the CPU
+writer's before the trial (two printed lines either way), and the batch after the trial stays on
+the GPU until the trial's time is known.
 
 So a call of one file at 16 threads usually writes with the CPU writer (the one-time cost is not
 recovered), a call of several files on an A100 writes from GPU memory, and on a GPU whose writes
@@ -168,32 +174,36 @@ The decision is printed once per format at a process's first decision and again 
 changes, for example:
 
 ```
-GPU I/O: zarr results are written by the CPU writer (0.14 s from GPU memory against 0.10 s by the CPU writer on 16 threads, 4 results left, 0.35 s of one-time costs); PETAKIT5D_GPU_IO=on or off overrides.
+GPU I/O: zarr results are written by the CPU writer (0.14 s from GPU memory against 0.10 s by the CPU writer on 16 threads, 4 results left, 0.35 s of one-time costs); PETAKIT5D_GPU_IO=on, read or off overrides.
 ```
 
-`PETAKIT5D_GPU_IO=on` writes every result from GPU memory (where the rules above hold), `read`
-or `off` none.
+`PETAKIT5D_GPU_IO=on` writes results from GPU memory wherever the rules above hold and the write
+can run, `read` or `off` none.
 
 **What `auto` means for the files.** Tiff results are the CPU writer's bytes whichever way they
 were written. Zarr results always have the CPU writer's metadata and voxels, but which of them
 carry the GPU compressor's chunk bytes ([The files](#the-files)) depends on the decisions, so it
 can differ between runs and between the results of one dataset. Where the chunk bytes must be
-the same from run to run, use `on` (always the GPU compressor's) or `read` (always the CPU
-writer's).
+the same from run to run, use `read` or `off` (always the CPU writer's). `on` writes the GPU
+compressor's bytes as a rule, but not always: a result is still written by the CPU writer when the GPU has no memory for its write, after a failed GPU write, or after a repeated allocation error (the memory check depends on what else the
+GPU holds at that moment, so on a GPU of 12-16 GB this can differ between runs).
 
-**The read guard.** Every GPU read is timed. When two in a row take more than three times as long
-as a CPU read of the file is estimated to take (with its copy to the GPU) plus 0.3 s, that
-library's files are read on the CPU for the rest of the process, with one printed line. On every
-path measured a GPU read is far below that bound (a read beside the decon of the demo tile:
-0.2 s against a bound of 0.8 s at 16 threads on an A100); the guard is there for a GPU read that
-crawls, such as GPUDirect Storage on storage it doesn't suit. It is off under `required`.
+**The read guard.** While cpp-zarr reads through GPUDirect Storage (below: `CPPZARR_GDS=1`, or
+the `nvidia_fs` module loaded and `CPPZARR_GDS` not `0`), its GPU reads are timed. When two in a
+row take more than three times as long as a CPU read of the file is estimated to take (with its
+copy to the GPU) plus 0.3 s, zarr files are read on the CPU for the rest of the process, with one
+printed line. This applies under `auto`, `on` and `read`, not under `required`. Without GPUDirect
+Storage, and for tiff files always, no read is judged: slow storage slows a CPU read as much, so
+it never turns GPU reads off. For the demo tile at 16 threads the bound is 0.89 s; a GPU read
+beside the decon took 0.2 s on an A100.
 
 **GPUDirect Storage.** cpp-zarr reads stored chunks straight into GPU memory with cuFile where
 the `nvidia_fs` kernel module is loaded (`CPPZARR_GDS=1` forces it, `0` turns it off); writes and
 cpp-tiff never use it. It changes only the read side (no host read of the files; the bytes come
 past the page cache), so it can help cold reads from fast storage and slow down files already in
 the page cache. None of it has been measured: no GPU node the port is tested on has `nvidia_fs`.
-The [self-test](#checking-a-gpu-environment) shows whether the module is loaded and the setting.
+The [self-test](#checking-a-gpu-environment) shows whether the module is loaded, the setting and
+whether the read guard is active (`gds_in_use`).
 
 The measured speeds of `auto`, `on`, `read` and `off` are in the release notes of the release
 that measured them.
@@ -209,8 +219,9 @@ that measured them.
   chunk (about 0.08% larger in the measurements), the same bytes run after run and on Titan V,
   A100 and B200 GPUs with nvCOMP 6.1.0.15. Every zarr reader (the port, MATLAB PetaKit5D,
   zarr-python) reads the same voxels; the port's tests compare zarr outputs by voxels and
-  metadata. `PETAKIT5D_GPU_IO=read` keeps the CPU writer's bytes, `on` the GPU compressor's;
-  under `auto` a dataset's results can have either ([How `auto` decides](#how-auto-decides)).
+  metadata. `PETAKIT5D_GPU_IO=read` and `off` keep the CPU writer's bytes; under `auto`, and
+  under `on` where a write can't run from GPU memory, a dataset's results can have either
+  ([How `auto` decides](#how-auto-decides)).
 - The MIPs, the `decon_info` files and the block tasks' flags are the same either way.
 
 ## Failures and fallbacks
@@ -311,7 +322,9 @@ kernel and FFT round trips) with three blocks for the GPU reads and writes:
   (`cppzarr`, `cpptiff`) the estimates it starts from (`prior_cpu_rate_per_thread`,
   `prior_gpu_rate`, none where no speed was measured for this GPU, `prior_once_s`), its decision
   for a 0.9 GB result with 1 and with 8 results left before any timing (`left_1`, `left_8`), and
-  the read guard's bound for such a read (`read_guard_bound_s`); then `nvidia_fs_loaded` and
+  the read guard's bound for such a read (`read_guard_bound_s`, cpp-zarr only), the share of the
+  one-time cost counted as set-up in a first write (`first_setup_share`); `gds_in_use` (whether
+  the read guard judges cpp-zarr's reads); then `nvidia_fs_loaded` and
   `CPPZARR_GDS`, for GPUDirect Storage reads.
 
 The exit status is 0 when every check passes, 1 when one fails (a failed round trip among them)

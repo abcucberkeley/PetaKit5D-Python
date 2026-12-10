@@ -337,7 +337,9 @@ def _publish(write: Callable[[str], None], tmp: str, final: str, zarr: bool) -> 
     _move(tmp, final)
 
 
-def _write(data: np.ndarray, path: str, zarr: bool, block_size, threads: int) -> None:
+def _write(
+    data: np.ndarray, path: str, zarr: bool, block_size, threads: int, timed: bool = True
+) -> None:
     """the result as a zarr or an LZW tiff; a result in GPU memory (``gpu.io.DeviceResult``)
     written from there, or, where that fails, from a host copy by the CPU writer"""
     from petakit5d import io
@@ -352,8 +354,12 @@ def _write(data: np.ndarray, path: str, zarr: bool, block_size, threads: int) ->
         io.write_zarr(data, path, block_size=block_size, num_threads=threads)
     else:
         io.write_tiff(data, path, num_threads=threads)
-    # (the CPU writer's time: a timing for auto's write rule)
-    gpu_io.note_cpu_write("cppzarr" if zarr else "cpptiff", data, time.perf_counter() - t0, threads)
+    # (the CPU writer's time: a timing for auto's write rule; not of a result that was never
+    # deconvolved, an all-zero tile, say, which writes faster than data)
+    if timed:
+        gpu_io.note_cpu_write(
+            "cppzarr" if zarr else "cpptiff", data, time.perf_counter() - t0, threads
+        )
 
 
 def _result_bytes(im_size, decon_bbox) -> int | None:
@@ -1239,6 +1245,7 @@ def rl_decon_file(
     err_mat = None
     iterations = None
     overlap_out = None
+    deconvolved = True  # (False: the result is the raw data, not timed for the write rule)
     if not exists[0]:
         if n_iter > 0 and _any_nonzero(raw):
             print(f"Deconvolution for frame {input_fn} with {method} Method ...", flush=True)
@@ -1298,6 +1305,7 @@ def rl_decon_file(
             if use_mask_file:
                 decon = _apply_mask_file(decon, str(erode_maskfile), t)
         else:
+            deconvolved = False
             decon = raw.to_host() if is_tile(raw) else raw
             if decon_bbox is not None and len(decon_bbox) > 0:
                 decon = _crop(decon, decon_bbox)
@@ -1407,7 +1415,12 @@ def rl_decon_file(
         _save_mip(decon, f"{decon_path}/MIPs/{fsname}_MIP_z.tif", mip_axis)
     if save3[0]:
         tmp = f"{output_fn[:-4]}_{uuid}{ext}"
-        _publish(lambda p: _write(decon, p, save_zarr, block_size, t), tmp, output_fn, save_zarr)
+        _publish(
+            lambda p: _write(decon, p, save_zarr, block_size, t, deconvolved),
+            tmp,
+            output_fn,
+            save_zarr,
+        )
     if is_result(decon):
         # (a direct caller gets the host copy, made after the write; decon_file none)
         from petakit5d.gpu import io as gpu_io

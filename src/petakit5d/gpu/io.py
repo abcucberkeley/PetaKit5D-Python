@@ -18,8 +18,10 @@ memory checks use it; nothing else does, and no parameter changes.
   else an error (``GPUTiffReadError``, ``GPUZarrReadError``, ``GPUWriteError``; all
   ``GPUIORequiredError``).
 
-In every mode but ``required`` the GPU reads are timed (``gpu.io_rule``'s read guard): two in a
-row far slower than a CPU read would be send the library's reads to the CPU for the process.
+While cpp-zarr reads through GPUDirect Storage (``gpu.io_rule.gds_in_use``), its GPU reads are
+timed in every mode but ``required`` (``gpu.io_rule``'s read guard, so also under ``read`` and
+``on``): two in a row far slower than a CPU read would be send its reads to the CPU for the
+process.
 
 ``PETAKIT5D_GPU_IO_MIN_BYTES`` (testing): another size bound for reads and writes, so that the
 GPU tests' small files go through the GPU too. An unknown value of either never stops a call: it
@@ -959,7 +961,7 @@ def plan_write(libname: str, nbytes: int, threads: int, n_left: int | None = Non
     if r.changed(p.gpu):
         where = "from GPU memory" if p.gpu else "by the CPU writer"
         print(
-            f"GPU I/O: {what} are written {where} ({p.why}); {_ENV}=on or off overrides.",
+            f"GPU I/O: {what} are written {where} ({p.why}); {_ENV}=on, read or off overrides.",
             flush=True,
         )
     return p.gpu
@@ -984,10 +986,15 @@ def note_cpu_write(libname: str, data: Any, seconds: float, threads: int) -> Non
 def read_timed(mod: Any, libname: str, nbytes: int, seconds: float, threads: int) -> None:
     """a GPU read of ``libname`` (``mod``: gpu.tiff or gpu.zarr) of ``nbytes`` took
     ``seconds`` with ``threads`` host threads: the read guard's timing; when it trips, the
-    library's GPU reads are off for the process (one printed line). Not under ``required``."""
-    if mode() == "required":
+    library's GPU reads are off for the process (one printed line). Only cpp-zarr's reads while
+    GPUDirect Storage is in use (``gpu.io_rule.gds_in_use``: the guard's purpose; slow storage
+    slows a CPU read as much); not under ``required``."""
+    if mode() == "required" or libname != "cppzarr":
         return
     from petakit5d.gpu import io_rule
+
+    if not io_rule.gds_in_use():
+        return
 
     why = io_rule.guard(libname).note_gpu(nbytes, seconds, threads)
     if why and not mod._off:

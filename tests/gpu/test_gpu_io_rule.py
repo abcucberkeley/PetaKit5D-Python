@@ -103,7 +103,7 @@ def test_unknown_gpu_cpu_then_one_trial_then_either_way(gpu_s, then):
     r.note_cpu(TILE, 0.30, 16)
     p = r.plan(TILE, 16, 7, 90)
     assert p.gpu and p.trial
-    r.note_gpu(TILE, gpu_s + R.FIRST_SETUP * R.PRIOR_ONCE["cppzarr"])
+    r.note_gpu(TILE, gpu_s + R.FIRST_SETUP["cppzarr"] * R.PRIOR_ONCE["cppzarr"])
     p = r.plan(TILE, 16, 6, 90)
     assert p.gpu is then and not p.trial
 
@@ -113,10 +113,30 @@ def test_trial_needs_three_results_left_and_happens_once():
     r.note_cpu(TILE, 0.30, 16)
     assert not r.plan(TILE, 16, R.TRY_MIN_LEFT - 1, None).gpu
     assert r.plan(TILE, 16, R.TRY_MIN_LEFT, None).trial
+    p = r.plan(TILE, 16, 9, None)  # (the trial not timed yet: one plan bridged on the GPU)
+    assert p.gpu and not p.trial
     # (no write was timed after it, the write fell back, say: no second trial)
     for left in (8, 7, 6):
         p = r.plan(TILE, 16, left, None)
         assert not p.gpu and not p.trial
+
+
+def test_trial_in_flight_stays_on_the_gpu_for_one_plan():
+    """the overlapped block loop plans the next batch before the trial's write is timed: that
+    plan stays on the GPU (no flip back); without a timing after it, the CPU writer"""
+    r = _rule()
+    r.note_cpu(TILE, 0.30, 16)
+    assert r.plan(TILE, 16, 8, None).trial
+    p = r.plan(TILE, 16, 7, None)
+    assert p.gpu and not p.trial and "not timed yet" in p.why
+    p = r.plan(TILE, 16, 6, None)  # (the trial was written by the CPU writer after all)
+    assert not p.gpu
+    r = _rule()
+    r.note_cpu(TILE, 0.30, 16)
+    assert r.plan(TILE, 16, 8, None).trial
+    r.note_gpu(TILE, 0.15 + 0.245)  # (timed in time: the timing decides)
+    p = r.plan(TILE, 16, 7, None)
+    assert p.gpu and "not timed yet" not in p.why
 
 
 def test_no_cpu_timing_and_no_prior_is_reads_behaviour():
@@ -322,8 +342,41 @@ def test_read_guard_never_trips_on_reads_beside_a_decon():
         assert g.note_gpu(TILE, s, 4) == ""
 
 
+@pytest.mark.parametrize(
+    ("env", "module", "want"),
+    [("1", False, True), ("1", True, True), ("0", True, False), ("", True, True),
+     ("", False, False), (" 0 ", True, False)],
+)  # fmt: skip
+def test_gds_in_use_follows_cpp_zarrs_rule(tmp_path, monkeypatch, env, module, want):
+    """CPPZARR_GDS=1 forces cuFile, 0 turns it off, else the nvidia_fs module decides"""
+    fs = tmp_path / "nvidia_fs"
+    if module:
+        fs.mkdir()
+    monkeypatch.setattr(R, "NVIDIA_FS", str(fs))
+    monkeypatch.setenv("CPPZARR_GDS", env)
+    assert R.gds_in_use() is want
+
+
+@pytest.mark.parametrize("mode", ["auto", "on", "read"])
+def test_read_guard_judges_only_cpp_zarr_reads_through_gds(monkeypatch, mode):
+    """slow storage slows a CPU read as much: without GPUDirect Storage, and for cpp-tiff
+    always, no GPU read is judged, however slow"""
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", mode)
+    monkeypatch.setattr(R, "gds_in_use", lambda: False)
+    for _ in range(5):
+        gio.read_timed(gzarr, "cppzarr", TILE, 100.0, 8)
+    monkeypatch.setattr(R, "gds_in_use", lambda: True)
+    for _ in range(5):
+        gio.read_timed(gtiff, "cpptiff", TILE, 100.0, 8)
+    assert gzarr._off == "" and gtiff._off == "" and R._guards == {}
+    gio.read_timed(gzarr, "cppzarr", TILE, 100.0, 8)
+    gio.read_timed(gzarr, "cppzarr", TILE, 100.0, 8)
+    assert "GPU reads in a row" in gzarr._off
+
+
 def test_read_timed_turns_the_librarys_reads_off_with_one_line(monkeypatch, capsys):
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setattr(R, "gds_in_use", lambda: True)
     b = R.guard("cppzarr").bound(TILE, 8)
     gio.read_timed(gzarr, "cppzarr", TILE, b + 1, 8)
     assert gzarr._off == ""
@@ -337,9 +390,10 @@ def test_read_timed_turns_the_librarys_reads_off_with_one_line(monkeypatch, caps
 
 def test_read_guard_is_off_under_required(monkeypatch):
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "required")
+    monkeypatch.setattr(R, "gds_in_use", lambda: True)
     for _ in range(5):
-        gio.read_timed(gtiff, "cpptiff", TILE, 100.0, 8)
-    assert gtiff._off == "" and R._guards == {}
+        gio.read_timed(gzarr, "cppzarr", TILE, 100.0, 8)
+    assert gzarr._off == "" and R._guards == {}
 
 
 # ---------------------------------------------------------------------------------------------
@@ -382,7 +436,7 @@ def test_line_printed_at_the_first_decision_and_at_each_change(monkeypatch, caps
     assert not gio.plan_write("cppzarr", TILE, 16, 8)
     out = capsys.readouterr().out
     assert out.count("GPU I/O:") == 1 and "zarr results are written by the CPU writer" in out
-    assert "PETAKIT5D_GPU_IO=on or off overrides" in out and "8 results left" in out
+    assert "PETAKIT5D_GPU_IO=on, read or off overrides" in out and "8 results left" in out
     assert not gio.plan_write("cppzarr", TILE, 16, 7)
     assert capsys.readouterr().out == ""
     R.rule("cppzarr").note_cpu(TILE, 0.18, 16)
@@ -465,6 +519,8 @@ def test_describe_for_the_self_test():
     assert d["cppzarr"]["left_8"].startswith("GPU") and d["cppzarr"]["left_1"].startswith("CPU")
     assert d["cpptiff"]["prior_gpu_rate"] is None
     assert d["cpptiff"]["left_8"].startswith("CPU")
+    assert d["cpptiff"]["read_guard_bound_s"] is None and d["cppzarr"]["read_guard_bound_s"] > 0
+    assert d["cppzarr"]["first_setup_share"] == R.FIRST_SETUP["cppzarr"]
     d = R.describe(16, None)
     assert d["cppzarr"]["left_8"].startswith("CPU")
 
@@ -608,9 +664,36 @@ def test_decon_file_with_an_existing_prior_starts_on_the_gpu(tmp_path, monkeypat
     assert log == ["gpu"] * 4
 
 
-def test_block_task_cpu_then_trial_then_gpu(tmp_path, monkeypatch, capsys):
-    """a block task (the sequential loop): the first batch by the CPU writer, the second a trial
-    from GPU memory, the rest from GPU memory; the CPU task's result"""
+def _cpu_timings(monkeypatch):
+    """the CPU writes timed for the rule (bytes), every result written by the CPU writer"""
+    got = []
+    real = gio.note_cpu_write
+    monkeypatch.setattr(gio, "plan_write", lambda *a, **k: False)
+
+    def spy(lib, data, seconds, threads):
+        got.append(int(data.nbytes))
+        real(lib, data, seconds, threads)
+
+    monkeypatch.setattr(gio, "note_cpu_write", spy)
+    return got
+
+
+def test_results_never_deconvolved_are_not_timed(tmp_path, monkeypatch):
+    """an all-zero tile skips the decon and writes much faster than data: not a timing"""
+    zero = lambda k: np.zeros(H.IM, np.uint16) if k == 2 else H.frame(k)  # noqa: E731
+    fns = H.make(tmp_path, 3, zero)
+    _clocked(monkeypatch, 10.0, 3.0)
+    got = _cpu_timings(monkeypatch)
+    _decon_file_gpu(monkeypatch, fns, str(tmp_path / "gpu"), str(tmp_path), save_zarr=True)
+    assert len(got) == 2 and len(R.rule("cppzarr").cpu[F._threads()]) == 2
+
+
+@pytest.mark.parametrize("loop", ["sequential", "overlapped"])
+def test_block_task_cpu_then_trial_then_gpu(tmp_path, monkeypatch, capsys, loop):
+    """a block task: the first batch by the CPU writer, then a trial from GPU memory, the rest
+    from GPU memory, never back; two printed lines; the CPU task's result. The overlapped loop
+    (reader and writer threads) plans a batch before the batch before it is written and timed,
+    so the trial can come one batch later there"""
     from petakit5d.decon.large import border_psf, border_size, in_place_batches
 
     shape = (48, 96, 80)
@@ -653,14 +736,66 @@ def test_block_task_cpu_then_trial_then_gpu(tmp_path, monkeypatch, capsys):
         )
 
     monkeypatch.setattr(B._GPUIO, "__init__", init)
-    monkeypatch.setattr(B, "_overlap_threads", lambda use_gpu: None)  # (the sequential loop)
+    if loop == "sequential":
+        monkeypatch.setattr(B, "_overlap_threads", lambda use_gpu: None)
+    else:
+        monkeypatch.setattr(B, "_overlap_threads", lambda use_gpu: (1, 1))
     monkeypatch.setattr(gio, "block_mips", lambda a, box, mbs, stream=None: None)
     del log[:]
     capsys.readouterr()
     res1, _ = run("gpu", True)
-    assert log == ["cpu", "gpu"] + ["gpu"] * (n - 2), log
+    if loop == "sequential":
+        assert log == ["cpu", "gpu"] + ["gpu"] * (n - 2), log
+    else:
+        k = log.index("gpu")
+        assert 1 <= k <= 2 and log[:k] == ["cpu"] * k and log[k:] == ["gpu"] * (n - k), log
     assert capsys.readouterr().out.count("GPU I/O:") == 2
     H.compare_trees(res0, res1, zarr_bytes=True)
+
+
+@pytest.mark.parametrize("loop", ["sequential", "overlapped"])
+def test_empty_batches_are_not_timed(tmp_path, monkeypatch, loop):
+    """a block task's batches outside the masks write zeros, much faster than data: not timings
+    (the batches in the masks are)"""
+    from petakit5d.decon import large as L
+    from petakit5d.decon.large import border_psf, border_size, in_place_batches
+
+    shape = (48, 96, 80)
+    os.makedirs(tmp_path / "data")
+    fn = str(tmp_path / "data" / "big.zarr")
+    io.write_zarr(H.frame(3, shape), fn, block_size=(16, 32, 32))
+    os.makedirs(tmp_path / "psf")
+    H.write_tiff(str(tmp_path / "psf" / "psf.tif"), H.psf())
+    psf = str(tmp_path / "psf" / "psf.tif")
+    out = tmp_path / "gpu"
+    os.makedirs(out / "flags")
+    p = border_psf(psf, str(out), psf_gen=True, deskew=False, skew_angle=-32.45, dz_psf=H.DZ,
+                   dz=H.DZ, threads=2)  # fmt: skip
+    ib, ob = in_place_batches(shape, (32, 64, 64), (16, 32, 32), border_size(p.shape, 0))
+    res = str(out / "res.zarr")
+    io.create_zarr(res, data_size=shape, block_size=(16, 32, 32), dtype="uint16")
+    _clocked(monkeypatch, 10.0, 3.0)
+    got = _cpu_timings(monkeypatch)
+
+    def init(self, use_gpu, method, decon_iter, uint16):
+        self.reads, self.writes, self.refuse = False, uint16, None
+        self.dev = self.stream = None
+
+    monkeypatch.setattr(B._GPUIO, "__init__", init)
+    monkeypatch.setattr(B, "_overlap_threads", lambda u: None if loop == "sequential" else (1, 1))
+    monkeypatch.setattr(L, "_use_masks", lambda m: ["(stand-in)"])
+    # (the batches whose x starts at 0 are outside the masks)
+    monkeypatch.setattr(L, "masks_empty", lambda masks, box, num_threads=None: box[2] == 0)
+    n = ib.shape[0]
+    full = [int(np.prod([b[q + 3] - b[q] for q in range(3)])) * 2 for b in ob if b[2] != 0]
+    assert 0 < len(full) < n
+    done = B.decon_zarr_block(
+        list(range(n)), fn, psf, res, str(out / "flags" / f"b_{n}.mat"), ib.tolist(),
+        ob.tolist(), H.XY, H.DZ, background=H.BG, dz_psf=H.DZ, decon_iter=2, rl_method="omw",
+        edge_erosion=0, use_gpu=True, mask_fullpaths=["(stand-in)"],
+    )  # fmt: skip
+    assert all(done)
+    assert sorted(got) == sorted(full), (got, full)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -774,6 +909,7 @@ def test_read_guard_sends_reads_to_the_cpu_on_a_gpu(gpu, tmp_path, monkeypatch, 
     monkeypatch.setattr(gzarr, "read_tile", spy)
     monkeypatch.setattr(F, "_gpu_reader", lambda path: spy if path.endswith(".zarr") else None)
     monkeypatch.setattr(R, "GUARD_SLACK", -1e9)
+    monkeypatch.setattr(R, "gds_in_use", lambda: True)  # (as on a node reading through GDS)
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "read")
     capsys.readouterr()
     rl.clear_otf_cache()

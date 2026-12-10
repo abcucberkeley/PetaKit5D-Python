@@ -53,8 +53,8 @@ path never fails a task that the CPU path would finish.
 
 `PETAKIT5D_GPU_IO`, one execution switch as `PETAKIT5D_FFT` is, read at each call: `auto` (default;
 reads where the rules hold, writes where they hold and the write rule of section 10 expects a
-gain), `on` (reads and writes wherever the rules hold, with `auto`'s fallbacks: `auto` before the
-`auto`), `read` (the reads, with the CPU writers: every file the
+gain), `on` (reads and writes wherever the rules hold, with `auto`'s fallbacks: what `auto` did
+before the write rule), `read` (the reads, with the CPU writers: every file the
 CPU path's), `off` (`0`, `false`) and `required` (tests and benchmarks: a file or result the rules
 take must go through the GPU, else `GPUTiffReadError`, `GPUZarrReadError` or `GPUWriteError`, all
 `GPUIORequiredError`, with identifiers `petakit5d:gpu:tiffReadRequired`,
@@ -224,8 +224,11 @@ the host), the one-time cost of GPU writes in a call (0.35 s for cpp-zarr, 0.30 
 until a first and a steady write and a release were timed; 0 once the call has written from GPU
 memory) and the results the call still writes (`decon_file`'s files from this one on, a block
 task's batches left, 1 for a direct `rl_decon_file` call). From GPU memory when `left x (c - g) x
-0.9 > once`. A call that writes from GPU memory stays there while `g x 0.9 < c`, so timings within
-10% never flip it. Without an estimate for the GPU: the CPU writer, and one trial write from GPU
+0.9 > once`. A call that writes from GPU memory stays there while `g x 0.9 < c` (until its writes
+take more than 1.11 times the CPU way), so noise never flips it. In a block task's overlapped
+loop a batch is planned before the batch before it is written and timed: the decisions come one
+batch later there, and the plan after the trial stays on the GPU until the trial is timed
+(`TRIAL_BRIDGE`). Without an estimate for the GPU: the CPU writer, and one trial write from GPU
 memory per process once a CPU write was timed and 3 results or more are left. One line per
 library is printed at the first decision and at each change.
 
@@ -239,18 +242,24 @@ priors.
 
 **What it costs.** Which zarr results carry the GPU compressor's bytes depends on the timings, so
 it can differ between runs and within a dataset; voxels and metadata are always the CPU writer's
-(section 9). `on`, `read` and `off` are the reproducible choices. Whether `auto` may do this is the
+(section 9). `read` and `off` are the reproducible choices; `on` writes the GPU compressor's bytes
+as a rule, but a result without GPU memory for its write (the memory check of section 7), after
+a failed GPU write or after a repeated allocation error is the CPU writer's, so on a GPU of
+12-16 GB its zarr bytes too can differ between runs. Whether `auto` may do this is the
 user's open question (U2): `gpu.io_rule.DETERMINISTIC_ZARR = True` makes `auto` write every zarr
 result with the CPU writer (one printed line) while LZW tiff results, the CPU writer's bytes
 either way, keep the rule.
 
-**The read guard** (`gpu.io_rule.ReadGuard`): every GPU read is timed; two in a row longer than 3
-times the CPU read's estimate (`bytes / (threads x 0.7 GB/s)` for zarr, `0.35 GB/s` for LZW, plus
-the upload at 8 GB/s) plus 0.3 s send that library's reads to the CPU for the process (one line;
-not under `required`). On the paths measured it never trips (a read-ahead of the demo tile beside
-the decon: 0.2 s against a bound of 0.8 s at 16 threads on an A100). It is there for GPUDirect
-Storage: cpp-zarr reads with cuFile where the `nvidia_fs` module is loaded (`CPPZARR_GDS`
-overrides), which removes the host file read but reads past the page cache, so it can help cold
+**The read guard** (`gpu.io_rule.ReadGuard`): while GPUDirect Storage is in use
+(`gpu.io_rule.gds_in_use`, cpp-zarr's own rule: `CPPZARR_GDS=1`, or the `nvidia_fs` module loaded
+and `CPPZARR_GDS` not `0`; cpp-zarr has no call that reports it), cpp-zarr's GPU reads are timed;
+two in a row longer than 3 times the CPU read's estimate (`bytes / (threads x 0.7 GB/s)` plus the
+upload at 8 GB/s) plus 0.3 s send its reads to the CPU for the process (one line; under `auto`,
+`on` and `read`, not under `required`). The bound is 0.89 s for the demo tile at 16 threads; a
+read-ahead beside the decon took 0.2 s on an A100. Other reads are not judged: the estimate is a
+decode rate, and on slow storage a CPU read is as slow as the GPU read, so judging them would
+turn GPU reads off for nothing (the review of 2026-12-09). It is there for GPUDirect Storage:
+cpp-zarr reads with cuFile where the `nvidia_fs` module is loaded (`CPPZARR_GDS` overrides), which removes the host file read but reads past the page cache, so it can help cold
 reads from fast storage and hurt files in the page cache. No GPU node here has `nvidia_fs`, so
 nothing of it is measured; the self-test's `"io_rule"` block shows the module and the setting.
 
@@ -328,7 +337,7 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
 
 - The default can change zarr results' chunk bytes (not their voxels or metadata), and under
   `auto` which results do depends on the timings (section 10); `read` and `off` keep the CPU
-  writer's, `on` always writes the GPU compressor's. Tiff files are unchanged.
+  writer's, `on` the GPU compressor's wherever the write can run. Tiff files are unchanged.
 - More GPU memory while a call runs and between the files of a call: GiB of the libraries'
   buffers outside CuPy's pool, and in block tasks a peak about 6 to 11 GiB higher in the measured
   settings; pinned host memory (about 0.3 GiB for a cpp-zarr read of the demo tile) counts in a
@@ -367,7 +376,9 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
 ## What is left
 
 - **The `gpu` extra with nvCOMP** (`nvidia-libnvcomp-cu12`, Linux x86-64 only), and a GPU lock file.
-- **`auto`'s priors** from the campaign on the three GPU models (section 10), and **U2**: whether
+- **`auto`'s priors** from the campaign on the three GPU models (section 10), the set-up share of a
+  first write per library (`FIRST_SETUP`: 0.7 for both now; measured lower for cpp-tiff on a Titan
+  V), and **U2**: whether
   `auto` keeps deciding zarr writes by timings or writes them with the CPU writer.
 - **Timings kept per host** (the cache folder) and a calibration command, so that one-file tasks
   start informed (up to 0.2 s a task at 4 threads on an A100).

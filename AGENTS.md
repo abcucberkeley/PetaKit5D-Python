@@ -80,7 +80,7 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
 - Use it: `gpu_job=True` in the deconvolution (`pk5d doc decon_dataset`), also with `parse_cluster=False`; it
   reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which the extra does not
   install: `pip install nvidia-libnvcomp-cu12==6.1.0.15`.
-- `auto` decides each write by the process's own timings, so zarr chunk bytes can vary run to run (`on`, `read`: never).
+- `auto` decides each write by the process's own timings, so zarr chunk bytes can vary run to run (`read`, `off`: never).
 - The extra pins cuFFT, which can conflict with PyTorch's CUDA wheels (`docs/release.md`, "The GPU extra").
 
 ### Threads and memory

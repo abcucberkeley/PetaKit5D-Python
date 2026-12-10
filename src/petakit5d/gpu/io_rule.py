@@ -21,7 +21,8 @@ tiff results). For the next result of ``n`` bytes, in seconds:
 - ``left``: the results the call still has to write, this one included.
 
 From GPU memory when ``left x (c - g) x MARGIN > once``; once the call writes from GPU memory it
-stays there while ``g x MARGIN < c`` (timings within 10% of each other never flip it; within a
+stays there while ``g x MARGIN < c`` (until its write takes more than 1.11 times the CPU way;
+within a
 call that has written from GPU memory, ``once`` is 0, so the way back needs ``g < c``). With
 ``g`` unknown: the CPU writer, and one trial write from GPU memory per process when a CPU write
 was timed and ``TRY_MIN_LEFT`` results or more are left. A wrong prior costs at most one
@@ -33,13 +34,15 @@ every zarr result with the CPU writer (``on`` and ``required`` still from GPU me
 zarr chunks carry the GPU compressor's bytes never depends on timings. LZW tiff results are the
 CPU writer's bytes either way (cpp-tiff's contract), so the rule always decides them.
 
-**The read guard** (``ReadGuard`` per library): every GPU read is timed; when ``GUARD_IN_A_ROW``
+**The read guard** (``ReadGuard``): cpp-zarr's GPU reads are timed while GPUDirect Storage is in
+use (``gds_in_use``: ``CPPZARR_GDS=1``, or the ``nvidia_fs`` module loaded and ``CPPZARR_GDS`` not
+``0``, cpp-zarr's own rule), its stated purpose; other reads are not judged, so slow storage, which
+slows a CPU read as much, never turns GPU reads off. When ``GUARD_IN_A_ROW``
 in a row take longer than ``GUARD_FACTOR`` x the CPU read's estimate plus ``GUARD_SLACK`` s, the
 library's GPU reads go to the CPU for the rest of the process (``gpu.tiff``/``gpu.zarr`` print
 one line). The estimate: ``n / (threads x PRIOR_CPU_READ_RATE) + n / DOWNLOAD_RATE`` (the CPU
-read and the upload). On the paths measured it never trips (a read-ahead beside the decon: 0.2 s
-against a bound of 0.8 s for the demo tile at 16 threads on an A100); a GPU read that crawls
-(GPUDirect Storage on a path that doesn't suit it, say) would.
+read and the upload). Bounds for the demo tile at 16 threads: 0.89 s (zarr); a read-ahead beside
+the decon took 0.2 s on an A100. A GDS read that crawls trips it.
 
 The constants are the planner's (G5, 2026-12-09; ``[I]`` where inferred): the campaign of the
 rule sets the priors.
@@ -58,9 +61,12 @@ DETERMINISTIC_ZARR = False
 MARGIN = 0.9  # (the GPU write must save more than once / 0.9 over the results left)
 KEEP = 3  # the median of the last KEEP timings
 TRY_MIN_LEFT = 3  # the results left for a trial write when no GPU write was timed or has a prior
-FIRST_SETUP = (
-    0.7  # the share of PRIOR_ONCE in a call's first write (its set-up; the rest is the release)
-)
+# the share of PRIOR_ONCE in a call's first write (its set-up; the rest is the release), per
+# library (G5's trial value for both; the campaign sets them)
+FIRST_SETUP = {"cppzarr": 0.7, "cpptiff": 0.7}
+# plans bridged on the GPU after the trial while its write is not timed yet (a block task's
+# overlapped loop plans the next batch before the writer thread has written the trial)
+TRIAL_BRIDGE = 1
 FIRST_FLOOR = 0.3  # a first write less its set-up counts at least this share of its time
 DOWNLOAD_RATE = 8e9  # the result's copy between GPU and host, bytes/s (A100 10.1, Titan V node 7.4)
 # the CPU writer's rate per thread, bytes/s: a fast host's (B200 node), so that the prior errs
@@ -115,6 +121,7 @@ class WriteRule:
     warm: bool = False  # this call has written from GPU memory (its set-up paid)
     staying: bool = False  # this call writes from GPU memory (stays while g < c)
     tried: bool = False  # the trial write was made
+    bridge: int = 0  # plans left that stay on the GPU while the trial's write is not timed
     said: bool | None = None  # the last decision printed
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
 
@@ -130,7 +137,8 @@ class WriteRule:
             return _median(self.gpu) * n
         if self.first is not None:
             s, nb = self.first
-            per = max(s - FIRST_SETUP * PRIOR_ONCE[self.lib], FIRST_FLOOR * s) / max(1, nb)
+            setup = FIRST_SETUP[self.lib] * PRIOR_ONCE[self.lib]
+            per = max(s - setup, FIRST_FLOOR * s) / max(1, nb)
             return per * n
         rate = PRIOR_GPU_RATE.get((self.lib, cc)) if cc is not None else None
         return None if rate is None else n / rate
@@ -144,7 +152,7 @@ class WriteRule:
             rel = (
                 _median(self.releases)
                 if self.releases
-                else (1 - FIRST_SETUP) * PRIOR_ONCE[self.lib]
+                else (1 - FIRST_SETUP[self.lib]) * PRIOR_ONCE[self.lib]
             )
             return setup + rel
         return PRIOR_ONCE[self.lib]
@@ -163,10 +171,19 @@ class WriteRule:
             g = self._gpu_s(n, cc)
             once = self._once()
             p = Plan(False, "", c, g, once, left, threads, timed)
-            if g is None:
+            if g is None and self.bridge > 0:
+                # (the trial's write is not timed yet: stay on the GPU rather than flip back)
+                self.bridge -= 1
+                p.gpu = True
+                p.why = (
+                    f"the first write from GPU memory is not timed yet, {left} result"
+                    f"{'s' if left != 1 else ''} left"
+                )
+            elif g is None:
                 p.trial = p.gpu = timed and left >= TRY_MIN_LEFT and not self.tried
                 if p.gpu:
                     self.tried = True
+                    self.bridge = TRIAL_BRIDGE
                     p.why = (
                         f"a first write from GPU memory, to time it, against {c:.2f} s by the CPU "
                         f"writer on {threads} threads, {left} results left"
@@ -179,8 +196,8 @@ class WriteRule:
                     )
             else:
                 if self.staying:
-                    # (on the GPU in this call: stays until its write is more than 1 / MARGIN
-                    # times the CPU way, so that timings within 10% never flip it)
+                    # (on the GPU in this call: stays while g x MARGIN < c, i.e. until its write
+                    # takes more than 1 / MARGIN (1.11) times the CPU way)
                     p.gpu = g * MARGIN < c
                 else:
                     p.gpu = left * (c - g) * MARGIN > once
@@ -216,6 +233,7 @@ class WriteRule:
         if nbytes <= 0 or seconds <= 0:
             return
         with self.lock:
+            self.bridge = 0
             if not self.warm:
                 self.first = (seconds, int(nbytes))
                 self.warm = True
@@ -232,6 +250,7 @@ class WriteRule:
                 del self.releases[:-KEEP]
             self.warm = False
             self.staying = False
+            self.bridge = 0
 
 
 @dataclass
@@ -296,6 +315,24 @@ def guard(lib: str) -> ReadGuard:
         return g
 
 
+NVIDIA_FS = "/sys/module/nvidia_fs"  # (the GPUDirect Storage kernel module, when loaded)
+
+
+def gds_in_use() -> bool:
+    """whether cpp-zarr's GPU reads go through cuFile (GPUDirect Storage), by cpp-zarr's own rule:
+    ``CPPZARR_GDS=1`` forces it, ``0`` turns it off, else where the ``nvidia_fs`` kernel module is
+    loaded (cpp-zarr has no call that says it; a node with the module but without a cuFile
+    library guards reads that don't need it, which costs nothing on a normal read)"""
+    import os
+
+    v = os.environ.get("CPPZARR_GDS", "").strip()
+    if v == "1":
+        return True
+    if v == "0":
+        return False
+    return os.path.isdir(NVIDIA_FS)
+
+
 def released(lib: str, seconds: float | None) -> None:
     """``lib``'s buffers were given back (``gpu.io.release``): its rule, if this process has one,
     pays the one-time cost again (see ``WriteRule.released``)"""
@@ -326,6 +363,7 @@ def describe(threads: int, cc: int | None) -> dict:
         "download_rate": DOWNLOAD_RATE,
         "threads": threads,
         "compute_capability": cc,
+        "gds_in_use": gds_in_use(),
     }
     n = 900_000_000
     for lib in ("cppzarr", "cpptiff"):
@@ -333,7 +371,11 @@ def describe(threads: int, cc: int | None) -> dict:
             "prior_cpu_rate_per_thread": PRIOR_CPU_RATE[lib],
             "prior_gpu_rate": PRIOR_GPU_RATE.get((lib, cc)) if cc is not None else None,
             "prior_once_s": PRIOR_ONCE[lib],
-            "read_guard_bound_s": round(ReadGuard(lib).bound(n, threads), 3),
+            "first_setup_share": FIRST_SETUP[lib],
+            # (the guard judges cpp-zarr's reads only, and only while GDS is in use)
+            "read_guard_bound_s": (
+                round(ReadGuard(lib).bound(n, threads), 3) if lib == "cppzarr" else None
+            ),
         }
         for left in (1, 8):
             p = WriteRule(lib).plan(n, threads, left, cc)  # (a new rule: the priors alone)
