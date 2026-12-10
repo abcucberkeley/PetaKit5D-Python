@@ -523,6 +523,42 @@ def test_allocation_failure_frees_its_out(tmp_path, monkeypatch):
     assert tiff.read_tile(fn) is None and log.gpu == 1 and gio._lost == []
 
 
+def test_cupys_out_of_memory_as_cpptiffs_gpu_error_is_an_allocation_error(tmp_path, monkeypatch):
+    """cpp-tiff 1.9.0 raises CuPy's out-of-memory error inside read_tiff(gpu=True) as its
+    GpuError (the wrapper's own conversion, used here): an allocation failure, so the read's out
+    is freed, nothing kept and the GPU read stays on"""
+    import cpptiff
+
+    wrappers = sys.modules.get("cpptiff.cpptiffwrappers")
+    conv = getattr(wrappers, "_gpu_library_call", None)
+    real = getattr(wrappers, "GpuError", None)
+    if not isinstance(real, type) or conv is None:
+        pytest.skip("this cpp-tiff has no GpuError (1.9.0 or newer has)")
+    monkeypatch.setattr(cpptiff, "GpuError", real)  # (the installed class, not the stand-in)
+
+    class OutOfMemoryError(MemoryError):
+        pass
+
+    OutOfMemoryError.__module__ = "cupy.cuda.memory"  # (as CuPy's: what the wrapper checks)
+
+    def alloc():
+        raise OutOfMemoryError(
+            "Out of memory allocating 1,073,741,824 bytes (allocated so far: 0 bytes)."
+        )
+
+    with pytest.raises(cpptiff.GpuError) as info:
+        conv("the CuPy array could not be made", alloc)
+    err = info.value
+    assert not err.work_may_still_run
+    assert gio.classify(cpptiff, err) == (False, False, False)
+    assert gio.is_alloc_error(err)
+    log = _gpu_read_stand_ins(monkeypatch, fail=err)
+    fns = make(tmp_path, 2)
+    assert tiff.read_tile(fns[0]) is None and gio._lost == [] and tiff._off == ""
+    assert log.released >= 1
+    assert tiff.read_tile(fns[1]) is None and log.gpu == 2  # (the GPU read still on)
+
+
 class _GpuError(RuntimeError):
     def __init__(self, text, work_may_still_run=False):
         super().__init__(text)

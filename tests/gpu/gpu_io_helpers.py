@@ -164,6 +164,39 @@ def hide_gpu(monkeypatch) -> None:
     monkeypatch.setattr(rl, "_gpu_device", lambda *a, **kw: None)
 
 
+class StandInGpuError(RuntimeError):
+    """the stand-in of cpp-tiff's and cpp-zarr's GpuError (1.9.0 on): ``work_may_still_run``
+    given, or read from the libraries' texts as cpp-tiff's own class does"""
+
+    def __init__(self, text, work_may_still_run=None):
+        super().__init__(text)
+        if work_may_still_run is None:
+            work_may_still_run = any(
+                t in text for t in ("its work may still write into out", "may still read the data")
+            )
+        self.work_may_still_run = work_may_still_run
+
+
+# the library semantics a stand-in test runs with unless it sets them itself: rc2's floor
+STAND_IN_SEMANTICS = "1.9"
+
+
+def library_semantics(monkeypatch, version: str) -> None:
+    """cpp-tiff's and cpp-zarr's failure semantics for a stand-in test, whatever is installed:
+    '1.9' gives both modules a GpuError (the stand-in), '1.8' takes it away (every error but an
+    allocation error then keeps its array)"""
+    import cpptiff
+    import cppzarr
+
+    for lib in (cpptiff, cppzarr):
+        if version == "1.8":
+            monkeypatch.delattr(lib, "GpuError", raising=False)
+        elif version == "1.9":
+            monkeypatch.setattr(lib, "GpuError", StandInGpuError, raising=False)
+        else:
+            raise ValueError(version)
+
+
 def gpu_setup(monkeypatch, usable):
     """the GPU tests' fixture: CuPy, a usable GPU, the GPU path of ``usable`` (else a skip, or a
     failure under PETAKIT5D_GPU_IO=required); the size bound off, ``required`` for ``auto``, and
