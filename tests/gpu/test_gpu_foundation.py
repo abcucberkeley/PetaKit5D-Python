@@ -53,7 +53,7 @@ def no_count_cache(monkeypatch):
 def test_import_imports_neither_cupy_nor_numpy():
     r = _python(
         "import sys\nimport petakit5d.gpu, petakit5d.gpu.device, petakit5d.gpu.kernels, "
-        "petakit5d.gpu.fft, petakit5d.gpu.memory, petakit5d.gpu.selftest\n"
+        "petakit5d.gpu.fft, petakit5d.gpu.memory, petakit5d.gpu.selftest, petakit5d.gpu.io_rule\n"
         'print(sorted(m for m in ("cupy", "numpy") if m in sys.modules))'
     )
     assert r.returncode == 0, r.stderr

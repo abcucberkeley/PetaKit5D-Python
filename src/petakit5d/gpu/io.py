@@ -5,14 +5,23 @@ memory checks use it; nothing else does, and no parameter changes.
 
 **Switch.** ``PETAKIT5D_GPU_IO``:
 
-- ``auto`` (default): tiles read into GPU memory and results written from it where the rules of
-  ``gpu.tiff`` and ``gpu.zarr`` hold;
+- ``auto`` (default): tiles read into GPU memory where the rules of ``gpu.tiff`` and
+  ``gpu.zarr`` hold; results written from it where those rules hold and ``gpu.io_rule``'s write
+  rule expects it to save time (from this process's own timings of its writes, priors before
+  them; one printed line per library at its first decision and at each change);
+- ``on``: reads as ``auto``, results written from GPU memory wherever the rules hold (no write
+  rule; fallbacks instead of ``required``'s errors);
 - ``read``: the reads as ``auto``, the results written by the CPU writers (every file the CPU
   path's, byte for byte);
 - ``off`` (``0``, ``false``): CPU reads and writes;
 - ``required`` (tests and benchmarks): a file or result the rules take must go through the GPU,
   else an error (``GPUTiffReadError``, ``GPUZarrReadError``, ``GPUWriteError``; all
   ``GPUIORequiredError``).
+
+While cpp-zarr reads through GPUDirect Storage (``gpu.io_rule.gds_in_use``), its GPU reads are
+timed in every mode but ``required`` (``gpu.io_rule``'s read guard, so also under ``read`` and
+``on``): two in a row far slower than a CPU read would be send its reads to the CPU for the
+process.
 
 ``PETAKIT5D_GPU_IO_MIN_BYTES`` (testing): another size bound for reads and writes, so that the
 GPU tests' small files go through the GPU too. An unknown value of either never stops a call: it
@@ -68,6 +77,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any
 
@@ -84,9 +94,11 @@ __all__ = [
     "is_result",
     "is_tile",
     "mode",
+    "plan_write",
     "release",
     "releases_after",
     "result_sink",
+    "results_left",
     "retire",
     "write_region",
     "write_result",
@@ -157,25 +169,27 @@ def warn_once(key: str, text: str) -> None:
 
 
 def mode() -> str:
-    """'auto', 'read', 'off' or 'required' from PETAKIT5D_GPU_IO; another value warns once and
-    is 'auto'"""
+    """'auto', 'on', 'read', 'off' or 'required' from PETAKIT5D_GPU_IO; another value warns
+    once and is 'auto'"""
     v = os.environ.get(_ENV, "").strip().lower()
     if v in ("", "auto"):
         return "auto"
     if v in ("off", "0", "false"):
         return "off"
-    if v in ("required", "read"):
+    if v in ("required", "read", "on"):
         return v
     warn_once(
         f"mode={v}",
-        f"{_ENV}={v!r} is not 'auto', 'read', 'off' (or 0, false) or 'required': 'auto' is used",
+        f"{_ENV}={v!r} is not 'auto', 'on', 'read', 'off' (or 0, false) or 'required': 'auto' is "
+        "used",
     )
     return "auto"
 
 
 def writes_on() -> bool:
-    """whether results may be written from GPU memory (``auto`` and ``required``)"""
-    return mode() in ("auto", "required")
+    """whether results may be written from GPU memory (``auto``, ``on`` and ``required``;
+    ``auto`` asks ``plan_write`` for each result)"""
+    return mode() in ("auto", "on", "required")
 
 
 def min_bytes(default: int = _MIN_BYTES) -> int:
@@ -581,50 +595,163 @@ def retire(a: Any) -> None:
             _fences[(dev, lib)] = ev
 
 
-_any_kernel = None
+# The all-zero check of a tile in GPU memory (``any_nonzero``): a kernel over a grid of blocks,
+# each thread looking at the elements' bits (viewed as unsigned integers of their size, the sign
+# bit masked for floating-point classes) along a grid-stride loop and setting a 4-byte flag. It
+# was a cp.ReductionKernel to one value, which CuPy runs in a single block: 0.45 s for the demo
+# tile (500 x 1800 x 512 uint16) on an A100, against 1.5 ms over a grid (G5, 2026-12-09).
+# Compiled by gpu.kernels as the decon's kernels are (no CuPy-generated kernel). Contiguous
+# arrays (C or F order) go through ``pk5d_any_bits`` as one run of elements; other views through
+# ``pk5d_any_bits3``, by their strides (up to 3 axes a launch; more axes loop on the host), so no
+# view is copied.
+_ANY_SOURCE = r"""
+template <typename U>
+__global__ void pk5d_any_bits(const U* x, long long n, U m, int* flag) {
+    long long stride = (long long)gridDim.x * blockDim.x;
+    for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        if (x[i] & m) {
+            *flag = 1;
+            return;
+        }
+    }
+}
+
+template <typename U>
+__global__ void pk5d_any_bits3(const U* x, long long n1, long long n2, long long n,
+                               long long s0, long long s1, long long s2, U m, int* flag) {
+    long long stride = (long long)gridDim.x * blockDim.x;
+    for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
+        long long i2 = i % n2;
+        long long t = i / n2;
+        long long i1 = t % n1;
+        long long i0 = t / n1;
+        if (x[i0 * s0 + i1 * s1 + i2 * s2] & m) {
+            *flag = 1;
+            return;
+        }
+    }
+}
+"""
+_ANY_TYPES = {1: "unsigned char", 2: "unsigned short", 4: "unsigned int", 8: "unsigned long long"}
+_ANY_NAMES = tuple(
+    f"{k}<{t}>" for k in ("pk5d_any_bits", "pk5d_any_bits3") for t in _ANY_TYPES.values()
+)
+_ANY_THREADS = 256
+_ANY_MAX_BLOCKS = 8192  # (2 M threads: every SM of the largest GPUs busy; grid-stride beyond)
+_ANY_HEAD = 1 << 16  # the first elements, checked first (a usual tile answers at once)
+_any_modules: dict[int, Any] = {}
+
+
+def _any_grid(n: int) -> int:
+    """the blocks of a check of ``n`` elements (``_ANY_THREADS`` threads each)"""
+    return int(max(1, min(-(-int(n) // _ANY_THREADS), _ANY_MAX_BLOCKS)))
+
+
+def _any_mask(dtype: Any) -> int:
+    """the bits that make an element of ``dtype`` nonzero: all of them, but a floating-point
+    class's sign bit (-0 is zero; NaN, Inf and subnormals are not)"""
+    n = 8 * dtype.itemsize
+    full = (1 << n) - 1
+    return full >> 1 if dtype.kind == "f" else full
+
+
+def _any_module() -> Any:
+    from petakit5d.gpu import kernels
+
+    cp = cupy()
+    dev = cp.cuda.Device().id
+    with _lock:
+        m = _any_modules.get(dev)
+    if m is None:
+        m = kernels.load_source(_ANY_SOURCE, name="any_bits.cu", name_expressions=_ANY_NAMES)
+        with _lock:
+            _any_modules[dev] = m
+    return m
 
 
 def _any_bits(a: Any) -> bool:
-    global _any_kernel
-    import cupy as cp
-
-    if _any_kernel is None:
-        _any_kernel = cp.ReductionKernel(
-            "T x, T m", "bool y", "(x & m) != 0", "a || b", "y = a", "false", "pk5d_any_bits"
-        )
-    if a.dtype.kind == "f":
-        bits = a.view(cp.uint32 if a.dtype.itemsize == 4 else cp.uint64)
-        mask = bits.dtype.type((1 << (8 * a.dtype.itemsize - 1)) - 1)
-    else:
-        bits = a
-        mask = (
-            bits.dtype.type(-1) if bits.dtype.kind == "i" else bits.dtype.type(~bits.dtype.type(0))
-        )
-    return bool(_any_kernel(bits, mask))
-
-
-def _any_host(a: Any) -> bool:
-    """any_nonzero by pieces copied to the host (no GPU memory but the copies' own)"""
+    """the check on the GPU (see ``_ANY_SOURCE``): the first ``_ANY_HEAD`` elements of a
+    contiguous array first, then all of them; CuPy's out-of-memory error raised to the caller"""
     import numpy as np
 
-    flat = a.reshape(-1)
-    step = 1 << 24
-    for k in range(0, flat.size, step):
-        h = flat[k : k + step].get()
-        if h.dtype.kind == "f":
-            bits = h.view(np.uint32 if h.dtype.itemsize == 4 else np.uint64)
-            if np.any(bits & bits.dtype.type((1 << (8 * h.dtype.itemsize - 1)) - 1)):
+    cp = cupy()
+    if a.dtype.kind == "c":
+        return _any_bits(a.real) or _any_bits(a.imag)
+    k = int(a.dtype.itemsize)
+    if k not in _ANY_TYPES:
+        raise TypeError(f"no all-zero check for GPU arrays of class {a.dtype}")
+    ut = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}[k]
+    mask = ut(_any_mask(a.dtype))
+    m = _any_module()
+    flag = cp.zeros(1, dtype=cp.int32)
+    n = int(a.size)
+    if a.flags.c_contiguous or a.flags.f_contiguous:
+        fn = m[f"pk5d_any_bits<{_ANY_TYPES[k]}>"]
+        head = min(n, _ANY_HEAD)
+        if head < n:
+            fn(_any_grid(head), _ANY_THREADS, (a, np.int64(head), mask, flag))
+            if int(flag[0]):
                 return True
-        elif np.any(h != 0):
+        fn(_any_grid(n), _ANY_THREADS, (a, np.int64(n), mask, flag))
+        return bool(int(flag[0]))
+    fn = m[f"pk5d_any_bits3<{_ANY_TYPES[k]}>"]
+    if any(s % k for s in a.strides):
+        # (strides that aren't whole elements: a view this check can't walk; a copy)
+        return _any_bits(cp.ascontiguousarray(a))
+    for sub in _any_views3(a):
+        shape = (1,) * (3 - sub.ndim) + tuple(int(v) for v in sub.shape)
+        st = (0,) * (3 - sub.ndim) + tuple(int(s) // k for s in sub.strides)
+        nn = shape[0] * shape[1] * shape[2]
+        args = (sub, np.int64(shape[1]), np.int64(shape[2]), np.int64(nn))
+        fn(_any_grid(nn), _ANY_THREADS, (*args, *(np.int64(s) for s in st), mask, flag))
+        if int(flag[0]):
             return True
     return False
 
 
+def _any_views3(a: Any) -> Any:
+    """views of ``a`` with at most 3 axes that together hold its elements (its leading axes
+    looped over)"""
+    if a.ndim <= 3:
+        yield a
+        return
+    for i in range(a.shape[0]):
+        yield from _any_views3(a[i])
+
+
+def _any_host_bits(h: Any) -> bool:
+    import numpy as np
+
+    if h.dtype.kind == "c":
+        return _any_host_bits(h.real) or _any_host_bits(h.imag)
+    if h.dtype.kind != "f":
+        return bool(np.any(h != 0))
+    ut = {2: np.uint16, 4: np.uint32, 8: np.uint64}[h.dtype.itemsize]
+    bits = np.ascontiguousarray(h).view(ut)
+    return bool(np.any(bits & ut(_any_mask(h.dtype))))
+
+
+def _any_host(a: Any) -> bool:
+    """any_nonzero by pieces copied to the host (no GPU memory but the copies' own): slabs of
+    the first axis of about 16 M elements, so a view is never copied whole"""
+    if a.ndim == 0:
+        return _any_host_bits(a.get())
+    if a.ndim == 1:
+        step = 1 << 24
+        return any(_any_host_bits(a[k : k + step].get()) for k in range(0, a.shape[0], step))
+    per = max(1, int(a.size) // max(1, int(a.shape[0])))
+    if per > (1 << 24):
+        return any(_any_host(a[i]) for i in range(a.shape[0]))
+    step = max(1, (1 << 24) // per)
+    return any(_any_host_bits(a[k : k + step].get()) for k in range(0, a.shape[0], step))
+
+
 def any_nonzero(a: Any) -> bool:
     """MATLAB's ``any(a, 'all')`` of a GPU array (NaN and subnormals count, -0 doesn't): on the
-    bits (CuPy's kernels flush subnormals to zero), by a reduction with no full-size temporary.
-    Out of GPU memory, the libraries' buffers and the pool's cached blocks are given back and it
-    is tried once more, then it is done by pieces on the host: never a failed task."""
+    bits (CuPy's kernels flush subnormals to zero), by a kernel over a grid of blocks with no
+    full-size temporary (a 4-byte flag). Out of GPU memory, the libraries' buffers and the
+    pool's cached blocks are given back and it is tried once more, then it is done by pieces on
+    the host: never a failed task."""
     import cupy as cp
 
     if a.size == 0:
@@ -677,6 +804,8 @@ def release() -> bool:
     without a GPU read or write before)."""
     if _forked:
         return False
+    from petakit5d.gpu import io_rule
+
     asked = False
     for name in ("cpptiff", "cppzarr"):
         if (name == "cppzarr" and not _zarr_used) or name in _lost_libs:
@@ -684,10 +813,14 @@ def release() -> bool:
         lib = sys.modules.get(name)
         if lib is None or not hasattr(lib, "gpu_release_buffers"):
             continue
+        t0 = time.perf_counter()
         try:
             lib.gpu_release_buffers()
         except Exception:  # noqa: BLE001 (nothing to give back)
             continue
+        # (the write rule: the next GPU write pays the library's set-up again; the release's
+        # time is part of the one-time cost of a call that wrote from GPU memory)
+        io_rule.released(name, time.perf_counter() - t0)
         asked = True
     return asked
 
@@ -746,17 +879,164 @@ def write_result(
     return _gpu_write(result, call, path, gpu_zarr if zarr else gpu_tiff, lib)
 
 
-def write_region(result: DeviceResult, path: str, box: Any, threads: int, stream: Any) -> bool:
+def write_region(
+    result: DeviceResult, path: str, box: Any, threads: int, stream: Any, timed: bool = True
+) -> bool:
     """Write ``result`` from GPU memory into the box of the existing zarr array ``path``
     (``gpu.zarr.write_region``, its GPU work on ``stream``); True when it was written there.
     False: the caller writes a host copy with the CPU writer (the same region, all of it). The
-    errors as ``write_result``'s."""
+    errors as ``write_result``'s. ``timed`` False: not timed for ``auto``'s write rule (a block
+    task's batches on a GPU with a measured rate)."""
     from petakit5d.gpu import zarr as gpu_zarr
 
     def call() -> None:
         gpu_zarr.write_region(result, path, box, stream=stream, num_threads=threads)
 
-    return _gpu_write(result, call, None, gpu_zarr, "cppzarr")
+    return _gpu_write(result, call, None, gpu_zarr, "cppzarr", timed)
+
+
+# ---------------------------------------------------------------------------------------------
+# the write rule of ``auto`` and the read guard (``gpu.io_rule``): what the decon calls ask and
+# tell it
+# ---------------------------------------------------------------------------------------------
+
+
+@contextmanager
+def results_left(n: int):
+    """the decon calls of this thread inside this block have ``n`` results left to write, the
+    next one included (``decon_file``: the files from this one on; a direct ``rl_decon_file``
+    call: 1)"""
+    old = getattr(_local, "left", None)
+    _local.left = max(1, int(n))
+    try:
+        yield
+    finally:
+        _local.left = old
+
+
+def left() -> int:
+    return int(getattr(_local, "left", None) or 1)
+
+
+def _cc() -> int | None:
+    """the current device's compute capability (major * 10 + minor), None without CuPy's
+    answer"""
+    cp = sys.modules.get("cupy")
+    if cp is None:
+        return None
+    try:
+        return int(cp.cuda.Device().compute_capability)
+    except Exception:  # noqa: BLE001 (stand-ins, or no answer)
+        return None
+
+
+_said_det = False
+
+
+def beside_by_prior(libname: str, batches: int) -> bool:
+    """whether ``auto`` writes the batches of a block task of ``batches`` batches of ``libname``
+    from GPU memory untimed: ``gpu.io_rule.BLOCK_BY_PRIOR``, cpp-zarr, ``BLOCK_MIN_BATCHES`` or
+    more batches, and this GPU's compute capability in ``BLOCK_BY_PRIOR_CC``"""
+    from petakit5d.gpu import io_rule
+
+    return (
+        io_rule.BLOCK_BY_PRIOR
+        and libname == "cppzarr"
+        and int(batches) >= io_rule.BLOCK_MIN_BATCHES
+        and _cc() in io_rule.BLOCK_BY_PRIOR_CC
+    )
+
+
+def plan_write(
+    libname: str,
+    nbytes: int,
+    threads: int,
+    n_left: int | None = None,
+    beside: bool = False,
+    batches: int = 0,
+) -> bool:
+    """whether the next result (``nbytes``, written with ``threads`` threads; ``n_left``
+    results left, this one included, default ``left()``) of ``libname`` (cppzarr, cpptiff) is
+    written from GPU memory: ``on`` and ``required`` always (where the rules hold), ``read``
+    and ``off`` never, ``auto`` by ``gpu.io_rule``'s write rule, with one printed line at its
+    first decision and at each change. ``beside``: a batch of a block task of ``batches``
+    batches, whose write runs beside the next batch's decon: from GPU memory where
+    ``beside_by_prior``, else the rule"""
+    global _said_det
+    from petakit5d.gpu import io_rule
+
+    m = mode()
+    if m in ("on", "required"):
+        return True
+    if m != "auto":
+        return False
+    what = io_rule.NAMES[libname]
+    if libname == "cppzarr" and not io_rule.zarr_by_rule():
+        # (U2: zarr results by the CPU writer in auto, so their bytes never depend on timings)
+        with _lock:
+            said, _said_det = _said_det, True
+        if not said:
+            print(
+                f"GPU I/O: {what} are written by the CPU writer (auto keeps their bytes the "
+                f"same from run to run); {_ENV}=on writes them from GPU memory.",
+                flush=True,
+            )
+        return False
+    r = io_rule.rule(libname)
+    if beside and beside_by_prior(libname, batches):
+        if r.changed(True):
+            cc = _cc() or 0
+            print(
+                f"GPU I/O: {what} are written from GPU memory (a block task of {batches} batches "
+                f"on a GPU of compute capability {cc // 10}.{cc % 10}, where block tasks were "
+                f"timed: its writes run beside the next batch's decon); {_ENV}=on, read or off "
+                "overrides.",
+                flush=True,
+            )
+        return True
+    p = r.plan(nbytes, threads, left() if n_left is None else n_left, _cc())
+    if r.changed(p.gpu):
+        where = "from GPU memory" if p.gpu else "by the CPU writer"
+        print(
+            f"GPU I/O: {what} are written {where} ({p.why}); {_ENV}=on, read or off overrides.",
+            flush=True,
+        )
+    return p.gpu
+
+
+def note_cpu_write(libname: str, data: Any, seconds: float, threads: int) -> None:
+    """the CPU writer wrote the host array ``data`` (a result of ``libname``'s kind) in
+    ``seconds`` with ``threads`` threads: a timing for ``auto``'s write rule (uint16 volumes of
+    the size bound or more; not in a forked child)"""
+    if _forked or mode() != "auto":
+        return
+    if str(getattr(data, "dtype", "")) != "uint16" or getattr(data, "ndim", 0) != 3:
+        return
+    nb = int(data.nbytes)
+    if nb < min_bytes():
+        return
+    from petakit5d.gpu import io_rule
+
+    io_rule.rule(libname).note_cpu(nb, seconds, threads)
+
+
+def read_timed(mod: Any, libname: str, nbytes: int, seconds: float, threads: int) -> None:
+    """a GPU read of ``libname`` (``mod``: gpu.tiff or gpu.zarr) of ``nbytes`` took
+    ``seconds`` with ``threads`` host threads: the read guard's timing; when it trips, the
+    library's GPU reads are off for the process (one printed line). Only cpp-zarr's reads while
+    GPUDirect Storage is in use (``gpu.io_rule.gds_in_use``: the guard's purpose; slow storage
+    slows a CPU read as much); not under ``required``."""
+    if mode() == "required" or libname != "cppzarr":
+        return
+    from petakit5d.gpu import io_rule
+
+    if not io_rule.gds_in_use():
+        return
+
+    why = io_rule.guard(libname).note_gpu(nbytes, seconds, threads)
+    if why and not mod._off:
+        mod.read_off(why)
+        mod._say(why)
 
 
 # GPU memory a write from GPU memory takes beyond its data, per library: min(a * nbytes + b,
@@ -795,9 +1075,25 @@ def _write_fits(libname: str, nbytes: int) -> bool:
     return free >= need
 
 
-def _gpu_write(result: DeviceResult, call: Any, path: str | None, mod: Any, libname: str) -> bool:
+def _wait_done(ev: Any) -> None:
+    """the host waits for a result's kernel (the event ``ev``) before the write rule times its
+    write: by polling with short sleeps, so the waiting thread neither spins a CPU nor holds one
+    in a driver call"""
+    while not ev.done:
+        time.sleep(0.0005)
+
+
+def _gpu_write(
+    result: DeviceResult,
+    call: Any,
+    path: str | None,
+    mod: Any,
+    libname: str,
+    timed: bool = True,
+) -> bool:
     """``call()`` (a GPU write of ``result``) with the fallbacks of ``write_result``; ``path``:
-    the file or folder to remove after a failure (None for a region of an existing array)"""
+    the file or folder to remove after a failure (None for a region of an existing array);
+    ``timed``: timed for ``auto``'s write rule (under ``auto`` only)"""
     m = mode()
     where = path if path is not None else "a region"
     pre = ""
@@ -815,9 +1111,19 @@ def _gpu_write(result: DeviceResult, call: Any, path: str | None, mod: Any, libn
             raise GPUWriteError(f"{where} is not written from GPU memory: {pre} ({_ENV}=required)")
         _say_write(pre)
         return False
+    timed = timed and m == "auto"
+    if timed and result.done is not None and hasattr(result.done, "done"):
+        # (the write rule times the write alone: the result's kernel is done first; the write
+        # would wait for it anyway)
+        _wait_done(result.done)
     for attempt in (0, 1):
         try:
+            t0 = time.perf_counter()
             call()
+            if timed:
+                from petakit5d.gpu import io_rule
+
+                io_rule.rule(libname).note_gpu(result.nbytes, time.perf_counter() - t0)
         except Exception as e:  # noqa: BLE001 (any GPU-path error: the CPU writer)
             lib = sys.modules.get(libname)
             kept, _, broken = classify(lib, e)

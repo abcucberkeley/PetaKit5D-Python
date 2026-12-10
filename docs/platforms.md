@@ -17,15 +17,20 @@ how much, and how the port keeps the results the same. The build flags are in
 | CI (GitHub Actions) | ubuntu-24.04: gates every push | macos-15: gates every push (since 2026-12-02; see "macOS" below) | windows-2025: gates every push (since 2026-11-14) |
 | also tested on | the reference cluster (glibc 2.28, AVX-512); a runner-like container (glibc 2.39, AVX2) | an M2 Pro Mac, macOS 13.7 | |
 
-- **Python:** 3.11 to 3.14. `requires-python` says 3.11 or newer, but Python 3.15 needs cpp-tiff
-  and cpp-zarr wheels for it, which don't exist yet, so PetaKit5D-Python does not install there. CI
+- **Python:** 3.11 to 3.14. `requires-python` says 3.11 or newer, but Python 3.15 needs
+  h5py wheels for it, which don't exist yet (2026-12-09: NumPy, SciPy, scikit-image and cpp-tiff
+  and cpp-zarr 1.9.0 have them; of the extras' packages CuPy, numcodecs and
+  Parallel_Imaris_Writer 1.3.1 have none), so PetaKit5D-Python does not install there from wheels. CI
   tests 3.12, with the pinned environment on Linux (`requirements/linux-x86_64-py312.txt`), and
-  3.14 with the newest packages. cpp-tiff and cpp-zarr have wheels for 3.9 to 3.14 and for the
-  free-threaded 3.14t; the port is not tested on free-threaded Python.
+  3.14 with the newest packages. cpp-tiff and cpp-zarr 1.9.0 have wheels for 3.9 to 3.15 and for
+  the free-threaded 3.14t and 3.15t (Linux and macOS); the port is not tested on free-threaded
+  Python.
 - **Not supported:** macOS on Intel processors, Linux on ARM, Windows on ARM and 32-bit systems:
   there are no cpp-tiff and cpp-zarr wheels for them.
 - **The GPU paths** (CuPy, CUDA) are tested on Linux only (`docs/decisions/0003-gpu.md`); without
-  a usable GPU the CPU paths run.
+  a usable GPU the CPU paths run. The GPU deconvolution's reads into GPU memory and writes from it
+  run on Linux only, as cpp-tiff's and cpp-zarr's GPU paths do; on macOS and Windows its files
+  are read and written on the CPU (`docs/guide/gpu_io.md`).
 
 ## Toolchains
 
@@ -71,7 +76,10 @@ with the UCRT where it finds it, and MSVC otherwise:
   the same banner). Another MinGW-w64 is left out, with its reason: MSYS2's GCC, or the GitHub
   Windows runners' own (MinGW-builds' GCC 15.2.0, also UCRT, in `C:\mingw64\bin` on `PATH`). A
   process loads one `libgomp-1.dll`, the first one asked for, for the modules and the I/O packages
-  alike, and another GCC's is not the one the cpp-zarr and cpp-tiff wheels bring.
+  alike, and another GCC's is not the one the cpp-zarr and cpp-tiff wheels bring. The modules
+  import nothing from the libraries' own DLLs (`libcppTiff.dll`, cpp-zarr's), only from these
+  runtime DLLs and the system's, so cpp-tiff 1.9.1's `libcppTiff.dll`, which exports 216 names
+  where 1.9.0's exported 938, needs no rebuild of them.
 - **How:** `pyproject.toml`'s overrides make scikit-build-core's first attempt a Ninja build, in
   which `cmake/Pk5dToolchain.cmake` finds and checks the toolchain before `project()` and fails
   the configure without it; scikit-build-core then builds again (`if.failed`) with its own default
@@ -542,7 +550,11 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   - **Two OpenMP runtimes** (`PK5D_OPENMP_SHARE=OFF`, or I/O wheels with another libgomp,
     decision 0008): the release covers the modules' runtime only; before cpp-tiff 1.8.2, cpp-tiff's
     calls in a child hung after the parent's cpp-tiff regions (it had no fork handling of its own);
-    1.8.2 runs them on a new thread in a child, as cpp-zarr does, so they work.
+    1.8.2 runs them on a new thread in a child, as cpp-zarr does, so they work. Since cpp-tiff
+    and cpp-zarr 1.9.0 (2026-12-09) a process that also loads Parallel_Imaris_Writer 1.3.1 (the
+    `imaris` extra) maps its libgomp as a second runtime on Linux (`libgomp-e985bcbb.so.1.0.0`
+    against the 1.9.0 wheels' `libgomp-6a29c32d.so.1.0.0`), which the package's guard doesn't
+    release; the port converts in the task's own process, with no fork after it.
   - **A libgomp without `omp_pause_resource_all`** (GCC 8 or older as the runtime): the build
     warns, the modules still share the runtime, and each forked child warns once
     (`petakit5d:core:forkUnguarded`); its kernels of more than one thread can hang.

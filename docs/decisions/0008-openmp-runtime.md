@@ -60,9 +60,22 @@ one of the modules, the others get the same runtime.
   2026-12-01) bundle the same file, byte for byte, in both packages and for every Python, and a
   build against them links and carries it (the tests below pass). So do cpp-tiff 1.8.1 and
   1.8.2 (2026-12-09), cpp-zarr 1.8.1, 1.8.2 (2026-12-03), 1.8.3 (2026-12-04) and 1.8.4
-  (2026-12-07; the requirement since 2026-12-09 is cpp-zarr 1.8.4 with cpp-tiff 1.8.2), and
-  Parallel_Imaris_Writer 1.2.0, 1.3.0 and 1.3.1 (2026-12-07): one SHA-256,
+  (2026-12-07), and Parallel_Imaris_Writer 1.2.0, 1.3.0 and 1.3.1 (2026-12-07): one SHA-256,
   `a43904e4fa297301d4640dc1bb3c8a3480b406f99e498eba9b1914b68aab604a`.
+- **The image of cpp-tiff and cpp-zarr 1.9.0** (both published 2026-12-09, the requirement since
+  then, `>=1.9.0,<2` in the dependencies and in `[build-system]`): both projects moved to the
+  manylinux_2_28 image 2026.10.26-1, pinned by its digest
+  (`quay.io/pypa/manylinux_2_28_x86_64@sha256:e0adf18521ad35192df733a6c62d35df7801957d24e0470238aacecfab2188a3`),
+  whose libgomp is AlmaLinux 8's 8.5.0-29. auditwheel names it `libgomp-6a29c32d.so.1.0.0`;
+  both 1.9.0 wheels bundle that file, SHA-256
+  `2aa037784caec5079de4f23a7d526a62bcc03a3fb98ac94031345daabe21c465`, with the same symbols and
+  version nodes (up to GOMP_5.0 and OMP_5.0, `omp_pause_resource_all` among them) as the old one.
+  The port's `[tool.cibuildwheel.linux]` image moved to the same digest, and a build against the
+  1.9.0 wheels links and carries `petakit5d/_ext/libgomp-6a29c32d.so.1.0.0` (the tests below
+  pass). A 1.9.0 of one library beside an earlier release of the other maps both files, two
+  runtimes: so both floors moved together. cpp-tiff 1.9.1 (2026-12-10, in the lock file since
+  then) bundles the same file. Parallel_Imaris_Writer 1.3.1 still bundles the old
+  file (below, "Drift").
 - **Tests:** `tests/test_openmp_runtime.py`. It maps the runtimes in a fresh process, with our
   modules first and with the I/O packages first, each calling a region of 2 threads. It fails
   when two runtimes are mapped, and skips where the wheels aren't installed.
@@ -84,7 +97,9 @@ one of the modules, the others get the same runtime.
   images, and with Parallel_Imaris_Writer (the `imaris` extra), whose Linux wheel bundles the same
   file since 1.2.0 (1.3.0 and 1.3.1, the extra's floor since 2026-12-07, too): its releases must come from the same image as cpp-zarr's and cpp-tiff's, or a
   process that converts to Imaris has two runtimes (and the fork guard of 0012 doesn't cover the
-  second). The CI's unpinned Linux job takes the newest of all three, so its one-runtime test
+  second). Since cpp-tiff and cpp-zarr 1.9.0 (2026-12-09) that is the case: Parallel_Imaris_Writer
+  1.3.1 bundles `libgomp-e985bcbb.so.1.0.0`, the 1.9.0 wheels `libgomp-6a29c32d.so.1.0.0`, until
+  a Parallel_Imaris_Writer release from the new image. The CI's unpinned Linux job takes the newest of all three, so its one-runtime test
   turns red when one of them moves.
 - **License.** libgomp is under the GPL 3 with the GCC Runtime Library Exception, which allows
   shipping it with the modules; auditwheel ships it so in every Linux wheel that uses OpenMP,

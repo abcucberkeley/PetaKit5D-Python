@@ -982,6 +982,18 @@ def _to_host(a: Any) -> np.ndarray:
         return _to_host_staged(cp, a)
 
 
+def _wait_piece(ev: Any) -> None:
+    """wait for a staged copy's event: blocking on the main thread (the decon's own download), by
+    polling on another one (a block task's writer thread copies a result back beside the next
+    batch's decon, which a blocking wait slowed on an A100: gpu.io._wait_done)"""
+    if threading.current_thread() is threading.main_thread():
+        ev.synchronize()
+    else:
+        from petakit5d.gpu import io as gpu_io
+
+        gpu_io._wait_done(ev)
+
+
 def _to_host_staged(cp: Any, a: Any) -> np.ndarray:
     out = np.empty(a.shape, dtype=a.dtype)
     dst = out.reshape(-1).view(np.uint8)
@@ -995,11 +1007,11 @@ def _to_host_staged(cp: Any, a: Any) -> np.ndarray:
         ev.record(stream)
         if pending is not None:
             pb, po, pn, pe = pending
-            pe.synchronize()
+            _wait_piece(pe)
             _copy(dst[po : po + pn], bufs[pb][:pn], pool)
         pending = (b, off, n, ev)
     pb, po, pn, pe = pending
-    pe.synchronize()
+    _wait_piece(pe)
     _copy(dst[po : po + pn], bufs[pb][:pn], pool)
     return out
 

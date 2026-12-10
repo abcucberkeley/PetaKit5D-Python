@@ -87,7 +87,7 @@ pip install petakit5d              # from 1.0.0 on
 
 It runs on Python 3.11 to 3.14: there are wheels for CPython 3.11 and for 3.12 and newer (one
 stable-ABI wheel) on Linux x86-64 (glibc 2.28 or newer), macOS on Apple silicon (13 or newer) and
-Windows x86-64. Python 3.15 needs cpp-tiff and cpp-zarr wheels for it, which don't exist yet, so
+Windows x86-64. Python 3.15 needs h5py wheels for it, which don't exist yet, so
 PetaKit5D-Python does not install there. `--pre` also lets
 pip take pre-releases of the dependencies; `pip install "petakit5d>=1.0.0rc1"` takes a candidate
 of `petakit5d` alone, and is the form for the GPU extra (`"petakit5d[gpu]>=1.0.0rc1"`), whose CuPy

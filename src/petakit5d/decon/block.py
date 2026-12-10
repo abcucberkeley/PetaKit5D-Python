@@ -108,6 +108,8 @@ class _GPUIO:
     block MIPs taken there. Each batch falls back to the host path where the GPU's can't run.
     Off for CPU tasks, methods the GPU doesn't run, no iterations, single results."""
 
+    batches = 0  # (the task's batch count, set by decon_zarr_block: auto's block rule)
+
     def __init__(self, use_gpu: bool, method: str, decon_iter, uint16: bool):
         self.reads = self.writes = False
         self.dev = None
@@ -180,15 +182,31 @@ class _GPUIO:
         self.reads = self.writes = False
         self.refuse = None
 
-    def sink(self, nbytes: int | None = None):
+    def sink(self, nbytes: int | None = None, left: int = 1, threads: int | None = None):
         """around a batch's decon: its uint16 result left in GPU memory when it is written from
-        there. Under ``required``, a write that should run but can't raises before the decon
+        there (under ``auto``, when the write rule of ``gpu.io_rule`` expects a gain for a result
+        of ``nbytes`` with ``left`` batches left, this one included, written with ``threads``
+        threads). Under ``required``, a write that should run but can't raises before the decon
         when the batch's result (``nbytes``) is one the rule takes."""
         from contextlib import nullcontext
 
+        from petakit5d.core.threads import resolve_threads
         from petakit5d.gpu import io as gpu_io
 
         if self.writes and self._writes_on():
+            if gpu_io.mode() == "auto" and (
+                nbytes is None
+                or nbytes < gpu_io.min_bytes()
+                or not gpu_io.plan_write(
+                    "cppzarr",
+                    nbytes,
+                    resolve_threads(threads),
+                    left,
+                    beside=True,
+                    batches=self.batches,
+                )
+            ):
+                return nullcontext()
             return gpu_io.result_sink("batch")
         if self.refuse is not None:
             text = (
@@ -217,7 +235,10 @@ class _GPUIO:
         if not self._writes_on():
             return False
 
-        return gpu_io.write_region(result, path, box, resolve_threads(nt), self.stream)
+        # (untimed where auto writes the batches by this GPU's measured rate: no host wait for the
+        # batch's kernel beside the next decon)
+        timed = not gpu_io.beside_by_prior("cppzarr", self.batches)
+        return gpu_io.write_region(result, path, box, resolve_threads(nt), self.stream, timed)
 
     def mips(self, result, box, mbs) -> list[np.ndarray]:
         """the block MIPs of a result in GPU memory, taken there; out of GPU memory, the
@@ -237,8 +258,13 @@ class _GPUIO:
         return block_mips(self.host(result), box, mbs, "uint16")
 
     def host(self, result) -> np.ndarray:
+        """the result on the host (the writer thread's fallback): its kernel waited for by
+        polling, as gpu.io's write timing does (a blocking wait beside the next batch's decon
+        slowed that decon on an A100)"""
+        from petakit5d.gpu import io as gpu_io
+
         if result.done is not None:
-            result.done.synchronize()
+            gpu_io._wait_done(result.done)
         return result.host()
 
 
@@ -444,6 +470,7 @@ def decon_zarr_block(
 
     n_b = len(inds)
     gpu = _GPUIO(bool(use_gpu), str(rl_method), decon_iter, bool(save_16bit) and dtype == "uint16")
+    gpu.batches = n_b  # (the task's batches: auto's block rule, gpu.io.beside_by_prior)
     mips: list[list[np.ndarray] | None] = [None] * n_b
     done = [False] * n_b
     # the overlapped loop's reader and writer threads (None: MATLAB's sequential loop)
@@ -468,7 +495,7 @@ def decon_zarr_block(
             return True, None
         return False, read(i, nt, True)
 
-    def write(i: int, out: np.ndarray, nt: int | None) -> None:
+    def write(i: int, out: np.ndarray, nt: int | None, timed: bool = True) -> None:
         ob = [int(v) for v in out_boxes[i]]
         if is_result(out):
             # a result in GPU memory: written from there (its MIPs taken there), else from a
@@ -483,7 +510,15 @@ def decon_zarr_block(
             finally:
                 if is_result(out):
                     out.drop()
+        tw = time.perf_counter()
         write_zarr(out, decon_fullpath, bbox=ob, create=False, num_threads=nt)
+        if use_gpu and timed:
+            # (the CPU writer's time: a timing for auto's write rule; not an empty batch's
+            # zeros, which write faster than data)
+            from petakit5d.core.threads import resolve_threads
+            from petakit5d.gpu import io as gpu_io
+
+            gpu_io.note_cpu_write("cppzarr", out, time.perf_counter() - tw, resolve_threads(nt))
         if mbs is not None:
             mips[i] = block_mips(out, ob, mbs, dtype, num_threads=nt)
         done[i] = True
@@ -530,7 +565,8 @@ def decon_zarr_block(
                 args = (decon_fullpath, psf_fullpath, xy_pixel_size, dz, dz_psf, _local_box(ob, ib))
                 fell = None  # (the capacity error of the batch's first decon)
                 try:
-                    with gpu.sink(2 * int(np.prod([ob[q + 3] - ob[q] for q in range(3)]))):
+                    nbytes = 2 * int(np.prod([ob[q + 3] - ob[q] for q in range(3)]))
+                    with gpu.sink(nbytes, n_b - i, wt):
                         out = _rl_batch(in_batch, *args, kw)
                 except Exception as e:
                     if not (use_gpu and is_gpu_capacity_error(e)):
@@ -610,12 +646,12 @@ def decon_zarr_block(
                     out = out.copy()
                 del in_batch
             if writer is None:
-                write(i, out, None)
+                write(i, out, None, not empty)
             else:
                 # the batch before is written first (a failed write fails the task here)
                 if behind is not None:
                     behind.result()
-                behind, behind_bi = writer.submit(write, i, out, wt), bi
+                behind, behind_bi = writer.submit(write, i, out, wt, not empty), bi
             del out
             print(f"Elapsed time is {time.perf_counter() - tb:f} seconds.", flush=True)
             # the task may have been finished by another job: look for the flag every five

@@ -111,6 +111,8 @@ def make(folder, n=1, data=frame):
         ("required", "required"),
         ("read", "read"),
         ("READ", "read"),
+        ("on", "on"),
+        (" On ", "on"),
     ],
 )
 def test_switch(monkeypatch, value, mode):
@@ -121,7 +123,7 @@ def test_switch(monkeypatch, value, mode):
     assert tiff.mode() == mode
 
 
-@pytest.mark.parametrize("value", ["on", "1", "yes", "require"])
+@pytest.mark.parametrize("value", ["true", "1", "yes", "require"])
 def test_switch_warns_once_of_other_values_and_is_auto(monkeypatch, value):
     monkeypatch.setenv("PETAKIT5D_GPU_IO", value)
     with pytest.warns(tiff.GPUTiffSettingWarning, match="PETAKIT5D_GPU_IO"):
@@ -132,7 +134,7 @@ def test_switch_warns_once_of_other_values_and_is_auto(monkeypatch, value):
 
 
 @pytest.mark.parametrize(
-    ("var", "value"), [("PETAKIT5D_GPU_IO", "on"), ("PETAKIT5D_GPU_IO_MIN_BYTES", "lots")]
+    ("var", "value"), [("PETAKIT5D_GPU_IO", "yes"), ("PETAKIT5D_GPU_IO_MIN_BYTES", "lots")]
 )
 def test_bad_settings_never_stop_a_call(tmp_path, monkeypatch, var, value):
     """a bad value doesn't stop a decon that never reads on the GPU (a CPU-only machine, use_gpu
@@ -521,6 +523,71 @@ def test_allocation_failure_frees_its_out(tmp_path, monkeypatch):
     )
     (fn,) = make(tmp_path)
     assert tiff.read_tile(fn) is None and log.gpu == 1 and gio._lost == []
+
+
+def test_cupys_out_of_memory_as_cpptiffs_gpu_error_is_an_allocation_error(tmp_path, monkeypatch):
+    """cpp-tiff 1.9.0 raises CuPy's out-of-memory error inside read_tiff(gpu=True) as its
+    GpuError (the wrapper's own conversion, used here): an allocation failure, so the read's out
+    is freed, nothing kept and the GPU read stays on"""
+    import cpptiff
+
+    wrappers = sys.modules.get("cpptiff.cpptiffwrappers")
+    conv = getattr(wrappers, "_gpu_library_call", None)
+    real = getattr(wrappers, "GpuError", None)
+    if not isinstance(real, type) or conv is None:
+        pytest.skip("this cpp-tiff has no GpuError (1.9.0 or newer has)")
+    monkeypatch.setattr(cpptiff, "GpuError", real)  # (the installed class, not the stand-in)
+
+    class OutOfMemoryError(MemoryError):
+        pass
+
+    OutOfMemoryError.__module__ = "cupy.cuda.memory"  # (as CuPy's: what the wrapper checks)
+
+    def alloc():
+        raise OutOfMemoryError(
+            "Out of memory allocating 1,073,741,824 bytes (allocated so far: 0 bytes)."
+        )
+
+    with pytest.raises(cpptiff.GpuError) as info:
+        conv("the CuPy array could not be made", alloc)
+    err = info.value
+    assert not err.work_may_still_run
+    assert gio.classify(cpptiff, err) == (False, False, False)
+    assert gio.is_alloc_error(err)
+    log = _gpu_read_stand_ins(monkeypatch, fail=err)
+    fns = make(tmp_path, 2)
+    assert tiff.read_tile(fns[0]) is None and gio._lost == [] and tiff._off == ""
+    assert log.released >= 1
+    assert tiff.read_tile(fns[1]) is None and log.gpu == 2  # (the GPU read still on)
+
+
+@pytest.mark.parametrize(
+    "why",
+    [
+        "Could not allocate GPU memory (cuMemAlloc): CUDA_ERROR_OUT_OF_MEMORY (out of memory)",
+        "The GPU kernels could not be loaded (CUDA_ERROR_OUT_OF_MEMORY): the NVIDIA driver may be "
+        "too old",
+        "cuModuleGetFunction (ct_lzw): CUDA_ERROR_NOT_FOUND (named symbol not found)",
+    ],
+)
+def test_cpptiffs_earlier_setup_error_is_classified_as_the_setup_error(why):
+    """cpp-tiff 1.9.1 returns a GPU setup error again within 3 s with a note that it is an
+    earlier attempt's: the note changes neither the keep, the damage, the broken path, the
+    allocation-error retry nor the earlier-timeout refusal"""
+    import cpptiff
+
+    cls = getattr(cpptiff, "GpuError", None)
+    if not isinstance(cls, type):
+        pytest.skip("this cpp-tiff has no GpuError (1.9.0 or newer has)")
+    note = (
+        " (the error of an earlier attempt to set up this GPU, 0.4 s ago, not tried again until "
+        "3 s after it)"
+    )
+    first, again = cls("GPU: " + why), cls("GPU: " + why + note)
+    assert not first.work_may_still_run and not again.work_may_still_run
+    assert gio.classify(cpptiff, again) == gio.classify(cpptiff, first) == (False, False, False)
+    assert gio.is_alloc_error(again) == gio.is_alloc_error(first)
+    assert not gio.earlier_timeout(again)
 
 
 class _GpuError(RuntimeError):
@@ -1032,7 +1099,8 @@ def test_gpu_read_of_other_layouts(gpu, tmp_path, variant, compression, cls):
     tf = pytest.importorskip("tifffile")
     from petakit5d import io
 
-    if compression == "lzw":
+    if compression == "lzw" or ("pred" in variant and cls == "float32"):
+        # (tifffile writes LZW, and the floating-point predictor, only with imagecodecs)
         pytest.importorskip("imagecodecs")
     if compression == "zlib" and _no_nvcomp():
         pytest.skip("cpp-tiff has no nvCOMP here: deflate strips are decoded on the host")
@@ -1172,6 +1240,11 @@ def test_decon_file_off_and_required_give_the_same_files(gpu, tmp_path, monkeypa
 
     kw, n = _CONFIGS[config]
     kw = dict(kw)
+    if kw.get("save_zarr"):
+        ok, why, _ = gzarr.write_usable()
+        if not ok:
+            # (required writes zarr results from GPU memory: cpp-zarr's GPU write needs nvCOMP)
+            pytest.skip(f"zarr results can't be written from GPU memory here: {why}")
     zero = kw.pop("_zero", False)
     no_room = kw.pop("_no_room", False)
     no_fit = kw.pop("_no_fit", False)

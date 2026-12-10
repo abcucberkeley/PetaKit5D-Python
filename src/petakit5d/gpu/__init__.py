@@ -10,6 +10,9 @@ Modules:
     fft       single precision real-to-complex cuFFT plans with one shared work area, a plan cache
     memory    the memory pool between tasks, free memory, peak use
     tiff      tiff files read straight into GPU memory by cpp-tiff (the GPU decon's tiles)
+    zarr      zarr arrays read into GPU memory and results written from it by cpp-zarr
+    io        what the GPU reads and writes share: the switch PETAKIT5D_GPU_IO, their fallbacks
+    io_rule   when auto writes a result from GPU memory (timings), and the GPU reads' guard
     selftest  a check of the installation: python -m petakit5d.gpu.selftest
 
 The decisions behind this are in docs/decisions/0003-gpu.md.

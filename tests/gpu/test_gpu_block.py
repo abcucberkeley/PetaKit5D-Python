@@ -99,7 +99,7 @@ def _block_stand_ins(monkeypatch, fail_writes=()):
             return gio.DeviceResult(H.FakeArray(np.ascontiguousarray(out)))
         return out
 
-    def write_region(result, path, box, threads, stream):
+    def write_region(result, path, box, threads, stream, timed=True):
         log["writes"] += 1
         gio.counted()
         if log["writes"] in fail_writes:
@@ -128,6 +128,8 @@ def _block_stand_ins(monkeypatch, fail_writes=()):
     monkeypatch.setattr(B._GPUIO, "__init__", init)
     monkeypatch.setattr(rl_gpu, "_to_host", lambda a: a.get())
     monkeypatch.setenv("PETAKIT5D_GPU_IO_MIN_BYTES", "0")
+    # (every batch from GPU memory: ``on``; auto's write rule has tests of its own)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")
     return log
 
 
@@ -208,7 +210,7 @@ def test_gpuio_is_off_for_cpu_tasks_and_other_methods(monkeypatch):
 
 @pytest.fixture
 def gpu(monkeypatch):
-    return H.gpu_setup(monkeypatch, gzarr.usable)
+    return H.gpu_setup(monkeypatch, H.zarr_usable)
 
 
 def _counters(monkeypatch):
@@ -233,11 +235,14 @@ def _counters(monkeypatch):
 @pytest.mark.gpu
 @pytest.mark.parametrize("method", ["omw", "simplified"])
 @pytest.mark.parametrize("erosion", [0, 3])
-def test_in_place_decon_off_read_and_required(gpu, tmp_path, monkeypatch, method, erosion):
+def test_in_place_decon_in_every_mode(gpu, tmp_path, monkeypatch, method, erosion):
+    """off, read, on, auto and required: the reads and writes each mode makes, and off's voxels
+    in every mode (read's chunk bytes too; on's and required's chunks are the GPU compressor's,
+    auto's either)"""
     fn = _big(tmp_path)
     n = _counters(monkeypatch)
     got = {}
-    for m in ("off", "read", "required"):
+    for m in ("off", "read", "on", "auto", "required"):
         monkeypatch.setenv("PETAKIT5D_GPU_IO", m)
         rl.clear_otf_cache()
         before = dict(n)
@@ -249,8 +254,11 @@ def test_in_place_decon_off_read_and_required(gpu, tmp_path, monkeypatch, method
     assert got["off"] == {"reads": 0, "writes": 0}
     assert nb >= 2 and got["read"] == {"reads": nb, "writes": 0}
     assert got["required"]["writes"] == nb, got
+    assert got["on"] == got["required"], got
+    assert got["auto"]["reads"] == nb and 0 <= got["auto"]["writes"] <= nb, got
     assert _block_trees(str(tmp_path / "off"), str(tmp_path / "read"), zarr_bytes=True) >= 2
-    assert _block_trees(str(tmp_path / "off"), str(tmp_path / "required")) >= 2
+    for m in ("on", "auto", "required"):
+        assert _block_trees(str(tmp_path / "off"), str(tmp_path / m)) >= 2, m
 
 
 @pytest.mark.gpu
@@ -307,12 +315,12 @@ def test_writer_stream_not_used_after_a_lost_write(tmp_path, monkeypatch):
     log = _block_stand_ins(monkeypatch)
     real = gio.write_region
 
-    def lost_once(result, path, box, threads, stream):
+    def lost_once(result, path, box, threads, stream, timed=True):
         if log["writes"] == 0:
             log["writes"] += 1
             gzarr.lost("a GPU write failed (the GPU did not finish compressing within 30 s)")
             return False
-        return real(result, path, box, threads, stream)
+        return real(result, path, box, threads, stream, timed)
 
     monkeypatch.setattr(gio, "write_region", lost_once)
     res1, _, _ = _run_block(tmp_path, "gpu", True)
@@ -547,9 +555,9 @@ def test_fallback_waits_for_the_write_behind(tmp_path, monkeypatch):
     log = _block_stand_ins(monkeypatch)
     stand_write = gio.write_region
 
-    def slow_write(result, path, box, threads, stream):
+    def slow_write(result, path, box, threads, stream, timed=True):
         _time.sleep(0.5)
-        ok = stand_write(result, path, box, threads, stream)
+        ok = stand_write(result, path, box, threads, stream, timed)
         events.append(("write end", log["writes"], _time.perf_counter()))
         return ok
 

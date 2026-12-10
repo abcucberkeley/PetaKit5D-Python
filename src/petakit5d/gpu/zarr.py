@@ -17,8 +17,9 @@ per process, after the selection); and nvCOMP is there (``gpu_nvcomp_version()``
 port's own CPU read is faster than cpp-zarr's host route, so the file is read on the CPU, with
 one printed line. The caller decides the rest (the method, the iterations, no flip in z).
 
-**Writes.** A uint16 result of the GPU decon is written from GPU memory (``write_result``) when
-the switch is ``auto`` or ``required``, the GPU reads' conditions hold, cpp-zarr has
+**Writes.** A uint16 result of the GPU decon may be written from GPU memory (``write_result``)
+when the switch is ``auto`` (and ``gpu.io.plan_write`` expects a gain), ``on`` or ``required``,
+the GPU reads' conditions hold, cpp-zarr has
 ``write_zarr(stream=)`` and nvCOMP is there, on every GPU ``gpu_available()`` accepts (one
 place, ``_gpu_rule``, for a rule by GPU if the benchmarks call for one); the caller decides the
 rest (see ``decon.rl_file``). The array is made as ``io.write_zarr`` makes it.
@@ -43,6 +44,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 from petakit5d.core.forks import renew_in_child
@@ -299,10 +301,12 @@ def _read(path: str, box: Any, ahead: bool, num_threads: int | None) -> DeviceTi
     try:
         start = [0, 0, 0] if box is None else [int(v) for v in box[:3]]
         stop = [a + b for a, b in zip(start, full, strict=True)]
+        t0 = time.perf_counter()
         cppzarr.read_zarr(path, start, stop, order="C", num_threads=n, out=out, stream=stream)
     except Exception as e:  # noqa: BLE001 (any GPU-path error: the CPU read)
         _io.read_failed(sys.modules[__name__], "cppzarr", e, out, lambda: _cpu_reads(path, n, box))
         return None
+    _io.read_timed(sys.modules[__name__], "cppzarr", int(out.nbytes), time.perf_counter() - t0, n)
     _io.read_done(cp, stream, ahead)
     _io.counted()
     if len(shape) == 2:
@@ -327,10 +331,11 @@ def _write_api(cz: Any) -> bool:
 
 
 def _gpu_rule() -> tuple[bool, str]:
-    """the one place for a rule by GPU (its model or compute capability) for writes from GPU
-    memory: none for now, every GPU cpp-zarr's gpu_available() accepts (1.9 refuses below 7.0
-    itself); the benchmark's Volta cells decide whether one is needed. A rule here must not
-    depend on timings (the chunk bytes would)"""
+    """the one place for a fixed rule by GPU (its model or compute capability) for writes from
+    GPU memory: none, every GPU cpp-zarr's gpu_available() accepts (1.9 refuses below 7.0
+    itself). Whether ``auto`` writes a result from GPU memory is ``gpu.io.plan_write``'s (the
+    write rule of ``gpu.io_rule``, from timings, asked by the callers before the decon); a rule
+    here applies to every mode but ``required``'s errors and must not depend on timings"""
     return True, ""
 
 
@@ -339,7 +344,7 @@ def write_usable() -> tuple[bool, str, bool]:
     there; else ``failure`` True when the GPU write should run but can't (``required`` raises
     then), False when the rule doesn't take it (the switch, ``_gpu_rule``, no usable GPU)"""
     m = mode()
-    if m not in ("auto", "required"):
+    if m not in ("auto", "on", "required"):
         return False, f"GPU writes are switched off (PETAKIT5D_GPU_IO={m})", False
     if _write_off:
         return False, _write_off, True

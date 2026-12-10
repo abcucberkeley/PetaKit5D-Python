@@ -12,6 +12,8 @@ microscopy, with MATLAB PetaKit5D's results and files.
     backends and FFTW's GPL note;
   - [guide/examples.md](guide/examples.md): the MATLAB demos in Python, on the demo datasets;
   - [guide/cluster.md](guide/cluster.md): Slurm jobs and cluster configuration files.
+  - [guide/gpu_io.md](guide/gpu_io.md): the GPU deconvolution's reads into GPU memory and
+    writes from it (`PETAKIT5D_GPU_IO`, nvCOMP, GPU memory, the self-test).
   - [guide/imaris.md](guide/imaris.md): the Imaris conversion (the `imaris` extra).
   - [guide/tile_functions.md](guide/tile_functions.md): tile functions written as MATLAB code
     (flat field, dark subtraction, edge erosion) and the forms the port reads.
@@ -60,6 +62,7 @@ microscopy, with MATLAB PetaKit5D's results and files.
 | [0010](decisions/0010-module-names.md) | a function's module names its MATLAB folder or kind (the renames before the first release) |
 | [0011](decisions/0011-windows-toolchain.md) | Windows: MinGW-w64's GCC for the release wheels and source builds, MSVC as the fallback (the one runtime with cpp-zarr and cpp-tiff, the x87 precision, the toolchain's libraries) |
 | [0012](decisions/0012-fork.md) | forked children: the forking thread's OpenMP team released before a fork, pocketfft's pools made anew in the child, the FFT planner lock held across it, the Python pools and locks made anew |
+| [0013](decisions/0013-gpu-io.md) | the GPU deconvolution reads tiff and zarr files into GPU memory and writes its results from it (cpp-tiff and cpp-zarr): the switch, the streams, the failure rules, memory |
 
 ## Per-area differences
 

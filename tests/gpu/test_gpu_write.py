@@ -129,7 +129,8 @@ def _write_stand_ins(monkeypatch, *, usable=(True, "", False), fail=None):
     monkeypatch.setattr(gzarr, "write_usable", lambda: usable)
     monkeypatch.setattr(gtiff, "write_usable", lambda c="lzw": usable)
     monkeypatch.setenv("PETAKIT5D_GPU_IO_MIN_BYTES", "0")
-    monkeypatch.delenv("PETAKIT5D_GPU_IO", raising=False)
+    # (every result from GPU memory: ``on``; auto's write rule has tests of its own)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")
     return log
 
 
@@ -206,10 +207,25 @@ def test_results_kept_on_the_cpu_writer(tmp_path, monkeypatch, kw):
     assert log.gpu == [] and log.mips == 0
 
 
+@pytest.mark.parametrize("semantics", ["1.8", "1.9"])
 @pytest.mark.parametrize("zarr", [True, False], ids=["zarr", "tiff"])
-def test_failed_gpu_write_falls_back_once_and_turns_it_off(tmp_path, monkeypatch, capsys, zarr):
+def test_failed_gpu_write_falls_back_once_and_turns_it_off(
+    tmp_path, monkeypatch, capsys, zarr, semantics
+):
+    """a plain error of a GPU write: one write tried, the CPU writer's result, GPU writes off for
+    the process, one printed line; without the libraries' GpuError (1.8) the array is kept (the
+    work may still run), with it (1.9 on) a plain RuntimeError is the data's or the call's, so
+    nothing is kept"""
     import gc
 
+    import cpptiff
+    import cppzarr
+
+    for lib in (cpptiff, cppzarr):
+        if semantics == "1.8":
+            monkeypatch.delattr(lib, "GpuError", raising=False)
+        else:
+            monkeypatch.setattr(lib, "GpuError", _GpuError, raising=False)
     fns = H.make(tmp_path, 2)
     ext = ".zarr" if zarr else ".tif"
     for k, fn in enumerate(fns):
@@ -228,7 +244,8 @@ def test_failed_gpu_write_falls_back_once_and_turns_it_off(tmp_path, monkeypatch
         )
     gc.collect()
     # one GPU write tried; its array kept; off for the rest of the process; one printed line
-    assert len(log.gpu) == 1 and "nvcomp" in mod._write_off and len(gio._lost) == 1
+    kept = 1 if semantics == "1.8" else 0
+    assert len(log.gpu) == 1 and "nvcomp" in mod._write_off and len(gio._lost) == kept
     out = capsys.readouterr().out
     assert out.count("Results are written from host memory") == 1
     assert "the results are the same" in out
@@ -367,7 +384,7 @@ def test_gpu_zarr_writer_makes_write_zarrs_array(tmp_path, monkeypatch, shape, b
 
 
 def _both_usable():
-    ok, why = gzarr.usable()
+    ok, why = H.zarr_usable()
     if not ok:
         return ok, why
     return gtiff.usable()

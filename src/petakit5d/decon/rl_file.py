@@ -70,6 +70,7 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
+import time
 import warnings
 from collections.abc import Callable
 from typing import Any, NamedTuple
@@ -336,21 +337,29 @@ def _publish(write: Callable[[str], None], tmp: str, final: str, zarr: bool) -> 
     _move(tmp, final)
 
 
-def _write(data: np.ndarray, path: str, zarr: bool, block_size, threads: int) -> None:
+def _write(
+    data: np.ndarray, path: str, zarr: bool, block_size, threads: int, timed: bool = True
+) -> None:
     """the result as a zarr or an LZW tiff; a result in GPU memory (``gpu.io.DeviceResult``)
     written from there, or, where that fails, from a host copy by the CPU writer"""
     from petakit5d import io
+    from petakit5d.gpu import io as gpu_io
 
     if is_result(data):
-        from petakit5d.gpu import io as gpu_io
-
         if gpu_io.write_result(data, path, zarr, block_size, threads):
             return
         data = data.host()
+    t0 = time.perf_counter()
     if zarr:
         io.write_zarr(data, path, block_size=block_size, num_threads=threads)
     else:
         io.write_tiff(data, path, num_threads=threads)
+    # (the CPU writer's time: a timing for auto's write rule; not of a result that was never
+    # deconvolved, an all-zero tile, say, which writes faster than data)
+    if timed:
+        gpu_io.note_cpu_write(
+            "cppzarr" if zarr else "cpptiff", data, time.perf_counter() - t0, threads
+        )
 
 
 def _result_bytes(im_size, decon_bbox) -> int | None:
@@ -392,6 +401,15 @@ def _write_sink(zarr: bool, output_fn: str, im_size=None, decon_bbox=None) -> An
 
         ok, why, failure = gpu_tiff.write_usable("lzw")
     if ok:
+        if gpu_io.mode() == "auto":
+            # (auto's write rule, before the decon: the result stays in GPU memory only when it
+            # is to be written from there; a result whose size isn't known here is written by
+            # the CPU writer)
+            nbytes = _result_bytes(im_size, decon_bbox)
+            if nbytes is None or nbytes < gpu_io.min_bytes():
+                return None
+            if not gpu_io.plan_write("cppzarr" if zarr else "cpptiff", nbytes, _threads()):
+                return None
         return gpu_io.result_sink("file")
     if not failure:
         return None
@@ -1227,6 +1245,7 @@ def rl_decon_file(
     err_mat = None
     iterations = None
     overlap_out = None
+    deconvolved = True  # (False: the result is the raw data, not timed for the write rule)
     if not exists[0]:
         if n_iter > 0 and _any_nonzero(raw):
             print(f"Deconvolution for frame {input_fn} with {method} Method ...", flush=True)
@@ -1286,6 +1305,7 @@ def rl_decon_file(
             if use_mask_file:
                 decon = _apply_mask_file(decon, str(erode_maskfile), t)
         else:
+            deconvolved = False
             decon = raw.to_host() if is_tile(raw) else raw
             if decon_bbox is not None and len(decon_bbox) > 0:
                 decon = _crop(decon, decon_bbox)
@@ -1395,7 +1415,12 @@ def rl_decon_file(
         _save_mip(decon, f"{decon_path}/MIPs/{fsname}_MIP_z.tif", mip_axis)
     if save3[0]:
         tmp = f"{output_fn[:-4]}_{uuid}{ext}"
-        _publish(lambda p: _write(decon, p, save_zarr, block_size, t), tmp, output_fn, save_zarr)
+        _publish(
+            lambda p: _write(decon, p, save_zarr, block_size, t, deconvolved),
+            tmp,
+            output_fn,
+            save_zarr,
+        )
     if is_result(decon):
         # (a direct caller gets the host copy, made after the write; decon_file none)
         from petakit5d.gpu import io as gpu_io
