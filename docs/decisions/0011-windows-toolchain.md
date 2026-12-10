@@ -79,7 +79,9 @@ CMake build trees alike: chosen as above, or named (`CC=gcc CXX=g++ CMAKE_GENERA
   libraries load `libgomp-1.dll` of the same toolchain by that name, and Windows loads a DLL of a
   name once per process, so the three share one runtime whichever is imported first
   (`tests/test_openmp_runtime.py`). The three files are byte for byte those of the cpp-tiff wheels
-  (1.7.3 and 1.8.0; cpp-zarr's `libgomp-1.dll` differs only in the import delvewheel renamed in it).
+  (1.7.3 and 1.8.0, and 1.9.1's; cpp-zarr's `libgomp-1.dll` differs only in the import delvewheel
+  renamed in it). The modules import nothing from `libcppTiff.dll` or cpp-zarr's library, so a
+  change of their exports (cpp-tiff 1.9.1's: 216 names in place of 938) needs no rebuild.
 - **The exact add-on** (FFTW; left the repository on 2026-12-01) built with it too: DLLs named as
   MSVC names them, FFTW's API exported alone, FFTW's own aligned allocator (`WITH_OUR_MALLOC`,
   FFTW's advice for MinGW), libgcc linked in; the DLLs load only the system's.

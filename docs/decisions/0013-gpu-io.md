@@ -6,9 +6,10 @@ the CPU writer's bytes, and the block tasks of large files are in the same relea
 2026-12-09: `auto` decides each write from the process's own timings, the new value `on` writes
 from GPU memory wherever the rules hold, cpp-zarr's GPUDirect Storage default is kept with a guard
 on the reads, section 10). In 1.0.0rc2, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on
-1.8.2 and 1.8.4). Measured on NVIDIA Titan V (compute capability 7.0), A100
-(8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15 (`nvidia-libnvcomp-cu12`). The
-user's side: [guide/gpu_io.md](../guide/gpu_io.md).
+1.8.2 and 1.8.4; the lock file has cpp-tiff 1.9.1 since 2026-12-10, whose GPU changes need none
+of the port's code: [release.md](../release.md), checklist item 1). Measured on NVIDIA Titan V
+(compute capability 7.0), A100 (8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15
+(`nvidia-libnvcomp-cu12`). The user's side: [guide/gpu_io.md](../guide/gpu_io.md).
 
 ## Context
 

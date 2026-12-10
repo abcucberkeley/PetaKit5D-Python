@@ -30,7 +30,9 @@ package moved into this repository. What waits for a decision of the user is mar
   Since 1.0.0rc2 the GPU deconvolution uses both libraries' GPU reads and writes, cpp-zarr's
   (`gpu/zarr.py`) as well as cpp-tiff's ([decisions/0013](decisions/0013-gpu-io.md)); nvCOMP,
   which they need for compressed data, comes with the `gpu` extra on Linux x86-64 ("The GPU
-  extra", below).
+  extra", below). The lock file has cpp-tiff 1.9.1 since 2026-12-10, beside cpp-zarr 1.9.0: a
+  release of fixes with 1.9.0's libgomp and Python API, none of which the port needs, so the
+  floor stays 1.9.0 (checklist item 1).
 
 ## Wheels
 
@@ -299,7 +301,7 @@ runtime is Microsoft's own code and carries none.
 | pillow (scikit-image's) | MIT-CMU | libjpeg-turbo, libpng, libtiff, libwebp, libavif, freetype, harfbuzz, brotli, lcms2, zlib, libXau, ... (permissive) |
 | packaging (scikit-image's) | Apache-2.0 OR BSD-2-Clause | - |
 | h5py | BSD-3-Clause | HDF5 (BSD-3-Clause-like), libaec and libsz (BSD-2-Clause) |
-| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 and 1.9 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in (cpp-zarr 1.8.2 and later: zlib-ng 2.0.7, Zlib, in place of zlib 1.3.1; from 1.8.3 a static library of cpp-zarr's own, the same license files, also in 1.8.4 and 1.9.0; cpp-tiff 1.9.0 the same license files as 1.8.2), each listed in the wheel's `THIRD_PARTY_NOTICES.md`; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
+| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 and 1.9 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in (cpp-zarr 1.8.2 and later: zlib-ng 2.0.7, Zlib, in place of zlib 1.3.1; from 1.8.3 a static library of cpp-zarr's own, the same license files, also in 1.8.4 and 1.9.0; cpp-tiff 1.9.0 the same license files as 1.8.2, and 1.9.1 too but for its `THIRD_PARTY_NOTICES.md`, which now names the libgomp file its Linux wheels carry), each listed in the wheel's `THIRD_PARTY_NOTICES.md`; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
 
 ### Optional extras
 
@@ -495,12 +497,32 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    maps two OpenMP runtimes, and the one-runtime test after a conversion
    (`tests/tools/test_imaris.py`) fails with it until a Parallel_Imaris_Writer release from the
    new image (record 0008, "Drift").
-   **For 1.0.0rc2** (the user's choice of 2026-12-09): cpp-tiff 1.9.0, cpp-zarr 1.9.0 and
+   **cpp-tiff 1.9.1** was published on 2026-12-10 (25 wheels, the Pythons and systems of 1.9.0's),
+   and the lock file moved to it the same day; the floor stays `>=1.9.0,<2`, as the port needs
+   none of its changes. Its Linux wheels bundle the same `libgomp-6a29c32d.so.1.0.0` (one
+   SHA-256), `libcppTiff` needs the same libraries and exports the same 317 names, and the Python
+   wrapper is 1.9.0's file, so the API is unchanged; cpp-zarr stays at 1.9.0. Its changes:
+   C++ `getImageSize` and MATLAB `getImageSizeMex` report the slices the readers read for
+   single-directory ImageJ stacks (they reported 1, or a tiled file's `images=` count);
+   `get_image_shape`, which the port calls, already did, and the oracle's MATLAB side uses
+   PetaKit5D's own mex, so only the io_cross reference was made again (its key holds the
+   versions). GPU reads that decode strips on the host under a `CPPTIFF_GPU_KEEP_MB` cap below
+   about 171 MB stage parts of 64 MB, and some pinned staging buffers are kept between reads (each
+   at most the cap, two for each read under way); the port sets no such cap. A GPU setup error
+   returned again within 3 s says that it is an earlier attempt's, still a `GpuError` starting
+   `GPU: `; `gpu/io.py`'s classification does not depend on that text (a test in
+   `tests/gpu/test_gpu_tiff.py` checks it). On Windows `libcppTiff.dll` exports 216 names instead
+   of 938 (cpp-tiff's functions and libtiff's API): the port's modules import nothing from it
+   (the import tables of both Windows toolchains' wheels), so nothing needs relinking. The CPU
+   suites, the OpenMP runtime and fork tests and the GPU stand-in tests pass against it.
+   **For 1.0.0rc2** (the user's choice of 2026-12-09): cpp-tiff 1.9.1 in the lock file (the floor
+   1.9.0), cpp-zarr 1.9.0 and
    Parallel_Imaris_Writer 1.3.1 or the next release, with the floors and lock files as above. rc2
    is the first release that reads into GPU memory and writes from it with both (decision 0013):
    its GPU tests ran against the published 1.9.0 wheels with nvCOMP 6.1.0.15 (the `gpu` extra's),
    `PETAKIT5D_GPU_IO=required` and both libraries' `GPU_STRICT`, on a Volta and an A100 GPU with
-   nothing failed (the Blackwell run waits for a node).
+   nothing failed (the Blackwell run waits for a node); the release commit's GPU runs cover
+   cpp-tiff 1.9.1.
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the

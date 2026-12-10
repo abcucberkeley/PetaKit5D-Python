@@ -73,7 +73,8 @@ one of the modules, the others get the same runtime.
   The port's `[tool.cibuildwheel.linux]` image moved to the same digest, and a build against the
   1.9.0 wheels links and carries `petakit5d/_ext/libgomp-6a29c32d.so.1.0.0` (the tests below
   pass). A 1.9.0 of one library beside an earlier release of the other maps both files, two
-  runtimes: so both floors moved together. Parallel_Imaris_Writer 1.3.1 still bundles the old
+  runtimes: so both floors moved together. cpp-tiff 1.9.1 (2026-12-10, in the lock file since
+  then) bundles the same file. Parallel_Imaris_Writer 1.3.1 still bundles the old
   file (below, "Drift").
 - **Tests:** `tests/test_openmp_runtime.py`. It maps the runtimes in a fresh process, with our
   modules first and with the I/O packages first, each calling a region of 2 threads. It fails

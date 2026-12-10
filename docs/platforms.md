@@ -76,7 +76,10 @@ with the UCRT where it finds it, and MSVC otherwise:
   the same banner). Another MinGW-w64 is left out, with its reason: MSYS2's GCC, or the GitHub
   Windows runners' own (MinGW-builds' GCC 15.2.0, also UCRT, in `C:\mingw64\bin` on `PATH`). A
   process loads one `libgomp-1.dll`, the first one asked for, for the modules and the I/O packages
-  alike, and another GCC's is not the one the cpp-zarr and cpp-tiff wheels bring.
+  alike, and another GCC's is not the one the cpp-zarr and cpp-tiff wheels bring. The modules
+  import nothing from the libraries' own DLLs (`libcppTiff.dll`, cpp-zarr's), only from these
+  runtime DLLs and the system's, so cpp-tiff 1.9.1's `libcppTiff.dll`, which exports 216 names
+  where 1.9.0's exported 938, needs no rebuild of them.
 - **How:** `pyproject.toml`'s overrides make scikit-build-core's first attempt a Ninja build, in
   which `cmake/Pk5dToolchain.cmake` finds and checks the toolchain before `project()` and fails
   the configure without it; scikit-build-core then builds again (`if.failed`) with its own default

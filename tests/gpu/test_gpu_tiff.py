@@ -561,6 +561,35 @@ def test_cupys_out_of_memory_as_cpptiffs_gpu_error_is_an_allocation_error(tmp_pa
     assert tiff.read_tile(fns[1]) is None and log.gpu == 2  # (the GPU read still on)
 
 
+@pytest.mark.parametrize(
+    "why",
+    [
+        "Could not allocate GPU memory (cuMemAlloc): CUDA_ERROR_OUT_OF_MEMORY (out of memory)",
+        "The GPU kernels could not be loaded (CUDA_ERROR_OUT_OF_MEMORY): the NVIDIA driver may be "
+        "too old",
+        "cuModuleGetFunction (ct_lzw): CUDA_ERROR_NOT_FOUND (named symbol not found)",
+    ],
+)
+def test_cpptiffs_earlier_setup_error_is_classified_as_the_setup_error(why):
+    """cpp-tiff 1.9.1 returns a GPU setup error again within 3 s with a note that it is an
+    earlier attempt's: the note changes neither the keep, the damage, the broken path, the
+    allocation-error retry nor the earlier-timeout refusal"""
+    import cpptiff
+
+    cls = getattr(cpptiff, "GpuError", None)
+    if not isinstance(cls, type):
+        pytest.skip("this cpp-tiff has no GpuError (1.9.0 or newer has)")
+    note = (
+        " (the error of an earlier attempt to set up this GPU, 0.4 s ago, not tried again until "
+        "3 s after it)"
+    )
+    first, again = cls("GPU: " + why), cls("GPU: " + why + note)
+    assert not first.work_may_still_run and not again.work_may_still_run
+    assert gio.classify(cpptiff, again) == gio.classify(cpptiff, first) == (False, False, False)
+    assert gio.is_alloc_error(again) == gio.is_alloc_error(first)
+    assert not gio.earlier_timeout(again)
+
+
 class _GpuError(RuntimeError):
     def __init__(self, text, work_may_still_run=False):
         super().__init__(text)

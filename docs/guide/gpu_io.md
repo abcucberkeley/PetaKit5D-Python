@@ -293,9 +293,14 @@ restarted.
 pool) and pinned host memory from one call to the next. For a 0.92 GB uint16 tile (500 x 1800 x
 512) cpp-zarr kept about 3.1 GiB after a read and 3.2 to 4.7 GiB after a write (Titan V, A100,
 B200), cpp-tiff about 1 GiB after an LZW read and a few MiB after a write; a cpp-zarr read added
-about 0.3 GiB of pinned host memory to the process, which counts in a job's memory. The port gives
-them back at the end of a task, at the end of the outermost decon call that read or wrote on the
-GPU, after an out-of-memory error, and before a decon that would not fit otherwise.
+about 0.3 GiB of pinned host memory to the process, which counts in a job's memory. Since
+cpp-tiff 1.9.1 a tiff read that decodes its strips on the host (zstd or deflate without nvCOMP)
+also keeps the pinned staging of a strip or tile too large for its parts for the next read: each
+buffer at most `CPPTIFF_GPU_KEEP_MB` (cpp-tiff's default: 1024 MB or an eighth of the memory the
+process may use, whichever is less), two for each read under way; the port does not set that
+variable. The port gives them back at the end of a task, at the end of the outermost decon call
+that read or wrote on the GPU, after an out-of-memory error, and before a decon that would not
+fit otherwise.
 
 - `decon_file` keeps them across its files. A direct `rl_decon_file` call gives them back when it
   returns, so a loop of direct calls makes them again for every file: on an A100 the next call's
