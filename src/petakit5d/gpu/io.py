@@ -5,14 +5,21 @@ memory checks use it; nothing else does, and no parameter changes.
 
 **Switch.** ``PETAKIT5D_GPU_IO``:
 
-- ``auto`` (default): tiles read into GPU memory and results written from it where the rules of
-  ``gpu.tiff`` and ``gpu.zarr`` hold;
+- ``auto`` (default): tiles read into GPU memory where the rules of ``gpu.tiff`` and
+  ``gpu.zarr`` hold; results written from it where those rules hold and ``gpu.io_rule``'s write
+  rule expects it to save time (from this process's own timings of its writes, priors before
+  them; one printed line per library at its first decision and at each change);
+- ``on``: reads as ``auto``, results written from GPU memory wherever the rules hold (no write
+  rule; fallbacks instead of ``required``'s errors);
 - ``read``: the reads as ``auto``, the results written by the CPU writers (every file the CPU
   path's, byte for byte);
 - ``off`` (``0``, ``false``): CPU reads and writes;
 - ``required`` (tests and benchmarks): a file or result the rules take must go through the GPU,
   else an error (``GPUTiffReadError``, ``GPUZarrReadError``, ``GPUWriteError``; all
   ``GPUIORequiredError``).
+
+In every mode but ``required`` the GPU reads are timed (``gpu.io_rule``'s read guard): two in a
+row far slower than a CPU read would be send the library's reads to the CPU for the process.
 
 ``PETAKIT5D_GPU_IO_MIN_BYTES`` (testing): another size bound for reads and writes, so that the
 GPU tests' small files go through the GPU too. An unknown value of either never stops a call: it
@@ -68,6 +75,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from typing import Any
 
@@ -84,9 +92,11 @@ __all__ = [
     "is_result",
     "is_tile",
     "mode",
+    "plan_write",
     "release",
     "releases_after",
     "result_sink",
+    "results_left",
     "retire",
     "write_region",
     "write_result",
@@ -157,25 +167,27 @@ def warn_once(key: str, text: str) -> None:
 
 
 def mode() -> str:
-    """'auto', 'read', 'off' or 'required' from PETAKIT5D_GPU_IO; another value warns once and
-    is 'auto'"""
+    """'auto', 'on', 'read', 'off' or 'required' from PETAKIT5D_GPU_IO; another value warns
+    once and is 'auto'"""
     v = os.environ.get(_ENV, "").strip().lower()
     if v in ("", "auto"):
         return "auto"
     if v in ("off", "0", "false"):
         return "off"
-    if v in ("required", "read"):
+    if v in ("required", "read", "on"):
         return v
     warn_once(
         f"mode={v}",
-        f"{_ENV}={v!r} is not 'auto', 'read', 'off' (or 0, false) or 'required': 'auto' is used",
+        f"{_ENV}={v!r} is not 'auto', 'on', 'read', 'off' (or 0, false) or 'required': 'auto' is "
+        "used",
     )
     return "auto"
 
 
 def writes_on() -> bool:
-    """whether results may be written from GPU memory (``auto`` and ``required``)"""
-    return mode() in ("auto", "required")
+    """whether results may be written from GPU memory (``auto``, ``on`` and ``required``;
+    ``auto`` asks ``plan_write`` for each result)"""
+    return mode() in ("auto", "on", "required")
 
 
 def min_bytes(default: int = _MIN_BYTES) -> int:
@@ -790,6 +802,8 @@ def release() -> bool:
     without a GPU read or write before)."""
     if _forked:
         return False
+    from petakit5d.gpu import io_rule
+
     asked = False
     for name in ("cpptiff", "cppzarr"):
         if (name == "cppzarr" and not _zarr_used) or name in _lost_libs:
@@ -797,10 +811,14 @@ def release() -> bool:
         lib = sys.modules.get(name)
         if lib is None or not hasattr(lib, "gpu_release_buffers"):
             continue
+        t0 = time.perf_counter()
         try:
             lib.gpu_release_buffers()
         except Exception:  # noqa: BLE001 (nothing to give back)
             continue
+        # (the write rule: the next GPU write pays the library's set-up again; the release's
+        # time is part of the one-time cost of a call that wrote from GPU memory)
+        io_rule.released(name, time.perf_counter() - t0)
         asked = True
     return asked
 
@@ -872,6 +890,111 @@ def write_region(result: DeviceResult, path: str, box: Any, threads: int, stream
     return _gpu_write(result, call, None, gpu_zarr, "cppzarr")
 
 
+# ---------------------------------------------------------------------------------------------
+# the write rule of ``auto`` and the read guard (``gpu.io_rule``): what the decon calls ask and
+# tell it
+# ---------------------------------------------------------------------------------------------
+
+
+@contextmanager
+def results_left(n: int):
+    """the decon calls of this thread inside this block have ``n`` results left to write, the
+    next one included (``decon_file``: the files from this one on; a direct ``rl_decon_file``
+    call: 1)"""
+    old = getattr(_local, "left", None)
+    _local.left = max(1, int(n))
+    try:
+        yield
+    finally:
+        _local.left = old
+
+
+def left() -> int:
+    return int(getattr(_local, "left", None) or 1)
+
+
+def _cc() -> int | None:
+    """the current device's compute capability (major * 10 + minor), None without CuPy's
+    answer"""
+    cp = sys.modules.get("cupy")
+    if cp is None:
+        return None
+    try:
+        return int(cp.cuda.Device().compute_capability)
+    except Exception:  # noqa: BLE001 (stand-ins, or no answer)
+        return None
+
+
+_said_det = False
+
+
+def plan_write(libname: str, nbytes: int, threads: int, n_left: int | None = None) -> bool:
+    """whether the next result (``nbytes``, written with ``threads`` threads; ``n_left``
+    results left, this one included, default ``left()``) of ``libname`` (cppzarr, cpptiff) is
+    written from GPU memory: ``on`` and ``required`` always (where the rules hold), ``read``
+    and ``off`` never, ``auto`` by ``gpu.io_rule``'s write rule, with one printed line at its
+    first decision and at each change"""
+    global _said_det
+    from petakit5d.gpu import io_rule
+
+    m = mode()
+    if m in ("on", "required"):
+        return True
+    if m != "auto":
+        return False
+    what = io_rule.NAMES[libname]
+    if libname == "cppzarr" and not io_rule.zarr_by_rule():
+        # (U2: zarr results by the CPU writer in auto, so their bytes never depend on timings)
+        with _lock:
+            said, _said_det = _said_det, True
+        if not said:
+            print(
+                f"GPU I/O: {what} are written by the CPU writer (auto keeps their bytes the "
+                f"same from run to run); {_ENV}=on writes them from GPU memory.",
+                flush=True,
+            )
+        return False
+    r = io_rule.rule(libname)
+    p = r.plan(nbytes, threads, left() if n_left is None else n_left, _cc())
+    if r.changed(p.gpu):
+        where = "from GPU memory" if p.gpu else "by the CPU writer"
+        print(
+            f"GPU I/O: {what} are written {where} ({p.why}); {_ENV}=on or off overrides.",
+            flush=True,
+        )
+    return p.gpu
+
+
+def note_cpu_write(libname: str, data: Any, seconds: float, threads: int) -> None:
+    """the CPU writer wrote the host array ``data`` (a result of ``libname``'s kind) in
+    ``seconds`` with ``threads`` threads: a timing for ``auto``'s write rule (uint16 volumes of
+    the size bound or more; not in a forked child)"""
+    if _forked or mode() != "auto":
+        return
+    if str(getattr(data, "dtype", "")) != "uint16" or getattr(data, "ndim", 0) != 3:
+        return
+    nb = int(data.nbytes)
+    if nb < min_bytes():
+        return
+    from petakit5d.gpu import io_rule
+
+    io_rule.rule(libname).note_cpu(nb, seconds, threads)
+
+
+def read_timed(mod: Any, libname: str, nbytes: int, seconds: float, threads: int) -> None:
+    """a GPU read of ``libname`` (``mod``: gpu.tiff or gpu.zarr) of ``nbytes`` took
+    ``seconds`` with ``threads`` host threads: the read guard's timing; when it trips, the
+    library's GPU reads are off for the process (one printed line). Not under ``required``."""
+    if mode() == "required":
+        return
+    from petakit5d.gpu import io_rule
+
+    why = io_rule.guard(libname).note_gpu(nbytes, seconds, threads)
+    if why and not mod._off:
+        mod.read_off(why)
+        mod._say(why)
+
+
 # GPU memory a write from GPU memory takes beyond its data, per library: min(a * nbytes + b,
 # cap). Measured (G4 report, "Fix round 1", S2; jobs 4682313-4682320): the device memory a
 # library keeps after one write of a uint16 result from a fresh process (its buffers, sized to
@@ -928,9 +1051,19 @@ def _gpu_write(result: DeviceResult, call: Any, path: str | None, mod: Any, libn
             raise GPUWriteError(f"{where} is not written from GPU memory: {pre} ({_ENV}=required)")
         _say_write(pre)
         return False
+    timed = m == "auto"
+    if timed and result.done is not None and hasattr(result.done, "synchronize"):
+        # (the write rule times the write alone: the result's kernel is done first; the write
+        # would wait for it anyway)
+        result.done.synchronize()
     for attempt in (0, 1):
         try:
+            t0 = time.perf_counter()
             call()
+            if timed:
+                from petakit5d.gpu import io_rule
+
+                io_rule.rule(libname).note_gpu(result.nbytes, time.perf_counter() - t0)
         except Exception as e:  # noqa: BLE001 (any GPU-path error: the CPU writer)
             lib = sys.modules.get(libname)
             kept, _, broken = classify(lib, e)

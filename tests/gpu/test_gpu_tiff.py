@@ -111,6 +111,8 @@ def make(folder, n=1, data=frame):
         ("required", "required"),
         ("read", "read"),
         ("READ", "read"),
+        ("on", "on"),
+        (" On ", "on"),
     ],
 )
 def test_switch(monkeypatch, value, mode):
@@ -121,7 +123,7 @@ def test_switch(monkeypatch, value, mode):
     assert tiff.mode() == mode
 
 
-@pytest.mark.parametrize("value", ["on", "1", "yes", "require"])
+@pytest.mark.parametrize("value", ["true", "1", "yes", "require"])
 def test_switch_warns_once_of_other_values_and_is_auto(monkeypatch, value):
     monkeypatch.setenv("PETAKIT5D_GPU_IO", value)
     with pytest.warns(tiff.GPUTiffSettingWarning, match="PETAKIT5D_GPU_IO"):
@@ -132,7 +134,7 @@ def test_switch_warns_once_of_other_values_and_is_auto(monkeypatch, value):
 
 
 @pytest.mark.parametrize(
-    ("var", "value"), [("PETAKIT5D_GPU_IO", "on"), ("PETAKIT5D_GPU_IO_MIN_BYTES", "lots")]
+    ("var", "value"), [("PETAKIT5D_GPU_IO", "yes"), ("PETAKIT5D_GPU_IO_MIN_BYTES", "lots")]
 )
 def test_bad_settings_never_stop_a_call(tmp_path, monkeypatch, var, value):
     """a bad value doesn't stop a decon that never reads on the GPU (a CPU-only machine, use_gpu
@@ -1068,7 +1070,8 @@ def test_gpu_read_of_other_layouts(gpu, tmp_path, variant, compression, cls):
     tf = pytest.importorskip("tifffile")
     from petakit5d import io
 
-    if compression == "lzw":
+    if compression == "lzw" or ("pred" in variant and cls == "float32"):
+        # (tifffile writes LZW, and the floating-point predictor, only with imagecodecs)
         pytest.importorskip("imagecodecs")
     if compression == "zlib" and _no_nvcomp():
         pytest.skip("cpp-tiff has no nvCOMP here: deflate strips are decoded on the host")
@@ -1208,6 +1211,11 @@ def test_decon_file_off_and_required_give_the_same_files(gpu, tmp_path, monkeypa
 
     kw, n = _CONFIGS[config]
     kw = dict(kw)
+    if kw.get("save_zarr"):
+        ok, why, _ = gzarr.write_usable()
+        if not ok:
+            # (required writes zarr results from GPU memory: cpp-zarr's GPU write needs nvCOMP)
+            pytest.skip(f"zarr results can't be written from GPU memory here: {why}")
     zero = kw.pop("_zero", False)
     no_room = kw.pop("_no_room", False)
     no_fit = kw.pop("_no_fit", False)

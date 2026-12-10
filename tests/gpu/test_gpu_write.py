@@ -129,7 +129,8 @@ def _write_stand_ins(monkeypatch, *, usable=(True, "", False), fail=None):
     monkeypatch.setattr(gzarr, "write_usable", lambda: usable)
     monkeypatch.setattr(gtiff, "write_usable", lambda c="lzw": usable)
     monkeypatch.setenv("PETAKIT5D_GPU_IO_MIN_BYTES", "0")
-    monkeypatch.delenv("PETAKIT5D_GPU_IO", raising=False)
+    # (every result from GPU memory: ``on``; auto's write rule has tests of its own)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")
     return log
 
 
@@ -383,7 +384,7 @@ def test_gpu_zarr_writer_makes_write_zarrs_array(tmp_path, monkeypatch, shape, b
 
 
 def _both_usable():
-    ok, why = gzarr.usable()
+    ok, why = H.zarr_usable()
     if not ok:
         return ok, why
     return gtiff.usable()

@@ -761,7 +761,7 @@ def test_buffers_released_at_the_end_of_an_outermost_call(tmp_path, monkeypatch)
 
 @pytest.fixture
 def gpu(monkeypatch):
-    return H.gpu_setup(monkeypatch, gzarr.usable)
+    return H.gpu_setup(monkeypatch, H.zarr_usable)
 
 
 def _no_nvcomp() -> bool:

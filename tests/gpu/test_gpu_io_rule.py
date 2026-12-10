@@ -1,0 +1,798 @@
+"""``PETAKIT5D_GPU_IO=auto``'s write rule and the GPU reads' guard (``gpu.io_rule``, ``gpu.io``).
+
+Without a GPU: the rule's decisions from fed timings (A100-like at 4 and 16 threads, Titan V-like
+at 16, an unknown GPU: the CPU writer, one trial, then either way), one result left, the one-time
+cost paid and back after a release, no flapping, a wrong prior corrected after one result, the
+modes that bypass it, the read guard, thread safety, U2's switch; then ``decon_file`` and a block
+task with stand-in writers and a fake clock (CPU, GPU, GPU, GPU; the CPU's voxels; one printed
+line per change). With a GPU (``-m gpu``): ``auto`` gives ``off``'s results whatever mix it
+wrote, ``on`` writes every result from GPU memory, the read guard sends reads to the CPU, the
+self-test's block.
+"""
+
+from __future__ import annotations
+
+import os
+import sys
+import threading
+import types
+import warnings
+from pathlib import Path
+
+import numpy as np
+import pytest
+
+sys.path.insert(0, str(Path(__file__).resolve().parent))
+
+import gpu_io_helpers as H  # noqa: E402
+
+from petakit5d import io  # noqa: E402
+from petakit5d.decon import block as B  # noqa: E402
+from petakit5d.decon import file as FR  # noqa: E402
+from petakit5d.decon import rl_file as F  # noqa: E402
+from petakit5d.gpu import io as gio  # noqa: E402
+from petakit5d.gpu import io_rule as R  # noqa: E402
+from petakit5d.gpu import tiff as gtiff  # noqa: E402
+from petakit5d.gpu import zarr as gzarr  # noqa: E402
+
+TILE = 500 * 1800 * 512 * 2  # (the demo tile's result, bytes)
+TITAN_TILE = 128 * 1800 * 512 * 2  # (its first 128 planes: the Titan V cells)
+
+
+@pytest.fixture(autouse=True)
+def _fresh(monkeypatch):
+    H.fresh_state(monkeypatch)
+    monkeypatch.setattr(R, "DETERMINISTIC_ZARR", False)
+    yield
+    F.drop_staged()
+
+
+def _rule(lib="cppzarr", **kw):
+    r = R.WriteRule(lib)
+    for k, v in kw.items():
+        setattr(r, k, v)
+    return r
+
+
+# ---------------------------------------------------------------------------------------------
+# the decisions (G5's table of 2.4 and the plan's bounds)
+# ---------------------------------------------------------------------------------------------
+
+
+def test_a100_at_4_threads_writes_from_gpu_memory_from_the_first_file():
+    """the A100's prior (5.9 GB/s) against the CPU writer's prior at 4 threads: 8 files gain
+    more than the one-time cost, one file does not"""
+    r = _rule()
+    assert r.plan(TILE, 4, 8, 80).gpu
+    assert not _rule().plan(TILE, 4, 1, 80).gpu
+
+
+def test_a100_at_16_threads_cpu_first_then_gpu_once_the_cpu_writer_is_timed():
+    """at 16 threads the fast-host prior makes the CPU writer as fast as the GPU write: the
+    first result is the CPU writer's; its time (0.18 s, the A100 node's) then decides for the GPU"""
+    r = _rule()
+    p = r.plan(TILE, 16, 8, 80)
+    assert not p.gpu and not p.timed_cpu
+    r.note_cpu(TILE, 0.180, 16)
+    p = r.plan(TILE, 16, 7, 80)
+    assert p.gpu and p.timed_cpu
+
+
+def test_titan_v_at_16_threads_stays_on_the_cpu_writer():
+    """the Titan V's prior (1.7 GB/s) loses to the CPU writer at 16 threads, timed or not"""
+    r = _rule()
+    assert not r.plan(TITAN_TILE, 16, 8, 70).gpu
+    r.note_cpu(TITAN_TILE, 0.071, 16)
+    for left in (7, 6, 5):
+        assert not r.plan(TITAN_TILE, 16, left, 70).gpu
+
+
+def test_titan_v_at_4_threads_writes_from_gpu_memory_after_one_timed_cpu_write():
+    r = _rule()
+    r.note_cpu(TITAN_TILE, 0.227, 4)
+    assert r.plan(TITAN_TILE, 4, 8, 70).gpu
+
+
+@pytest.mark.parametrize(("gpu_s", "then"), [(0.15, True), (0.9, False)], ids=["fast", "slow"])
+def test_unknown_gpu_cpu_then_one_trial_then_either_way(gpu_s, then):
+    """no prior for this GPU: the CPU writer until a CPU write was timed, then one trial write
+    from GPU memory (3 results or more left), then the trial's time (less its set-up) decides"""
+    r = _rule()
+    p = r.plan(TILE, 16, 8, 90)
+    assert not p.gpu and not p.trial and p.gpu_s is None
+    r.note_cpu(TILE, 0.30, 16)
+    p = r.plan(TILE, 16, 7, 90)
+    assert p.gpu and p.trial
+    r.note_gpu(TILE, gpu_s + R.FIRST_SETUP * R.PRIOR_ONCE["cppzarr"])
+    p = r.plan(TILE, 16, 6, 90)
+    assert p.gpu is then and not p.trial
+
+
+def test_trial_needs_three_results_left_and_happens_once():
+    r = _rule()
+    r.note_cpu(TILE, 0.30, 16)
+    assert not r.plan(TILE, 16, R.TRY_MIN_LEFT - 1, None).gpu
+    assert r.plan(TILE, 16, R.TRY_MIN_LEFT, None).trial
+    # (no write was timed after it, the write fell back, say: no second trial)
+    for left in (8, 7, 6):
+        p = r.plan(TILE, 16, left, None)
+        assert not p.gpu and not p.trial
+
+
+def test_no_cpu_timing_and_no_prior_is_reads_behaviour():
+    """without a timing and a prior the rule never writes from GPU memory (``read``)"""
+    r = _rule()
+    for left in (100, 8, 1):
+        p = r.plan(TILE, 1, left, None)
+        assert not p.gpu and not p.trial
+
+
+def test_one_result_left_writes_on_the_cpu_unless_the_gain_beats_the_one_time_cost():
+    r = _rule()
+    r.note_cpu(TILE, 0.585, 4)  # (the A100 node at 4 threads)
+    p = r.plan(TILE, 4, 1, 80)
+    # (0.70 s against 0.16 s: 0.49 s saved, more than 0.35 s)
+    assert p.gpu
+    r = _rule()
+    r.note_cpu(TILE, 0.30, 4)
+    assert not r.plan(TILE, 4, 1, 80).gpu
+
+
+def test_margin():
+    """a gain just above the one-time cost but within the 10% margin: the CPU writer"""
+    once = R.PRIOR_ONCE["cppzarr"]
+    g = TILE / R.PRIOR_GPU_RATE[("cppzarr", 80)]
+    dl = TILE / R.DOWNLOAD_RATE
+    # c - g = once / 0.95: within the margin (needs once / 0.9)
+    r = _rule()
+    r.note_cpu(TILE, g + once / 0.95 - dl, 4)
+    assert not r.plan(TILE, 4, 1, 80).gpu
+    r = _rule()
+    r.note_cpu(TILE, g + once / 0.85 - dl, 4)
+    assert r.plan(TILE, 4, 1, 80).gpu
+
+
+def test_left_counts():
+    r = _rule()
+    r.note_cpu(TILE, 0.30, 4)
+    assert not r.plan(TILE, 4, 1, 80).gpu
+    r.released()
+    assert r.plan(TILE, 4, 3, 80).gpu
+
+
+def test_once_paid_in_a_call_and_back_after_a_release():
+    r = _rule()
+    r.note_cpu(TILE, 0.20, 16)
+    one = r.plan(TILE, 16, 1, 80)
+    assert not one.gpu and one.once_s == pytest.approx(R.PRIOR_ONCE["cppzarr"])
+    r.note_gpu(TILE, 0.40)  # (a write from GPU memory in this call: its set-up paid)
+    p = r.plan(TILE, 16, 1, 80)
+    assert p.once_s == 0.0 and p.gpu
+    r.released(0.15)
+    p = r.plan(TILE, 16, 1, 80)
+    assert p.once_s > 0 and not p.gpu
+
+
+def test_once_timed_from_a_first_and_a_steady_write_and_the_release():
+    r = _rule()
+    r.note_gpu(TILE, 0.40)  # (first: 0.25 s of set-up in it)
+    r.note_gpu(TILE, 0.15)
+    r.note_gpu(TILE, 0.15)
+    r.released(0.10)
+    assert r._once() == pytest.approx(0.25 + 0.10)
+    assert r._gpu_s(TILE, None) == pytest.approx(0.15)
+
+
+def test_no_flapping_once_on_the_gpu():
+    """a call that writes from GPU memory stays there until the GPU write is more than 10%
+    slower than the CPU way; back on the CPU writer it returns only once the GPU write is faster
+    again: timings within 10% of each other never flip it"""
+    dl = TILE / R.DOWNLOAD_RATE
+
+    def cpu(r, c):  # (the CPU way at c seconds)
+        for _ in range(R.KEEP):
+            r.note_cpu(TILE, c - dl, 4)
+
+    r = _rule()
+    cpu(r, 0.70)
+    assert r.plan(TILE, 4, 8, 80).gpu
+    r.note_gpu(TILE, 0.40)  # (the call's first)
+    r.note_gpu(TILE, 0.20)
+    cpu(r, 0.20 / 1.05)  # (the GPU write 5% slower)
+    assert r.plan(TILE, 4, 6, 80).gpu
+    cpu(r, 0.20 / 1.2)  # (20% slower)
+    assert not r.plan(TILE, 4, 5, 80).gpu
+    cpu(r, 0.20 / 1.05)  # (5% slower again: stays on the CPU writer)
+    assert not r.plan(TILE, 4, 4, 80).gpu
+    cpu(r, 0.25)  # (faster)
+    assert r.plan(TILE, 4, 3, 80).gpu
+    # (a new call, after a release, decides afresh with the one-time cost)
+    r.released(0.15)
+    assert not r.plan(TILE, 4, 2, 80).gpu
+
+
+def test_a_wrong_prior_is_corrected_after_one_result():
+    """the A100's prior says the GPU write is fast; the process times it slow: the next result is
+    the CPU writer's"""
+    r = _rule()
+    r.note_cpu(TILE, 0.585, 4)
+    assert r.plan(TILE, 4, 8, 80).gpu
+    r.note_gpu(TILE, 2.0)  # (the call's first: set-up and a slow write)
+    assert not r.plan(TILE, 4, 7, 80).gpu
+
+
+def test_cpu_timings_are_kept_per_thread_count():
+    r = _rule()
+    r.note_cpu(TILE, 2.0, 4)
+    c16, timed16 = r._cpu_s(TILE, 16)
+    c4, timed4 = r._cpu_s(TILE, 4)
+    assert timed4 and not timed16 and c4 > c16
+
+
+def test_median_of_the_last_three():
+    r = _rule()
+    for s in (9.0, 0.3, 0.2, 0.4):
+        r.note_cpu(1000, s, 4)
+    assert r.cpu[4] == pytest.approx([0.3e-3, 0.2e-3, 0.4e-3])
+    assert r._cpu_s(1000, 4)[0] == pytest.approx(1000 / R.DOWNLOAD_RATE + 0.3)
+
+
+def test_lzw_tiff_has_no_gpu_prior_and_times_its_way():
+    r = _rule("cpptiff")
+    assert r._gpu_s(TILE, 80) is None
+    r.note_cpu(TILE, 1.82, 4)
+    assert r.plan(TILE, 4, 8, 80).trial
+    r.note_gpu(TILE, 1.74)
+    r.note_gpu(TILE, 1.50)
+    assert r.plan(TILE, 4, 6, 80).gpu  # (the A100 at 4 threads: 1.50 against 1.94)
+
+
+def test_bad_timings_are_ignored():
+    r = _rule()
+    r.note_cpu(0, 1.0, 4)
+    r.note_cpu(100, -1.0, 4)
+    r.note_gpu(0, 1.0)
+    r.note_gpu(100, 0.0)
+    assert r.cpu == {} and r.gpu == [] and r.first is None
+
+
+def test_thread_safety():
+    """the block task's writer thread notes while the task's thread plans"""
+    r = _rule()
+    errors = []
+
+    def note():
+        try:
+            for k in range(2000):
+                r.note_cpu(TILE, 0.2 + (k % 7) * 0.01, 16)
+                r.note_gpu(TILE, 0.15 + (k % 5) * 0.01)
+                if k % 100 == 0:
+                    r.released(0.1)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    def plan():
+        try:
+            for k in range(2000):
+                r.plan(TILE, 16, 1 + k % 9, 80)
+        except Exception as e:  # noqa: BLE001
+            errors.append(e)
+
+    ts = [threading.Thread(target=f) for f in (note, plan, note, plan)]
+    for t in ts:
+        t.start()
+    for t in ts:
+        t.join()
+    assert errors == []
+    assert len(r.cpu[16]) <= R.KEEP and len(r.gpu) <= R.KEEP and len(r.releases) <= R.KEEP
+
+
+# ---------------------------------------------------------------------------------------------
+# the read guard
+# ---------------------------------------------------------------------------------------------
+
+
+def test_read_guard_bound_for_the_demo_tile():
+    g = R.ReadGuard("cppzarr")
+    b = g.bound(TILE, 16)
+    est = TILE / (16 * R.PRIOR_CPU_READ_RATE["cppzarr"]) + TILE / R.DOWNLOAD_RATE
+    assert b == pytest.approx(R.GUARD_FACTOR * est + R.GUARD_SLACK)
+    assert 0.6 < b < 1.0
+
+
+def test_read_guard_trips_after_two_slow_reads_in_a_row_only():
+    g = R.ReadGuard("cppzarr")
+    b = g.bound(TILE, 16)
+    assert g.note_gpu(TILE, b * 2, 16) == ""  # (one slow read)
+    assert g.note_gpu(TILE, 0.2, 16) == ""  # (a read-ahead beside the decon: resets)
+    assert g.note_gpu(TILE, b * 2, 16) == ""
+    why = g.note_gpu(TILE, b * 2, 16)
+    assert why and "2 GPU reads in a row" in why and g.off()
+    assert g.note_gpu(TILE, 0.01, 16) == why  # (stays off)
+
+
+def test_read_guard_never_trips_on_reads_beside_a_decon():
+    """the GPU read-ahead beside the decon (0.19-0.2 s for the demo tile on the A100; the first
+    read of a call 0.46 s with its set-up): far below the bound"""
+    g = R.ReadGuard("cppzarr")
+    for s in [0.46, *([0.2] * 50)]:
+        assert g.note_gpu(TILE, s, 16) == ""
+    g = R.ReadGuard("cpptiff")
+    for s in [0.46, *([0.24] * 50)]:
+        assert g.note_gpu(TILE, s, 4) == ""
+
+
+def test_read_timed_turns_the_librarys_reads_off_with_one_line(monkeypatch, capsys):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    b = R.guard("cppzarr").bound(TILE, 8)
+    gio.read_timed(gzarr, "cppzarr", TILE, b + 1, 8)
+    assert gzarr._off == ""
+    gio.read_timed(gzarr, "cppzarr", TILE, b + 1, 8)
+    assert "GPU reads in a row" in gzarr._off and gtiff._off == ""
+    out = capsys.readouterr().out
+    assert out.count("Zarr files are read on the CPU") == 1 and "GPU reads in a row" in out
+    gio.read_timed(gzarr, "cppzarr", TILE, b + 1, 8)
+    assert capsys.readouterr().out == ""
+
+
+def test_read_guard_is_off_under_required(monkeypatch):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "required")
+    for _ in range(5):
+        gio.read_timed(gtiff, "cpptiff", TILE, 100.0, 8)
+    assert gtiff._off == "" and R._guards == {}
+
+
+# ---------------------------------------------------------------------------------------------
+# the modes and the printed line
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(("mode", "want"), [("on", True), ("required", True), ("read", False),
+                                            ("off", False)])  # fmt: skip
+def test_modes_other_than_auto_bypass_the_rule(monkeypatch, mode, want):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", mode)
+    for lib in ("cppzarr", "cpptiff"):
+        assert gio.plan_write(lib, TILE, 16, 1) is want
+    assert R._rules == {}
+
+
+def test_on_is_a_mode(monkeypatch):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", " ON ")
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert gio.mode() == "on" and gio.writes_on()
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "read")
+    assert not gio.writes_on()
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "nope")
+    with pytest.warns(gio.GPUIOSettingWarning, match="'on'"):
+        assert gio.mode() == "auto"
+
+
+def test_write_usable_takes_on(monkeypatch):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")
+    assert "switched off" not in gzarr.write_usable()[1]
+    assert "switched off" not in gtiff.write_usable("lzw")[1]
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "read")
+    assert "switched off" in gzarr.write_usable()[1]
+
+
+def test_line_printed_at_the_first_decision_and_at_each_change(monkeypatch, capsys):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setattr(gio, "_cc", lambda: 80)
+    assert not gio.plan_write("cppzarr", TILE, 16, 8)
+    out = capsys.readouterr().out
+    assert out.count("GPU I/O:") == 1 and "zarr results are written by the CPU writer" in out
+    assert "PETAKIT5D_GPU_IO=on or off overrides" in out and "8 results left" in out
+    assert not gio.plan_write("cppzarr", TILE, 16, 7)
+    assert capsys.readouterr().out == ""
+    R.rule("cppzarr").note_cpu(TILE, 0.18, 16)
+    assert gio.plan_write("cppzarr", TILE, 16, 6)
+    out = capsys.readouterr().out
+    assert out.count("GPU I/O:") == 1 and "written from GPU memory" in out
+    # (the other library: a line of its own)
+    assert not gio.plan_write("cpptiff", TILE, 16, 6)
+    assert "LZW tiff results are written by the CPU writer" in capsys.readouterr().out
+
+
+def test_results_left_is_per_thread_and_nests():
+    assert gio.left() == 1
+    seen = []
+    with gio.results_left(5):
+        assert gio.left() == 5
+        t = threading.Thread(target=lambda: seen.append(gio.left()))
+        t.start()
+        t.join()
+        with gio.results_left(2):
+            assert gio.left() == 2
+        assert gio.left() == 5
+    assert gio.left() == 1 and seen == [1]
+
+
+def test_cpu_writes_are_timed_in_auto_only_and_for_uint16_volumes(monkeypatch):
+    monkeypatch.setenv("PETAKIT5D_GPU_IO_MIN_BYTES", "1000")
+    big = np.zeros((10, 10, 10), np.uint16)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")
+    gio.note_cpu_write("cppzarr", big, 0.1, 4)
+    assert R._rules == {}
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    for a in (big.astype(np.float32), big[0], np.zeros((4, 5, 6), np.uint16)):
+        gio.note_cpu_write("cppzarr", a, 0.1, 4)
+    assert R._rules == {}
+    gio.note_cpu_write("cppzarr", big, 0.1, 4)
+    assert R.rule("cppzarr").cpu[4] == [pytest.approx(0.1 / 2000)]
+    monkeypatch.setattr(gio, "_forked", True)
+    gio.note_cpu_write("cppzarr", big, 0.1, 4)
+    assert len(R.rule("cppzarr").cpu[4]) == 1
+
+
+def test_release_tells_the_rule(monkeypatch):
+    import cpptiff
+
+    monkeypatch.setattr(cpptiff, "gpu_release_buffers", lambda: None, raising=False)
+    r = R.rule("cpptiff")
+    r.note_gpu(TILE, 0.5)
+    assert r.warm
+    assert gio.release()
+    assert not r.warm and len(r.releases) == 1
+
+
+# ---------------------------------------------------------------------------------------------
+# U2: zarr results by the CPU writer in auto, if the user chooses so
+# ---------------------------------------------------------------------------------------------
+
+
+def test_deterministic_zarr_switch(monkeypatch, capsys):
+    """with DETERMINISTIC_ZARR, auto writes every zarr result with the CPU writer (one line);
+    LZW tiff results (the CPU writer's bytes either way) still follow the rule; on still writes
+    zarr results from GPU memory"""
+    monkeypatch.setattr(R, "DETERMINISTIC_ZARR", True)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setattr(gio, "_cc", lambda: 80)
+    R.rule("cppzarr").note_cpu(TILE, 0.585, 4)
+    for left in (8, 7):
+        assert not gio.plan_write("cppzarr", TILE, 4, left)
+    out = capsys.readouterr().out
+    assert out.count("GPU I/O:") == 1 and "same from run to run" in out
+    R.rule("cpptiff").note_cpu(TILE, 1.82, 4)
+    assert gio.plan_write("cpptiff", TILE, 4, 8)  # (the trial)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")
+    assert gio.plan_write("cppzarr", TILE, 4, 8)
+    assert "deterministic_zarr" in R.describe(4, 80) and R.describe(4, 80)["deterministic_zarr"]
+
+
+def test_describe_for_the_self_test():
+    d = R.describe(4, 80)
+    assert d["cppzarr"]["left_8"].startswith("GPU") and d["cppzarr"]["left_1"].startswith("CPU")
+    assert d["cpptiff"]["prior_gpu_rate"] is None
+    assert d["cpptiff"]["left_8"].startswith("CPU")
+    d = R.describe(16, None)
+    assert d["cppzarr"]["left_8"].startswith("CPU")
+
+
+# ---------------------------------------------------------------------------------------------
+# decon_file and a block task with stand-in writers and a fake clock
+# ---------------------------------------------------------------------------------------------
+
+
+class _Clock:
+    def __init__(self):
+        self.t = 1000.0
+
+    def perf_counter(self):
+        return self.t
+
+    def advance(self, s):
+        self.t += s
+
+
+def _clocked(monkeypatch, cpu_s, gpu_s):
+    """the writers with costs on a fake clock: the CPU writer ``cpu_s`` seconds a MB of result,
+    the GPU write ``gpu_s`` (the GPU writers write the host copy with the CPU writers); the
+    decon on the CPU, its result handed over as a DeviceResult inside the sink; the reads on the
+    CPU"""
+    from petakit5d.decon import rl_gpu
+    from petakit5d.tools import mip
+
+    clock = _Clock()
+    fake_time = types.SimpleNamespace(perf_counter=clock.perf_counter)
+    for mod in (gio, F, B):
+        monkeypatch.setattr(mod, "time", fake_time)
+    log: list[str] = []
+    real_zarr, real_tiff = io.write_zarr, io.write_tiff
+
+    def result(path):
+        """a result's write (decon_file's tiles, a block task's array), not a PSF's or a MIP's"""
+        base = os.path.basename(os.fspath(path).rstrip("/"))
+        return (base.startswith("tile_") and "_MIP_" not in base) or base == "res.zarr"
+
+    def cpu_zarr(data, path, *a, **kw):
+        out = real_zarr(data, path, *a, **kw)
+        if result(path):
+            log.append("cpu")
+            clock.advance(cpu_s * data.nbytes / 1e6)
+        return out
+
+    def cpu_tiff(data, path, *a, **kw):
+        out = real_tiff(data, path, *a, **kw)
+        if result(path):
+            log.append("cpu")
+            clock.advance(cpu_s * data.nbytes / 1e6)
+        return out
+
+    def gpu_zarr(result, path, block_size, threads):
+        real_zarr(result.array.a, path, block_size=block_size, num_threads=threads)
+        log.append("gpu")
+        clock.advance(gpu_s * result.nbytes / 1e6)
+
+    def gpu_tiff(result, path, threads):
+        real_tiff(result.array.a, path, num_threads=threads)
+        log.append("gpu")
+        clock.advance(gpu_s * result.nbytes / 1e6)
+
+    def gpu_region(result, path, box, *, stream, num_threads):
+        real_zarr(result.array.a, path, bbox=box, create=False, num_threads=num_threads)
+        log.append("gpu")
+        clock.advance(gpu_s * result.nbytes / 1e6)
+
+    real_call = F._decon_call
+
+    def decon_call(*a, **kw):
+        r = list(real_call(*a, **kw))
+        d = r[0]
+        if isinstance(d, np.ndarray) and d.ndim == 3 and gio.sink_takes(H.FakeArray(d)):
+            r[0] = gio.DeviceResult(H.FakeArray(np.ascontiguousarray(d)))
+        return tuple(r)
+
+    monkeypatch.setattr(io, "write_zarr", cpu_zarr)
+    monkeypatch.setattr(io, "write_tiff", cpu_tiff)
+    monkeypatch.setattr(gzarr, "write_result", gpu_zarr)
+    monkeypatch.setattr(gtiff, "write_result", gpu_tiff)
+    monkeypatch.setattr(gzarr, "write_region", gpu_region)
+    monkeypatch.setattr(gzarr, "write_usable", lambda: (True, "", False))
+    monkeypatch.setattr(gtiff, "write_usable", lambda c="lzw": (True, "", False))
+    monkeypatch.setattr(F, "_decon_call", decon_call)
+    monkeypatch.setattr(F, "_gpu_tile", lambda path, threads: None)
+    monkeypatch.setattr(rl_gpu, "_to_host", lambda a: a.get())
+    monkeypatch.setattr(gio, "axis_max", lambda a, axis: mip.axis_max(a.a, axis))
+    monkeypatch.setattr(gio, "_cc", lambda: None)  # (a GPU without a prior)
+    H.hide_gpu(monkeypatch)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO_MIN_BYTES", "0")
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    return log
+
+
+def _decon_file_gpu(monkeypatch, fns, out, root, **kw):
+    real = F.rl_decon_file
+
+    def gpu_call(*args, **k):
+        return real(*args, **{**k, "use_gpu": None})
+
+    monkeypatch.setattr(F, "rl_decon_file", gpu_call)
+    monkeypatch.setattr(FR, "gpu_free_bytes", lambda: 10**15)
+    try:
+        H.decon_file(fns, out, root, gpu_job=True, **kw)
+    finally:
+        monkeypatch.setattr(F, "rl_decon_file", real)
+
+
+@pytest.mark.parametrize("zarr", [True, False], ids=["zarr", "tiff"])
+@pytest.mark.parametrize(
+    ("gpu_s", "want"),
+    [(3.0, ["cpu", "gpu", "gpu", "gpu"]), (20.0, ["cpu", "gpu", "cpu", "cpu"])],
+    ids=["fast GPU write", "slow GPU write"],
+)
+def test_decon_file_of_four_files(tmp_path, monkeypatch, capsys, zarr, gpu_s, want):
+    """a GPU without a prior: the first result by the CPU writer (timed), the second a trial from
+    GPU memory (timed), then the faster way; the CPU's files either way, one line per change"""
+    fns = H.make(tmp_path, 4)
+    ext = {"save_zarr": zarr}
+    H.decon_file(fns, str(tmp_path / "cpu"), str(tmp_path), **ext)
+    log = _clocked(monkeypatch, 10.0, gpu_s)  # (a tile: 69 kB, 0.69 s by the CPU writer)
+    capsys.readouterr()
+    _decon_file_gpu(monkeypatch, fns, str(tmp_path / "gpu"), str(tmp_path), **ext)
+    assert log == want
+    out = capsys.readouterr().out
+    changes = 1 + sum(a != b for a, b in zip(want, want[1:], strict=False))
+    assert out.count("GPU I/O:") == changes, out
+    H.compare_trees(str(tmp_path / "cpu"), str(tmp_path / "gpu"), zarr_bytes=True)
+
+
+def test_decon_file_with_an_existing_prior_starts_on_the_gpu(tmp_path, monkeypatch):
+    """an A100-like prior at 4 threads, 4 files: from GPU memory from the first file"""
+    fns = H.make(tmp_path, 4)
+    log = _clocked(monkeypatch, 10.0, 0.0)  # (no GPU write timed: the prior throughout)
+    monkeypatch.setattr(gio, "_cc", lambda: 80)
+    monkeypatch.setattr(F, "_threads", lambda: 4)
+    monkeypatch.setattr(R, "PRIOR_ONCE", {"cppzarr": 0.0, "cpptiff": 0.0})
+    _decon_file_gpu(monkeypatch, fns, str(tmp_path / "gpu"), str(tmp_path), save_zarr=True)
+    assert log == ["gpu"] * 4
+
+
+def test_block_task_cpu_then_trial_then_gpu(tmp_path, monkeypatch, capsys):
+    """a block task (the sequential loop): the first batch by the CPU writer, the second a trial
+    from GPU memory, the rest from GPU memory; the CPU task's result"""
+    from petakit5d.decon.large import border_psf, border_size, in_place_batches
+
+    shape = (48, 96, 80)
+    os.makedirs(tmp_path / "data")
+    fn = str(tmp_path / "data" / "big.zarr")
+    io.write_zarr(H.frame(3, shape), fn, block_size=(16, 32, 32))
+    os.makedirs(tmp_path / "psf")
+    H.write_tiff(str(tmp_path / "psf" / "psf.tif"), H.psf())
+    psf = str(tmp_path / "psf" / "psf.tif")
+
+    def run(name, use_gpu):
+        out = tmp_path / name
+        os.makedirs(out / "flags", exist_ok=True)
+        p = border_psf(psf, str(out), psf_gen=True, deskew=False, skew_angle=-32.45,
+                       dz_psf=H.DZ, dz=H.DZ, threads=2)  # fmt: skip
+        ib, ob = in_place_batches(shape, (32, 64, 64), (16, 32, 32), border_size(p.shape, 0))
+        res = str(out / "res.zarr")
+        io.create_zarr(res, data_size=shape, block_size=(16, 32, 32), dtype="uint16")
+        n = ib.shape[0]
+        done = B.decon_zarr_block(
+            list(range(n)), fn, psf, res, str(out / "flags" / f"b_{n}.mat"), ib.tolist(),
+            ob.tolist(), H.XY, H.DZ, background=H.BG, dz_psf=H.DZ, decon_iter=2,
+            rl_method="omw", edge_erosion=0, use_gpu=use_gpu,
+        )  # fmt: skip
+        assert all(done)
+        return res, n
+
+    res0, n = run("cpu", False)
+    assert n >= 4
+    log = _clocked(monkeypatch, 10.0, 3.0)
+
+    # (the batches' decon on the CPU, its result a DeviceResult inside the sink: _clocked)
+    def init(self, use_gpu, method, decon_iter, uint16):
+        self.reads, self.writes, self.dev, self.stream, self.refuse = (
+            False,
+            uint16,
+            None,
+            None,
+            None,
+        )
+
+    monkeypatch.setattr(B._GPUIO, "__init__", init)
+    monkeypatch.setattr(B, "_overlap_threads", lambda use_gpu: None)  # (the sequential loop)
+    monkeypatch.setattr(gio, "block_mips", lambda a, box, mbs, stream=None: None)
+    del log[:]
+    capsys.readouterr()
+    res1, _ = run("gpu", True)
+    assert log == ["cpu", "gpu"] + ["gpu"] * (n - 2), log
+    assert capsys.readouterr().out.count("GPU I/O:") == 2
+    H.compare_trees(res0, res1, zarr_bytes=True)
+
+
+# ---------------------------------------------------------------------------------------------
+# on a GPU
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def gpu(monkeypatch):
+    return H.gpu_setup(monkeypatch, H.zarr_usable)
+
+
+def _gpu_writes(monkeypatch):
+    n = {"zarr": 0, "tiff": 0}
+    rz, rt = gzarr.write_result, gtiff.write_result
+
+    def z(*a, **kw):
+        rz(*a, **kw)
+        n["zarr"] += 1
+
+    def t(*a, **kw):
+        rt(*a, **kw)
+        n["tiff"] += 1
+
+    monkeypatch.setattr(gzarr, "write_result", z)
+    monkeypatch.setattr(gtiff, "write_result", t)
+    return n
+
+
+def _trees_equal(a, b, zarr):
+    """off's results: tiff (and MIP) files byte for byte; zarr arrays by metadata and voxels
+    (their chunks are the GPU compressor's where written from GPU memory)"""
+    return H.compare_trees(a, b, zarr_bytes=False) if zarr else H.compare_trees(a, b)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("zarr", [True, False], ids=["zarr", "tiff"])
+def test_auto_gives_offs_results_whatever_mix_it_writes(gpu, tmp_path, monkeypatch, zarr):
+    """auto with a scripted rule (CPU, GPU, CPU, GPU) and with the real one: off's voxels and
+    metadata (tiff bytes) whatever mix of writers it used; the GPU writes counted"""
+    from petakit5d.decon import rl
+
+    shape = (40, 96, 88)
+    fns = H.make(tmp_path, 4, lambda k: H.frame(k, shape))
+    kw = {"save_zarr": zarr, "mip_axis": (1, 1, 1)}
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "off")
+    H.decon_file(fns, str(tmp_path / "off"), str(tmp_path), gpu_job=True, **kw)
+    n = _gpu_writes(monkeypatch)
+    lib = "zarr" if zarr else "tiff"
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    script = iter([False, True, False, True])
+    real_plan = R.WriteRule.plan
+
+    def scripted(self, *a, **k):
+        p = real_plan(self, *a, **k)
+        p.gpu = next(script)
+        return p
+
+    monkeypatch.setattr(R.WriteRule, "plan", scripted)
+    rl.clear_otf_cache()
+    H.decon_file(fns, str(tmp_path / "mix"), str(tmp_path), gpu_job=True, **kw)
+    assert n[lib] == 2, n
+    _trees_equal(str(tmp_path / "off"), str(tmp_path / "mix"), zarr)
+    # (the CPU writes and the GPU writes were timed for the rule)
+    r = R.rule("cppzarr" if zarr else "cpptiff")
+    assert r.first is not None and sum(len(v) for v in r.cpu.values()) == 2
+    monkeypatch.setattr(R.WriteRule, "plan", real_plan)
+    monkeypatch.setattr(R, "_rules", {})
+    rl.clear_otf_cache()
+    before = n[lib]
+    H.decon_file(fns, str(tmp_path / "rule"), str(tmp_path), gpu_job=True, **kw)
+    assert 0 <= n[lib] - before <= 4
+    _trees_equal(str(tmp_path / "off"), str(tmp_path / "rule"), zarr)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("zarr", [True, False], ids=["zarr", "tiff"])
+def test_on_writes_every_result_from_gpu_memory(gpu, tmp_path, monkeypatch, zarr):
+    """on is dev's former auto: every result the rules take from GPU memory, no rule"""
+    from petakit5d.decon import rl
+
+    fns = H.make(tmp_path, 3, lambda k: H.frame(k, (40, 96, 88)))
+    kw = {"save_zarr": zarr}
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "off")
+    H.decon_file(fns, str(tmp_path / "off"), str(tmp_path), gpu_job=True, **kw)
+    n = _gpu_writes(monkeypatch)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")
+    rl.clear_otf_cache()
+    H.decon_file(fns, str(tmp_path / "on"), str(tmp_path), gpu_job=True, **kw)
+    assert n["zarr" if zarr else "tiff"] == 3 and R._rules == {}
+    _trees_equal(str(tmp_path / "off"), str(tmp_path / "on"), zarr)
+
+
+@pytest.mark.gpu
+def test_read_guard_sends_reads_to_the_cpu_on_a_gpu(gpu, tmp_path, monkeypatch, capsys):
+    """a guard whose bound every read exceeds: two GPU reads, then the CPU's, with one line;
+    the results are off's"""
+    from petakit5d.decon import rl
+
+    fns = H.make(tmp_path, 4, lambda k: H.frame(k, (40, 96, 88)), ext=".zarr")
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "off")
+    H.decon_file(fns, str(tmp_path / "off"), str(tmp_path), gpu_job=True)
+    reads = {"n": 0}
+    real = gzarr.read_tile
+
+    def spy(*a, **kw):
+        t = real(*a, **kw)
+        reads["n"] += t is not None
+        return t
+
+    monkeypatch.setattr(gzarr, "read_tile", spy)
+    monkeypatch.setattr(F, "_gpu_reader", lambda path: spy if path.endswith(".zarr") else None)
+    monkeypatch.setattr(R, "GUARD_SLACK", -1e9)
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "read")
+    capsys.readouterr()
+    rl.clear_otf_cache()
+    H.decon_file(fns, str(tmp_path / "read"), str(tmp_path), gpu_job=True)
+    assert reads["n"] == 2 and "GPU reads in a row" in gzarr._off
+    assert capsys.readouterr().out.count("GPU reads in a row") == 1
+    H.compare_trees(str(tmp_path / "off"), str(tmp_path / "read"), zarr_bytes=True)
+
+
+@pytest.mark.gpu
+def test_selftest_reports_the_rule(gpu, monkeypatch):
+    from petakit5d.gpu import selftest
+
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        r = selftest.run((24, 32, 40))
+    b = r["io_rule"]
+    assert b["mode"] == "auto" and b["threads"] >= 1 and b["compute_capability"] >= 70
+    for lib in ("cppzarr", "cpptiff"):
+        assert {"left_1", "left_8", "prior_once_s", "read_guard_bound_s"} <= set(b[lib])
+    assert isinstance(b["nvidia_fs_loaded"], bool) and "CPPZARR_GDS" in b

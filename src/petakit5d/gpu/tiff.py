@@ -14,16 +14,18 @@ usable GPU is selected (``gpu.device.select_device``, as the decon selects it); 
 starts CUDA). The caller decides the rest (the method, the iterations, no flip in z).
 
 **Writes.** A uint16 result of the GPU decon written as an LZW tiff (the port's and MATLAB's
-default) is written from GPU memory (``write_result``) when the switch is ``auto`` or
-``required`` and cpp-tiff has ``write_tiff(stream=)`` (1.8.2 and later): cpp-tiff copies the
+default) may be written from GPU memory (``write_result``) when the switch is ``auto``, ``on``
+or ``required`` and cpp-tiff has ``write_tiff(stream=)`` (1.8.2 and later; under ``auto`` when
+``gpu.io.plan_write`` expects a gain): cpp-tiff copies the
 strips back a part at a time and encodes them with the CPU writer's encoder, so the file is the
 CPU writer's byte for byte; no nvCOMP is needed. Other compressions keep the CPU writer. The
 caller decides the rest (see ``decon.rl_file``).
 
 **Switch, device, streams and memory**: ``gpu.io`` (shared with ``gpu.zarr``): the switch
-``PETAKIT5D_GPU_IO`` (``auto``, ``read``, ``off``, ``required``: a tile the rule takes must be
-read on the GPU, else ``GPUTiffReadError``) and its size bound, ``out=`` on the selected device,
-the read-ahead's stream and fence, the kept buffers of both libraries and their release.
+``PETAKIT5D_GPU_IO`` (``auto``, ``on``, ``read``, ``off``, ``required``: a tile the rule takes
+must be read on the GPU, else ``GPUTiffReadError``) and its size bound, ``out=`` on the selected
+device, the read-ahead's stream and fence, the kept buffers of both libraries and their release,
+and the read guard (``gpu.io.read_timed``: every GPU read is timed).
 
 **Fallbacks** (``auto``): CuPy's out-of-memory error for the tile, or cpp-tiff's "could not
 allocate", reads on the CPU (not sticky). The other errors follow ``gpu.io.classify``: work that
@@ -47,6 +49,7 @@ from __future__ import annotations
 import os
 import sys
 import threading
+import time
 from typing import Any
 
 from petakit5d.core.forks import renew_in_child
@@ -261,10 +264,12 @@ def read_tile(
 
     n = threads(num_threads)
     try:
+        t0 = time.perf_counter()
         cpptiff.read_tiff(path, out=out, stream=stream, num_threads=n)
     except Exception as e:  # noqa: BLE001 (any GPU-path error: the CPU read)
         _io.read_failed(sys.modules[__name__], "cpptiff", e, out, lambda: _cpu_reads(path, n))
         return None
+    _io.read_timed(sys.modules[__name__], "cpptiff", int(out.nbytes), time.perf_counter() - t0, n)
     _io.read_done(cp, stream, ahead)
     _io.counted()
     if len(shape) == 2:
@@ -291,7 +296,7 @@ def write_usable(compression: str = "lzw") -> tuple[bool, str, bool]:
     it there; else ``failure`` True when the GPU write should run but can't (``required``
     raises then), False when the rule doesn't take it (the switch, another compression)"""
     m = mode()
-    if m not in ("auto", "required"):
+    if m not in ("auto", "on", "required"):
         return False, f"GPU writes are switched off (PETAKIT5D_GPU_IO={m})", False
     if compression != "lzw":
         return False, "only LZW tiff results are written from GPU memory", False

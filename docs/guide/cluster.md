@@ -149,8 +149,11 @@ On Linux a GPU job's decon reads its files into GPU memory and writes its result
 ([gpu_io.md](gpu_io.md)). cpp-tiff and cpp-zarr then keep GiB of GPU memory outside CuPy's pool
 between the files of a call, and some pinned host memory (about 0.3 GiB for a cpp-zarr read of
 a 0.92 GB tile), which counts in the job's memory; the in-place large-file decon's block tasks
-peak higher on the GPU than without them. `export PETAKIT5D_GPU_IO=off` (or `read`, which keeps
-the reads) in the GPU configuration file's `PythonLaunchStr` turns them off for its jobs.
+peak higher on the GPU than without them. By default each job decides from its own timings
+whether a result is written from GPU memory, and prints a `GPU I/O:` line when it does.
+`export PETAKIT5D_GPU_IO=off` (or `read`, which keeps the reads) in the GPU configuration file's
+`PythonLaunchStr` turns them off for its jobs, and `export PETAKIT5D_GPU_IO=on` writes every
+result from GPU memory (zarr chunk bytes the same from run to run).
 
 ## Testing a cluster setup
 

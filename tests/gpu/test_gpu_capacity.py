@@ -116,9 +116,7 @@ _DEMO_TILE = (
 
 @pytest.fixture
 def gpu(monkeypatch):
-    from petakit5d.gpu import zarr as gzarr
-
-    return H.gpu_setup(monkeypatch, gzarr.usable)
+    return H.gpu_setup(monkeypatch, H.zarr_usable)
 
 
 @pytest.mark.gpu
@@ -206,7 +204,7 @@ def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path):
         shutil.copy(demo_psf, tmp_path / "psf.tif")
     else:
         H.write_tiff(str(tmp_path / "psf.tif"), H.psf())
-    cal = _trial(tmp_path, "auto", 0)
+    cal = _trial(tmp_path, "on", 0)
     assert "error" not in cal and cal["calls"] == [True] * 3, cal
     need = cal["needs"][0]
     n = int(np.prod(SHAPE))
@@ -214,7 +212,7 @@ def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path):
     # with the demo tile's crops)
     for x in (1.5, 3, 4, 6, 9, 12, 16, 18, 20, 22, 24, 26, 28, 32):
         F = need + rl_gpu._SLACK + x * n
-        r = _trial(tmp_path, "auto", F)
+        r = _trial(tmp_path, "on", F)
         assert "error" not in r, (x, r)
         assert r["calls"] == [True] * 3, (x, r)  # (no CPU rerun)
         assert r["lost"] == 0 and r["offs"] == ["", ""] and r["lost_libs"] == [], (x, r)
@@ -223,8 +221,8 @@ def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path):
 @pytest.mark.gpu
 @pytest.mark.slow
 def test_250_planes_of_the_demo_tile_on_a_12_gb_gpu(gpu, tmp_path, monkeypatch):
-    """plan 6.2.5: the decon stays on the GPU with GPU reads and writes on (auto), results equal
-    the switch off's"""
+    """plan 6.2.5: the decon stays on the GPU with GPU reads and writes on (``on``: every result
+    written from GPU memory), results equal the switch off's"""
     cp = gpu
     import cpptiff
 
@@ -246,12 +244,12 @@ def test_250_planes_of_the_demo_tile_on_a_12_gb_gpu(gpu, tmp_path, monkeypatch):
 
     shutil.copy(os.path.join(demo, "PSF", "488_2_c.tif"), tmp_path / "psf.tif")
     off = _trial(tmp_path, "off", 0)
-    auto = _trial(tmp_path, "auto", 0)
+    auto = _trial(tmp_path, "on", 0)
     assert "error" not in off and "error" not in auto, (off, auto)
     assert auto["calls"] == [True, True] and auto["lost"] == 0, auto
     for k in range(2):
         x = io.read_zarr(str(tmp_path / "out" / "off_0" / f"t{k}.zarr"))
-        y = io.read_zarr(str(tmp_path / "out" / "auto_0" / f"t{k}.zarr"))
+        y = io.read_zarr(str(tmp_path / "out" / "on_0" / f"t{k}.zarr"))
         assert x.tobytes() == y.tobytes()
 
 
@@ -404,14 +402,14 @@ def test_block_task_near_capacity_completes_with_offs_voxels(gpu, tmp_path):
     if cp.cuda.Device().mem_info[1] < (24 << 30):
         pytest.skip("needs a GPU of 24 GB or more (the review's points: an A100)")
     _big_block_data(str(tmp_path))
-    cal = _block_trial(tmp_path, "auto", 0)
+    cal = _block_trial(tmp_path, "on", 0)
     off0 = _block_trial(tmp_path, "off", 0)
     assert "error" not in cal and cal["hash"] == off0["hash"], (cal, off0)
     base = cal["need"] + rl_gpu._SLACK
     for x in (2, 4, 6, 8, 10, 12, 14, 16, 24, 32, 48):
         F = base + x * cal["nvox0"]
         off = _block_trial(tmp_path, "off", F)
-        auto = _block_trial(tmp_path, "auto", F)
+        auto = _block_trial(tmp_path, "on", F)
         assert "error" not in off, (x, off)
         assert "error" not in auto, (x, auto)
         assert all(auto["done"]) and auto["hash"] == off["hash"], (x, auto, off)
@@ -451,7 +449,7 @@ def test_block_task_with_host_fallbacks_beside_uploads(gpu, tmp_path, monkeypatc
 
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "off")
     ref = run("off")
-    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")
     monkeypatch.delenv("PETAKIT5D_GPU_IO_MIN_BYTES", raising=False)
     monkeypatch.setattr(B._GPUIO, "room", lambda self, path, box: False)
     monkeypatch.setattr(gio, "_write_fits", lambda lib, nbytes: False)
@@ -466,7 +464,7 @@ def test_block_task_with_host_fallbacks_beside_uploads(gpu, tmp_path, monkeypatc
 
     monkeypatch.setattr(gio.DeviceResult, "host", host)
     for k in range(3):
-        got = run(f"auto{k}")
+        got = run(f"on{k}")
         assert got.tobytes() == ref.tobytes(), k
     assert any(h.startswith("pk5d-decon-write") for h in hosts), hosts
     cp.cuda.Device().synchronize()

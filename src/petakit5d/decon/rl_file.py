@@ -70,6 +70,7 @@ from __future__ import annotations
 import hashlib
 import os
 import threading
+import time
 import warnings
 from collections.abc import Callable
 from typing import Any, NamedTuple
@@ -340,17 +341,19 @@ def _write(data: np.ndarray, path: str, zarr: bool, block_size, threads: int) ->
     """the result as a zarr or an LZW tiff; a result in GPU memory (``gpu.io.DeviceResult``)
     written from there, or, where that fails, from a host copy by the CPU writer"""
     from petakit5d import io
+    from petakit5d.gpu import io as gpu_io
 
     if is_result(data):
-        from petakit5d.gpu import io as gpu_io
-
         if gpu_io.write_result(data, path, zarr, block_size, threads):
             return
         data = data.host()
+    t0 = time.perf_counter()
     if zarr:
         io.write_zarr(data, path, block_size=block_size, num_threads=threads)
     else:
         io.write_tiff(data, path, num_threads=threads)
+    # (the CPU writer's time: a timing for auto's write rule)
+    gpu_io.note_cpu_write("cppzarr" if zarr else "cpptiff", data, time.perf_counter() - t0, threads)
 
 
 def _result_bytes(im_size, decon_bbox) -> int | None:
@@ -392,6 +395,15 @@ def _write_sink(zarr: bool, output_fn: str, im_size=None, decon_bbox=None) -> An
 
         ok, why, failure = gpu_tiff.write_usable("lzw")
     if ok:
+        if gpu_io.mode() == "auto":
+            # (auto's write rule, before the decon: the result stays in GPU memory only when it
+            # is to be written from there; a result whose size isn't known here is written by
+            # the CPU writer)
+            nbytes = _result_bytes(im_size, decon_bbox)
+            if nbytes is None or nbytes < gpu_io.min_bytes():
+                return None
+            if not gpu_io.plan_write("cppzarr" if zarr else "cpptiff", nbytes, _threads()):
+                return None
         return gpu_io.result_sink("file")
     if not failure:
         return None

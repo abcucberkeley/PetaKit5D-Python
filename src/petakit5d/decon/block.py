@@ -180,15 +180,24 @@ class _GPUIO:
         self.reads = self.writes = False
         self.refuse = None
 
-    def sink(self, nbytes: int | None = None):
+    def sink(self, nbytes: int | None = None, left: int = 1, threads: int | None = None):
         """around a batch's decon: its uint16 result left in GPU memory when it is written from
-        there. Under ``required``, a write that should run but can't raises before the decon
+        there (under ``auto``, when the write rule of ``gpu.io_rule`` expects a gain for a result
+        of ``nbytes`` with ``left`` batches left, this one included, written with ``threads``
+        threads). Under ``required``, a write that should run but can't raises before the decon
         when the batch's result (``nbytes``) is one the rule takes."""
         from contextlib import nullcontext
 
+        from petakit5d.core.threads import resolve_threads
         from petakit5d.gpu import io as gpu_io
 
         if self.writes and self._writes_on():
+            if gpu_io.mode() == "auto" and (
+                nbytes is None
+                or nbytes < gpu_io.min_bytes()
+                or not gpu_io.plan_write("cppzarr", nbytes, resolve_threads(threads), left)
+            ):
+                return nullcontext()
             return gpu_io.result_sink("batch")
         if self.refuse is not None:
             text = (
@@ -483,7 +492,14 @@ def decon_zarr_block(
             finally:
                 if is_result(out):
                     out.drop()
+        tw = time.perf_counter()
         write_zarr(out, decon_fullpath, bbox=ob, create=False, num_threads=nt)
+        if use_gpu:
+            # (the CPU writer's time: a timing for auto's write rule)
+            from petakit5d.core.threads import resolve_threads
+            from petakit5d.gpu import io as gpu_io
+
+            gpu_io.note_cpu_write("cppzarr", out, time.perf_counter() - tw, resolve_threads(nt))
         if mbs is not None:
             mips[i] = block_mips(out, ob, mbs, dtype, num_threads=nt)
         done[i] = True
@@ -530,7 +546,8 @@ def decon_zarr_block(
                 args = (decon_fullpath, psf_fullpath, xy_pixel_size, dz, dz_psf, _local_box(ob, ib))
                 fell = None  # (the capacity error of the batch's first decon)
                 try:
-                    with gpu.sink(2 * int(np.prod([ob[q + 3] - ob[q] for q in range(3)]))):
+                    nbytes = 2 * int(np.prod([ob[q + 3] - ob[q] for q in range(3)]))
+                    with gpu.sink(nbytes, n_b - i, wt):
                         out = _rl_batch(in_batch, *args, kw)
                 except Exception as e:
                     if not (use_gpu and is_gpu_capacity_error(e)):

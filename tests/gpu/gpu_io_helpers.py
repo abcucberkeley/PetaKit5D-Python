@@ -19,7 +19,7 @@ import pytest
 from petakit5d.decon import file as FR
 from petakit5d.decon import rl_file as F
 from petakit5d.gpu import io as gio
-from petakit5d.gpu import tiff
+from petakit5d.gpu import io_rule, tiff
 from petakit5d.gpu import zarr as gzarr
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff
 
@@ -45,6 +45,10 @@ def fresh_state(monkeypatch) -> None:
     monkeypatch.setattr(gio, "_lost_libs", set())
     monkeypatch.setattr(gio, "_wpath", set())
     monkeypatch.setattr(gio, "_streams", {})
+    monkeypatch.setattr(gio, "_said_det", False)
+    # (auto's write rule and the read guard: no timings of earlier tests)
+    monkeypatch.setattr(io_rule, "_rules", {})
+    monkeypatch.setattr(io_rule, "_guards", {})
     monkeypatch.delenv("PETAKIT5D_GPU_IO_MIN_BYTES", raising=False)
     F.drop_staged()
 
@@ -197,10 +201,23 @@ def library_semantics(monkeypatch, version: str) -> None:
             raise ValueError(version)
 
 
+def zarr_usable() -> tuple[bool, str]:
+    """``gpu.zarr.usable()`` and nvCOMP: cpp-zarr 1.9's GPU path runs without nvCOMP (on the
+    host), but the port reads and writes compressed zarr arrays on the GPU only with it, so the
+    GPU tests of zarr need it (a skip without it, a failure under PETAKIT5D_GPU_IO=required)"""
+    ok, why = gzarr.usable()
+    if not ok:
+        return ok, why
+    v, nwhy = gzarr.nvcomp()
+    if v is None:
+        return False, f"cpp-zarr has no nvCOMP: {nwhy}"
+    return True, ""
+
+
 def gpu_setup(monkeypatch, usable):
     """the GPU tests' fixture: CuPy, a usable GPU, the GPU path of ``usable`` (else a skip, or a
-    failure under PETAKIT5D_GPU_IO=required); the size bound off, ``required`` for ``auto``, and
-    no CPU fallback inside cpp-tiff or cpp-zarr"""
+    failure under PETAKIT5D_GPU_IO=required); the size bound off, ``required`` for ``auto``,
+    ``on`` and ``read``, and no CPU fallback inside cpp-tiff or cpp-zarr"""
     cp = pytest.importorskip("cupy")
     from petakit5d.gpu import device
 
@@ -214,7 +231,7 @@ def gpu_setup(monkeypatch, usable):
             pytest.fail(f"PETAKIT5D_GPU_IO=required, but {why}")
         pytest.skip(why)
     monkeypatch.setenv("PETAKIT5D_GPU_IO_MIN_BYTES", "0")
-    if gio.mode() in ("auto", "read"):
+    if gio.mode() in ("auto", "on", "read"):
         monkeypatch.setenv("PETAKIT5D_GPU_IO", "required")
     monkeypatch.setenv("CPPTIFF_GPU_STRICT", "1")
     monkeypatch.setenv("CPPZARR_GPU_STRICT", "1")

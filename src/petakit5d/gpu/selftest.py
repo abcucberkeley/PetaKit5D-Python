@@ -6,8 +6,10 @@ volume against NumPy (the half spectrum along x, and MATLAB's fftn and ifftn), r
 GPU read (its version, nvCOMP's, ``gpu_available`` with its reason, ``PETAKIT5D_GPU_IO``) with a
 small LZW round trip read into GPU memory, and cpp-zarr's GPU read and write (its version,
 nvCOMP's, ``gpu_available``, whether results are written from GPU memory here) with a small
-blosc zstd array read into GPU memory and written from it, and times each step. Exit status 0
-when all checks pass, 1 when one fails, 2 without a usable GPU.
+blosc zstd array read into GPU memory and written from it, and ``auto``'s write rule here (its
+priors and decisions for this GPU and thread count, the read guard's bound, whether the nvidia_fs
+module is loaded and ``CPPZARR_GDS``), and times each step. Exit status 0 when all checks pass, 1
+when one fails, 2 without a usable GPU.
 """
 
 from __future__ import annotations
@@ -140,6 +142,7 @@ def run(size: tuple[int, ...] = (72, 96, 80)) -> dict[str, Any]:
     t0 = time.perf_counter()
     r["zarr"] = _zarr_check()
     t["zarr"] = time.perf_counter() - t0
+    r["io_rule"] = _rule_check()
     free, total = cp.cuda.runtime.memGetInfo()
     r["memory_after"] = {"free": int(free), "total": int(total)}
     r["ok"] = (
@@ -262,6 +265,24 @@ def _zarr_check() -> dict[str, Any]:
             out["error"] = f"{type(e).__name__}: {e}"
     gpu_io.zarr_used()
     gpu_io.release()
+    return out
+
+
+def _rule_check() -> dict[str, Any]:
+    """``PETAKIT5D_GPU_IO=auto``'s write rule and read guard on this GPU (``gpu.io_rule``): the
+    mode, the threads, the compute capability, the priors in use and the decisions they give for
+    a 0.9 GB result with 1 and with 8 results left, before any timing; and what GPUDirect Storage
+    reads would need (cpp-zarr uses cuFile only where the nvidia_fs module is loaded, unless
+    ``CPPZARR_GDS`` says otherwise)"""
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.gpu import io as gpu_io
+    from petakit5d.gpu import io_rule
+
+    threads = resolve_threads(None)
+    out: dict[str, Any] = {"mode": gpu_io.mode()}
+    out.update(io_rule.describe(threads, gpu_io._cc()))
+    out["nvidia_fs_loaded"] = os.path.isdir("/sys/module/nvidia_fs")
+    out["CPPZARR_GDS"] = os.environ.get("CPPZARR_GDS")
     return out
 
 

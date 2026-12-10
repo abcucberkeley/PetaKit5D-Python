@@ -68,7 +68,7 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
 |---|---|
 | `PETAKIT5D_FFT` | CPU FFT backend: `permissive` (default, built in), `exact` (FFTW libraries you supply) or `auto` |
 | `PETAKIT5D_FFTW` | the folder (or the two paths) of the FFTW libraries for `exact` (`docs/guide/install.md`) |
-| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution: `auto` (default), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
+| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution: `auto` (default: writes from GPU memory where its timings say it is faster), `on` (always), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
 | `PETAKIT5D_CACHE_DIR` | where the CUDA kernels compiled at run time are cached |
 | `CUDA_VISIBLE_DEVICES` | the GPUs that may be used; empty: none |
 
@@ -80,6 +80,7 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
 - Use it: `gpu_job=True` in the deconvolution (`pk5d doc decon_dataset`), also with `parse_cluster=False`; it
   reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which the extra does not
   install: `pip install nvidia-libnvcomp-cu12==6.1.0.15`.
+- `auto` decides each write by the process's own timings, so zarr chunk bytes can vary run to run (`on`, `read`: never).
 - The extra pins cuFFT, which can conflict with PyTorch's CUDA wheels (`docs/release.md`, "The GPU extra").
 
 ### Threads and memory

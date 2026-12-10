@@ -509,8 +509,8 @@ def decon_file(
                 next_data = None
                 try:
                     # (a result written from GPU memory is not copied back: the call's array is
-                    # not used here)
-                    with gpu_io.discard_results():
+                    # not used here; auto's write rule counts the files from this one on)
+                    with gpu_io.discard_results(), gpu_io.results_left(n - f):
                         if overlap_fcn is None:
                             F.rl_decon_file(*args, **kw, use_gpu=bool(gpu_job))
                         else:
