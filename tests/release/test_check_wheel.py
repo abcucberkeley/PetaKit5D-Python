@@ -178,7 +178,7 @@ def pe(imports=(), delay=(), exports=(), extra=b"", machine=0x8664, signer=None,
 
 LICENSES = ("LICENSE", "THIRD_PARTY_NOTICES.md", "cpp/fft/third_party/pocketfft/LICENSE.md")
 HASH = "0123456789abcdef0123456789abcdef"
-GOMP = "libgomp-e985bcbb.so.1.0.0"
+GOMP = "libgomp-6a29c32d.so.1.0.0"
 PLATFORMS = {
     "linux": "manylinux_2_24_x86_64.manylinux_2_28_x86_64",
     "macos": "macosx_13_0_arm64",
@@ -358,7 +358,7 @@ MOD = "petakit5d/_ext/core.abi3.so"
         ),
         pytest.param(
             put(MOD, linux_module(runpath="/opt/gcc/lib64")),
-            r"needs libgomp-e985bcbb\.so\.1\.0\.0, which is neither",
+            r"needs libgomp-6a29c32d\.so\.1\.0\.0, which is neither",
             id="runpath-elsewhere",
         ),
         pytest.param(drop(f"petakit5d/_ext/{GOMP}"), r"0 libraries match .*libgomp", id="no-omp"),

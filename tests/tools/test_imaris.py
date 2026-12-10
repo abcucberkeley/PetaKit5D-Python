@@ -729,9 +729,9 @@ def test_a_second_writer_keeps_the_published_result(tmp_path):
     not os.path.exists("/proc/self/maps"), reason="mapped libraries are read from /proc"
 )
 def test_one_openmp_runtime_after_a_conversion(tmp_path):
-    # PIW's wheel carries the same libgomp as cpp-tiff's and cpp-zarr's (Linux: 1.3.1's,
-    # cpp-tiff 1.8.2's and cpp-zarr 1.8.4's bundle libgomp-e985bcbb.so.1.0.0), so the process
-    # maps one OpenMP runtime
+    # PIW's wheel must carry the same libgomp as cpp-tiff's and cpp-zarr's, so that the process
+    # maps one OpenMP runtime (Linux: cpp-tiff and cpp-zarr 1.9.0 bundle
+    # libgomp-6a29c32d.so.1.0.0; PIW 1.3.1 still bundles 1.8's libgomp-e985bcbb.so.1.0.0)
     path = dataset(tmp_path, series("tif", nt=1, tag="gomp"))
     code = (
         "import sys, os\n"

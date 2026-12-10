@@ -66,19 +66,18 @@ read), the process prints one line per kind, for example
 
 ### Getting nvCOMP
 
-In 1.0.0rc2 the `gpu` extra does not install nvCOMP: install it into the same environment
-yourself.
+On Linux x86-64 the `gpu` extra installs nvCOMP: it takes the `gpu` extras of cpp-tiff and
+cpp-zarr 1.9.0, which add `nvidia-libnvcomp-cu12>=5,<7`.
 
 ```
-pip install nvidia-libnvcomp-cu12==6.1.0.15
+pip install "petakit5d[gpu]"
 ```
 
-6.1.0.15 is the version the GPU tests of this release ran with. Both libraries find it by
-themselves, with no setting. Their own documentation describes the alternatives: cpp-tiff's
-extra (`pip install "cpp-tiff[gpu]"`) installs `nvidia-libnvcomp-cu12>=5,<7`, cpp-zarr's
-(`pip install "cpp-zarr[gpu]"`) the newest `nvidia-libnvcomp-cu12`, and `CPPTIFF_NVCOMP_LIBRARY`
-and `CPPZARR_NVCOMP_LIBRARY` name a `libnvcomp` file installed some other way. nvCOMP comes
-under NVIDIA's license, as the CUDA libraries of the `gpu` extra do. The
+The GPU tests of this release ran with `nvidia-libnvcomp-cu12==6.1.0.15`, the version pip resolves
+for the extra today; `pip install nvidia-libnvcomp-cu12==6.1.0.15` pins it. Both libraries find it
+by themselves, with no setting. `CPPTIFF_NVCOMP_LIBRARY` and `CPPZARR_NVCOMP_LIBRARY` name a
+`libnvcomp` file installed some other way, and `CPPTIFF_NVCOMP=0` and `CPPZARR_NVCOMP=0` leave it
+unused. nvCOMP comes under NVIDIA's license, as the CUDA libraries of the `gpu` extra do. The
 [self-test](#checking-a-gpu-environment) shows whether the libraries load it.
 
 ## The switch: `PETAKIT5D_GPU_IO`

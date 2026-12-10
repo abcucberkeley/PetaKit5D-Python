@@ -176,7 +176,7 @@ National Laboratory.
 ## The GCC runtime libraries
 
 The Linux modules link GCC's libstdc++ and libgcc statically, and the Linux wheels carry GCC's
-OpenMP runtime libgomp (`petakit5d/_ext/libgomp-e985bcbb.so.1.0.0`, the copy that the cpp-zarr
+OpenMP runtime libgomp (`petakit5d/_ext/libgomp-6a29c32d.so.1.0.0`, the copy that the cpp-zarr
 wheel bundles: [decisions/0008](docs/decisions/0008-openmp-runtime.md)). The Windows modules built
 with MinGW-w64's GCC link libstdc++ and libgcc statically too, and their wheels carry GCC's
 `libgomp-1.dll` and `libgcc_s_seh-1.dll` (`petakit5d/_ext/`, the files of the MinGW-builds GCC

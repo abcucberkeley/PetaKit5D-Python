@@ -15,17 +15,22 @@ package moved into this repository. What waits for a decision of the user is mar
   newer; the classifiers of the tested platforms and Pythons; `[project.urls]`: the repository
   (home page and source), its `docs/` on `main`, its issues and its releases (the changelog).
 - **Dependencies:** NumPy, SciPy, scikit-image, h5py, cpp-zarr and cpp-tiff. The floors are
-  cpp-zarr 1.8.4 since 2026-12-07 (1.8.2's Windows file handling, whole-or-nothing `.zarray`
-  write and one zlib, zlib-ng 2.0.7, 1.8.3's errors for an all-zero chunk or a `.zarray`
-  that can't be removed, and 1.8.4's error that names a chunk file that can't be read and its
-  fix of the crash after a failed allocation) and cpp-tiff 1.8.2 since 2026-12-09 (1.8.1's zstd
-  1.6.0 security release, 1.8.2's fix of forked children that hung at their first call of more
-  than one thread, and its GPU API, which `gpu/tiff.py` uses: reads into GPU memory and writes
-  from it, `gpu_available()`), in both `[project] dependencies` and `[build-system] requires`
-  (the Linux build links cpp-zarr's OpenMP runtime, below). Since 1.0.0rc2 the GPU deconvolution
-  uses both libraries' GPU reads and writes, cpp-zarr 1.8.4's (`gpu/zarr.py`) as well as cpp-tiff
-  1.8.2's ([decisions/0013](decisions/0013-gpu-io.md)); nvCOMP, which cpp-zarr's need, is not a
-  dependency ("The GPU extra", below).
+  cpp-zarr 1.9.0 and cpp-tiff 1.9.0 since 2026-12-09, together (`>=1.9.0,<2`), in both
+  `[project] dependencies` and `[build-system] requires` (the Linux build links cpp-zarr's OpenMP
+  runtime, below): both come from a new image and bundle a new libgomp file, so a 1.9.0 of one
+  beside an earlier release of the other would load two OpenMP runtimes; both raise `GpuError` (a
+  `RuntimeError`) with `work_may_still_run` for failures of their GPU paths, which `gpu/` uses
+  where it exists; cpp-zarr's GPU path works without nvCOMP (the data take the CPU route inside
+  it); and they keep what the earlier floors were for (cpp-zarr 1.8.2's Windows file handling,
+  whole-or-nothing `.zarray` write and one zlib, zlib-ng 2.0.7, 1.8.3's errors for an all-zero
+  chunk or a `.zarray` that can't be removed, 1.8.4's error that names a chunk file that can't
+  be read and its fix of the crash after a failed allocation; cpp-tiff 1.8.1's zstd 1.6.0
+  security release, 1.8.2's fix of forked children that hung at their first call of more than
+  one thread, and its GPU API, reads into GPU memory and writes from it, `gpu_available()`).
+  Since 1.0.0rc2 the GPU deconvolution uses both libraries' GPU reads and writes, cpp-zarr's
+  (`gpu/zarr.py`) as well as cpp-tiff's ([decisions/0013](decisions/0013-gpu-io.md)); nvCOMP,
+  which they need for compressed data, comes with the `gpu` extra on Linux x86-64 ("The GPU
+  extra", below).
 
 ## Wheels
 
@@ -33,7 +38,7 @@ package moved into this repository. What waits for a decision of the user is mar
 
 | Platform | Wheel tag | Build | Repair | OpenMP runtime |
 |---|---|---|---|---|
-| Linux x86-64 | `manylinux_2_28_x86_64` (auditwheel also tags it `manylinux_2_24`) | GCC 14 of the image `quay.io/pypa/manylinux_2_28_x86_64:2026.06.04-1`, the image of the cpp-zarr and cpp-tiff wheels | auditwheel | the cpp-zarr wheel's libgomp, carried in the wheel (below) |
+| Linux x86-64 | `manylinux_2_28_x86_64` (auditwheel also tags it `manylinux_2_24`) | GCC 14 of the image `quay.io/pypa/manylinux_2_28_x86_64` 2026.10.26-1, pinned by its digest (`sha256:e0adf185...2188a3`), the image of the cpp-zarr and cpp-tiff 1.9.0 wheels | auditwheel | the cpp-zarr wheel's libgomp, carried in the wheel (below) |
 | macOS arm64 | `macosx_13_0_arm64` | Apple Clang | delocate | LLVM's libomp, built for macOS 13.0 from LLVM's sources and copied in by delocate |
 | Windows x86-64 (the user's choice of 2026-11-21: [decisions/0011](decisions/0011-windows-toolchain.md)) | `win_amd64` | MinGW-builds' GCC 12.2.0 (UCRT), the toolchain of the cpp-zarr and cpp-tiff wheels (`tools/get_mingw.sh`), the Ninja generator (`PETAKIT5D_WINDOWS_TOOLCHAIN=mingw`) | delvewheel `--no-diagnostic` (nothing to copy in) | the toolchain's `libgomp-1.dll`, with `libwinpthread-1.dll` and `libgcc_s_seh-1.dll`, which the build puts next to the modules under their own names: one runtime with cpp-zarr and cpp-tiff |
 | Windows x86-64, MSVC: built, tested and checked, not released (the check of a source build with Visual Studio) | `win_amd64` | MSVC (on the windows-2025 runners Visual Studio 2026's, toolset 14.51), `/openmp:llvm` | delvewheel `--no-diagnostic` | `libomp140.x86_64.dll`, which delvewheel copies in with the C++ runtime |
@@ -41,8 +46,8 @@ package moved into this repository. What waits for a decision of the user is mar
 For each platform two wheels: **CPython 3.11** (`cp311-cp311`) and **CPython 3.12 and newer**
 (`cp312-abi3`), with nanobind's stable ABI. The modules use no Python API outside the limited API
 (a capsule is the only direct call), so one abi3 wheel serves 3.12, 3.13, 3.14 and later
-versions (Python 3.15 once cpp-tiff and cpp-zarr have wheels for it; until then PetaKit5D-Python
-does not install there). Free-threaded Pythons (`cp314t`) get no wheel: they have no stable ABI.
+versions (Python 3.15 once h5py has wheels for it, the last required package without them since cpp-tiff
+and cpp-zarr 1.9.0; until then PetaKit5D-Python does not install there). Free-threaded Pythons (`cp314t`) get no wheel: they have no stable ABI.
 `[tool.cibuildwheel]` in `pyproject.toml` holds the matrix; `cibuildwheel` builds it on each
 platform (the workflow below), or, on Linux machines with Apptainer only, the same recipe that
 builds the cpp-zarr and cpp-tiff wheels (a script that runs cibuildwheel's steps in the same
@@ -57,7 +62,7 @@ against an installed wheel in CI (below).
 ### The OpenMP runtime
 
 - **Linux:** the modules link the libgomp that the cpp-zarr wheel bundles
-  (`libgomp-e985bcbb.so.1.0.0`, the image's libgomp renamed by auditwheel) and carry a copy in
+  (`libgomp-6a29c32d.so.1.0.0` since cpp-zarr 1.9.0, the image's libgomp renamed by auditwheel) and carry a copy in
   `petakit5d/_ext/` with the RUNPATH `$ORIGIN`, so that a process has one OpenMP runtime with
   cpp-zarr and cpp-tiff ([decisions/0008](decisions/0008-openmp-runtime.md)). auditwheel leaves
   the copy in place and bundles nothing else: the modules need only the C library, libm,
@@ -97,19 +102,19 @@ against an installed wheel in CI (below).
 
 `pip install "petakit5d[gpu]"` adds CuPy for CUDA 12, CUDA 12.9's runtime and NVRTC and cuFFT
 11.0.8.103, MATLAB R2024b's, with which the GPU FFTs give MATLAB's bits
-([decisions/0003](decisions/0003-gpu.md)). The CUDA kernels are compiled at run time from the
+([decisions/0003](decisions/0003-gpu.md)), and on Linux x86-64 nvCOMP (below). The CUDA kernels are compiled at run time from the
 sources in `petakit5d/_ext/cuda/`, so the wheels carry no GPU binaries, and without the extra
 every CPU path works. The cuFFT pin can conflict with other packages that pin their own cuFFT
 (PyTorch's CUDA wheels): an environment with both needs one of them installed with `--no-deps`.
 
-**nvCOMP is not in the extra in 1.0.0rc2.** The GPU deconvolution's zarr reads and writes on the
-GPU need it with cpp-zarr 1.8.4 (cpp-tiff needs it only for zstd and deflate strips, not for
-LZW): without it zarr files are read and written on the CPU, with the same results. Users add it
-themselves (`pip install nvidia-libnvcomp-cu12==6.1.0.15`, the version the GPU tests ran with;
-[guide/gpu_io.md](guide/gpu_io.md)). It is NVIDIA's software under NVIDIA's license, as the
-extra's CUDA libraries. It goes into the extra with cpp-tiff and cpp-zarr 1.9.0, for Linux x86-64
-only, its version range decided then ([decisions/0013](decisions/0013-gpu-io.md), "What is
-left").
+**nvCOMP is in the extra since 1.0.0rc2, on Linux x86-64.** The extra takes
+`cpp-tiff[gpu]>=1.9.0,<2` and `cpp-zarr[gpu]>=1.9.0,<2` there, whose own extras add NVIDIA's
+nvCOMP (`nvidia-libnvcomp-cu12>=5,<7`; pip resolves 6.1.0.15 today, the version the GPU tests ran
+with). The libraries' GPU paths decode and encode compressed zarr chunks and zstd and deflate tiff
+strips with it; without it (another platform, or an install without the extra) the data take
+the CPU route, with the same results ([guide/gpu_io.md](guide/gpu_io.md)). Only on Linux x86-64,
+where the libraries' GPU paths run (their extras add nothing on macOS). It is NVIDIA's software
+under NVIDIA's license, as the extra's CUDA libraries.
 
 ### FFTW (GPL): not in the repository, not on PyPI
 
@@ -294,13 +299,13 @@ runtime is Microsoft's own code and carries none.
 | pillow (scikit-image's) | MIT-CMU | libjpeg-turbo, libpng, libtiff, libwebp, libavif, freetype, harfbuzz, brotli, lcms2, zlib, libXau, ... (permissive) |
 | packaging (scikit-image's) | Apache-2.0 OR BSD-2-Clause | - |
 | h5py | BSD-3-Clause | HDF5 (BSD-3-Clause-like), libaec and libsz (BSD-2-Clause) |
-| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in (cpp-zarr 1.8.2 and later: zlib-ng 2.0.7, Zlib, in place of zlib 1.3.1; from 1.8.3 a static library of cpp-zarr's own, the same license files, also in 1.8.4), each listed in the wheel's `THIRD_PARTY_NOTICES.md`; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
+| cpp-zarr, cpp-tiff | BSD-3-Clause (their repositories' `LICENSE`; the 1.8 and 1.9 wheels declare `License-Expression: BSD-3-Clause` with their license files) | their library, with its compression libraries linked in (cpp-zarr 1.8.2 and later: zlib-ng 2.0.7, Zlib, in place of zlib 1.3.1; from 1.8.3 a static library of cpp-zarr's own, the same license files, also in 1.8.4 and 1.9.0; cpp-tiff 1.9.0 the same license files as 1.8.2), each listed in the wheel's `THIRD_PARTY_NOTICES.md`; libgomp (GPL-3.0 with the GCC Runtime Library Exception) |
 
 ### Optional extras
 
 | Extra | Packages | Licenses |
 |---|---|---|
-| `gpu` | cupy-cuda12x, cuda-pathfinder; nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cufft-cu12 | MIT; Apache-2.0; NVIDIA's proprietary license (the CUDA EULA: not open source, installed by the user from PyPI, never bundled) |
+| `gpu` | cupy-cuda12x, cuda-pathfinder; nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cufft-cu12; on Linux x86-64 the `gpu` extras of cpp-tiff and cpp-zarr, nvidia-libnvcomp-cu12 | MIT; Apache-2.0; NVIDIA's proprietary licenses (the CUDA EULA, and nvCOMP's License Agreement for NVIDIA Software Development Kits: not open source, installed by the user from PyPI, never bundled) |
 | `figures` | matplotlib | PSF-based (matplotlib's own) |
 | `n5` | numcodecs | MIT |
 | `formats` | nd2, czifile, imagecodecs | BSD-3-Clause |
@@ -463,12 +468,39 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    `libdl.so.2` too (it loads the CUDA driver and nvCOMP when asked), and the OpenMP runtime and
    fork tests pass against it, as do the GPU tests on a Volta, an A100 and a Blackwell GPU with
    nvCOMP and without it.
-   **For 1.0.0rc2** (the user's choice of 2026-12-09): the same libraries, cpp-tiff 1.8.2, cpp-zarr
-   1.8.4 and Parallel_Imaris_Writer 1.3.1, with the floors and lock files as above; cpp-tiff and
-   cpp-zarr 1.9.0 (cpp-zarr's GPU path without nvCOMP, their `GpuError`, a new image and libgomp
-   file) go into a later candidate. rc2 is the first release that reads into GPU memory and writes
-   from it with both (decision 0013): its GPU tests ran against the published 1.8.2 and 1.8.4
-   wheels with nvCOMP 6.1.0.15 on a Volta, an A100 and a Blackwell GPU.
+   **cpp-tiff 1.9.0 and cpp-zarr 1.9.0** were published together on 2026-12-09 (25 wheels each,
+   no sdist: CPython 3.9 to 3.15 on manylinux_2_28 x86_64, macosx_13_0_arm64 and win_amd64, and
+   3.14t and 3.15t on Linux and macOS), and the floors (`>=1.9.0,<2` for both, in the
+   dependencies and in `[build-system]`) and the lock file moved to them the same day (the
+   user's choice, for 1.0.0rc2). They are built in a new image, manylinux_2_28 2026.10.26-1,
+   pinned by its digest, and their Linux wheels bundle its libgomp (8.5.0-29) as
+   `libgomp-6a29c32d.so.1.0.0`, SHA-256 `2aa03778...abe21c465`, in place of
+   `libgomp-e985bcbb.so.1.0.0`: a 1.9.0 of one beside an earlier release of the other would map
+   two OpenMP runtimes, so they move together, and the port's `[tool.cibuildwheel.linux]` image
+   moved to the same digest (decision 0008). The new file has the old one's symbols and version
+   nodes; a build against the 1.9.0 wheels links and carries it, and the OpenMP runtime and fork
+   tests pass against it. Both raise `GpuError` (a `RuntimeError`) with `work_may_still_run` for
+   failures of their GPU paths (cpp-tiff 1.9.0 also for CuPy's out-of-memory error in
+   `read_tiff(gpu=True)`), and after a timeout every GPU call of the process fails at once until
+   that work ends; cpp-zarr's GPU path no longer needs nvCOMP (the data take the CPU route inside
+   it; `CPPZARR_GPU_STRICT=1` fails instead), and its `gpu_nvcomp_version()` says whether it has
+   it. Their `gpu` extras (`nvidia-libnvcomp-cu12>=5,<7`, not on macOS) are in the port's `gpu`
+   extra on Linux x86-64 since then ("The GPU extra"). Their license files are 1.8.2's and
+   1.8.4's (cpp-zarr's notices changed); the Linux wheels are tagged `manylinux_2_26` as well,
+   as 1.8.2's and 1.8.4's were. Their CPU paths are as fast as 1.8.2's and 1.8.4's, and
+   cpp-zarr's GPU reads take 0.54 to 0.99 of 1.8.4's time (the libraries' measurements). The
+   io_cross reference was made again (its key holds the versions; only the MATLAB timing in the
+   detail text differs). **Parallel_Imaris_Writer 1.3.1** still bundles `libgomp-e985bcbb.so.1.0.0`
+   with its own cpp-tiff 1.8.1 and cpp-zarr 1.8.4 readers: a process that converts to Imaris now
+   maps two OpenMP runtimes, and the one-runtime test after a conversion
+   (`tests/tools/test_imaris.py`) fails with it until a Parallel_Imaris_Writer release from the
+   new image (record 0008, "Drift").
+   **For 1.0.0rc2** (the user's choice of 2026-12-09): cpp-tiff 1.9.0, cpp-zarr 1.9.0 and
+   Parallel_Imaris_Writer 1.3.1 or the next release, with the floors and lock files as above. rc2
+   is the first release that reads into GPU memory and writes from it with both (decision 0013):
+   its GPU tests ran against the published 1.9.0 wheels with nvCOMP 6.1.0.15 (the `gpu` extra's),
+   `PETAKIT5D_GPU_IO=required` and both libraries' `GPU_STRICT`, on a Volta and an A100 GPU with
+   nothing failed (the Blackwell run waits for a node).
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the
@@ -508,18 +540,17 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
 
      ```
      pip install --no-deps --index-url https://test.pypi.org/simple/ petakit5d==1.0.0rcN
-     pip install --index-url https://pypi.org/simple/ "petakit5d[gpu,test]==1.0.0rcN" \
-         nvidia-libnvcomp-cu12==6.1.0.15
+     pip install --index-url https://pypi.org/simple/ "petakit5d[gpu,test]==1.0.0rcN"
      ```
 
      (the second line finds `petakit5d` installed and takes its dependencies and the `gpu`
-     extra's from PyPI; nvCOMP while the extra has none). Then `python -m pytest -m gpu` from a
+     extra's from PyPI, nvCOMP among them). Then `python -m pytest -m gpu` from a
      copy of the release commit's `tests/`, with no source tree on the path (`petakit5d` must be
      imported from the environment's site-packages, at the version uploaded), with the oracle
      tree, the golden store and the demo data, passes with nothing failed. A source build can
      hide a GPU kernel source missing from the wheel, and only this checks the `gpu` extra's
      resolution from PyPI. After the upload to PyPI the same check runs on an install from PyPI
-     alone (`pip install "petakit5d[gpu,test]==1.0.0rcN" nvidia-libnvcomp-cu12==6.1.0.15`).
+     alone (`pip install "petakit5d[gpu,test]==1.0.0rcN"`).
 9. **The switch (user):** PetaKit5D-GUI and PyPetaKit5D move to `pk5d mcc-shim` / `pk5d-master`
    ([migration.md](migration.md)); the compiled MATLAB package is retired after the first release.
 10. **The MATLAB PetaKit5D repository (user):** no pointer in its README for now; whether PetaKit5D

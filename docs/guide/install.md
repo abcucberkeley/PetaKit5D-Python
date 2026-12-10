@@ -2,8 +2,8 @@
 
 PetaKit5D-Python is installed from PyPI as a wheel, or built from source from a clone of the
 repository. Both need Python 3.11 to 3.14 on one of the supported systems
-([platforms.md](../platforms.md)). Python 3.15 needs cpp-tiff and cpp-zarr wheels for it, which
-don't exist yet, so PetaKit5D-Python does not install there.
+([platforms.md](../platforms.md)). Python 3.15 needs h5py wheels for it, which don't exist yet
+(cpp-tiff and cpp-zarr have them since 1.9.0), so PetaKit5D-Python does not install there.
 
 ## From PyPI
 
@@ -131,7 +131,7 @@ commands for PyPI from 1.0.0 on: for a release candidate add `--pre`
 | `formats` | `pip install "petakit5d[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
 | `imaris` | `pip install "petakit5d[imaris]"` | the Imaris conversion (`petakit5d.tools.imaris_conversion_dataset`, [imaris.md](imaris.md)): Parallel_Imaris_Writer 1.3.1 or newer | Apache-2.0 |
 | `basic` | `pip install "petakit5d[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
-| `gpu` | `pip install "petakit5d[gpu]"` | the GPU paths (deconvolution with its OTFs and back projectors, and SIM reconstruction on the GPU): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8 ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's CUDA license for the CUDA libraries |
+| `gpu` | `pip install "petakit5d[gpu]"` | the GPU paths (deconvolution with its OTFs and back projectors, and SIM reconstruction on the GPU): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8, and on Linux x86-64 nvCOMP through the `gpu` extras of cpp-tiff and cpp-zarr ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's licenses for the CUDA libraries and nvCOMP |
 | `test` | in a clone: `pip install ".[test]"` | pytest, to run the test suite (the tests are in the repository, not in the wheels) | MIT |
 | `dev` | in a clone: `pip install ".[dev]"` | pytest and ruff, for development | MIT |
 
@@ -172,10 +172,10 @@ GPU environment.
 
 On Linux the GPU deconvolution also reads its tiff and zarr files straight into GPU memory and
 writes its results from it, with cpp-tiff's and cpp-zarr's GPU paths ([gpu_io.md](gpu_io.md)).
-Zarr files go that way only with NVIDIA's nvCOMP, which the `gpu` extra does not install in
-1.0.0rc2: `pip install nvidia-libnvcomp-cu12==6.1.0.15` adds it (the version the GPU tests ran
-with; NVIDIA's license, as the CUDA libraries). Without it zarr files are read and written on the
-CPU, with the same results.
+For compressed data these need NVIDIA's nvCOMP, which the `gpu` extra installs on Linux x86-64
+through the `gpu` extras of cpp-tiff and cpp-zarr (`nvidia-libnvcomp-cu12>=5,<7`; the GPU tests
+ran with 6.1.0.15; NVIDIA's license, as the CUDA libraries). Without it such files are read and
+written on the CPU, with the same results.
 
 ## The CPU FFT backends
 

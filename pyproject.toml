@@ -4,7 +4,7 @@ requires = [
     "nanobind>=2.4",
     # Linux: the modules link the OpenMP runtime of the cpp-zarr wheel, so that a process has one
     # (cmake/Pk5dOpenMP.cmake, docs/decisions/0008-openmp-runtime.md)
-    "cpp-zarr>=1.8.4,<2; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "cpp-zarr>=1.9.0,<2; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 build-backend = "scikit_build_core.build"
 
@@ -21,8 +21,8 @@ dependencies = [
     "numpy>=2.0",
     "scipy>=1.13",
     "scikit-image>=0.24",
-    "cpp-zarr>=1.8.4,<2",
-    "cpp-tiff>=1.8.2,<2",
+    "cpp-zarr>=1.9.0,<2",
+    "cpp-tiff>=1.9.0,<2",
     "h5py>=3.11",
 ]
 keywords = ["light-sheet microscopy", "deskew", "deconvolution", "stitching", "zarr", "tiff"]
@@ -58,13 +58,17 @@ pk5d-master = "petakit5d.cli.master:main"
 # the GPU paths (decon with its OTFs and back projectors, and SIM reconstruction on the GPU): CuPy,
 # CUDA 12.9's runtime and NVRTC, which compile for every GPU from Volta to Blackwell, and cuFFT
 # 11.0.8, MATLAB R2024b's, with which the GPU FFTs give MATLAB's bits (docs/decisions/0003-gpu.md);
-# no CUDA toolkit is needed
+# no CUDA toolkit is needed. On Linux x86-64 also the gpu extras of cpp-tiff and cpp-zarr, which add
+# NVIDIA's nvCOMP (nvidia-libnvcomp-cu12>=5,<7) for their GPU reads and writes of compressed data
+# (docs/guide/gpu_io.md); their GPU paths run on Linux only
 gpu = [
     "cupy-cuda12x>=14.2,<15",
     "nvidia-cuda-runtime-cu12>=12.9.79,<12.10",
     "nvidia-cuda-nvrtc-cu12>=12.9.86,<12.10",
     "nvidia-cufft-cu12==11.0.8.103",
     "cuda-pathfinder>=1.8.6,<2",
+    "cpp-tiff[gpu]>=1.9.0,<2; sys_platform == 'linux' and platform_machine == 'x86_64'",
+    "cpp-zarr[gpu]>=1.9.0,<2; sys_platform == 'linux' and platform_machine == 'x86_64'",
 ]
 test = ["pytest>=8", "pytest-timeout>=2.3"]
 dev = ["pytest>=8", "pytest-timeout>=2.3", "ruff>=0.8"]
@@ -164,10 +168,10 @@ test-command = "python -m pytest -q -p no:cacheprovider {package}/tests/test_smo
 
 [tool.cibuildwheel.linux]
 archs = ["x86_64"]
-# the image of the cpp-zarr and cpp-tiff wheels: its libgomp, which they bundle as
-# libgomp-e985bcbb.so.1.0.0, is the one the modules link and carry (docs/decisions/0008); it
-# changes together with theirs
-manylinux-x86_64-image = "quay.io/pypa/manylinux_2_28_x86_64:2026.06.04-1"
+# the image of the cpp-zarr and cpp-tiff wheels (1.9.0 on), pinned by its digest as theirs is
+# (2026.10.26-1): its libgomp, which they bundle as libgomp-6a29c32d.so.1.0.0, is the one the
+# modules link and carry (docs/decisions/0008); it changes together with theirs
+manylinux-x86_64-image = "quay.io/pypa/manylinux_2_28_x86_64@sha256:e0adf18521ad35192df733a6c62d35df7801957d24e0470238aacecfab2188a3"
 
 [tool.cibuildwheel.macos]
 archs = ["arm64"]
