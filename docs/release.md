@@ -311,7 +311,7 @@ runtime is Microsoft's own code and carries none.
 | `figures` | matplotlib | PSF-based (matplotlib's own) |
 | `n5` | numcodecs | MIT |
 | `formats` | nd2, czifile, imagecodecs | BSD-3-Clause |
-| `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`; 1.3.1: HDF5 2.3.0, zlib 1.4, the readers of cpp-tiff 1.8.1 and cpp-zarr 1.8.4, whose zlib-ng 2.0.7 it lists) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause (2.3.0; 1.14.6 had HDF5's BSD-3-Clause-style terms); the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
+| `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`; 1.4.0: HDF5 2.3.0, zlib 1.4, the readers of cpp-tiff 1.9.0 and cpp-zarr 1.9.0, whose zlib-ng 2.0.7 it lists) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause (2.3.0; 1.14.6 had HDF5's BSD-3-Clause-style terms); the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
 | `basic` | basicpy (with `--no-deps`), torch, torch-dct, hyperactive, pooch, pydantic, dask, tqdm | MIT; BSD-3-Clause; MIT; MIT; BSD-3-Clause; MIT; BSD-3-Clause; MPL-2.0 and MIT |
 | `test`, `dev` | pytest, pytest-timeout, ruff | MIT |
 
@@ -492,11 +492,11 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    as 1.8.2's and 1.8.4's were. Their CPU paths are as fast as 1.8.2's and 1.8.4's, and
    cpp-zarr's GPU reads take 0.54 to 0.99 of 1.8.4's time (the libraries' measurements). The
    io_cross reference was made again (its key holds the versions; only the MATLAB timing in the
-   detail text differs). **Parallel_Imaris_Writer 1.3.1** still bundles `libgomp-e985bcbb.so.1.0.0`
-   with its own cpp-tiff 1.8.1 and cpp-zarr 1.8.4 readers: a process that converts to Imaris now
-   maps two OpenMP runtimes, and the one-runtime test after a conversion
-   (`tests/tools/test_imaris.py`) fails with it until a Parallel_Imaris_Writer release from the
-   new image (record 0008, "Drift").
+   detail text differs). **Parallel_Imaris_Writer 1.3.1** still bundled `libgomp-e985bcbb.so.1.0.0`
+   with its own cpp-tiff 1.8.1 and cpp-zarr 1.8.4 readers: a process that converted to Imaris
+   mapped two OpenMP runtimes, and the one-runtime test after a conversion
+   (`tests/tools/test_imaris.py`) failed with it until Parallel_Imaris_Writer 1.4.0, below (record
+   0008, "Drift").
    **cpp-tiff 1.9.1** was published on 2026-12-10 (25 wheels, the Pythons and systems of 1.9.0's),
    and the lock file moved to it the same day; the floor stays `>=1.9.0,<2`, as the port needs
    none of its changes. Its Linux wheels bundle the same `libgomp-6a29c32d.so.1.0.0` (one
@@ -515,9 +515,24 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    of 938 (cpp-tiff's functions and libtiff's API): the port's modules import nothing from it
    (the import tables of both Windows toolchains' wheels), so nothing needs relinking. The CPU
    suites, the OpenMP runtime and fork tests and the GPU stand-in tests pass against it.
+   **Parallel_Imaris_Writer 1.4.0** was published on 2026-12-10 (25 wheels, no sdist: CPython 3.9
+   to 3.15 on manylinux_2_28 x86_64, macosx_13_0_arm64 and win_amd64, and 3.14t and 3.15t on Linux
+   and macOS), and the extra's floor (`>=1.4.0,<2`), the imaris lock file (hashes PyPI's) and the
+   version the conversion requires at run time moved to it the same day. It bundles the readers of
+   cpp-tiff 1.9.0 and cpp-zarr 1.9.0, and its Linux wheels bundle their
+   `libgomp-6a29c32d.so.1.0.0` (one SHA-256), so a process that converts to Imaris maps one
+   OpenMP runtime again (the one-runtime test passes). An ImageJ stack saved as one uncompressed
+   TIFF directory followed by its slices (ImageJ, Fiji and tifffile's `imagej=True` for stacks of
+   4 GiB or more; tifffile's `truncate=True` for any) is converted with all its slices: 1.3.1 and
+   earlier converted its first slice only, with no error, although the port's size check (MATLAB's
+   `getImageSize`) counted them all (`docs/guide/imaris.md`, a test in
+   `tests/tools/test_imaris.py`). Its other files equal 1.3.1's but for the writer's `Version` (the
+   28 oracle cases of its command line made again, and direct conversions from TIFF and both Zarr
+   layouts; parity `tools.md`); no API or option changed. The wheels' license files are 1.3.1's,
+   with the readers' folders and the notices' lines naming 1.9.0.
    **For 1.0.0rc2** (the user's choice of 2026-12-09): cpp-tiff 1.9.1 in the lock file (the floor
    1.9.0), cpp-zarr 1.9.0 and
-   Parallel_Imaris_Writer 1.3.1 or the next release, with the floors and lock files as above. rc2
+   Parallel_Imaris_Writer 1.4.0, with the floors and lock files as above. rc2
    is the first release that reads into GPU memory and writes from it with both (decision 0013):
    its GPU tests ran against the published 1.9.0 wheels with nvCOMP 6.1.0.15 (the `gpu` extra's),
    `PETAKIT5D_GPU_IO=required` and both libraries' `GPU_STRICT`, on a Volta and an A100 GPU with

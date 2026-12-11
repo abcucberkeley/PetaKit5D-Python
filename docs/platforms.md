@@ -19,8 +19,9 @@ how much, and how the port keeps the results the same. The build flags are in
 
 - **Python:** 3.11 to 3.14. `requires-python` says 3.11 or newer, but Python 3.15 needs
   h5py wheels for it, which don't exist yet (2026-12-09: NumPy, SciPy, scikit-image and cpp-tiff
-  and cpp-zarr 1.9.0 have them; of the extras' packages CuPy, numcodecs and
-  Parallel_Imaris_Writer 1.3.1 have none), so PetaKit5D-Python does not install there from wheels. CI
+  and cpp-zarr 1.9.0 have them; of the extras' packages CuPy and numcodecs have none, and
+  Parallel_Imaris_Writer has them since 1.4.0, 2026-12-10), so PetaKit5D-Python does not install
+  there from wheels. CI
   tests 3.12, with the pinned environment on Linux (`requirements/linux-x86_64-py312.txt`), and
   3.14 with the newest packages. cpp-tiff and cpp-zarr 1.9.0 have wheels for 3.9 to 3.15 and for
   the free-threaded 3.14t and 3.15t (Linux and macOS); the port is not tested on free-threaded
@@ -285,7 +286,7 @@ with the UCRT where it finds it, and MSVC otherwise:
   working with either separator; Linux and macOS are unchanged (`\` is an ordinary character in
   their file names and is left alone). MATLAB on Windows gives `\` from `fullfile`, `dir` and
   `pwd`, and Parallel_Imaris_Writer's file finder joined a folder and a name with `\` before
-  1.3.0 (1.3.0 and later, 1.3.1 the `imaris` extra's floor among them, give `/`, except in a
+  1.3.0 (1.3.0 and later, 1.4.0 the `imaris` extra's floor among them, give `/`, except in a
   folder that starts with `\\?\` or `\\.\`); the port writes `/` there.
   - **Where it applies.** A path parameter (by its MATLAB name: names ending in `Path`,
     `Paths`, `Dir`, `DirName`, `DirStr`, `Fullpath`, `Fullname`, `Filename`, `File`, `Fn`,
@@ -551,10 +552,11 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
     decision 0008): the release covers the modules' runtime only; before cpp-tiff 1.8.2, cpp-tiff's
     calls in a child hung after the parent's cpp-tiff regions (it had no fork handling of its own);
     1.8.2 runs them on a new thread in a child, as cpp-zarr does, so they work. Since cpp-tiff
-    and cpp-zarr 1.9.0 (2026-12-09) a process that also loads Parallel_Imaris_Writer 1.3.1 (the
-    `imaris` extra) maps its libgomp as a second runtime on Linux (`libgomp-e985bcbb.so.1.0.0`
-    against the 1.9.0 wheels' `libgomp-6a29c32d.so.1.0.0`), which the package's guard doesn't
-    release; the port converts in the task's own process, with no fork after it.
+    and cpp-zarr 1.9.0 (2026-12-09) a process that also loaded Parallel_Imaris_Writer 1.3.1 mapped
+    its libgomp as a second runtime on Linux (`libgomp-e985bcbb.so.1.0.0` against the 1.9.0
+    wheels' `libgomp-6a29c32d.so.1.0.0`), which the package's guard doesn't release; 1.4.0, the
+    `imaris` extra's floor since 2026-12-10, bundles the 1.9.0 wheels' file, so the process has one
+    runtime again.
   - **A libgomp without `omp_pause_resource_all`** (GCC 8 or older as the runtime): the build
     warns, the modules still share the runtime, and each forked child warns once
     (`petakit5d:core:forkUnguarded`); its kernels of more than one thread can hang.

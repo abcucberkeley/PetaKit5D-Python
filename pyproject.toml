@@ -93,7 +93,7 @@ n5 = ["numcodecs>=0.13"]
 formats = ["nd2>=0.12", "czifile>=2026.11.12", "imagecodecs>=2026.11.11"]
 # the Imaris conversion (tools.imaris): Parallel_Imaris_Writer's Python package (Apache-2.0); it
 # bundles its own readers and does not depend on cpp-tiff or cpp-zarr
-imaris = ["parallel-imaris-writer>=1.3.1,<2"]
+imaris = ["parallel-imaris-writer>=1.4.0,<2"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"

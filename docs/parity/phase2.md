@@ -16,7 +16,7 @@ numbers. Rows marked "proposed" wait for the user's approval.
 | demo_useful_tools | FFT analysis (`XR_fftSpectrumComputingWrapper`) | `tools.fft_spectrum_dataset` | phase2: `fft_analysis` | ported |
 | | PSF analysis (`XR_psf_analysis_wrapper`) | `tools.psf_analysis_dataset` | phase2: `psf_analysis` | ported; needs the `figures` extra (its results are figures) |
 | | FSC analysis (`XR_FSC_analysis_wrapper`) | `tools.fsc_analysis_dataset` | phase2: `fsc_analysis` | ported; figures with the `figures` extra |
-| | Imaris converter (`XR_imaris_conversion_data_wrapper`) | `tools.imaris_conversion_dataset` | phase2: `imaris_conversion` | ported; needs the `imaris` extra (Parallel_Imaris_Writer 1.3.1 or newer; row 4) |
+| | Imaris converter (`XR_imaris_conversion_data_wrapper`) | `tools.imaris_conversion_dataset` | phase2: `imaris_conversion` | ported; needs the `imaris` extra (Parallel_Imaris_Writer 1.4.0 or newer; row 4) |
 | | Chromatic Shift Correction (`XR_chromatic_shift_correction_data_wrapper`) | `tools.chromatic_shift_correction_dataset` | phase2: `chromatic_shift_correction` | ported |
 | | the Bio-Formats conversion, after the demo's `return` (`XR_bioformats_to_tiff_or_zarr_wrapper`) | `io.bioformats.bioformats_to_tiff_or_zarr_dataset` | phase2: `bioformats_conversion` | ported for ND2 and CZI (the `formats` extra); not run, as in MATLAB (no demo images) |
 | demo_phase_and_2photon_stitching | flat field correction for phase images (`XR_phase_image_flat_field_correction`) | `flatfield.phase_image_flatfield_correction` | phase1 | ported; needs the `basic` extra |

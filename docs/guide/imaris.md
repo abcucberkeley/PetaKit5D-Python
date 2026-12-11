@@ -6,7 +6,7 @@ Parallel_Imaris_Writer's Python API, where MATLAB runs the converter's command l
 
 ## Install
 
-The conversion needs Parallel_Imaris_Writer 1.3.1 or newer, the `imaris` extra:
+The conversion needs Parallel_Imaris_Writer 1.4.0 or newer, the `imaris` extra:
 
 ```
 pip install "petakit5d[imaris]"
@@ -15,9 +15,9 @@ pip install "petakit5d[imaris]"
 (For a release candidate of PetaKit5D-Python, `pip install --pre "petakit5d[imaris]"`; from a clone,
 `pip install ".[imaris]"`: [install.md](install.md).)
 
-Parallel_Imaris_Writer 1.3.1 is on PyPI as wheels for CPython 3.9 to 3.14 on Linux x86-64
-(manylinux_2_28), macOS ARM (13 or newer) and Windows x86-64, and for the free-threaded 3.14t on
-Linux and macOS, so the extra installs wherever PetaKit5D-Python does.
+Parallel_Imaris_Writer 1.4.0 is on PyPI as wheels for CPython 3.9 to 3.15 on Linux x86-64
+(manylinux_2_28), macOS ARM (13 or newer) and Windows x86-64, and for the free-threaded 3.14t and
+3.15t on Linux and macOS, so the extra installs wherever PetaKit5D-Python does.
 
 Without it the rest of the package works; the conversion raises an `ImportError` with this line
 before it makes anything. `petakit5d.tools.imaris_available()` tells whether it is installed,
@@ -82,6 +82,12 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
   must have one layout. Zarr v3 arrays in MATLAB's layout (a transpose codec reversing the axes,
   as MATLAB's mex writes them with `'zarr_format', 3`) are converted as its Zarr v2 arrays; a
   Zarr v3 array of another axis order is refused: resave it first.
+- **ImageJ stacks:** a stack saved as one uncompressed TIFF directory followed by its slices
+  (ImageJ, Fiji and tifffile's `imagej=True` save stacks of 4 GiB or more so; tifffile's
+  `truncate=True`, any stack) is converted with all its slices. Parallel_Imaris_Writer 1.3.1 and
+  earlier converted its first slice only, with no error, so `.ims` files made from such stacks
+  before 1.4.0 (with an earlier PetaKit5D-Python or Parallel_Imaris_Writer) hold one slice:
+  convert them again.
 - **Types:** uint8, uint16, uint32 and single (float32). Other types raise before anything is
   written: convert them to uint16 or single first.
 - **A box** (`input_bbox`) crops every time point and channel, TIFF and zarr alike.
@@ -134,8 +140,9 @@ may stay. In cluster mode the Slurm check makes the job log folder (`<data path>
 ## What differs from MATLAB
 
 MATLAB's wrapper runs the converter it bundles, Parallel_Imaris_Writer 1.1.0. The port's file is
-1.3.1's (1.2.0's and 1.3.0's but for the writer's version), which MATLAB's wrapper also writes when
-it is given 1.3.1's command line as its `converterPath`; the port's files equal those. Against the
+1.4.0's (1.2.0's, 1.3.0's and 1.3.1's but for the writer's version and the ImageJ stacks above),
+which MATLAB's wrapper also writes when it is given 1.4.0's command line as its `converterPath`;
+the port's files equal those. Against the
 bundled converter's files the voxels are the same, but 1.2.0 and later record the image's true
 size (1.1.0 padded it to the blocks, and its histograms and thumbnail counted the padding), name
 the channels after their patterns, take the time points from the file names and the start from
