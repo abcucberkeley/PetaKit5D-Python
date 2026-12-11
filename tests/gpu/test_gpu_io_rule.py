@@ -1115,7 +1115,10 @@ def test_block_task_length_decides_by_prior_or_rule(tmp_path, monkeypatch, capsy
         return res
 
     res0 = run("cpu", False)
-    log = _clocked(monkeypatch, 10.0, 3.0)
+    # (a CPU writer far too fast for a few small batches to repay the GPU write's one-time cost:
+    # the rule's choice is the CPU writer whether or not the writer thread has timed a batch before
+    # the main thread plans the next)
+    log = _clocked(monkeypatch, 0.01, 3.0)
     monkeypatch.setattr(gio, "_cc", lambda: 80)
 
     def init(self, use_gpu, method, decon_iter, uint16):
