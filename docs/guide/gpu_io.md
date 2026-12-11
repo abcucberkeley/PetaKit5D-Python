@@ -131,7 +131,8 @@ export PETAKIT5D_GPU_IO=off    # or read: GPU reads, CPU writers; on: every resu
 ## How `auto` decides
 
 **Reads** go to the GPU wherever the rules above hold: in every measurement a GPU read was as fast
-as the CPU read or faster, and the read of the next file runs beside the decon either way.
+as the CPU read or faster, except in a block task of one batch at 16 threads (2-6% slower), and
+the read of the next file runs beside the decon either way.
 
 **Writes** are decided per result. Writing from GPU memory saves the copy of the result to the
 host and the CPU writer's compression, but the libraries set up their GPU write buffers at a
@@ -277,7 +278,7 @@ waits for its GPU work (their own documentation has the details):
 | Variable | Library | Default | What it limits |
 |---|---|---|---|
 | `CPPTIFF_GPU_TIMEOUT` | cpp-tiff | 30 s plus 1 s per 50 MB of the read's output or the write's data; `0`: no limit | the wait of a read or write for its own GPU work (not the work queued before it) |
-| `CPPZARR_GPU_TIMEOUT` | cpp-zarr | 30 s plus 1 s per 50 MB decompressed; `0`: no limit | the wait of a read for its own GPU work (a write waits without a limit) |
+| `CPPZARR_GPU_TIMEOUT` | cpp-zarr | 30 s plus 1 s per 50 MB of the read's output or the write's data; `0`: no limit | each wait of a read or write for its own GPU work (not the work queued before it) |
 
 A call that runs out of time is a failure of the first kind above: the library's GPU path is off
 for the process (the libraries themselves refuse new GPU calls at once while the timed-out work
@@ -315,10 +316,10 @@ fit otherwise.
 **Block tasks use more GPU memory with the GPU reads and writes.** In a GPU block task with two or
 more batches, one batch is read ahead and one written behind while a batch is deconvolved, and
 both libraries' buffers stay. Measured on an A100 (80 GB), OMW with 2 iterations, a 1000 x 1800 x
-512 uint16 zarr, 4 CPUs (one run on a shared node; device memory polled every 20 ms): with
-`batch_size` (512, 1024, 512) the peak was 20.7 GiB against 9.6 GiB with `off`, and with (1024,
-1024, 1024) 22.8 GiB against 16.8 GiB. `read` (no write buffers) or `off` lowers it. A batch that
-doesn't fit beside them runs again without them (above).
+512 uint16 zarr, device memory polled: with `batch_size` (512, 1024, 512) the peak was 21.5 GiB
+under `auto` against 9.6 GiB with `off` (4 and 16 CPUs, every run), and with (1024, 1024, 1024)
+22.8 GiB against 16.8 GiB (4 CPUs, one run of an earlier build). `read` (no write buffers) or
+`off` lowers it. A batch that doesn't fit beside them runs again without them (above).
 
 cpp-zarr also reads chunk files with at least 128 threads of its own during a GPU read
 (`CPPZARR_GPU_READS`); they mostly wait on the storage.

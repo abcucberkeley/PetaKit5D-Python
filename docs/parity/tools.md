@@ -44,7 +44,8 @@ split linearly between the two nearest radial bins), without its exact arithmeti
 A peak can come out differently only where a last-bit difference of the Radon transform decides:
 a regional maximum against an equal neighbour, a peak at the local threshold, or a voxel at the
 10-pixel distance from its line. None of the cases has one; real bead images are noisy enough
-that such ties are rare. Not compared bit for bit; approved on 2026-11-17 without MATLAB's `radon` to the last bit.
+that such ties are rare. Not compared bit for bit; approved on 2026-11-17 without MATLAB's
+`radon` to the last bit.
 
 ## Fourier shell correlation: the resolutions (`tools.fsc`, approved 2026-11-18)
 
@@ -166,10 +167,11 @@ slice only, with no error, although MATLAB's size check (`getImageSize`, the por
 `parameters.mat` equal by content, the 7 errors with the same identifiers and messages,
 `parameters.json` different only in `converterPath`. One conversion through the Python API with
 each from the same inputs (two time points x two channels of 20 x 40 x 32 uint16, block size
-16), from TIFF and from both Zarr layouts, gives files with the same datasets, chunks, filters and stored sizes, and the same attributes but `Version`
-(`1.4.0` for `1.3.1`). From two such ImageJ stacks of one directory each, 1.3.1's file holds one
-slice (`ImageSizeZ` 1) and 1.4.0's all 20, equal to the input
-(`test_an_imagej_stack_of_one_directory_is_converted_whole`). An `.ims` file made from such a stack
+16), from TIFF and from both Zarr layouts, gives files with the same datasets, chunks, filters
+and stored sizes, and the same attributes but `Version` (`1.4.0` for `1.3.1`). From two such
+ImageJ stacks of one directory each, 1.3.1's file holds one slice (`ImageSizeZ` 1) and 1.4.0's
+all 20, equal to the input (`test_an_imagej_stack_of_one_directory_is_converted_whole`).
+An `.ims` file made from such a stack
 with 1.3.1 or earlier holds one slice: convert it again.
 MATLAB's bundled 1.1.0 was not checked on such stacks.
 

@@ -548,8 +548,7 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    `CPPZARR_GPU_TIMEOUT=600`: its clock counts the GPU work a read waits for first).
    - **The GPU I/O speed check** (`off`, `on`, `read` and `auto`, by the standard method) is run
      again after any change to `gpu/io.py`, `gpu/zarr.py`, `gpu/tiff.py`, `gpu/io_rule.py` or
-     `rl_gpu`'s post-processing since the last one: rc2's 0.45 s per file came from a fix round
-     after the last timing.
+     `rl_gpu`'s post-processing since the last one.
 4. **The wheels:** the wheel workflow's run for the release tag (or a `wheels-trial` run of the
    release commit) is green: every wheel of the matrix passes its test command
    and the checks; one Linux wheel installed into a fresh environment on another machine passes
@@ -581,7 +580,7 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
 
      ```
      pip install --no-deps --index-url https://test.pypi.org/simple/ petakit5d==1.0.0rcN
-     pip install --index-url https://pypi.org/simple/ "petakit5d[gpu,test]==1.0.0rcN"
+     pip install --index-url https://pypi.org/simple/ "petakit5d[gpu,test,formats]==1.0.0rcN"
      ```
 
      (the second line finds `petakit5d` installed and takes its dependencies and the `gpu`
@@ -591,7 +590,7 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
      tree, the golden store and the demo data, passes with nothing failed. A source build can
      hide a GPU kernel source missing from the wheel, and only this checks the `gpu` extra's
      resolution from PyPI. After the upload to PyPI the same check runs on an install from PyPI
-     alone (`pip install "petakit5d[gpu,test]==1.0.0rcN"`).
+     alone (`pip install "petakit5d[gpu,test,formats]==1.0.0rcN"`).
 9. **The switch (user):** PetaKit5D-GUI and PyPetaKit5D move to `pk5d mcc-shim` / `pk5d-master`
    ([migration.md](migration.md)); the compiled MATLAB package is retired after the first release.
 10. **The MATLAB PetaKit5D repository (user):** no pointer in its README for now; whether PetaKit5D

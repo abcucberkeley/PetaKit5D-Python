@@ -123,6 +123,7 @@ voxels ([realdata.md](realdata.md), row 5), and many iterations amplify it as on
 | # | Output | Tolerance | Measured | Status | Source |
 |---|---|---|---|---|---|
 | G1 | GPU deconvolution in the native `(z, y, x)` layout (an option; the default is MATLAB's layout, which is exact) | single: max and relative L2 <= 1e-5 (OTFs 1e-6); uint16 at most 1 count in at most 0.01% of voxels | relative L2 1.0e-6; 0.0016% of voxels | approved 2026-11-12 | tests of `gpu/test_decon_gpu_kernels.py` |
+| G2 | a batch of a GPU block task (`decon_zarr_block` with `use_gpu=True`) that doesn't fit in GPU memory | the batch runs again on the GPU, then on the CPU with one printed line (its voxels the CPU decon's), also with `PETAKIT5D_GPU_IO=off`, where MATLAB's task fails with the GPU's out-of-memory error | not compared with MATLAB, which makes no result there | proposed 2026-12-10 | `decon/block.py`, tests of `gpu/test_gpu_block.py` |
 
 ## 5. Not produced yet, and pending fixes
 

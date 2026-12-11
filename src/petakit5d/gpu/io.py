@@ -599,7 +599,7 @@ def retire(a: Any) -> None:
 # each thread looking at the elements' bits (viewed as unsigned integers of their size, the sign
 # bit masked for floating-point classes) along a grid-stride loop and setting a 4-byte flag. It
 # was a cp.ReductionKernel to one value, which CuPy runs in a single block: 0.45 s for the demo
-# tile (500 x 1800 x 512 uint16) on an A100, against 1.5 ms over a grid (G5, 2026-12-09).
+# tile (500 x 1800 x 512 uint16) on an A100, against 1.5 ms over a grid (2026-12-09).
 # Compiled by gpu.kernels as the decon's kernels are (no CuPy-generated kernel). Contiguous
 # arrays (C or F order) go through ``pk5d_any_bits`` as one run of elements; other views through
 # ``pk5d_any_bits3``, by their strides (up to 3 axes a launch; more axes loop on the host), so no
@@ -1040,7 +1040,7 @@ def read_timed(mod: Any, libname: str, nbytes: int, seconds: float, threads: int
 
 
 # GPU memory a write from GPU memory takes beyond its data, per library: min(a * nbytes + b,
-# cap). Measured (G4 report, "Fix round 1", S2; jobs 4682313-4682320): the device memory a
+# cap). Measured (2026-12-09): the device memory a
 # library keeps after one write of a uint16 result from a fresh process (its buffers, sized to
 # the write's parts, and its resident code), five sizes from 32 MiB to 1.76 GiB, A100, B200 and
 # Titan V. cpp-zarr kept 8.5-14.3 times the result up to 256 MiB, then levelled off at 3.3-5.1 GiB
@@ -1075,11 +1075,23 @@ def _write_fits(libname: str, nbytes: int) -> bool:
     return free >= need
 
 
+_NOT_READY = 600  # cudaErrorNotReady: the event's work still runs
+
+
 def _wait_done(ev: Any) -> None:
     """the host waits for a result's kernel (the event ``ev``) before the write rule times its
     write: by polling with short sleeps, so the waiting thread neither spins a CPU nor holds one
-    in a driver call"""
+    in a driver call. A CUDA error (a failed kernel, a GPU fault) is raised, as a blocking wait
+    raises it"""
+    cp = sys.modules.get("cupy")
+    ptr = getattr(ev, "ptr", None)
     while not ev.done:
+        # (CuPy's Event.done is ``eventQuery(ptr) == 0``, and eventQuery returns an error's status
+        # without raising, so ``done`` stays False after an error: ``synchronize`` raises it)
+        if cp is not None and ptr is not None:
+            if cp.cuda.runtime.eventQuery(ptr) not in (0, _NOT_READY):
+                ev.synchronize()
+                return
         time.sleep(0.0005)
 
 

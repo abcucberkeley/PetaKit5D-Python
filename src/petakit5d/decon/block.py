@@ -162,8 +162,8 @@ class _GPUIO:
     def room(self, path: str, box) -> bool:
         """whether the GPU has room for a read-ahead of the box beside the running decon: the
         driver's free memory (not CuPy's cached blocks, which the decon is about to reuse)
-        against the tile and cpp-zarr's read buffers (about 3.6 times the tile, G3's
-        measurement; 5 times and 256 MiB here); else the CPU read, never a failed task"""
+        against the tile and cpp-zarr's read buffers (about 3.6 times the tile,
+        measured; 5 times and 256 MiB here); else the CPU read, never a failed task"""
         from petakit5d.gpu import io as gpu_io
         from petakit5d.gpu import zarr as gpu_zarr
 
