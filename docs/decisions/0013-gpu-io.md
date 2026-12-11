@@ -31,7 +31,8 @@ its LZW tiff write 1.45-1.47 s against a 0.10-0.16 s download plus 1.77-1.84 s, 
 What had to hold: a GPU stays optional, and is used where it helps (the user's direction); the
 results stay the same; no parameter changes and the MATLAB-name layer (`readtiff`, `readzarr`,
 `writetiff`, `writezarr`) stays on the CPU; outside `required`, a failure of the libraries' GPU
-path never fails a task that the CPU path would finish.
+path never fails a task that the CPU path would finish (a GPU block task's batch that fits on
+the GPU without the GPU I/O still runs there; one that doesn't fails the task, as without it).
 
 ## Decision
 
@@ -168,8 +169,12 @@ single copy, and there is little to gain.
 - **The block tasks' read-ahead** checks the driver's free memory (not CuPy's cached blocks, which
   the running decon reuses) against 5 x the batch plus 256 MiB (the tile and cpp-zarr's read
   buffers, about 3.6 x the tile); else the CPU read. A batch whose decon doesn't fit beside the
-  GPU I/O runs again with the GPU I/O off for the rest of the task (after one pool flush), then on
-  the CPU.
+  GPU I/O runs again on the GPU with the GPU I/O off for the rest of the task (after one pool
+  flush); one that doesn't fit with the GPU I/O off runs again after a pool flush. If the retry
+  doesn't fit either, the task fails with a `GPUOutOfMemoryError` that keeps the original's
+  identifier and names the batch and its size, as 1.0.0rc1's and MATLAB's task fails: a GPU
+  task's batch is never deconvolved on the CPU (the user, 2026-12-10). The retry exists so that a
+  batch that fit in 1.0.0rc1 still runs on the GPU once the GPU I/O's buffers are given back.
 
 ### 8. Fork and release
 

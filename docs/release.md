@@ -536,8 +536,8 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    is the first release that reads into GPU memory and writes from it with both (decision 0013):
    its GPU tests ran against the published 1.9.0 wheels with nvCOMP 6.1.0.15 (the `gpu` extra's),
    `PETAKIT5D_GPU_IO=required` and both libraries' `GPU_STRICT`, on a Volta and an A100 GPU with
-   nothing failed (the Blackwell run waits for a node); the release commit's GPU runs cover
-   cpp-tiff 1.9.1.
+   nothing failed, and the release commit's GPU runs covered cpp-tiff 1.9.1; on a Blackwell GPU
+   only an earlier build of rc2 ran them (the maintainers released without that run).
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the
