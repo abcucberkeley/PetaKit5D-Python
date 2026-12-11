@@ -46,10 +46,11 @@ wait for the batch's kernel): ``on`` was measured no slower than ``off`` there. 
 tasks are timed, follow the rule above, with its timings. The task's batch count decides, not the
 batches left, so a long task never switches midway.
 
-**U2** (the user's open question, 2026-12-09): with ``DETERMINISTIC_ZARR`` True, ``auto`` writes
-every zarr result with the CPU writer (``on`` and ``required`` still from GPU memory), so which
-zarr chunks carry the GPU compressor's bytes never depends on timings. LZW tiff results are the
-CPU writer's bytes either way (cpp-tiff's contract), so the rule always decides them.
+**U2** (decided by the user on 2026-12-10: ``auto`` decides zarr results by the rule, so
+``DETERMINISTIC_ZARR`` is False): with it True, ``auto`` would write every zarr result with the
+CPU writer (``on`` and ``required`` still from GPU memory), so which zarr chunks carry the GPU
+compressor's bytes would never depend on timings. LZW tiff results are the CPU writer's bytes
+either way (cpp-tiff's contract), so the rule always decides them.
 
 **The read guard** (``ReadGuard``): cpp-zarr's GPU reads are timed while GPUDirect Storage is in
 use (``gds_in_use``: cpp-zarr 1.9.0's rule, ``CPPZARR_GDS`` set to a number not 0, or unset and
@@ -72,7 +73,8 @@ from dataclasses import dataclass, field
 
 from petakit5d.core.forks import renew_in_child
 
-# U2: True makes ``auto`` write every zarr result with the CPU writer (see the module)
+# U2 (the user's decision, 2026-12-10: False): True makes ``auto`` write every zarr result with the
+# CPU writer (see the module)
 DETERMINISTIC_ZARR = False
 
 MARGIN = 0.9  # (the GPU write must save more than once / 0.9 over the results left)

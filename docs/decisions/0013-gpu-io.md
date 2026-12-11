@@ -292,10 +292,11 @@ it can differ between runs and within a dataset; voxels and metadata are always 
 (section 9). `read` and `off` are the reproducible choices; `on` writes the GPU compressor's bytes
 as a rule, but a result without GPU memory for its write (the memory check of section 7), after
 a failed GPU write or after a repeated allocation error is the CPU writer's, so on a GPU of
-12-16 GB its zarr bytes too can differ between runs. Whether `auto` may do this is the
-user's open question (U2): `gpu.io_rule.DETERMINISTIC_ZARR = True` makes `auto` write every zarr
-result with the CPU writer (one printed line) while LZW tiff results, the CPU writer's bytes
-either way, keep the rule.
+12-16 GB its zarr bytes too can differ between runs. The user decided on 2026-12-10 that `auto`
+may (U2), with the speed campaign's numbers (A100, 4 threads: 0.48 s per zarr file against 1.04 s
+with zarr by the CPU writer); `gpu.io_rule.DETERMINISTIC_ZARR = True` would make `auto` write
+every zarr result with the CPU writer (one printed line) while LZW tiff results, the CPU
+writer's bytes either way, keep the rule.
 
 **The read guard** (`gpu.io_rule.ReadGuard`): while GPUDirect Storage is in use
 (`gpu.io_rule.gds_in_use`, cpp-zarr 1.9.0's rule: `CPPZARR_GDS` set and not empty with C's `atoi`
@@ -428,8 +429,7 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
 
 - **A GPU lock file.**
 - **The B200's cells** (section 10): its block tasks were not timed, so compute capability 10.0
-  joins `BLOCK_BY_PRIOR_CC` only once they are; and **U2**: whether `auto` keeps deciding zarr
-  writes by timings or writes them with the CPU writer.
+  joins `BLOCK_BY_PRIOR_CC` only once they are.
 - **Timings kept per host** (the cache folder) and a calibration command, so that one-file tasks
   start informed (up to 0.2 s a task at 4 threads on an A100).
 - **GPUDirect Storage reads**, measured on a node with `nvidia_fs`; the read guard's bounds are
