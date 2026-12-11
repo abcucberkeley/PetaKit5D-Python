@@ -58,7 +58,10 @@ def test_matlab(case, tmp_path):
 ```
 
 `oracle.parametrize` makes one test per case (pytest id = case id), marks them `oracle` (and
-`gpu`, `demodata` or the case's `marks`), and registers the cases for the command line.
+`gpu`, `demodata` or the case's `marks`), and registers the cases for the command line. A
+`demodata` test names the dataset folders it needs (a case's follow from its `Data` inputs and
+`demo_data`) and is skipped when `PETAKIT5D_DEMO_DATA` lacks one
+([guide/examples.md](guide/examples.md), "Running them", has the datasets).
 `oracle.check` finds the reference, runs the Python side in a fresh work folder under
 `tmp_path`, compares, and fails the test with the report.
 
@@ -86,6 +89,7 @@ def test_matlab(case, tmp_path):
 | `helpers` | folders of MATLAB helper files (relative to the repository's root) put on MATLAB's path for the pack; part of the key |
 | `device` | `'cpu'` (default), `'gpu'` or `'gpu:<model>'` (the MATLAB GPU's name must contain it) |
 | `marks` | more pytest marks (`slow`, ...) |
+| `demo_data` | the dataset folders in `PETAKIT5D_DEMO_DATA` that the case reads besides its `Data` inputs' (in a `Value`'s function, say): it is marked `demodata` |
 
 ### Inputs and placeholders
 

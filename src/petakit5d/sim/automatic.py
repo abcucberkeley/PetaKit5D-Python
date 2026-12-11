@@ -267,6 +267,7 @@ def sim_recon_automatic_processing(
     from petakit5d.core.paths import fileparts, matlab_dir
     from petakit5d.core.text import sprintf
     from petakit5d.core.threads import available_cpus
+    from petakit5d.io.tiff import group_writable
     from petakit5d.jobs.tasks import Task
     from petakit5d.sim.dataset import (
         _f10,
@@ -425,7 +426,9 @@ def sim_recon_automatic_processing(
                             job_log_dir = _job_log_dir(job_log_dir, paths[i], group=True)
                         inputs, outputs, tasks = [], [], []
                         for f in full:
-                            os.makedirs(f"{d}/{fol_str}", exist_ok=True)
+                            if not os.path.isdir(f"{d}/{fol_str}"):
+                                os.makedirs(f"{d}/{fol_str}", exist_ok=True)
+                                group_writable(f"{d}/{fol_str}")
                             _, fsname, ext = fileparts(f)
                             inputs.append(f"{d}/{os.path.basename(f)}")
                             outputs.append(f"{d}/{fol_str}/{fsname}{ext}")
@@ -477,7 +480,9 @@ def sim_recon_automatic_processing(
                             _, fsname, ext = fileparts(f)
                             inputs.append(f"{d}/{os.path.basename(f)}")
                             outputs.append(f"{d}/{results_dir_name}/{fsname}_recon{ext}")
-                            os.makedirs(f"{d}/{results_dir_name}", exist_ok=True)
+                            if not os.path.isdir(f"{d}/{results_dir_name}"):
+                                os.makedirs(f"{d}/{results_dir_name}", exist_ok=True)
+                                group_writable(f"{d}/{results_dir_name}")
                             psf = psf_list[c] if c < len(psf_list) else ""
                             tasks.append(Task.of(sim_recon_file, inputs[-1], psf, **recon_kw))
                         if all(os.path.exists(o) for o in outputs):

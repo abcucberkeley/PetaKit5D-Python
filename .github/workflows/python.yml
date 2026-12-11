@@ -89,8 +89,8 @@ jobs:
           python -m pip install -v --no-build-isolation --no-deps .
 
       # with the figures (matplotlib), n5 (numcodecs) and imaris (Parallel_Imaris_Writer) extras, so
-      # that their tests and oracle cases run (all three have wheels for every runner: PIW 1.3.1 for
-      # CPython 3.9 to 3.14 on manylinux_2_28 x86_64, win_amd64 and macosx_13_0_arm64); the pinned
+      # that their tests and oracle cases run (all three have wheels for every runner: PIW 1.4.0 for
+      # CPython 3.9 to 3.15 on manylinux_2_28 x86_64, win_amd64 and macosx_13_0_arm64); the pinned
       # environment stays without figures and n5
       # (mingw 3.12: with no gcc on PATH at all, every folder that has one left out of it (the
       # runners' MinGW-w64, Strawberry Perl's), as on a machine with only tools/get_mingw.sh's
@@ -197,7 +197,7 @@ jobs:
         if: runner.os != 'macOS'
         env:
           PETAKIT5D_LOCKED_ENV: ${{ runner.os == 'Linux' && matrix.python == '3.12' && '1' || '' }}
-        run: python -m pytest -v -rx --timeout=900
+        run: python -m pytest -v -rfEx --timeout=900
 
       # macOS: with the cpp-tiff and cpp-zarr 1.7.3 wheels, whichever is imported second crashes
       # on its first write (weak C++ symbols merged across the two modules; fixed in cpp-zarr's

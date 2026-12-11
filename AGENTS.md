@@ -5,7 +5,7 @@
 > version, a build, test or release step) updates this file in the same commit, and
 > `python tools/check_agents_md.py` must pass. If something here is wrong, fix it; do not work around it.
 >
-> Checked against release `1.0.0rc1`.
+> Checked against release `1.0.0rc2`.
 
 ## What this is
 
@@ -24,8 +24,9 @@ through the packages `cpp-tiff`, `cpp-zarr` and `parallel-imaris-writer`.
 ### Install and check
 
 ```sh
-pip install "petakit5d>=1.0.0rc1"        # takes petakit5d's candidates; --pre would take NumPy's too
-pip install "petakit5d[gpu]>=1.0.0rc1"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
+# in a new virtual environment (python -m venv), activated:
+pip install "petakit5d>=1.0.0rc2"        # takes petakit5d's candidates; --pre would take NumPy's too
+pip install "petakit5d[gpu]>=1.0.0rc2"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
 pip install .                            # from a clone: needs a C++17 compiler with OpenMP
 pk5d list                                # check: prints the ported functions, by Python and MATLAB name
 python -c "import petakit5d; print(petakit5d.__version__)"
@@ -61,6 +62,8 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
   `[ymin xmin zmin ymax xmax zmax]`, 1-based and inclusive; sizes `[y x z]`. Defaults are MATLAB's in both.
 - Results are MATLAB's bit for bit on Linux with the exact FFT backend; else last bits differ in FFT-based and
   a few other steps (`docs/guide/index.md`, "Results"). Deliberate differences: `docs/parity/index.md`.
+- Worked examples with real imaging parameters: the demo scripts `examples/phase1/*.py`; their data downloads,
+  and how to deconvolve deskewed and rotated data: `docs/guide/examples.md`, "The datasets".
 
 ### Environment variables and settings
 
@@ -74,19 +77,22 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
 
 ### GPU
 
-- Optional, for deconvolution and SIM reconstruction (else the CPU). Needs an NVIDIA GPU (Volta or newer), a
-  driver for CUDA 12 and the `gpu` extra; no CUDA toolkit; tested on Linux only (`docs/decisions/0003-gpu.md`).
+- Optional, for deconvolution and SIM reconstruction. Needs an NVIDIA GPU (Volta or newer), a driver for
+  CUDA 12 and the `gpu` extra; no CUDA toolkit; tested on Linux only (`docs/decisions/0003-gpu.md`).
 - Check it: `python -m petakit5d.gpu.selftest` (exit status 0: all checks passed; 1: one failed; 2: no GPU).
-- Use it: `gpu_job=True` in the deconvolution (`pk5d doc decon_dataset`), also with `parse_cluster=False`; it
-  reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which the extra installs on
-  Linux x86-64 (`docs/guide/gpu_io.md`, "Getting nvCOMP").
+- Deconvolution: `gpu_job=True` (default False; `pk5d doc decon_dataset`), also with `parse_cluster=False`.
+  Without a usable GPU it raises `NoUsableGPUError`; only a file too large for the GPU runs on the CPU. SIM:
+  `use_gpu=True` (the default) runs on the CPU, with no warning, when no GPU is usable.
+- The GPU deconvolution reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which
+  the extra installs on Linux x86-64 (`docs/guide/gpu_io.md`, "Getting nvCOMP").
 - Under `auto`, which zarr chunks hold GPU-compressed bytes can vary run to run (`read`, `off`: never); voxels never do.
 - The extra pins cuFFT, which can conflict with PyTorch's CUDA wheels (`docs/release.md`, "The GPU extra").
 
 ### Threads and memory
 
 - A call uses every CPU the process may use (CPU affinity, cgroup quota), whatever `OMP_NUM_THREADS` says. Limit
-  it with `num_threads` (`pk5d doc`) or the CPU affinity (`taskset`): `docs/conventions.md`, "Threads, memory, ids".
+  it with `num_threads` where a function takes it (file and volume functions: `pk5d doc`); the dataset functions
+  take none: set the CPU affinity (`taskset`, `os.sched_setaffinity`; `docs/conventions.md`, "Threads, memory, ids").
 - In every process, import `petakit5d` before `cpptiff` and `cppzarr`, and before a pool forks its workers;
   give each worker `num_threads` (`docs/guide/index.md`, "Results"). The import sets `GOMP_SPINCOUNT`
   unless `GOMP_SPINCOUNT` or `OMP_WAIT_POLICY` is set (`docs/conventions.md`).
@@ -103,7 +109,7 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
 
 - Dataset functions write results into subfolders of the data folder, and job logs beside it (`job_log_dir`).
 - Errors carry MATLAB's identifier in `.identifier` (the port's own: `petakit5d:<area>:<name>`); `pk5d` exits 0,
-  1 (the function raised) or 2 (usage error).
+  1 (the function raised) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
 - Windows: paths longer than 260 characters fail unless long paths are enabled (`docs/guide/install.md`).
 - Not supported: Python 3.15, free-threaded Pythons, Intel Macs, Linux on ARM. `pk5d list --all` adds the
   functions not ported yet.
@@ -115,8 +121,9 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
 ```text
 src/petakit5d/   the package, one subpackage per area; params/ is the registry that declares every function
 cpp/<group>/     C++ kernels: a folder with a CMakeLists.txt becomes petakit5d._ext.<group>; cpp/cuda/: GPU sources
+examples/        the MATLAB demos in Python
 tests/           pytest, one folder per area; tests/oracle_matlab/ is the MATLAB side of the oracle harness
-docs/            guide/, conventions, decisions/ (records), parity/ (differences from MATLAB); examples/: the demos
+docs/            guide/, conventions, decisions/ (records), parity/ (differences from MATLAB)
 tools/           checks and generators        requirements/   pinned environments (*.in are their inputs)
 ```
 
@@ -129,8 +136,9 @@ Needs a C++17 compiler with OpenMP: GCC 9 or newer on Linux; Apple Clang and `br
 on Windows `bash tools/get_mingw.sh` fetches the toolchain (`docs/platforms.md`). From the repository's root:
 
 ```sh
-pip install ".[dev]"            # builds the modules (about a minute) and installs pytest and ruff
-# or an incremental build tree outside the clone, in the pinned environment (Linux, Python 3.12):
+# in a new virtual environment (python -m venv), activated:
+pip install ".[dev,figures,n5,imaris]"  # builds the modules (about a minute); pytest, ruff, the suite's extras
+# or, in another new one, the pinned packages (Linux, Python 3.12) and an incremental build outside the clone:
 pip install -r requirements/linux-x86_64-py312.txt
 cmake -S . -B ../pk5d-build -G Ninja && cmake --build ../pk5d-build
 export PYTHONPATH=$PWD/src PETAKIT5D_EXT_DIR=$PWD/../pk5d-build/petakit5d/_ext
@@ -140,14 +148,15 @@ export PYTHONPATH=$PWD/src PETAKIT5D_EXT_DIR=$PWD/../pk5d-build/petakit5d/_ext
 
 ```sh
 python -m pytest -q tests/test_smoke.py tests/test_openmp_runtime.py   # quick: the modules load (seconds)
-python -m pytest -v -rx --timeout=900                                   # the suite, as CI runs it
+python -m pytest -v -rfEx --timeout=900                                 # the suite, as CI runs it
 ruff check . && ruff format --check .                                   # lint and format, as CI runs them
 python tools/gen_mapping.py --check                                     # the generated mapping is current
 ```
 
-- Cost: the suite took 28 minutes on 8 CPUs with about 4 GB of memory (Linux, Python 3.12, no extras); it
-  uses every CPU it may use. Before a commit: the suite, ruff and the generator's check pass (`ruff format`
-  also checks the `python` blocks of Markdown files, this one's included).
+- Cost: the suite took 28 minutes on 8 CPUs (Linux, Python 3.12), with about 10 GB of memory, plus 5 GB of
+  temporary files; it uses every CPU it may use. Before a commit: the suite, ruff and the generator's check pass
+  (`ruff format` also checks the `python` blocks of Markdown files, this one's included). CI's ruff is the one
+  in `requirements/linux-x86_64-py312.txt`; the `dev` extra's may be newer and find other things.
 - Markers: `gpu`, `cluster`, `demodata`, `slow`, `oracle`; the first three skip unless what they need is there.
 - Oracle tests compare with MATLAB references kept in the repository (no MATLAB needed to run them); a new
   or changed case needs a reference made with MATLAB (`docs/testing.md`).
@@ -156,18 +165,19 @@ python tools/gen_mapping.py --check                                     # the ge
 
 | Tests | Need | Run |
 |---|---|---|
-| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu`: after a change to GPU code (`src/petakit5d/gpu/`, `cpp/cuda/`), and before a release |
+| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu` (4 minutes and 6 GB of memory on a Titan V with 8 CPUs; tests whose references come from another GPU model skip): after a change to GPU code (`src/petakit5d/gpu/`, `cpp/cuda/`), and before a release |
 | a real cluster (marker `cluster`; CI uses a one-node Slurm) | `PETAKIT5D_TEST_SLURM_CONFIG`: a cluster configuration file; `PETAKIT5D_TEST_SLURM_SCRATCH`: a folder every node sees | `python -m pytest tests -m cluster` |
 | the reference store, MATLAB's sources, the exact FFT backend | `PETAKIT5D_GOLDEN_DIR`, `PETAKIT5D_ORACLE_DIR` (`docs/testing.md`); FFTW libraries, `PETAKIT5D_FFTW` and `PETAKIT5D_FFT=exact` | the suite with them set |
-| demo data (marker `demodata`) | the demo datasets; `PETAKIT5D_DEMO_DATA` | `python -m pytest -m demodata` |
+| demo data (marker `demodata`) | `PETAKIT5D_DEMO_DATA`: the folder of the demo datasets (downloads: `docs/guide/examples.md`, "The datasets"); a test skips without its dataset | `python -m pytest -m demodata` (about 200 s, 26 GB of memory) |
 
 ### CI
 
 - `.github/workflows/python.yml`: pushes to `main` and `dev`, pull requests, by hand. The suite on ubuntu-24.04,
   macos-15 and windows-2025 with Python 3.12 and 3.14 (Windows: MinGW-w64 and MSVC), ruff and this file's check,
-  the cluster tests on a one-node Slurm; every job gates. Limits: 45 min Linux, 120 macOS, 60 Windows, cluster.
+  the cluster tests on a one-node Slurm; every job gates. Limits: 45 min Linux, 120 macOS, 60 Windows and cluster.
 - `.github/workflows/wheels.yml`: tags `v*`, the branch `wheels-trial`, by hand. Builds, audits and tests the
-  wheels with cibuildwheel and checks them with `tools/check_wheel.py`. It publishes nothing. CI has no GPU.
+  wheels with cibuildwheel, checks them with `tools/check_wheel.py`, and checks that the source distribution
+  builds (it is not released). It publishes nothing. CI has no GPU.
 
 ### Conventions
 

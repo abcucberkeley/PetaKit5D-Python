@@ -104,13 +104,13 @@ files, which are cropped in batches and padded with 0.
 
 ## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 
-The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.3.1 or newer since
-2026-12-07, after 1.3.0 earlier that day and 1.2.0 before), where MATLAB's
+The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.4.0 or newer since
+2026-12-10, 1.3.1 from 2026-12-07, after 1.3.0 earlier that day and 1.2.0 before), where MATLAB's
 `XR_imaris_conversion_data_wrapper` runs the converter it bundles, 1.1.0, as a command. The
-references are MATLAB's wrapper run with 1.3.1's command line as its `converterPath` (1.2.0's, then
-1.3.0's, until 2026-12-07; MATLAB checks the converter's version, which is in the cases' code and so
-in their keys, and the older references stay in the store), so that the port's files can be compared
-with MATLAB's; MATLAB as shipped is recorded beside them.
+references are MATLAB's wrapper run with 1.4.0's command line as its `converterPath` (1.2.0's, then
+1.3.0's, until 2026-12-07, then 1.3.1's until 2026-12-10; MATLAB checks the converter's version,
+which is in the cases' code and so in their keys, and the older references stay in the store), so
+that the port's files can be compared with MATLAB's; MATLAB as shipped is recorded beside them.
 
 **The comparison.** `.ims` files are compared by content (`testing.content.ims_content`, the
 harness's `ims` kind): every group, every attribute, every dataset decoded, the `Data` volumes at
@@ -118,8 +118,8 @@ their true size; the start time (the first input's modification time) masked, th
 as offsets from the first, the writer's `Version` left out. Two runs of the same conversion
 write other bytes.
 
-**Equal to MATLAB's wrapper with 1.3.1** (`tests/tools/test_imaris.py`, oracle 45b2bb1; with
-1.2.0 and 1.3.0 before): 20
+**Equal to MATLAB's wrapper with 1.4.0** (`tests/tools/test_imaris.py`, oracle 45b2bb1; with
+1.2.0, 1.3.0 and 1.3.1 before): 20
 conversion cases, every file of each (the `.ims`, `timepoints.txt`, `parameters.json` and
 `parameters.mat` by content, `converterPath` left out): TIFF, MATLAB's zarr, a box, MATLAB's
 defaults (three channels), voxel and block sizes that are not short decimals (MATLAB's
@@ -155,6 +155,23 @@ folder, emptied, cut to half its bytes or made unreadable fails the conversion w
 `could not read <array>` in both (`petakit5d:imaris:notConverted`, no `.ims`, no temporary file,
 no `timepoints.txt`): the failure 1.3.1 fixes, a read error of the storage after the file
 opened, was not reproduced on a local file system.
+
+**1.4.0 against 1.3.1.** 1.4.0 converts every slice of an ImageJ stack saved as one uncompressed
+TIFF directory followed by its slices (ImageJ, Fiji and tifffile's `imagej=True` for stacks of
+4 GiB or more; tifffile's `truncate=True` for any), where 1.3.1 and earlier converted its first
+slice only, with no error, although MATLAB's size check (`getImageSize`, the port's
+`get_image_size`) counted every slice; it bundles the readers of cpp-tiff 1.9.0 and cpp-zarr
+1.9.0 and their libgomp (decision 0008). The 28 cases of the command line made again with
+1.4.0's (2026-12-10) give the same files as 1.3.1's: every `.ims`, `timepoints.txt` and
+`parameters.mat` equal by content, the 7 errors with the same identifiers and messages,
+`parameters.json` different only in `converterPath`. One conversion through the Python API with
+each from the same inputs (two time points x two channels of 20 x 40 x 32 uint16, block size
+16), from TIFF and from both Zarr layouts, gives files with the same datasets, chunks, filters and stored sizes, and the same attributes but `Version`
+(`1.4.0` for `1.3.1`). From two such ImageJ stacks of one directory each, 1.3.1's file holds one
+slice (`ImageSizeZ` 1) and 1.4.0's all 20, equal to the input
+(`test_an_imagej_stack_of_one_directory_is_converted_whole`). An `.ims` file made from such a stack
+with 1.3.1 or earlier holds one slice: convert it again.
+MATLAB's bundled 1.1.0 was not checked on such stacks.
 
 **I1: 1.2.0's file, not 1.1.0's.** Measured against MATLAB as shipped (reference-only cases
 `shipped.*`):
@@ -218,5 +235,5 @@ the port 6.24 s, the command line 6.44 s (medians), start-up 0.15 s: met. On the
 rounds (132 to 434 s against 127 to 184 s); not decided there.
 
 **Not compared:** the speed on macOS and Windows (CI runs the conversions there with the wheels from
-PyPI since 2026-12-02, 1.3.1's since 2026-12-07, for their results), and Parallel_Imaris_Writer's
+PyPI since 2026-12-02, 1.4.0's since 2026-12-10, for their results), and Parallel_Imaris_Writer's
 cluster steps (one job per time point and channel), which the port does not use yet.

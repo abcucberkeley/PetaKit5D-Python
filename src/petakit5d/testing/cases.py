@@ -700,6 +700,9 @@ class Tree(Input):
         return self._h[scheme]
 
 
+_DEMO_ROOT = "$PETAKIT5D_DEMO_DATA/"
+
+
 class Data(Input):
     """existing data (a demo dataset or a real-data copy), named by a path that may use
     environment variables (``$PETAKIT5D_DEMO_DATA/...``)
@@ -785,7 +788,9 @@ class Case:
     its text): the manifest holds each warning's identifier, an empty one too, so their number
     stays; with warnings='ids' each Python warning must carry an ``identifier``. helpers:
     folders of MATLAB helper files (relative to the repository's root) put on MATLAB's path.
-    device: 'cpu', 'gpu' or 'gpu:<model>'. marks: extra pytest marks. outputs: output names.
+    device: 'cpu', 'gpu' or 'gpu:<model>'. marks: extra pytest marks. demo_data: the dataset
+    folders in PETAKIT5D_DEMO_DATA that the case reads besides its Data inputs' (marks it
+    demodata; without one of its folders the test is skipped). outputs: output names.
     out_roles: one out role per output (see ``out_to_matlab``): Python's results in MATLAB's
     form.
     warnings: 'record' or 'ids' (Python must give warnings with the same identifiers).
@@ -814,6 +819,7 @@ class Case:
     helpers: Sequence[str] = ()
     device: str = "cpu"
     marks: Sequence[str] = ()
+    demo_data: Sequence[str] = ()
     outputs: Sequence[str] | None = None
     out_roles: Sequence[Any] | None = None
     warnings: str = "record"
@@ -885,9 +891,19 @@ class Case:
         m = list(self.marks)
         if self.device.startswith("gpu") and "gpu" not in m:
             m.append("gpu")
-        if any(isinstance(x, Data) for x in self.inputs.values()) and "demodata" not in m:
+        data = self.demo_data or any(isinstance(x, Data) for x in self.inputs.values())
+        if data and "demodata" not in m:
             m.append("demodata")
         return m
+
+    def demo_folders(self) -> list[str]:
+        """the demo dataset folders the case needs in PETAKIT5D_DEMO_DATA: ``demo_data`` and
+        those of its Data inputs"""
+        folders = list(self.demo_data)
+        for x in self.inputs.values():
+            if isinstance(x, Data) and x.path.startswith(_DEMO_ROOT):
+                folders.append(x.path[len(_DEMO_ROOT) :].split("/")[0])
+        return list(dict.fromkeys(folders))
 
     @property
     def module_file(self) -> str | None:

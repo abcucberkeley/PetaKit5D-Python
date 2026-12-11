@@ -544,6 +544,29 @@ def test_automatic_processing_deskews_then_reconstructs(tmp_path, monkeypatch, c
     assert "Finished Deskew on 1 file(s)" in out and "Finished Recon on 1 file(s)" in out
 
 
+@pytest.mark.skipif(not hasattr(os, "umask") or os.name != "posix", reason="POSIX modes")
+def test_automatic_processing_makes_its_folders_group_writable(tmp_path, monkeypatch):
+    """simReconAutomaticProcessing's mkdir + fileattrib '+w','g' of the DS/DSR folder and of the
+    results folder, under a umask that leaves group write out (a job's default 022)"""
+    import stat
+
+    from petakit5d.sim import automatic
+
+    monkeypatch.setattr(automatic, "_PAUSE", 0.05)
+    frame_tree()(tmp_path)
+    os.rename(tmp_path / "data.tif", tmp_path / "cell_CamA.tif")
+    old = os.umask(0o022)
+    try:
+        automatic.sim_recon_automatic_processing(
+            str(tmp_path), psfs=[str(tmp_path / "psf.tif")], channel_patterns=["CamA"],
+            parse_cluster=False, use_gpu=False, par_pool_size=2, xy_pixel_size=0.108, dz=0.3,
+        )  # fmt: skip
+    finally:
+        os.umask(old)
+    for fol in (tmp_path / "DS", tmp_path / "DS" / "sim_recon"):
+        assert fol.is_dir() and os.stat(fol).st_mode & stat.S_IWGRP, fol
+
+
 @pytest.mark.gpu
 def test_gpu_path_runs_on_the_gpu_and_agrees_with_the_cpu(monkeypatch):
     from petakit5d.sim import recon as R

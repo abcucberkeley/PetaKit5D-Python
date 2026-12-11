@@ -11,6 +11,7 @@ import os
 import shutil
 import signal
 import subprocess
+import sys
 import threading
 import time
 import warnings
@@ -25,6 +26,7 @@ from petakit5d.testing.cases import (
     FORMAT,
     Box,
     Case,
+    Data,
     Dim,
     File,
     In,
@@ -1323,3 +1325,50 @@ def test_each_case_gets_the_mex_fallback_warnings_of_a_new_session(
         got[keep] = [[w.get("identifier") for w in store.load(c.key()).warnings] for c in cases]
     assert got[False] == [["PetaKit5D:mexFallback"], ["PetaKit5D:mexFallback"]], got
     assert got[True] == [["PetaKit5D:mexFallback"], []], got
+
+
+# -- the demo data --------------------------------------------------------------------------------
+
+
+def test_a_case_names_the_demo_folders_it_needs():
+    root = "$PETAKIT5D_DEMO_DATA/"
+    c = Case(
+        "demo.folders",
+        matlab="numel",
+        args=[InPath("a")],
+        python=None,
+        inputs={
+            "a": Data(root + "set1/PSF/a.tif", "a.tif"),
+            "b": Data(root + "set1", "set1"),
+            "c": Data(root + "set2/"),
+            "d": Data("$PETAKIT5D_OTHER_DATA/set3"),
+        },
+        demo_data=("set0",),
+    )
+    assert c.demo_folders() == ["set0", "set1", "set2"]
+    assert c.all_marks() == ["demodata"]
+    v = Case("demo.value", matlab="numel", args=[In("v")], inputs={"v": Value(lambda: 1.0)})
+    assert v.demo_folders() == [] and v.all_marks() == []
+    v = Case("demo.value", matlab="numel", args=[1.0], demo_data=("set0",), marks=("slow",))
+    assert v.demo_folders() == ["set0"] and v.all_marks() == ["slow", "demodata"]
+
+
+def test_demodata_tests_skip_without_their_dataset_folder(tmp_path):
+    """tests/conftest.py: a demo data folder without the datasets skips the tests (cases with
+    Data inputs, cases with demo_data), and the reason names the folder"""
+    tests = Path(__file__).resolve().parents[1]
+    files = ["detection/test_condition.py", "detection/test_fit.py", "sim/test_sim_recon.py"]
+    p = subprocess.run(
+        [sys.executable, "-m", "pytest", "-m", "demodata", "-q", "-rfEs", "-p", "no:cacheprovider",
+         *files],
+        cwd=tests,
+        env={**os.environ, "PETAKIT5D_DEMO_DATA": str(tmp_path), "CUDA_VISIBLE_DEVICES": ""},
+        capture_output=True,
+        text=True,
+        timeout=300,
+    )  # fmt: skip
+    assert p.returncode == 0, p.stdout[-3000:] + p.stderr[-3000:]
+    skipped = [ln for ln in p.stdout.splitlines() if ln.startswith("SKIPPED")]
+    for folder in ("PetaKit5D_point_detection_demo_dataset", "sim3D_demo_data"):
+        assert any(f"PETAKIT5D_DEMO_DATA has no folder {folder}" in ln for ln in skipped), skipped
+    assert " passed" not in p.stdout and " failed" not in p.stdout

@@ -245,7 +245,10 @@ class _FakeRuntime:
 
 @pytest.fixture
 def fake_cuda(monkeypatch, no_count_cache):
-    """installs a _FakeRuntime as CuPy's (an NVRTC that knows architectures up to 9.0)"""
+    """installs a _FakeRuntime as CuPy's (an NVRTC that knows architectures up to 9.0), outside
+    Slurm (in a Slurm job without GPUs, job_gpu_reason would refuse the fake GPUs)"""
+    for name in ("SLURM_JOB_ID", *device._SLURM_GPU_VARS):
+        monkeypatch.delenv(name, raising=False)
 
     def install(*args, **kwargs) -> _FakeRuntime:
         from types import SimpleNamespace

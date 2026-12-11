@@ -684,7 +684,8 @@ def _title(case: Case, ref: Reference) -> str:
 
 def parametrize(cases: Sequence[Case]):
     """pytest decorator: one test per case (id = case id), marked ``oracle`` and with the
-    case's marks; the cases are registered for ``oracle run`` and their manifest"""
+    case's marks (``demodata`` with the dataset folders it needs); the cases are registered for
+    ``oracle run`` and their manifest"""
     import pytest
 
     g = inspect.currentframe().f_back.f_globals
@@ -699,10 +700,12 @@ def parametrize(cases: Sequence[Case]):
             if any(x.id == c.id for x in reg):
                 raise ValueError(f"two different cases have id {c.id!r} in {g.get('__file__')}")
             reg.append(c)
-    params = [
-        pytest.param(c, id=c.id, marks=[getattr(pytest.mark, m) for m in c.all_marks()])
-        for c in cases
-    ]
+
+    def mark(c, m):
+        mk = getattr(pytest.mark, m)
+        return mk(*c.demo_folders()) if m == "demodata" else mk
+
+    params = [pytest.param(c, id=c.id, marks=[mark(c, m) for m in c.all_marks()]) for c in cases]
 
     def deco(fn):
         return pytest.mark.oracle(pytest.mark.parametrize("case", params)(fn))

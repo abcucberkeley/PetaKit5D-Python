@@ -47,9 +47,8 @@ The Phase 3 examples, in `examples/phase3/`, are the point-detection demos
 
 ## Running them
 
-1. Download the demo datasets with the MATLAB demos' downloaders (`demos/demo_*_downloader.m`)
-   or from the links in them, and copy
-   them to a folder you can write to: the demos write their results into the dataset folders.
+1. Download the demo datasets ("The datasets" below) to a folder you can write to: the demos
+   write their results into the dataset folders.
 2. Point `PETAKIT5D_DEMO_DATA` at the folder that holds `PetaKit5D_demo_cell_image_dataset` and
    `PetaKit5D_2P_Confocal_Phase_Widefield_demo_datasets` (by default `~/Downloads/`, as in the
    MATLAB demos).
@@ -104,6 +103,59 @@ Other variables:
 The generic-framework example writes an example cluster configuration with placeholder values
 to the current folder; it runs locally unless you edit it for your cluster
 ([cluster.md](cluster.md)).
+
+### The datasets
+
+The phase 1 and Phase 2 examples use two public datasets (a 7.6 GB and a 2.3 GB download):
+
+```
+mkdir -p /mnt/projects/demo_copy && cd /mnt/projects/demo_copy
+# the cell dataset: https://zenodo.org/records/11492027
+wget -O cell.tar "https://zenodo.org/records/11492027/files/PetaKit5D_demo_cell_image_dataset.tar?download=1"
+tar -xf cell.tar && rm cell.tar
+# 2-photon, confocal, phase and widefield: https://zenodo.org/records/11500863
+wget -O other.tar "https://zenodo.org/records/11500863/files/PetaKit5D_2P_Confocal_Phase_Widefield_demo_datasets.tar?download=1"
+tar -xf other.tar && rm other.tar
+```
+
+If a download is refused, take the file from the record's page in a browser, or use the MATLAB
+demos' downloaders (`demos/demo_light_sheet_cell_data_downloader.m` and
+`demos/demo_other_modalities_data_downloader.m` of the MATLAB PetaKit5D repository), which fetch
+the same files from another server.
+
+The Phase 3 examples' point-detection dataset is public too: the Google Drive link in the MATLAB
+repository's "PetaKit5D 3D Point Source Detection and Tracking Documentation.pdf", under "Demos",
+a 1.6 GB file, `LLSM3DTools_point_detection_test_images.tgz`. Its folders are named otherwise:
+
+```
+mkdir PetaKit5D_point_detection_demo_dataset
+tar -xzf LLSM3DTools_point_detection_test_images.tgz --strip-components=2 -C PetaKit5D_point_detection_demo_dataset
+```
+
+The parameters of each dataset, as its examples pass them:
+
+| Dataset | Parameters | Example to copy from |
+|---|---|---|
+| `PetaKit5D_demo_cell_image_dataset` (4 tiles, 2 channels, 2 time points; `readme.txt` in it) | `xy_pixel_size` 0.108, `dz` 0.3, `skew_angle` 32.45, `reverse` True (the functions' default is False); deconvolution: `dz_psf` 0.3, `background` 100, `psf_fullpaths` `PSF/560_c.tif` for `CamA_ch0` and `PSF/488_2_c.tif` for `CamB_ch0` | `demo_rl_deconvolution.py`, `demo_geometric_transformation.py`, `demo_large_scale_processing.py` (both channels' PSFs) |
+| `..._Widefield_demo_datasets/Widefield`, `Confocal` | `xy_pixel_size` 0.157, `dz` and `dz_psf` 0.1, `background` 100; each one's OMW settings are in the script | `demo_widefield_and_confocal_deconvolution.py` |
+| `..._Widefield_demo_datasets/Phase` (2D), `2P` | `xy_pixel_size` 0.108; 2P `dz` 0.5 (its stitching example takes 0.15 for the pixel size, as the MATLAB demo does) | `demo_phase_and_2photon_stitching.py` |
+| `PetaKit5D_point_detection_demo_dataset` | `skew_angle` 31.5; the loader's pixel size, 0.104, and `dz` 0.5, which it reads from the folder names | `demo_point_detection_3d_by_step.py` |
+
+To deconvolve and deskew/rotate, deconvolve the raw tiles and then deskew/rotate the results, as
+`demo_rl_deconvolution.py` does; `decon_dataset(..., decon_rotate=True)` does both (deskewing
+with `reverse` True). To deconvolve tiles that are deskewed and rotated already, the PSF must be
+in the same space: deskew and rotate the PSF file the same way (its own z step as `dz`), and pass
+the results' pixel size, which is the same in x, y and z, as `xy_pixel_size`, `dz` and `dz_psf`,
+with `skewed=False`.
+
+**The tests that use demo data** (marker `demodata`) find the datasets in `PETAKIT5D_DEMO_DATA`
+under the names above, read them only, and skip when the folder they need is missing. Two more
+folders of theirs are not public: `sim3D_demo_data` (lattice SIM data) and
+`PetaKit5D_point_detection_demo_tracks` (the tracks of a MATLAB run of the point-detection demo).
+The public point-detection file holds a few files more than the folder the MATLAB references were
+made on, and the cases that take the whole folder (`demo.*` of `test_condition.py` and
+`test_wrapper.py`) fail on it ("the case or its inputs changed since its reference was made"):
+leave them out with `-k "not demo.load and not demo.deskew_offsets"`.
 
 ## What the examples leave out
 
