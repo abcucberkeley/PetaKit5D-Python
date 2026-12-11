@@ -189,8 +189,8 @@ the interpreter lock and take their thread count as an argument. See
 ### Tests
 
 Markers: `gpu` (skipped without a usable GPU), `cluster` (skipped unless
-`PETAKIT5D_TEST_SLURM_CONFIG` is set), `demodata` (skipped unless `PETAKIT5D_DEMO_DATA` is set),
-`slow`, `oracle`. Site-specific values come only from environment variables:
+`PETAKIT5D_TEST_SLURM_CONFIG` is set), `demodata` (skipped unless `PETAKIT5D_DEMO_DATA` has the
+test's dataset), `slow`, `oracle`. Site-specific values come only from environment variables:
 `PETAKIT5D_ORACLE_DIR`, `PETAKIT5D_GOLDEN_DIR`, `PETAKIT5D_DEMO_DATA`,
 `PETAKIT5D_TEST_SLURM_CONFIG`, `PETAKIT5D_TEST_SLURM_SCRATCH`, `PETAKIT5D_TEST_FFTW`.
 

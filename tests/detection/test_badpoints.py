@@ -249,7 +249,7 @@ def _demo_cases():
                 args=[In("P"), In("sr"), In("thr"), In("bg"), In("vol"), In("A"), In("c")],
                 python=_py_filter_demo,
                 inputs=vals,
-                marks=("demodata",),
+                demo_data=(os.path.basename(DEMO),),
             )
         )
     return cs

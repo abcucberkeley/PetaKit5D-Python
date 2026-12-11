@@ -285,7 +285,7 @@ def dataset() -> Path:
     if (path / CELL).is_dir():
         path = path / CELL
     if not value or not (path / (FSN + ".tif")).is_file():
-        pytest.skip(f"demodata: {value!r} does not contain the demo dataset")
+        pytest.skip(f"demodata: {value!r} neither is nor holds the folder {CELL}")
     return path
 
 

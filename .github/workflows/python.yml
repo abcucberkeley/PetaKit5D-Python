@@ -197,7 +197,7 @@ jobs:
         if: runner.os != 'macOS'
         env:
           PETAKIT5D_LOCKED_ENV: ${{ runner.os == 'Linux' && matrix.python == '3.12' && '1' || '' }}
-        run: python -m pytest -v -rx --timeout=900
+        run: python -m pytest -v -rfEx --timeout=900
 
       # macOS: with the cpp-tiff and cpp-zarr 1.7.3 wheels, whichever is imported second crashes
       # on its first write (weak C++ symbols merged across the two modules; fixed in cpp-zarr's

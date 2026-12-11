@@ -197,7 +197,7 @@ markers = [
     "gpu: needs a usable NVIDIA GPU and CuPy (skipped otherwise)",
     "cluster: needs a real Slurm cluster (PETAKIT5D_TEST_SLURM_CONFIG; skipped otherwise)",
     "slow: takes more than about 30 s",
-    "demodata: needs the demo datasets (PETAKIT5D_DEMO_DATA; skipped otherwise)",
+    "demodata: needs the demo datasets (PETAKIT5D_DEMO_DATA; skipped without its dataset)",
     "oracle: compares with MATLAB references (the store, or the repo manifests)",
 ]
 xfail_strict = true

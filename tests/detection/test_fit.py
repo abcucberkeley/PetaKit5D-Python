@@ -354,7 +354,7 @@ def _stop_cases():
                     "Z": Value(lambda Z=Z: Z),
                 },
                 compare={0: TOL_CD, 1: TOL_CD},
-                marks=("demodata",),
+                demo_data=(os.path.basename(DEMO),),
             )
         )
     return cs

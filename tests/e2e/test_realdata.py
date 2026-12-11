@@ -792,7 +792,7 @@ def dataset() -> str:
     if (path / CELL).is_dir():
         path = path / CELL
     if not value or not (path / IMAGE_LIST).is_file():
-        pytest.skip(f"demodata: {value!r} does not contain the demo cell dataset")
+        pytest.skip(f"demodata: {value!r} neither is nor holds the folder {CELL}")
     return _slash(path)
 
 

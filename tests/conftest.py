@@ -3,7 +3,8 @@
 Markers (declared in pyproject.toml):
   gpu       skipped without a usable GPU (CuPy, a device, CUDA_VISIBLE_DEVICES not empty)
   cluster   skipped unless PETAKIT5D_TEST_SLURM_CONFIG names a cluster config file
-  demodata  skipped unless PETAKIT5D_DEMO_DATA names the demo data folder
+  demodata  skipped unless PETAKIT5D_DEMO_DATA names the demo data folder; with arguments
+            (dataset folders), also unless that folder holds each of them
   slow      runs by default; deselect with -m "not slow"
   oracle    runs by default; the cases compare with the reference store
             (PETAKIT5D_ORACLE_DIR, PETAKIT5D_GOLDEN_DIR) or with the repo manifests
@@ -67,6 +68,16 @@ def _path_skip_reason(variable: str) -> str | None:
     return None
 
 
+def _demo_folder_skip_reason(item) -> str | None:
+    """the first dataset folder the item's demodata marks name that PETAKIT5D_DEMO_DATA lacks"""
+    root = os.environ.get("PETAKIT5D_DEMO_DATA", "")
+    for mark in item.iter_markers("demodata"):
+        for folder in mark.args:
+            if not os.path.isdir(os.path.join(root, folder)):
+                return f"PETAKIT5D_DEMO_DATA has no folder {folder}"
+    return None
+
+
 def pytest_collection_modifyitems(config, items):
     reasons = {}
     for item in items:
@@ -79,8 +90,11 @@ def pytest_collection_modifyitems(config, items):
                 continue
             if marker not in reasons:
                 reasons[marker] = check()
-            if reasons[marker]:
-                item.add_marker(pytest.mark.skip(reason=f"{marker}: {reasons[marker]}"))
+            reason = reasons[marker]
+            if marker == "demodata" and not reason:
+                reason = _demo_folder_skip_reason(item)
+            if reason:
+                item.add_marker(pytest.mark.skip(reason=f"{marker}: {reason}"))
 
 
 def pytest_report_header(config):

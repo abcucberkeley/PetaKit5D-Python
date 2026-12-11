@@ -164,9 +164,9 @@ slice only, with no error, although MATLAB's size check (`getImageSize`, the por
 1.9.0 and their libgomp (decision 0008). The 28 cases of the command line made again with
 1.4.0's (2026-12-10) give the same files as 1.3.1's: every `.ims`, `timepoints.txt` and
 `parameters.mat` equal by content, the 7 errors with the same identifiers and messages,
-`parameters.json` different only in `converterPath`. One conversion through the Python API with each from the same inputs (two time points x two channels
-of 20 x 40 x 32 uint16, block size 16), from TIFF and from both Zarr layouts, gives files with
-the same datasets, chunks, filters and stored sizes, and the same attributes but `Version`
+`parameters.json` different only in `converterPath`. One conversion through the Python API with
+each from the same inputs (two time points x two channels of 20 x 40 x 32 uint16, block size
+16), from TIFF and from both Zarr layouts, gives files with the same datasets, chunks, filters and stored sizes, and the same attributes but `Version`
 (`1.4.0` for `1.3.1`). From two such ImageJ stacks of one directory each, 1.3.1's file holds one
 slice (`ImageSizeZ` 1) and 1.4.0's all 20, equal to the input
 (`test_an_imagej_stack_of_one_directory_is_converted_whole`). An `.ims` file made from such a stack
