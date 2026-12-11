@@ -651,6 +651,111 @@ class _Event:
         raise AssertionError("the host must not block in cudaEventSynchronize")
 
 
+class _StatusEvent:
+    """an event as CuPy's: ``done`` is ``eventQuery(ptr) == 0``, so False for an error too; its
+    status goes through ``statuses``, one a poll (the last one stays)"""
+
+    ptr = 1234
+
+    def __init__(self, statuses):
+        self.statuses, self.polls, self.synced = list(statuses), 0, 0
+
+    @property
+    def status(self):
+        return self.statuses[min(self.polls, len(self.statuses) - 1)]
+
+    @property
+    def done(self):
+        return self.status == 0
+
+    def synchronize(self):
+        self.synced += 1
+        assert self.status != 600, "blocked in cudaEventSynchronize while the kernel ran"
+        if self.status != 0:
+            raise RuntimeError(f"cudaError {self.status}")
+
+
+def _poll(monkeypatch, ev):
+    """CuPy's runtime answering for ``ev``, and sleeps that move its status on: a poll that
+    wouldn't end fails after 100"""
+
+    def sleep(s):
+        assert 0 < s <= 0.001
+        ev.polls += 1
+        assert ev.polls < 100, "the poll never ends"
+
+    runtime = types.SimpleNamespace(eventQuery=lambda ptr: ev.status if ptr == ev.ptr else 400)
+    cuda = types.SimpleNamespace(runtime=runtime)
+    monkeypatch.setitem(sys.modules, "cupy", types.SimpleNamespace(cuda=cuda))
+    clock = types.SimpleNamespace(sleep=sleep, perf_counter=lambda: 0.0)
+    monkeypatch.setattr(gio, "time", clock)
+
+
+def test_the_polling_wait_ends_when_the_kernel_is_done(monkeypatch):
+    ev = _StatusEvent([600, 600, 0])
+    _poll(monkeypatch, ev)
+    gio._wait_done(ev)
+    assert ev.polls == 2 and ev.synced == 0
+
+
+@pytest.mark.parametrize("status", [400, 700, 719, 999])
+@pytest.mark.parametrize("before", [0, 2], ids=["at once", "later"])
+def test_the_polling_wait_raises_a_cuda_error(monkeypatch, status, before):
+    """CuPy's Event.done never says that a kernel failed (False for ever): the wait raises the
+    error, as a blocking wait does, instead of polling until the job's time limit"""
+    ev = _StatusEvent([600] * before + [status])
+    _poll(monkeypatch, ev)
+    with pytest.raises(RuntimeError, match=f"cudaError {status}"):
+        gio._wait_done(ev)
+    assert ev.polls == before and ev.synced == 1
+
+
+def test_a_cuda_error_in_the_wait_fails_the_callers(monkeypatch):
+    """the write rule's wait, a block task's host copy and the staged download off the main
+    thread all raise it; the write is not called"""
+    from petakit5d.decon import rl_gpu
+
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    ev = _StatusEvent([600, 719])
+    _poll(monkeypatch, ev)
+    r = gio.DeviceResult(H.FakeArray(np.zeros((4, 4, 4), np.uint16)), ev)
+    called = []
+    with pytest.raises(RuntimeError, match="cudaError 719"):
+        gio._gpu_write(r, lambda: called.append(1), None, gzarr, "cppzarr")
+    assert called == [] and gio._lost == []
+    ev.polls = 0
+    with pytest.raises(RuntimeError, match="cudaError 719"):
+        B._GPUIO(False, "omw", 2, True).host(r)
+    ev.polls = 0
+    assert "cudaError 719" in str(_in_thread(lambda: rl_gpu._wait_piece(ev)))
+
+
+def test_the_polling_wait_takes_an_event_without_a_handle(monkeypatch):
+    """a stand-in without ``ptr`` is only polled"""
+    ev = _Event(3)
+    _poll(monkeypatch, _StatusEvent([719]))
+    monkeypatch.setattr(gio, "time", types.SimpleNamespace(sleep=lambda s: None))
+    gio._wait_done(ev)
+    assert ev.polls < 0
+
+
+def _in_thread(fn, seconds=20):
+    """the error of ``fn`` run on a worker thread (None without one); fails if it doesn't end"""
+    got = []
+
+    def run():
+        try:
+            fn()
+        except Exception as e:  # noqa: BLE001 (the test's)
+            got.append(e)
+
+    t = threading.Thread(target=run, daemon=True, name="pk5d-decon-write_0")
+    t.start()
+    t.join(seconds)
+    assert not t.is_alive(), f"still waiting after {seconds} s"
+    return got[0] if got else None
+
+
 def test_gpu_write_waits_by_polling_and_times_the_write_alone(monkeypatch):
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
     clock = _Clock()
@@ -1196,6 +1301,41 @@ def test_read_guard_sends_reads_to_the_cpu_on_a_gpu(gpu, tmp_path, monkeypatch, 
     assert reads["n"] == 2 and "GPU reads in a row" in gzarr._off
     assert capsys.readouterr().out.count("GPU reads in a row") == 1
     H.compare_trees(str(tmp_path / "off"), str(tmp_path / "read"), zarr_bytes=True)
+
+
+@pytest.mark.gpu
+def test_a_cuda_error_ends_every_polling_wait_on_a_gpu(gpu, monkeypatch):
+    """an event whose query returns a CUDA error (an invalid handle here: no GPU fault is made):
+    CuPy's ``done`` is False for it, and every polling wait raises the error in time"""
+    from petakit5d.decon import rl_gpu
+
+    cp = gpu
+    error = cp.cuda.runtime.CUDARuntimeError
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    ev = cp.cuda.Event(block=False, disable_timing=True)
+    ev.record()
+    ev.synchronize()
+    handle = ev.ptr
+    assert _in_thread(lambda: gio._wait_done(ev)) is None  # (a healthy event: returns)
+    ev.ptr = 0
+    try:
+        assert cp.cuda.runtime.eventQuery(ev.ptr) not in (0, 600) and not ev.done
+        r = gio.DeviceResult(cp.zeros((2, 4, 4), cp.uint16), ev)
+        called = []
+        waits = {
+            "_wait_done": lambda: gio._wait_done(ev),
+            "_gpu_write": lambda: gio._gpu_write(
+                r, lambda: called.append(1), None, gzarr, "cppzarr"
+            ),
+            "host": lambda: B._GPUIO(False, "omw", 2, True).host(r),
+            "_wait_piece": lambda: rl_gpu._wait_piece(ev),
+        }
+        for name, wait in waits.items():
+            assert isinstance(_in_thread(wait), error), name
+        assert called == []
+    finally:
+        ev.ptr = handle
+    assert int(cp.arange(5).sum()) == 10  # (the GPU still works)
 
 
 @pytest.mark.gpu

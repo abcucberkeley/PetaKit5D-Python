@@ -62,8 +62,7 @@ one line). The estimate: ``n / (threads x PRIOR_CPU_READ_RATE) + n / DOWNLOAD_RA
 read and the upload). Bounds for the demo tile at 16 threads: 0.89 s (zarr); a read-ahead beside
 the decon took 0.2 s on an A100. A GDS read that crawls trips it.
 
-The constants are the planner's (G5, 2026-12-09; ``[I]`` where inferred): the campaign of the
-rule sets the priors.
+The constants are measured (2026-12-09 and 2026-12-10), or inferred where marked ``[I]``.
 """
 
 from __future__ import annotations
@@ -81,8 +80,8 @@ MARGIN = 0.9  # (the GPU write must save more than once / 0.9 over the results l
 KEEP = 3  # the median of the last KEEP timings
 TRY_MIN_LEFT = 3  # the results left for a trial write when no GPU write was timed or has a prior
 # the most a library's GPU write saved of the CPU way (download + CPU writer) in the measurements,
-# with a margin: cpp-tiff (LZW encoded on the host) 7-22% at 4 and 16 threads (G7's g5micro, A100
-# and Titan V, 2026-12-10), about 60-70% at 2 threads, where an underestimate only forfeits a
+# with a margin: cpp-tiff (LZW encoded on the host) 7-22% at 4 and 16 threads (A100 and
+# Titan V, 2026-12-10), about 60-70% at 2 threads, where an underestimate only forfeits a
 # trial; cpp-zarr (compressed on the GPU) unbounded
 GAIN_MAX = {"cppzarr": 1.0, "cpptiff": 0.25}
 # the share of PRIOR_ONCE in a call's first write (its set-up; the rest is the release), per
@@ -104,8 +103,8 @@ DOWNLOAD_RATE = 8e9  # the result's copy between GPU and host, bytes/s (A100 10.
 # the CPU writer's rate per thread, bytes/s: a fast host's (B200 node), so that the prior errs
 # toward the CPU writer [I]
 PRIOR_CPU_RATE = {"cppzarr": 1.3e9, "cpptiff": 0.35e9}
-# the GPU write's rate by compute capability (major * 10 + minor), bytes/s, where measured (G3:
-# cpp-zarr's uint16 results, Titan V 1.7 GB/s, A100 5.9, B200 16); none for cpp-tiff (its LZW is
+# the GPU write's rate by compute capability (major * 10 + minor), bytes/s, where measured
+# (cpp-zarr's uint16 results, Titan V 1.7 GB/s, A100 5.9, B200 16); none for cpp-tiff (its LZW is
 # encoded on the host: the rule times it)
 PRIOR_GPU_RATE = {("cppzarr", 70): 1.7e9, ("cppzarr", 80): 5.9e9, ("cppzarr", 100): 16e9}
 # a call's one-time cost of GPU writes: the set-up at its first write and the release at its
