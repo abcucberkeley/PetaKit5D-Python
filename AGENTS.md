@@ -5,7 +5,7 @@
 > version, a build, test or release step) updates this file in the same commit, and
 > `python tools/check_agents_md.py` must pass. If something here is wrong, fix it; do not work around it.
 >
-> Checked against release `1.0.0rc1`.
+> Checked against release `1.0.0rc2`.
 
 ## What this is
 
@@ -25,8 +25,8 @@ through the packages `cpp-tiff`, `cpp-zarr` and `parallel-imaris-writer`.
 
 ```sh
 # in a new virtual environment (python -m venv), activated:
-pip install "petakit5d>=1.0.0rc1"        # takes petakit5d's candidates; --pre would take NumPy's too
-pip install "petakit5d[gpu]>=1.0.0rc1"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
+pip install "petakit5d>=1.0.0rc2"        # takes petakit5d's candidates; --pre would take NumPy's too
+pip install "petakit5d[gpu]>=1.0.0rc2"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
 pip install .                            # from a clone: needs a C++17 compiler with OpenMP
 pk5d list                                # check: prints the ported functions, by Python and MATLAB name
 python -c "import petakit5d; print(petakit5d.__version__)"

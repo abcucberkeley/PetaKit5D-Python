@@ -34,7 +34,7 @@ them alone), so update it first: `python -m pip install --upgrade pip`.
 
 `--pre` lets pip take pre-releases of every package it installs, the dependencies too; a
 version specifier with a pre-release in it takes one for `petakit5d` alone:
-`pip install "petakit5d>=1.0.0rc1"`.
+`pip install "petakit5d>=1.0.0rc2"`.
 
 The [optional extras](#optional-extras) go in brackets after the name, quoted so that the shell
 does not expand them: `pip install --pre "petakit5d[figures,n5]"` (from 1.0.0 on without
@@ -153,7 +153,7 @@ NVIDIA GPU, a driver for CUDA 12 and the `gpu` extra's packages, all from PyPI (
 is needed):
 
 ```
-pip install "petakit5d[gpu]>=1.0.0rc1"   # a release candidate; from 1.0.0 on "petakit5d[gpu]"
+pip install "petakit5d[gpu]>=1.0.0rc2"   # a release candidate; from 1.0.0 on "petakit5d[gpu]"
 ```
 
 (The version specifier, rather than `--pre`, takes a candidate of `petakit5d` alone and keeps
