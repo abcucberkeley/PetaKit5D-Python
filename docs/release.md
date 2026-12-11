@@ -276,7 +276,7 @@ exception, which allows shipping them with code under any license.
 | normxcorr3 (Daniel Eaton's, the method of J. P. Lewis) | `kernels.xcorr`, the `xcorr` module | BSD-3-Clause (`THIRD_PARTY_NOTICES.md`) |
 | MINPACK-1 (Levenberg-Marquardt) | the `detection` module's fit (`cpp/detection/mexfit.hpp`) | the Minpack notice (University of Chicago, 1999; BSD-style with an acknowledgment clause), in the sources and `THIRD_PARTY_NOTICES.md` |
 | libstdc++, libgcc (Linux) | linked statically | GPL-3.0 with the GCC Runtime Library Exception |
-| libgomp (Linux) | `petakit5d/_ext/libgomp-e985bcbb.so.1.0.0` | GPL-3.0 with the GCC Runtime Library Exception; GCC's texts in `petakit5d/_ext/licenses/gcc/` |
+| libgomp (Linux) | `petakit5d/_ext/libgomp-6a29c32d.so.1.0.0` | GPL-3.0 with the GCC Runtime Library Exception; GCC's texts in `petakit5d/_ext/licenses/gcc/` |
 | libomp (macOS) | `petakit5d/.dylibs/` | Apache-2.0 with LLVM exceptions, parts under the legacy LLVM licenses (NCSA, MIT); Intel's ittnotify code compiled in, BSD-3-Clause; LLVM's `openmp/LICENSE.TXT` and ittnotify's `LICENSE.txt` in `petakit5d/_ext/licenses/llvm-openmp/` |
 | libgomp-1, libgcc_s_seh-1 (Windows, MinGW-w64); libstdc++, libgcc linked statically | `petakit5d/_ext/` | GPL-3.0 with the GCC Runtime Library Exception; the toolchain's texts in `petakit5d/_ext/licenses/gcc/` |
 | MinGW-w64's runtime (linked statically), winpthreads (`libwinpthread-1.dll`) (Windows, MinGW-w64) | the modules; `petakit5d/_ext/` | the mingw-w64 project's BSD-style license with its parts' notices; MIT with a BSD notice: the toolchain's texts in `petakit5d/_ext/licenses/mingw-w64/` and `winpthreads/` |
@@ -536,8 +536,8 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    is the first release that reads into GPU memory and writes from it with both (decision 0013):
    its GPU tests ran against the published 1.9.0 wheels with nvCOMP 6.1.0.15 (the `gpu` extra's),
    `PETAKIT5D_GPU_IO=required` and both libraries' `GPU_STRICT`, on a Volta and an A100 GPU with
-   nothing failed (the Blackwell run waits for a node); the release commit's GPU runs cover
-   cpp-tiff 1.9.1.
+   nothing failed, and the release commit's GPU runs covered cpp-tiff 1.9.1; on a Blackwell GPU
+   only an earlier build of rc2 ran them (the maintainers released without that run).
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the

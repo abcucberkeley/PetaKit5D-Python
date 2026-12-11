@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import sys
+import threading
 from pathlib import Path
 
 import numpy as np
@@ -394,34 +395,93 @@ def test_block_mips_out_of_memory_fall_back_to_the_host(monkeypatch):
 
 
 def test_batch_that_doesnt_fit_runs_again_without_the_gpu_io(tmp_path, monkeypatch):
-    """Z8-B2: a batch whose decon runs out of GPU memory beside the GPU I/O runs again with the
-    GPU I/O off for the rest of the task (then on the CPU); the task completes with the host
-    path's results"""
+    """Z8-B2: a batch whose decon runs out of GPU memory beside the GPU I/O runs again on the GPU
+    with the GPU I/O off for the rest of the task; the task completes with the host path's
+    results"""
+    _big(tmp_path)
+    monkeypatch.setenv("OMP_NUM_THREADS", "4")
+    res0, _, n = _run_block(tmp_path, "cpu", False)
+    log = _block_stand_ins(monkeypatch)
+    calls = _flaky(monkeypatch, {2})  # (batch 2 doesn't fit beside the GPU I/O; its rerun does)
+    released = []
+    real_release = gio.release
+    monkeypatch.setattr(gio, "release", lambda: released.append(1) or real_release())
+    res1, _, _ = _run_block(tmp_path, "gpu", True)
+    # batch 2: in the sink, then without it on the GPU; later batches without it; all on the GPU
+    assert calls[1] == (True, True) and calls[2] == (False, True)
+    assert all(not c[0] for c in calls[3:]) and len(calls) == n + 1
+    assert all(c[1] for c in calls)
+    assert log["writes"] == 1 and released
+    H.compare_trees(res0, res1, zarr_bytes=True)
+
+
+def _block_parts(tmp_path, name):
+    """the big array's batches, its PSF and a new result array, as the in-place controller makes
+    them (for a task called more than once into one result)"""
+    from petakit5d.decon.large import border_psf, border_size, in_place_batches
+
+    out = tmp_path / name
+    os.makedirs(out / "flags", exist_ok=True)
+    p = border_psf(str(tmp_path / "psf" / "psf.tif"), str(out), psf_gen=True, deskew=False,
+                   skew_angle=-32.45, dz_psf=H.DZ, dz=H.DZ, threads=2)  # fmt: skip
+    ib, ob = in_place_batches(BIG, (32, 64, 64), (16, 32, 32), border_size(p.shape, 0))
+    res = str(out / "res.zarr")
+    io.create_zarr(res, data_size=BIG, block_size=(16, 32, 32), dtype="uint16")
+    return res, str(out / "flags" / f"blocks_1_{ib.shape[0]}.mat"), ib, ob
+
+
+def _task(tmp_path, res, flag, ib, ob, use_gpu=True):
+    return B.decon_zarr_block(
+        list(range(ib.shape[0])), str(tmp_path / "data" / "big.zarr"),
+        str(tmp_path / "psf" / "psf.tif"), res, flag, ib.tolist(), ob.tolist(), H.XY, H.DZ,
+        background=H.BG, dz_psf=H.DZ, decon_iter=2, rl_method="omw", edge_erosion=0,
+        use_gpu=use_gpu, mip_batch_size=(32, 32, 32),
+    )  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("fail", "beside"),
+    [({2, 3}, True), ({2, 4, 5}, False)],
+    ids=["beside the GPU I/O", "with the GPU I/O off"],
+)
+def test_batch_that_still_doesnt_fit_fails_the_task(tmp_path, monkeypatch, capsys, fail, beside):
+    """a GPU task's batch that doesn't fit on the GPU after its retry (the pool's cached blocks,
+    and beside the GPU I/O also its buffers, given back) is never deconvolved on the CPU: the
+    task fails with a capacity error that names the batch, its size and what to do (MATLAB's
+    identifier kept, the original chained); nothing is left running and no flag is written; a
+    rerun of the task, once the batch fits, completes with the CPU task's result"""
+    from petakit5d.decon.file import is_gpu_capacity_error
     from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
 
     _big(tmp_path)
     monkeypatch.setenv("OMP_NUM_THREADS", "4")
     res0, _, n = _run_block(tmp_path, "cpu", False)
-    log = _block_stand_ins(monkeypatch)
+    assert n >= 4
+    _block_stand_ins(monkeypatch)
     stand_in = L._rl_batch
-    calls = []
-
-    def flaky(rawdata, out_fn, psf_fn, xy, dz, dz_psf, box, kw):
-        calls.append((gio.sink_takes(H.FakeArray(np.zeros((2, 2, 2), np.uint16))), kw["use_gpu"]))
-        if len(calls) in (2, 3):  # (batch 2 doesn't fit, nor its first rerun)
-            raise GPUOutOfMemoryError("parallel:gpu:array:OOM", "Out of memory on device.")
-        return stand_in(rawdata, out_fn, psf_fn, xy, dz, dz_psf, box, kw)
-
-    monkeypatch.setattr(L, "_rl_batch", flaky)
-    released = []
-    real_release = gio.release
-    monkeypatch.setattr(gio, "release", lambda: released.append(1) or real_release())
-    res1, _, _ = _run_block(tmp_path, "gpu", True)
-    # batch 2: in the sink, then without it on the GPU, then on the CPU; later batches without it
-    assert calls[1] == (True, True) and calls[2] == (False, True) and calls[3] == (False, False)
-    assert all(not c[0] for c in calls[4:]) and len(calls) == n + 2
-    assert log["writes"] == 1 and released
-    H.compare_trees(res0, res1, zarr_bytes=True)
+    calls = _flaky(monkeypatch, fail)
+    res, flag, ib, ob = _block_parts(tmp_path, "gpu")
+    capsys.readouterr()
+    with pytest.raises(GPUOutOfMemoryError) as info:
+        _task(tmp_path, res, flag, ib, ob)
+    err = info.value
+    k = 2 if beside else 3  # (the batch that fails)
+    size = " x ".join(str(int(ob[k - 1][q + 3]) - int(ob[k - 1][q])) for q in range(3))
+    assert f"Batch {k} ({size} voxels, z, y, x) does not fit on the GPU" in str(err)
+    assert "smaller batch_size or a GPU with more memory" in str(err)
+    assert ("GPU reads' and writes' buffers" in str(err)) is beside
+    assert err.identifier == "parallel:gpu:array:OOM" and is_gpu_capacity_error(err)
+    assert isinstance(err.__cause__, GPUOutOfMemoryError) and err.__cause__ is not err
+    assert all(c[1] for c in calls), calls  # (never on the CPU)
+    assert len(calls) == max(fail)  # (nothing after the failed batch)
+    assert "on the CPU" not in capsys.readouterr().out
+    assert not os.path.exists(flag)
+    assert [t.name for t in threading.enumerate() if t.name.startswith("pk5d-decon")] == []
+    # the rerun, with the GPU's memory free again: the CPU task's result
+    monkeypatch.setattr(L, "_rl_batch", stand_in)
+    done = _task(tmp_path, res, flag, ib, ob)
+    assert done and all(done) and os.path.exists(flag)
+    H.compare_trees(res0, res, zarr_bytes=True)
 
 
 def test_block_task_releases_once_as_an_outermost_call(tmp_path, monkeypatch):
@@ -512,7 +572,7 @@ def test_capacity_error_with_the_gpu_io_off_takes_the_plain_path(tmp_path, monke
     """n1: once the GPU I/O is off for the task, a later batch's capacity error takes the switch
     off's path: the batch, on the host already, is not read again, no message about the GPU reads
     and writes, nothing to wait for; the pool's cached blocks are given back and it runs again on
-    the GPU, then on the CPU"""
+    the GPU (and fits)"""
     from petakit5d import io as pio
 
     _big(tmp_path)
@@ -520,8 +580,8 @@ def test_capacity_error_with_the_gpu_io_off_takes_the_plain_path(tmp_path, monke
     res0, _, n = _run_block(tmp_path, "cpu", False)
     assert n >= 4
     _block_stand_ins(monkeypatch)
-    # batch 2's first decon (beside the GPU I/O); batch 3's first and second (the I/O off by then)
-    calls = _flaky(monkeypatch, {2, 4, 5})
+    # batch 2's first decon (beside the GPU I/O); batch 3's first (the I/O off by then)
+    calls = _flaky(monkeypatch, {2, 4})
     reads, flushes, released = [], [], []
     real_read = pio.read_zarr
     monkeypatch.setattr(pio, "read_zarr", lambda *a, **kw: reads.append(1) or real_read(*a, **kw))
@@ -532,13 +592,14 @@ def test_capacity_error_with_the_gpu_io_off_takes_the_plain_path(tmp_path, monke
     res1, _, _ = _run_block(tmp_path, "gpu", True)
     out = capsys.readouterr().out
     # batch 2: in the sink, then again without the GPU I/O (fits); batch 3: without the sink,
-    # again on the GPU, then on the CPU
+    # again on the GPU (fits); every decon on the GPU
     assert calls[1] == (True, True) and calls[2] == (False, True)
-    assert calls[3] == (False, True) and calls[4] == (False, True) and calls[5] == (False, False)
+    assert calls[3] == (False, True) and calls[4] == (False, True)
+    assert all(c[1] for c in calls) and len(calls) == n + 2
     assert len(reads) == n + 1  # (batch 2's second read only)
     assert flushes == [1, 1]  # (batch 2's fallback, batch 3's one before its GPU rerun)
     assert out.count("beside the GPU reads and writes") == 1
-    assert out.count("Batch 3 does not fit on the GPU (") == 1
+    assert "does not fit on the GPU (" not in out and "on the CPU" not in out
     # (released: batch 2's fallback and the task's end, nothing for batch 3)
     assert len(released) == 2
     H.compare_trees(res0, res1, zarr_bytes=True)

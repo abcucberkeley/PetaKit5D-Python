@@ -268,9 +268,12 @@ Every fallback gives the same results; what differs is where the work runs.
   an earlier call that timed out still runs, or an error of another type than the libraries'):
   that library's GPU path is off for the process, with one `petakit5d.gpu.io.GPUIOPathWarning`.
 - **A decon that doesn't fit beside the GPU I/O's memory** in a block task: the batch runs again
-  on the GPU without the GPU reads and writes, which stay off for the rest of that task, and on
-  the CPU if it still doesn't fit. In the one-piece decon, a file that doesn't fit is deconvolved
-  on the CPU, as before.
+  on the GPU without the GPU reads and writes, which stay off for the rest of that task (a batch
+  that doesn't fit with the GPU I/O off runs again on the GPU once CuPy's cached memory is given
+  back). If it still doesn't fit, the task fails, as in 1.0.0rc1 and MATLAB, with an error that
+  names the batch and its size: a GPU task's batch is never deconvolved on the CPU. Use a smaller
+  `batch_size` or a GPU with more memory. In the one-piece decon, a file that doesn't fit is
+  deconvolved on the CPU, as before.
 
 **Time limits.** nvCOMP can hang on damaged data, so the libraries put a limit on how long a call
 waits for its GPU work (their own documentation has the details):
