@@ -56,6 +56,7 @@ def main() -> None:
             decon_iter=20,
             gpu_job=_common.can_use_gpu(),
             **common,
+            **_common.decon_kw(),
         )
 
     with steps("Step B2: OTF mask of the confocal PSF"):
@@ -73,6 +74,7 @@ def main() -> None:
             decon_iter=3,
             gpu_job=False,
             **common,
+            **_common.decon_kw(),
         )
 
 

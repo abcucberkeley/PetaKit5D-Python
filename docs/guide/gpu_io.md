@@ -285,7 +285,10 @@ Every fallback gives the same results; what differs is where the work runs.
   that doesn't fit with the GPU I/O off runs again on the GPU once CuPy's cached memory is given
   back). If it still doesn't fit, the task fails, as in 1.0.0rc1 and MATLAB, with an error that
   names the batch and its size: a GPU task's batch is never deconvolved on the CPU. Use a smaller
-  `batch_size` or a GPU with more memory. In the one-piece decon, a file that doesn't fit is
+  `batch_size`, a GPU with more memory, or `fft_padding='none'` (the padded FFT domain, parity row
+  DC2, can need more GPU memory: 0.80-1.28 times on the GPU loop, a few percent more on the
+  half-spectrum path, plus the read tile; the error gives both needs). In the one-piece decon, a
+  file that doesn't fit is
   deconvolved on the CPU, as before.
 
 **Time limits.** nvCOMP can hang on damaged data, so the libraries put a limit on how long a call
@@ -334,7 +337,8 @@ more batches, one batch is read ahead and one written behind while a batch is de
 both libraries' buffers stay. Measured on an A100 (80 GB), OMW with 2 iterations, a 1000 x 1800 x
 512 uint16 zarr, device memory polled: with `batch_size` (512, 1024, 512) the peak was 21.5 GiB
 under `auto` against 9.6 GiB with `off` (4 and 16 CPUs, every run), and with (1024, 1024, 1024)
-22.8 GiB against 16.8 GiB (4 CPUs, one run of an earlier build). `read` (no write buffers) or
+22.8 GiB against 16.8 GiB (4 CPUs, one run of an earlier build). These were measured before the
+decon's FFT domain was padded (DC2), so they are `fft_padding='none'`'s. `read` (no write buffers) or
 `off` lowers it. A batch that doesn't fit beside them runs again without them (above). A batch of
 a zarr array in MATLAB's layout is read and then transposed into a second tile, so its read-ahead
 needs room for one tile more (the read-ahead runs only with free memory for about 6 times the

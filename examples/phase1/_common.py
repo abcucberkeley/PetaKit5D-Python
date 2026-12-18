@@ -16,6 +16,10 @@ Environment:
     a file the time of every step is appended to (one JSON object per line).
 ``PETAKIT5D_DEMO_SAVE_DIR``
     a folder the demos' in-memory results are written to as tiff files (``<demo>/<name>.tif``).
+``PETAKIT5D_DEMO_FFT_PADDING``
+    ``none`` or ``mirror``: the deconvolutions' ``fft_padding`` (unset: the functions' default).
+    ``none`` gives MATLAB's FFT domain, to compare the results with MATLAB's demos (parity row
+    DC2).
 """
 
 from __future__ import annotations
@@ -94,6 +98,13 @@ class Steps:
 
     def skip(self, name: str, reason: str) -> None:
         print(f"\n[{self.demo}] {name}: skipped ({reason})", flush=True)
+
+
+def decon_kw() -> dict:
+    """the deconvolutions' ``fft_padding`` from ``PETAKIT5D_DEMO_FFT_PADDING`` (none: the
+    default)"""
+    v = os.environ.get("PETAKIT5D_DEMO_FFT_PADDING")
+    return {"fft_padding": v} if v else {}
 
 
 def save_result(demo: str, name: str, im) -> None:

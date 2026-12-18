@@ -52,6 +52,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from petakit5d.core.forks import renew_in_child
+from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -713,6 +714,55 @@ def _internal_zeros(k, n: int) -> np.ndarray:
     return np.zeros(n, np.float32).reshape(k.internal_shape, order="F" if k.matlab_layout else "C")
 
 
+def say_padded(shape: Sequence[int], fshape: Sequence[int]) -> None:
+    """the job log's record of a padded decon (the mode is not in parameters.json)"""
+    print(
+        f"FFT domain padded (fft_padding 'mirror'): {tuple(shape)} -> {tuple(fshape)} (z, y, x)",
+        flush=True,
+    )
+
+
+def fft_padding_of(fft_padding: Any, method: str) -> str:
+    """'mirror' or 'none': ``fft_padding``, or the method's default for None (decon.padding)"""
+    from petakit5d.decon.padding import resolve
+
+    return resolve(fft_padding, method)
+
+
+def fft_domain(
+    shape: tuple[int, ...],
+    fft_padding: str,
+    numit: Any,
+    threads: int | None = None,
+    psfs: Sequence[Any] = (),
+):
+    """(pads, FFT shape, crop) of ``fft_padding`` ('mirror' or 'none'; ``decon.padding``): pads
+    None (and crop the identity) where nothing is padded, also without iterations or with a NUMIT
+    that MATLAB's loop refuses, and for a PSF larger than the data along an axis (the error comes
+    later, where it comes without padding: MATLAB's)"""
+    from petakit5d.decon import padding as FP
+
+    pads = FP.fft_pads(shape, fft_padding)
+    if pads is not None:
+        try:
+            if _iterations(numit) < 1:
+                pads = None
+        except DeconError:
+            pads = None
+    if pads is not None:
+        for p in psfs:
+            ps = tuple(np.shape(p))
+            ps = (1,) * (len(shape) - len(ps)) + ps
+            if len(ps) > len(shape) or any(
+                a > b for a, b in zip(ps[-len(shape) :], shape, strict=True)
+            ):
+                pads = None
+                break
+    if pads is None:
+        return None, tuple(shape), lambda a: a
+    return pads, FP.padded_shape(shape, pads), lambda a: FP.crop(a, shape, pads, threads)
+
+
 def _lambda_step(j2, y, j4, matlab_layout: bool, threads: int) -> float:
     """decon_lucy_accel('lambda') on the kernels' internal arrays, the new J_4 written into J_4: the
     sums in the arrays' memory order, a fixed order at any thread count. In MATLAB's layout (the
@@ -746,6 +796,7 @@ def lucy(
     save_step: Any = 1,
     use_mex: bool | None = None,
     overlap_fcn: Callable[[], Any] | None = None,
+    fft_padding: str | None = None,
     threads: int | None = None,
     backend: str | None = None,
     layout: str | None = None,
@@ -754,6 +805,9 @@ def lucy(
     backend (None: ``petakit5d.fft.backend()``) and the kernels' layout (None: theirs) as
     arguments; ``use_gpu`` False by default (the CPU). Results don't depend on ``threads``."""
     call = _gpu_arguments(locals())
+    from petakit5d.decon.padding import check_fft_padding
+
+    fft_padding = call["fft_padding"] = check_fft_padding(fft_padding)
     from petakit5d import fft
     from petakit5d.kernels import decon as K
 
@@ -768,13 +822,19 @@ def lucy(
     p = _psf(psf)
     rule = ("simplified", data, debug, None if scalar_bg else bg)
     use, deferred = _kernel_rule(use_mex, *rule, use_gpu)
-    otfs, dev = _otfs("simplified", (p,), data.shape, use, use_gpu, be, layout, t, deferred)
+    # (the FFT domain: the data's size, or padded to 7-smooth sizes; decon.padding)
+    pads, fshape, cut = fft_domain(
+        data.shape, fft_padding_of(fft_padding, "simplified"), numit, t, (p,)
+    )
+    otfs, dev = _otfs("simplified", (p,), fshape, use, use_gpu, be, layout, t, deferred)
     if dev is not None:
         r = _gpu_path("decon_lucy", use_gpu, call)
         if r is not None:
             return r
         use, _ = use_rfft_kernels(use_mex, *rule)
-        otfs, _ = _otfs("simplified", (p,), data.shape, use, False, be, layout, t)
+        otfs, _ = _otfs("simplified", (p,), fshape, use, False, be, layout, t)
+    if pads is not None:
+        say_padded(data.shape, fshape)
     if tile is not None:
         # (the GPU path wasn't taken after all)
         data = _data(tile.to_host())
@@ -787,16 +847,21 @@ def lucy(
     del x
     n_iter = _iterations(numit)
     dbg = _Debug(n_iter, save_step, debug_folder, t) if debug else None
+    if pads is not None:
+        from petakit5d.decon.padding import pad
+
+        im = pad(im, pads, t)
+    n_fft = math.prod(fshape)
 
     if use:
-        k = K.LucyRFFT(data.shape, backend=be, threads=t, layout=layout)
+        k = K.LucyRFFT(fshape, backend=be, threads=t, layout=layout)
         ml = k.matlab_layout
         i_int = k.to_internal(im)
         if ml:
             del im
         j2 = i_int
-        j3 = _internal_zeros(k, data.size)
-        j4 = _internal_zeros(k, data.size)
+        j3 = _internal_zeros(k, n_fft)
+        j4 = _internal_zeros(k, n_fft)
         y = None
         lam = 0.0
         for it in range(1, n_iter + 1):
@@ -808,20 +873,25 @@ def lucy(
             y = K.accel_predict(j2, j3, lam, threads=t, out=y)
             j3 = j2
             j2 = k.rlstep(y, i_int, h, internal=True)
-            if dbg is not None:
+            if dbg is not None and pads is not None:
+                # (padded: the metric and the estimates of the data's part)
+                jc = cut(k.from_internal(j2))
+                dbg.bookkeeping(it, _mse(jc, cut(k.from_internal(i_int)), False, t))
+                dbg.files(it, lambda j=jc: j)
+            elif dbg is not None:
                 dbg.bookkeeping(it, _mse(j2, i_int, ml, t))
                 dbg.files(it, lambda j=j2: k.from_internal(j))
         del j3, j4, y
-        j = k.from_internal(j2)
+        j = cut(k.from_internal(j2))
         del j2
 
         def damp_input():
-            return k.from_internal(i_int)
+            return cut(k.from_internal(i_int))
 
     else:
         j2 = im
-        j3 = np.zeros(data.shape, dtype=im.dtype)
-        j4 = np.zeros(data.shape, dtype=im.dtype)
+        j3 = np.zeros(fshape, dtype=im.dtype)
+        j4 = np.zeros(fshape, dtype=im.dtype)
         y = None
         lam = 0.0
         for it in range(1, n_iter + 1):
@@ -838,13 +908,14 @@ def lucy(
             r = _conv(r, h, be, t, conj=True)
             j2 = _clamp0(_times(y, r), t)
             if dbg is not None:
-                dbg.bookkeeping(it, _mse(j2, im, False, t))
-                dbg.files(it, lambda j=j2: j)
+                jc = cut(j2)
+                dbg.bookkeeping(it, _mse(jc, cut(im), False, t))
+                dbg.files(it, lambda j=jc: j)
         del j3, j4, y
-        j = j2
+        j = cut(j2)
 
         def damp_input():
-            return im
+            return cut(im)
 
     err_mat = dbg.rows_kept(n_iter) if dbg is not None else np.zeros((n_iter, 4))
     overlap_out = overlap_fcn() if overlap_fcn is not None else None
@@ -908,6 +979,7 @@ def lucy_omw(
     save_step: Any = 1,
     use_mex: bool | None = None,
     overlap_fcn: Callable[[], Any] | None = None,
+    fft_padding: str | None = None,
     threads: int | None = None,
     backend: str | None = None,
     layout: str | None = None,
@@ -915,6 +987,9 @@ def lucy_omw(
     """``decon_lucy_omw`` with the thread count, the CPU FFT backend and the kernels' layout as
     arguments (as ``lucy``); ``use_gpu`` False by default."""
     call = _gpu_arguments(locals())
+    from petakit5d.decon.padding import check_fft_padding
+
+    fft_padding = call["fft_padding"] = check_fft_padding(fft_padding)
     from petakit5d import fft
     from petakit5d.kernels import decon as K
 
@@ -929,13 +1004,19 @@ def lucy_omw(
     pf, pb = _psf(psf_f), _psf(psf_b)
     rule = ("omw", data, debug, None if scalar_bg else bg)
     use, deferred = _kernel_rule(use_mex, *rule, use_gpu)
-    otfs, dev = _otfs("omw", (pf, pb), data.shape, use, use_gpu, be, layout, t, deferred)
+    # (the FFT domain: the data's size, or padded to 7-smooth sizes; decon.padding)
+    pads, fshape, cut = fft_domain(
+        data.shape, fft_padding_of(fft_padding, "omw"), numit, t, (pf, pb)
+    )
+    otfs, dev = _otfs("omw", (pf, pb), fshape, use, use_gpu, be, layout, t, deferred)
     if dev is not None:
         r = _gpu_path("decon_lucy_omw", use_gpu, call)
         if r is not None:
             return r
         use, _ = use_rfft_kernels(use_mex, *rule)
-        otfs, _ = _otfs("omw", (pf, pb), data.shape, use, False, be, layout, t)
+        otfs, _ = _otfs("omw", (pf, pb), fshape, use, False, be, layout, t)
+    if pads is not None:
+        say_padded(data.shape, fshape)
     if tile is not None:
         # (the GPU path wasn't taken after all)
         data = _data(tile.to_host())
@@ -943,18 +1024,25 @@ def lucy_omw(
     hf, hb = otfs
 
     if use:
-        k = K.LucyRFFT(data.shape, backend=be, threads=t, layout=layout)
+        k = K.LucyRFFT(fshape, backend=be, threads=t, layout=layout)
         raw = data if data.dtype in (np.uint16, np.float32) else _single_input(data, t)
         mask = _mask_of(raw, decon_offset, edge_erosion, t)
+        if pads is not None:
+            from petakit5d.decon.padding import pad
+
+            raw = pad(raw, pads, t)
         bgv = float(bg)
         if debug:
-            j, err_mat = _omw_kernel_debug(k, raw, hf, hb, numit, bg, save_step, debug_folder, t)
+            j, err_mat = _omw_kernel_debug(
+                k, raw, hf, hb, numit, bg, save_step, debug_folder, t, cut
+            )
         else:
             j = k.omw(raw, hf, hb, numit, bgv)
             err_mat = np.zeros((_iterations(numit), 4))
+        j = cut(j)
 
         def damp_input():
-            return k.omw(raw, hf, hb, 0, bgv)
+            return cut(k.omw(raw, hf, hb, 0, bgv))
 
     else:
         x = _single_input(data, t)
@@ -963,18 +1051,24 @@ def lucy_omw(
         del x
         n_iter = _iterations(numit)
         dbg = _Debug(n_iter, save_step, debug_folder, t) if debug else None
+        if pads is not None:
+            from petakit5d.decon.padding import pad
+
+            im = pad(im, pads, t)
         j = im
         for it in range(1, n_iter + 1):
             cx = _clamp0(_conv(j, hf, be, t), t, _DBL_EPS)
             cx = _conv(_divide(_like(im, j), cx), hb, be, t)
             j = _clamp0(_times(cx, j), t)
             if dbg is not None:
-                dbg.bookkeeping(it, _mse(j, im, False, t))
-                dbg.files(it, lambda v=j: v)
+                jc = cut(j)
+                dbg.bookkeeping(it, _mse(jc, cut(im), False, t))
+                dbg.files(it, lambda v=jc: v)
         err_mat = dbg.rows_kept(n_iter) if dbg is not None else np.zeros((n_iter, 4))
+        j = cut(j)
 
         def damp_input():
-            return im
+            return cut(im)
 
     overlap_out = overlap_fcn() if overlap_fcn is not None else None
     out = _post(
@@ -993,13 +1087,16 @@ def lucy_omw(
     return OMWResult(out, err_mat, overlap_out)
 
 
-def _omw_kernel_debug(k, raw, hf, hb, numit, bg, step, folder, threads):
+def _omw_kernel_debug(k, raw, hf, hb, numit, bg, step, folder, threads, cut=None):
     """omw_mex_debug: the iterations in the kernels in pieces from the last result to the
     iterations the debug outputs need (the error metric of the rows kept, the saved estimates),
-    the rest of err_mat as MATLAB's loop computes it"""
+    the rest of err_mat as MATLAB's loop computes it; ``cut``: the data's part of padded
+    arrays (the metric and the estimates are the data's)"""
     n_iter = _iterations(numit)
     dbg = _Debug(n_iter, step, folder, threads)
     s = _subtract_background(raw, True, bg, threads)
+    if cut is not None:
+        s = cut(s)
     bgv = float(bg)
     with np.errstate(all="ignore"):
         n_err = np.floor(np.float64(n_iter) / np.float64(dbg.step))
@@ -1008,8 +1105,9 @@ def _omw_kernel_debug(k, raw, hf, hb, numit, bg, step, folder, threads):
         if it <= n_err or _rem(it, dbg.step) == 0 or it == n_iter:
             j = k.omw(raw, hf, hb, it, bgv) if j is None else k.omw(raw, hf, hb, it - kd, bgv, j)
             kd = it
-        dbg.bookkeeping(it, _mse(j, s, False, threads) if it <= n_err else None)
-        dbg.files(it, lambda v=j: v)
+        jc = j if cut is None or j is None else cut(j)
+        dbg.bookkeeping(it, _mse(jc, s, False, threads) if it <= n_err else None)
+        dbg.files(it, lambda v=jc: v)
     if j is None:
         j = k.omw(raw, hf, hb, 0, bgv)
     return j, dbg.rows_kept(n_iter)
@@ -1093,6 +1191,7 @@ def _background_out(v: Any) -> Any:
         "@(x) isempty(x) || isa(x, 'function_handle')",
         "Function run after the iterations (on the GPU while they run); its output is returned.",
     ),
+    FFT_PADDING_PARAM,
     task="R03",
     matlab_out=_matlab_out_rl,
 )
@@ -1114,6 +1213,7 @@ def decon_lucy(
     save_step=1,
     use_mex=None,
     overlap_fcn=None,
+    fft_padding=None,
 ) -> RLResult:
     """Richardson-Lucy deconvolution with acceleration (decon_lucy_function): the result, err_mat,
     the number of iterations run and the output of ``overlap_fcn`` (see the module)."""
@@ -1134,6 +1234,7 @@ def decon_lucy(
         save_step=save_step,
         use_mex=use_mex,
         overlap_fcn=overlap_fcn,
+        fft_padding=fft_padding,
     )
 
 
@@ -1180,6 +1281,7 @@ def decon_lucy(
         "@(x) isempty(x) || isa(x, 'function_handle')",
         "Function run after the iterations (on the GPU while they run); its output is returned.",
     ),
+    FFT_PADDING_PARAM,
     task="R03",
     matlab_out=_matlab_out_omw,
 )
@@ -1202,6 +1304,7 @@ def decon_lucy_omw(
     save_step=1,
     use_mex=None,
     overlap_fcn=None,
+    fft_padding=None,
 ) -> OMWResult:
     """Richardson-Lucy deconvolution with the OMW back projector (decon_lucy_omw_function): the
     result, err_mat and the output of ``overlap_fcn`` (see the module)."""
@@ -1223,4 +1326,5 @@ def decon_lucy_omw(
         save_step=save_step,
         use_mex=use_mex,
         overlap_fcn=overlap_fcn,
+        fft_padding=fft_padding,
     )

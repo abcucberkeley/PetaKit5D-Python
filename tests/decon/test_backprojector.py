@@ -525,7 +525,9 @@ def py_decon(im, psf, folder, *, backend=None):
     b = B.omw_backprojector_files(
         psf, folder, "psf", 0.005, 0.88, True, (0.8, 1.0), "psf.tif", False, backend=backend
     ).b_omw
-    r = rl.lucy_omw(im, psf, b, 2, background=100, use_gpu=False, backend=backend)
+    r = rl.lucy_omw(
+        im, psf, b, 2, background=100, use_gpu=False, backend=backend, fft_padding="none"
+    )
     return r.decon, True
 
 
@@ -824,7 +826,9 @@ def test_golden_scenario(be):
     im, psf = (from_matlab(v.data) for v in inputs.outputs)
     bp = B.generate_backprojector(psf, 0.005, False, 0.9, backend=be, verbose=False).b_omw
     ref_bp, ref_decon = (np.asarray(v.data) for v in computed.outputs)
-    out = rl.lucy_omw(im, psf, bp, 2, background=100, save_16bit=False, backend=be).decon
+    out = rl.lucy_omw(
+        im, psf, bp, 2, background=100, save_16bit=False, backend=be, fft_padding="none"
+    ).decon
     m_bp, m_out = to_matlab(bp), to_matlab(out)
     assert m_bp.dtype == ref_bp.dtype and m_bp.shape == ref_bp.shape
     if be == "exact":

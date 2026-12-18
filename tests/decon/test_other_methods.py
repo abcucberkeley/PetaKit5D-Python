@@ -197,7 +197,7 @@ def py_rldecon(psf_fn, im, *opts, backend):
     from petakit5d import matlab
 
     with P.using(backend):
-        r = matlab.RLdecon("", "", psf_fn, 0.108, 0.2, 0.2, "rawdata", im, *opts)
+        r = matlab.RLdecon("", "", psf_fn, 0.108, 0.2, 0.2, "rawdata", im, *opts, fftPadding="none")
     return r[0]
 
 

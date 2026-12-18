@@ -147,12 +147,14 @@ def _iterations_out(r):
 
 
 def py_rl(im, psf, numit, *, backend, nargout=1, threads=None, **kw):
+    kw.setdefault("fft_padding", "none")  # (MATLAB's FFT domain)
     r = rl.lucy(im, psf, numit, backend=backend, threads=threads, use_gpu=False, **kw)
     out = (r.decon, r.err_mat, _iterations_out(r))
     return out[0] if nargout == 1 else out[:nargout]
 
 
 def py_omw(im, psf, psfb, numit, *, backend, nargout=1, threads=None, **kw):
+    kw.setdefault("fft_padding", "none")  # (MATLAB's FFT domain)
     r = rl.lucy_omw(im, psf, psfb, numit, backend=backend, threads=threads, use_gpu=False, **kw)
     out = (r.decon, r.err_mat)
     return out[0] if nargout == 1 else out[:nargout]

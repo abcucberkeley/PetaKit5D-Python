@@ -73,6 +73,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -525,6 +526,7 @@ def _rl_batch(
         "checked, then not used with matlab_quirks (decon.md DC1).",
         python_only=True,
     ),
+    FFT_PADDING_PARAM,
     task="R07",
 )
 def decon_large_in_memory(
@@ -573,6 +575,7 @@ def decon_large_in_memory(
     use_gpu=None,
     matlab_quirks: bool = False,
     wrapper_method: str | None = None,
+    fft_padding: str | None = None,
 ) -> None:
     """Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): see the
     module. Sizes are (z, y, x)."""
@@ -589,6 +592,9 @@ def decon_large_in_memory(
     del edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj, err_thresh, overlap
     del cpu_max_mem, parse_cluster, debug, rotate
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon.padding import check_fft_padding
+
+    fft_padding = check_fft_padding(fft_padding)
     t = _threads()
     frame = os.fspath(frame_fullpaths)
     psf_fn = os.fspath(psf_fullpath)
@@ -673,6 +679,7 @@ def decon_large_in_memory(
         "psf_gen": bool(psf_gen),
         "edge_erosion": _num(erosion),
         "task_psf": False if matlab_quirks else str(wrapper_method or rl_method),
+        "fft_padding": fft_padding,
     }
     if not matlab_quirks:
         # (the shapes of the batches, for the check of a back projector in psfgen/; DC1)
@@ -898,6 +905,7 @@ def in_place_controller_resources(
         "checked, then not used with matlab_quirks (decon.md DC1).",
         python_only=True,
     ),
+    FFT_PADDING_PARAM,
     task="R07",
 )
 def decon_large_in_place(
@@ -941,6 +949,7 @@ def decon_large_in_place(
     gpu_config_file="",
     matlab_quirks: bool = False,
     wrapper_method: str | None = None,
+    fft_padding: str | None = None,
 ) -> None:
     """Deconvolve a large zarr file in blocks, each written into the result (RLdecon_large_in_
     place): see the module. Sizes are (z, y, x)."""
@@ -956,6 +965,9 @@ def decon_large_in_place(
     from petakit5d.tools import mip
 
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon.padding import check_fft_padding
+
+    fft_padding = check_fft_padding(fft_padding)
     t = _threads()
     frame = os.fspath(frame_fullpaths)
     psf_fn = os.fspath(psf) if psf else ""
@@ -1086,6 +1098,7 @@ def decon_large_in_place(
                     ),
                     # (the shapes of all batches, for the check of a back projector; DC1)
                     **({} if matlab_quirks else {"file_shapes": file_shapes}),
+                    fft_padding=fft_padding,
                 )
             )
         inputs = [frame] * num_tasks

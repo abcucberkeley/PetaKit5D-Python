@@ -190,7 +190,14 @@ def p_file(d, name, out, psf, xy, dz, dz_psf, *opts, backend):
         a[i + 1] = d + a[i + 1]
     with P.using(backend):
         matlab.RLdecon(
-            d + "data/" + name, d + out if out else "", d + psf if psf else "", xy, dz, dz_psf, *a
+            d + "data/" + name,
+            d + out if out else "",
+            d + psf if psf else "",
+            xy,
+            dz,
+            dz_psf,
+            *a,
+            fftPadding="none",
         )
     return []
 
@@ -499,7 +506,16 @@ def p_mem(d, o, overlap, im, *opts, backend):
         a += ["overlapFcn", lambda: "next"]
     with P.using(backend):
         r = matlab.RLdecon(
-            "", d + o if o else "", d + "psf/PSF_CamA.tif", 0.108, 0.2, 0.2, "rawdata", im, *a
+            "",
+            d + o if o else "",
+            d + "psf/PSF_CamA.tif",
+            0.108,
+            0.2,
+            0.2,
+            "rawdata",
+            im,
+            *a,
+            fftPadding="none",
         )
     return [r[0], r[3]]
 

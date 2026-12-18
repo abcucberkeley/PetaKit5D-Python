@@ -58,6 +58,7 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.gpu.io import releases_after
 from petakit5d.params import Param, register
 
@@ -116,7 +117,8 @@ def _no_fit(bi: int, ob, err: BaseException, beside: bool) -> BaseException:
     return GPUOutOfMemoryError(
         ident,
         f"Batch {bi + 1} ({size} voxels, z, y, x) does not fit on the GPU even with {freed} "
-        f"freed: use a smaller batch_size or a GPU with more memory ({err})",
+        f"freed: use a smaller batch_size or a GPU with more memory, or fft_padding='none' "
+        f"(MATLAB's FFT domain; the padded one can need more memory, parity row DC2) ({err})",
     )
 
 
@@ -366,6 +368,7 @@ class _GPUIO:
         "it is or cropped to one of them (decon.md DC1).",
         python_only=True,
     ),
+    FFT_PADDING_PARAM,
     task="R07",
 )
 @releases_after  # (the libraries' GPU buffers given back once, at the end of an outermost task)
@@ -406,6 +409,7 @@ def decon_zarr_block(
     matlab_quirks: bool = False,
     wrapper_method: str | None = None,
     file_shapes: Sequence[Sequence[int]] | None = None,
+    fft_padding: str | None = None,
 ) -> list[bool] | None:
     """``RLdecon_for_zarr_block``: deconvolve the batches of a large zarr file into the result
     zarr and write the task's flag (see the module). Returns the batches' done flags (None if
@@ -429,6 +433,9 @@ def decon_zarr_block(
 
     del flip_zstack, fix_iter, uuid, debug
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon.padding import check_fft_padding
+
+    fft_padding = check_fft_padding(fft_padding)
     t0 = time.perf_counter()
     zarr_fullpath = os.fspath(zarr_fullpath)
     decon_fullpath = os.fspath(decon_fullpath)
@@ -483,6 +490,7 @@ def decon_zarr_block(
         "use_gpu": bool(use_gpu),
         "psf_gen": bool(psf_gen),
         "task_psf": False if matlab_quirks else str(wrapper_method or rl_method),
+        "fft_padding": fft_padding,
     }
     if not matlab_quirks:
         # (the shapes of the file's batches, the controller's or these; DC1)

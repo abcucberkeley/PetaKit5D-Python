@@ -174,3 +174,247 @@ the PSF depends on the steps only through `dz > dzPSF` and `round(nz dzPSF / dz)
 change a task-made PSF only at an exact rounding tie of that plane count. The in-place and
 in-memory controllers' border PSF with `Deskew` (only a direct call sets it) keeps MATLAB's
 `dz sind(SkewAngle)`.
+
+## The FFT domain padded to 7-smooth sizes (DC2; approved by the user, 2026-12-17)
+
+**What MATLAB does.** decon_lucy_function and decon_lucy_omw_function make their OTFs at the
+data's own size and run the iterations' FFTs there, on the CPU and the GPU. A large file's batches
+have sizes such as 767 x 1072 x 1143 (z, y, x), whose prime factors (13 x 59, 67, 127) make slow
+FFTs, and cuFFT's work area for them is larger than for smooth sizes.
+
+**The port.** `fft_padding` (Python-only; `'fftPadding'` in the MATLAB-name layer,
+`--fft-padding` with `pk5d`) chooses the FFT domain. Its default (None) depends on the method
+(`decon.padding.MIRROR_BY_DEFAULT`): **`'mirror'` for OMW, the lab's method; RL ('simplified',
+the wrappers' default, and 'original') keeps MATLAB's result unless `fft_padding='mirror'` is
+given** (the user, 2026-12-17). `'mirror'` pads the data at the high end of each axis whose size
+has a prime factor above 13 (`decon.padding.PAD_PRIME_ABOVE`; below) to the next size whose only
+prime factors are 2, 3, 5 and 7 (`decon.padding.smooth_size`: 767 = 13 x 59 to 768, 1072 = 16 x 67
+to 1080, 1143 = 9 x 127 to 1152; 1100 = 4 x 25 x 11 and 1144 = 8 x 11 x 13 stay), with their mirror
+image (NumPy's and CuPy's `'symmetric'`: the
+edge voxel repeated, then the ones before it). The OTFs of the PSF and of the OMW back projector
+are made at the padded size (the back projector itself is made from the PSF, and cropped to the
+data where it is larger, as before), the iterations run on it, and the result is cropped back to
+the data before the post-processing. What decides which voxels count stays the data's own: the
+all-zero check (`rl_decon_file`), the background (per voxel too: the background-subtracted data
+are padded), the mask of nonzero voxels that `deconOffset` and `EdgeErosion` use, the damping's
+input, the box of the result (`bbox`, `deconBbox`, a batch's region), the debug outputs (the error
+metric and the estimates of the data's part). The GPU's memory check and the read-ahead's room
+(`decon_file`'s `gpu_has_room`) use the padded size. Not padded (MATLAB's result): axes whose
+sizes have no prime factor above 13 (when no axis has one, the data are deconvolved as they are), calls without iterations, and a PSF larger than the data along an axis
+(MATLAB's error, `outSizeIsSmallerThanPsfSize`, as without padding). `fft_padding='none'` gives
+MATLAB's result bit for bit, as before; every oracle and golden comparison with MATLAB runs with
+it. The job logs say when a decon is padded, with the data's and the padded sizes ("FFT domain
+padded (fft_padding 'mirror'): (z, y, x) -> (z, y, x)"; nothing when no axis is padded); the result's
+`parameters.json` does not (it holds MATLAB's parameters only).
+
+**Which axes are padded.** The rule is fixed (a size's prime factors), so the result never
+depends on the machine, and the same on the CPU and the GPU, so the two keep agreeing. It was
+chosen from OMW decons (2 iterations, `'none'`, warm, medians) at real batch sizes against the same
+decon at the size's 7-smooth pad, along z, y and x in turn (the other two sizes 7-smooth: (n, 384,
+384), (160, n, 512), (160, 512, n)), on an A100 80 GB, a Titan V and the CPU's two backends (12
+cores). Time at the padded size over time at the size:
+
+| size (largest prime factor) -> pad | A100 z, y, x | CPU default (pocketfft) z, y, x | CPU exact (FFTW) z, y, x | Titan V z, y, x |
+|---|---|---|---|---|
+| 539 (11) -> 540 | 1.02, 0.99, 1.00 | 0.98, 1.00, 0.88 | 0.99, 1.00, 1.00 | 1.02, 1.00, 1.01 |
+| 1056 (11) -> 1080 | 1.17, 1.03, 1.17 | 1.04, 1.07, 0.97 | 1.02, 0.94, 0.95 | 1.02, 0.94, 0.96 |
+| 1078 (11) -> 1080 | 1.04, 0.99, 1.15 | 0.98, 0.97, 0.84 | 0.97, 1.08, 1.02 | 0.67, 1.01, 1.13 |
+| 1100 (11) -> 1120 | 0.91, 1.01, 0.94 | 0.91, 0.95, 1.00 | 1.11, 1.18, 1.09 | 0.96, 1.02, 1.19 |
+| 572 (13) -> 576 | 0.91, 0.98, 0.99 | 0.91, 0.91, 0.93 | 1.00, 1.33, 1.19 | 0.91, 1.12, 1.10 |
+| 936 (13) -> 945 | 1.29, 1.02, 1.03 | 0.95, 0.99, 1.00 | 0.98, 0.96, 0.95 | 2.25, 1.01, 1.03 |
+| 1040 (13) -> 1050 | 1.01, 1.01, 1.00 | 0.88, 1.01, 1.07 | 1.00, 0.88, 0.96 | 1.03, 1.04, 1.05 |
+| 1144 (13) -> 1152 | 1.01, 0.98, 1.01 | 0.94, 0.96, 0.92 | 0.98, 1.21, 1.18 | 0.95, 1.13, 1.12 |
+| 1020 (17) -> 1024 | 0.90, 0.92, 0.92 | 0.89, 0.99, 0.93 | 0.99, 1.46, 1.04 | 0.93, 0.96, 0.93 |
+| 1088 (17) -> 1120 | 0.78, 1.03, 0.96 | 0.94, 0.92, 1.01 | 0.94, 0.91, 0.91 | 0.54, 0.99, 1.19 |
+| 646 (19) -> 648 | 0.78, 0.86, 0.87 | 0.91, 0.86, 0.80 | 0.91, 0.92, 0.91 | 0.82, 0.90, 0.86 |
+| 950 (19) -> 960 | 0.93, 1.01, 1.00 | 0.84, 0.88, 0.89 | 0.98, 1.16, 1.12 | 0.93, 1.10, 1.07 |
+| 1064 (19) -> 1080 | 1.05, 0.95, 1.09 | 0.89, 0.98, 0.92 | 0.95, 0.90, 0.91 | 0.98, 1.02, 1.23 |
+| 966 (23) -> 972 | 0.92, 0.94, 0.97 | 0.86, 0.89, 0.84 | 0.94, 0.90, 0.92 | 0.95, 0.98, 0.96 |
+| 1104 (23) -> 1120 | 0.91, 1.02, 0.95 | 0.87, 0.89, 0.96 | 1.01, 0.93, 0.95 | 1.00, 0.90, 1.07 |
+| 1044 (29) -> 1050 | 0.91, 1.01, 0.83 | 0.90, 0.93, 0.96 | 0.95, 0.87, 0.88 | 1.49, 0.98, 0.86 |
+| 992 (31) -> 1000 | 1.01, 1.01, 0.98 | 0.88, 0.87, 0.91 | 1.03, 0.82, 0.85 | 1.22, 1.01, 0.97 |
+| 1036 (37) -> 1050 | 0.90, 0.80, 0.83 | 0.92, 0.91, 0.93 | 0.71, 0.54, 0.55 | 1.45, 0.79, 0.89 |
+| 1066 (41) -> 1080 | 0.87, 0.74, 0.99 | 0.85, 0.80, 0.85 | 0.69, 0.58, 0.57 | 0.98, 0.80, 1.00 |
+| 767 (59) -> 768 | 0.90, 0.71, 1.01 | 0.76, 0.75, 0.62 | 0.84, 0.78, 0.95 | 0.93, 0.96, 0.98 |
+| 1072 (67) -> 1080 | 0.92, 1.00, 0.98 | 0.77, 0.79, 0.85 | 0.80, 0.62, 0.65 | 1.06, 0.86, 1.10 |
+| 1143 (127) -> 1152 | 0.72, 0.67, 0.99 | 0.71, 0.68, 0.63 | 0.74, 0.76, 1.02 | 1.38, 0.89, 0.99 |
+
+Sizes whose largest prime factor is 11 or 13 gain little or lose from the pad (it adds voxels,
+and some 7-smooth sizes are slow too: 936 = 8 x 9 x 13 padded to 945 = 27 x 5 x 7 took 1.29 times
+as long along z on the A100, 2.25 times on the Titan V; 1100 padded took 1.09-1.18 times as long
+with FFTW). Geometric means of the ratios (cells: sizes x axes), and the padded cells more than 5%
+slower:
+
+| device | largest prime factor up to 13 (24 cells) | 17 and above (42 cells) | 17 and above, cells above 1.05 |
+|---|---|---|---|
+| A100 | 1.024 | 0.912 | 1 |
+| CPU, default backend (pocketfft) | 0.959 | 0.858 | 0 |
+| CPU, exact backend (FFTW) | 1.035 | 0.860 | 3 (all between 17 and 31, whose mean is 0.959) |
+| Titan V | 1.047 | 0.983 | 11 (z 5 of 14, x 5 of 14; up to 1.49) |
+
+So padding the sizes with a prime factor above 13 is faster on the A100 and the CPU (0.86-0.91 on
+average) and about even on the Titan V (0.98, some cells up to 1.49 slower). 13 is chosen for the
+GPUs: the default CPU backend would also gain from padding sizes whose largest prime factor is 11
+or 13 (0.959). Limits of the sweep: one run per device (a median of 3 calls on the GPUs, 2 on the
+CPU with 12 cores), no A/A pair, so a cell's noise is not known; the A100 shared its node with
+another session's GPU job; each cell varies one axis with the other two 7-smooth, where real
+batches have two or three such axes; OMW with 2 iterations only.
+
+**Paths.** The padding is inside `decon_lucy` and `decon_lucy_omw` (`decon.rl.lucy`,
+`lucy_omw`, and `decon.rl_gpu`'s body), so every path that deconvolves takes it the same way:
+the CPU's half-spectrum kernels and MATLAB's loop on full spectra; the GPU's loop on full spectra
+(the default), its half spectra (`use_mex`) in MATLAB's and the native layout, data read into GPU
+memory (padded right after the read, before the OTFs, and the read's array given back); in memory
+(`rl_decon_file` with `rawdata`), per file (`rl_decon_file`, `decon_file`), the large-file batches
+in memory (`decon_large_in_memory`) and in place (`decon_large_in_place`'s block tasks,
+`decon_zarr_block`), and the dataset wrapper (`decon_dataset`). The wrappers pass the switch on:
+`decon_dataset` appends `'fftPadding','<value>'` to its tasks' function strings when one is given
+(in local mode and in Slurm jobs alike), `decon_file` passes it to RLdecon and the large-file
+functions, and the in-place controller puts it in each block task (`call.json` on a cluster). Not
+padded: the `'original'` method (`deconvlucy`, MATLAB's Image Processing Toolbox function,
+reproduced as it is; no caller of the decon wrappers uses it).
+
+**Why the result changes, and by how much.** The iterations' convolutions are circular: without
+padding the data's two ends along an axis touch; with it they meet through the mirrored voxels (a
+few voxels: 1 to 9 for the batch above). The change starts at the ends that are padded and spreads
+inward with each iteration. With OMW and few iterations it stays within about a PSF's reach of the
+ends, so in a large file, whose batches each have a border of half the PSF that is cropped away,
+what is left is near the volume's own edges. With RL and many iterations it reaches farther: past a
+batch's border, so the seams between batches inside a large file change too (below); and with
+many iterations on data that have signal up to their ends (the widefield demo, OMW with 20
+iterations) through the whole volume. Neither
+treatment of the ends is "right"; for OMW with 2 iterations a batch size change moves them about as
+much.
+
+**Measured.** A real light-sheet timepoint (MATLAB-stitched, both channels, in-place GPU OMW
+with 2 iterations, batch 1024, edge erosion 12, an A100 80 GB; a prototype of this padding,
+which this implementation reproduces bit for bit on its path):
+
+| | CamA | CamB |
+|---|---|---|
+| voxels changed | 0.52% | 0.66% |
+| mean change (grey levels) | 0.0067 | 0.0092 |
+| mean change / 99.9th percentile | 4.5e-5 | 5.0e-5 |
+| largest change | 590 (one bright object, 41 voxels from the right x edge) | 165 |
+| where | almost all within 64 voxels of the volume's x edges (mean change 0.07 within 8-64 voxels, 0.0004 beyond 256) | the same |
+| batch 512 against 1024 today, for scale | 0.99%, mean 0.019, largest 1,020 | 2.30%, mean 0.062, largest 1,320 |
+| GPU part of a batch | 0.63-0.64 times the time | |
+| a timepoint (both channels, the reads included) | 0.82-0.90 times the time | |
+| GPU memory (CuPy pool peak) | 57 GB instead of 70 | |
+
+The tables below were measured before the rule of which axes are padded (above) was added, when
+every axis that was not 7-smooth was padded: the one file of 500 x 1100 x 1100 below (1100 = 4 x 25
+x 11), which the GPU deconvolved more slowly padded, is no longer padded; the large file's batches
+(y and x with large prime factors) and the real timepoint's batch still are.
+
+Measured again for this implementation on the demo cell dataset: its four CamA tiles
+of a time point (500 x 1800 x 512, already 7-smooth), a large volume made of its tiles
+(500 x 7200 x 1100, MATLAB-layout zarr; in place, batch 1024: 16 batches, padded in z, y and x)
+and a crop of it as one tiff (500 x 1100 x 1100, padded to 500 x 1120 x 1120); OMW, 2
+iterations, skewed, edge erosion 12, through `decon_dataset` in local mode; GPU: an A100 80 GB
+with 4 CPUs; CPU: 24 cores. The arms `'none'`, a second `'none'` (the A/A pair) and `'mirror'`,
+each with its own copy of the data, in rotating order, a warm-up round discarded, 3 rounds. The
+places as they ran: the GPU arms three times on one node (the same GPU slot, two of the runs beside
+another session's GPU job); the CPU arms on two nodes (once on one, twice on the other). Ratios are
+`'mirror'` to `'none'`, as the range over the runs; "decon" is the time in the decon calls, "call"
+the whole call (reads and writes included):
+
+| Path | decon | call | A/A (decon, call) | GPU memory (pool peak) | output against `'none'` |
+|---|---|---|---|---|---|
+| GPU, large file in place | 0.76-0.79 | 0.99-1.00 | 1.00, 1.00-1.01 | 37.4 GB instead of 59.7 | 1.49% of voxels changed, mean 0.022 grey levels, largest 174 (99.9th percentile 143); all 6,662 changes of 50 or more within 64 voxels of the volume's x or y ends (77% of all changes); mean change by distance from an x end: 0.33 (8-32 voxels), 0.06 (32-64), 0.018 (64-128), 0.0013 (beyond 256) |
+| GPU, one file | slower: 1.21-1.23 (+0.12 s); again with the faster pad below, beside another session's GPU job: 1.10-1.12 (+0.07 s), the A/A pair 1.00 | 1.01-1.02 | 0.99-1.00, 0.98-1.00 | 21.3 GB instead of 19.5 | 1.87% changed, mean 0.025, largest 54 |
+| GPU, files already 7-smooth | 0.99-1.01 | 0.99-1.01 | 0.995-1.09 | the same | none (not padded) |
+| CPU, large file in place | 0.887-0.913 | 0.90-0.93 | 0.99-1.04, 1.00-1.03 | | the GPU's change (below) |
+| CPU, one file | 0.97-1.04 | 0.99-1.02 | 0.97-1.09, 0.99-1.05 | | the GPU's change |
+| CPU, files already 7-smooth | 1.00-1.05 | 0.99-1.02 | 0.99-1.02, 0.98-1.01 | | none |
+
+- **CPU and GPU agree as before:** the GPU's and the CPU's `'mirror'` results differ by at most 1 in
+  4.0e-6 (large file) and 5.1e-6 (one file) of the voxels; `'none'`: 4.2e-6 and 5.4e-6.
+- **One call at a batch's size, warm** (synthetic data, OMW, 2 iterations; `decon_lucy_omw`):
+  767 x 1072 x 1143 (the real timepoint's batch): CPU (24 cores) 9.32 s to 5.22 s (0.56), A100 1.55 s to 0.84 s
+  (0.54); 500 x 1100 x 1100: CPU 3.07 s to 2.89 s, A100 0.64 s to 0.50 s. The gain depends on the
+  sizes: 767 = 13 x 59, 1072 = 16 x 67 and 1143 = 9 x 127 make slow FFTs, 1100 = 4 x 25 x 11 not.
+- **The one file on the GPU** was slower in the decon task's own call. Phase timers placed it in
+  the pad (`cupy.pad`, 0.115 s for the 500 x 1100 x 1100 single array in MATLAB's layout, 0.5 s in
+  a process's first call); the pad is now a few copies, before the background and the layout, so one array less is made. What is left, 0.11 s whether the pad copies the 1.2 GB uint16 data or the 2.4 GB single array, does not scale with the size: most likely the allocation of the padded array as a new block of CuPy's pool in a fresh process (inferred, not measured). In a large file's batches the pool's blocks are reused.
+- **GPU memory.** Measured with the real cuFFT plans of an A100 80 GB (plans only, through
+  `memory_need` and the decon's own plan path), batches of (512, 1024, 1024) with one axis of a size
+  whose largest prime factor is 17 to 53 (15 sizes, each axis, both methods):
+  - MATLAB's GPU loop (the default): the padded need is 0.80-1.28 times the unpadded one. The jumps
+    come from cuFFT's plan work areas at some sizes: 1064 padded to 1080 along z needs a 9.06 GB work
+    area where 1064 needs none (+28%); others drop it (1036, 1044, 1066 along y: -15 to -20%); the
+    sweep's median need ratio is 1.006 (the extra voxels). The work areas vary by GPU and cuFFT version.
+  - The half-spectrum path (`use_mex`): +0.3 to +3%.
+  - A batch read into GPU memory: the check counts the padded copy as new and the read tile on top,
+    where the unpadded call's data are the tile itself; that adds the tile's bytes (about 2 per voxel
+    for uint16; 6-11% in all on the half-spectrum path, a median of 7% on the loop path). The tile is
+    CuPy memory from the read stream's part of the pool: it is freed during the call (after the pad)
+    but stays cached in that stream's arena, which the decon's own allocations do not reuse. Measured
+    on a real GPU-read batch (256 x 1032 x 1066 padded to 256 x 1050 x 1080, an A100): CuPy's live
+    allocations peaked at the check's figure without the tile (OMW 10.75 GB on the loop path against
+    10.76, 7.28 against 7.28 on the half-spectrum path; RL 11.91 against 11.92), but the device's
+    (with the cached blocks) at 11.93, 7.86 and 13.09 GB, so the tile is still counted. On the loop
+    paths the device's peak is about one tile above the check, unpadded as well as padded: +0.58 GB
+    with `'none'` (rc2's code) and +0.61 GB with `'mirror'`.
+  - The real timepoint's batch, 767 x 1072 x 1143 padded to 768 x 1080 x 1152 (A100 80 GB, a batch read into GPU
+    memory): OMW on the loop path 29.6 GB instead of 34.8 (the unpadded plan's 7.5 GB work area goes),
+    on the half-spectrum path 25.8 instead of 23.5; RL 33.4 instead of 38.5 and 33.5 instead of 31.0:
+    about 50 GB left on an 80 GB GPU.
+  - So a block batch sized close to the GPU's memory under rc2 or MATLAB can fail with padding on:
+    there is no CPU fallback for block batches, and the batch is not made smaller. Its error gives
+    the padded and the unpadded need and the two remedies: `fft_padding='none'` (MATLAB's FFT
+    domain) or a smaller `batch_size`. Sizes without a prime factor above 13 are not padded: their
+    check is rc2's.
+- The padding itself (threads, on the host): 0.06 s and its crop 0.1 s for 500 x 1100 x 1100 on 24
+  cores.
+
+**RL and many iterations (the opt-in).** The same demo-made volumes, `'mirror'` against `'none'`, with each case's large-file border (half the PSF plus the
+erosion: 56 x 85 x 261 for the cell PSF) as the line between
+"near the ends" and "beyond the border" (what a batch keeps inside a large file). Changed voxels,
+mean and largest change (grey levels), relative L2 change; GPU (A100) results, the CPU's agree:
+
+| Data, method, iterations | near the ends | beyond the border | decon time, GPU / CPU |
+|---|---|---|---|
+| one file, OMW 2 | 2.8%, mean 0.038, max 54, 1.7e-2 | 0.005%, max 1, 2.8e-4 | (above) |
+| one file, RL 15 | 3.5%, mean 0.046, max 78, 1.9e-2 | 0.24%, mean 0.002, max 16, 1.9e-3 | 1.04 / 1.00 |
+| one file, RL 50 | 3.5%, mean 0.12, max 395, 4.4e-2 | 0.62%, mean 0.006, max 32, 1.9e-3 | 0.92 / 0.98 |
+| large file in place, RL 15 | 2.9%, mean 0.040, max 140, 2.0e-2 | 0.14%, mean 0.0014, max 23, 1.3e-3 | 0.63 / 0.76 |
+| large file in place, RL 50 | 2.6%, mean 0.10, max 543, 4.5e-2 | 0.48%, mean 0.005, max 70, 1.6e-3 | 0.62 / 0.83 |
+| large file in place, OMW 2 | 2.5%, mean 0.036, max 174, 2.2e-2 | 0.019%, mean 0.0002, max 11, 4.4e-4 | (above) |
+| for scale: RL 15, batch 512 against 1024, both `'none'` | 6.7%, mean 0.10, max 643, 4.2e-2 | 4.4%, mean 0.045, max 596, 8.4e-3 | |
+
+- With RL the change reaches past a batch's border, so the seams inside a large file change too:
+  at 15 iterations in 0.14% of those voxels (largest 23), at 50 in 0.48% (largest 70); a batch size of 512
+  instead of 1024 changes 4.4% of them (largest 596).
+- Single runs (one round each, beside another GPU job) for the large-file RL and OMW times; the
+  one-file rows 2 rounds.
+
+**The widefield and confocal demos (OMW, the demo's settings).**
+demo_widefield_and_confocal_deconvolution's decons (OMW; widefield 20 iterations, Wiener alpha
+0.02, OTF threshold 0.65, `hann_win_bounds` (0.8, 1.2); confocal 3 iterations, 0.004, 0.875;
+`skewed` true, background 100, on the CPU), `'mirror'` against `'none'`, "near" within 32 voxels of
+an end:
+
+| Volume (padded to), 99.9th percentile | region | changed | mean | max | relative L2 |
+|---|---|---|---|---|---|
+| widefield 501 x 571 x 501 (504 x 576 x 504), 1,573 | all | 49% | 4.0 | 47,599 | 1.8e-1 |
+| | near | 53% | 8.3 | 9,680 | 3.4e-1 |
+| | inside | 47% | 1.9 | 47,599 | 6.7e-2 |
+| confocal 231 x 551 x 551 (231 x 560 x 560: z not padded) | all | 2.0% | 0.073 | 1,414 | 2.0e-2 |
+| | near | 3.8% | 0.16 | 1,414 | 1.0e-1 |
+| | inside | 0.69% | 0.008 | 40 | 9.6e-4 |
+
+- **A 20-iteration widefield OMW changes about half its voxels** (relative L2 1.8e-1): the volume
+  has signal up to its ends and a PSF of a third of its size, and 20 OMW iterations there amplify any
+  change (this is the decon whose default-backend result is already outside record 0006, P3). In
+  the MIPs and slices side by side the two results look the same; the differences follow the
+  cell's structure, mostly at a tenth of the image's scale or less, but a few bright objects change
+  by the full scale or more: the |difference| MIP at the 99.9th percentile's scale shows a ring
+  and a spot inside the volume, and the largest change, 47,599 (30 times the 99.9th percentile of
+  1,573), is inside the volume.
+- **The confocal interior barely changes** (0.69% of voxels, by at most 40 of a 99.9th percentile of
+  1,086); its edges change more.
+- `fft_padding='none'` gives MATLAB's result for both.
+
+Not measured: the real timepoint again (no longer at hand when this implementation
+was measured), a B200, other GPU models' timings (the tests ran on a Titan V, a V100 and an A100).

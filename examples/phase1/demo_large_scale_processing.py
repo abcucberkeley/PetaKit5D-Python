@@ -60,6 +60,7 @@ def main() -> None:
             config_file="",
             gpu_config_file="",
             mcc_mode=False,
+            **_common.decon_kw(),
         )
     # MATLAB's demo also passes 'Reverse' and 'fixIter', which the wrapper does not use
 

@@ -255,7 +255,9 @@ def run_wrapper(
     link = _lower_case_link() if link_lower else contextlib.nullcontext()
     with _without_wrapper_psfs(lone), link, P.using(backend), warnings.catch_warnings():
         warnings.simplefilter("ignore")
-        matlab.XR_decon_data_wrapper(d + data, *a, **({"matlab_quirks": True} if quirks else {}))
+        matlab.XR_decon_data_wrapper(
+            d + data, *a, **({"matlab_quirks": True} if quirks else {}), fftPadding="none"
+        )
     return []
 
 
@@ -506,6 +508,7 @@ def run_block(d, frame_fn, xy, dz, *opts, backend, quirks=True, decon="decon/"):
             dz,
             *opts,
             matlab_quirks=quirks,
+            fftPadding="none",
         )
     return []
 
@@ -1310,7 +1313,7 @@ def test_a_lone_task_replaces_a_stale_cropped_omw_psf(tmp_path):
         matlab.XR_RLdeconFrame3D(
             stale + "data/" + FSN + ".tif", XY, DZ_PSF, "", "PSFfile", stale + "psf/PSF_CamA.tif",
             "dzPSF", DZ_PSF, "Background", BG, "EdgeErosion", 0, "parseCluster", False,
-            "DeconIter", 2, *_OMW_UPPER,
+            "DeconIter", 2, *_OMW_UPPER, "fftPadding", "none",  # (as run_wrapper's)
         )  # fmt: skip
     ids = [getattr(w.message, "identifier", "") for w in rec]
     assert ids.count("petakit5d:decon:stalePsf") == 1

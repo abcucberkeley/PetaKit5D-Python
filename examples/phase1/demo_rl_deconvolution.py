@@ -86,6 +86,7 @@ def main() -> None:
             skewed=True,
             decon_iter=2,
             **common,
+            **_common.decon_kw(),
         )
 
     with steps("Step 4.2: traditional (Biggs) RL decon, 30 iterations"):
@@ -95,6 +96,7 @@ def main() -> None:
             rl_method="simplified",
             decon_iter=30,
             **common,
+            **_common.decon_kw(),
         )
 
     with steps("Step 5: deskew/rotate the raw and deconvolved tiles"):
@@ -140,7 +142,7 @@ def main() -> None:
         psf = psf / np.asarray(msum(psf), dtype=psf.dtype)
 
     with steps("traditional (Biggs) RL decon, 30 iterations"):
-        rl_decon = decon_lucy(im, psf, 30, use_gpu=None).decon
+        rl_decon = decon_lucy(im, psf, 30, use_gpu=None, **_common.decon_kw()).decon
     _common.save_result(DEMO, "rl_decon", rl_decon)
 
     steps.skip("WB RL decon, 2 iterations", "the Wiener-Butterworth back projector is not ported")
@@ -148,7 +150,7 @@ def main() -> None:
     with steps("OMW back projector and RL decon, 2 iterations"):
         _common.otf_mask_figure(psf_fn, 0.88, True)
         bp = omw_backprojector(psf, 0.005, True, otf_cum_thresh=0.88, hann_win_bounds=(0.8, 1.0))
-        omw_decon = decon_lucy_omw(im, psf, bp.b_omw, 2, use_gpu=None).decon
+        omw_decon = decon_lucy_omw(im, psf, bp.b_omw, 2, use_gpu=None, **_common.decon_kw()).decon
     _common.save_result(DEMO, "b_omw", bp.b_omw)
     _common.save_result(DEMO, "omw_decon", omw_decon)
 

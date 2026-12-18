@@ -95,9 +95,29 @@ or NumPy the last bits can differ (double-precision FFTs on macOS by up to 5 ulp
 detection's Anderson-Darling statistics on Windows by up to 8.3e-13 relative):
 [platforms.md](../platforms.md).
 
-Some functions take two parameters MATLAB doesn't have (marked Python-only in `pk5d doc`):
-`num_threads`, the threads of the call, and `out`, an array to reuse for the result where a
-function is called frame after frame.
+Some functions take parameters MATLAB doesn't have (marked Python-only in `pk5d doc`), among them
+`num_threads`, the threads of the call, `out`, an array to reuse for the result where a function
+is called frame after frame, and the deconvolution's `fft_padding` (below).
+
+**The OMW deconvolution's FFTs are padded by default.** Every deconvolution function
+(`decon_dataset`, `decon_file`, the large-file functions, `rl_decon_file`, `decon_lucy`,
+`decon_lucy_omw`; CPU and GPU) takes the Python-only `fft_padding` (`'fftPadding'` in the
+MATLAB-name layer and on the command line). `'mirror'` pads the data at the high end of each axis
+whose size has a prime factor above 13 to the next size whose prime factors are 2, 3, 5 and 7, with
+their mirror image, runs the
+iterations on that size and crops the result back. It is the default for OMW (the lab's method);
+RL ('simplified', the wrappers' default method) keeps MATLAB's result unless you pass
+`fft_padding='mirror'`. The padded decon is faster on an A100 and on the CPU (by about 10% on
+average in a benchmark sweep), about even on a Titan V. Its GPU memory can be more or less than the unpadded call's
+(0.80-1.28 times on MATLAB's GPU loop, a few percent more on the half-spectrum path, plus the read
+tile for a batch read into GPU memory): a block batch sized close to the GPU's memory can fail,
+with an error that names `fft_padding='none'` and a smaller `batch_size` as the remedies. The result differs
+from MATLAB's near the data's ends: with OMW and 2 iterations by less than a change of the batch
+size does; with RL and many iterations by more, also at the seams between a large file's batches;
+with many iterations on data that have signal up to their ends throughout (the widefield demo's
+20-iteration OMW: about half the voxels, relative L2 0.18) (parity row DC2,
+[parity/decon.md](../parity/decon.md)). `'none'` gives MATLAB's result: pass it
+where results must match MATLAB's, for example to compare with results MATLAB made.
 
 Process pools (`multiprocessing`, `concurrent.futures.ProcessPoolExecutor`) can use the `fork`
 start method (Linux's default before Python 3.14) on Linux: the workers' kernels, reads and writes
