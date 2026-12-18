@@ -152,7 +152,21 @@ def _array(tmp_path, name="a.zarr", data=None, **kw):
 
 
 @pytest.mark.parametrize(
-    "case", ["native", "image", "single", "double", "matlab", "uint8", "2d", "small", "tif"]
+    "case",
+    [
+        "native",
+        "image",
+        "single",
+        "double",
+        "matlab",
+        "matlab image",
+        "matlab 2d",
+        "matlab uint8",
+        "uint8",
+        "2d",
+        "small",
+        "tif",
+    ],
 )
 def test_file_rule(tmp_path, monkeypatch, case):
     import cppzarr
@@ -163,16 +177,25 @@ def test_file_rule(tmp_path, monkeypatch, case):
     want = None
     if case == "native":
         io.write_zarr(im, fn)
-        want = (IM, "uint16", True)
+        want = (IM, "uint16", True, "zyx")
     elif case == "image":
         io.write_zarr(im[0], fn)
-        want = (IM[1:], "uint16", True)
+        want = (IM[1:], "uint16", True, "zyx")
     elif case in ("single", "double"):
         io.write_zarr(im.astype({"single": np.float32, "double": np.float64}[case]), fn)
-        want = (IM, {"single": "float32", "double": "float64"}[case], True)
+        want = (IM, {"single": "float32", "double": "float64"}[case], True, "zyx")
     elif case == "matlab":
-        # (MATLAB's layout: order F, [ny, nx, nz])
+        # (MATLAB's layout: order F, [ny, nx, nz]; read on the GPU and transposed there)
         cppzarr.write_zarr(fn, np.asfortranarray(np.moveaxis(im, 0, -1)), order="F")
+        want = (IM, "uint16", True, "yxz")
+    elif case == "matlab image":
+        # ([ny, nx, 1]: an image, as io.read_zarr returns it)
+        cppzarr.write_zarr(fn, np.asfortranarray(np.moveaxis(im[:1], 0, -1)), order="F")
+        want = (IM[1:], "uint16", True, "yxz")
+    elif case == "matlab 2d":
+        cppzarr.write_zarr(fn, np.asfortranarray(im[0]), order="F")
+    elif case == "matlab uint8":
+        H.write_matlab_zarr(fn, im.astype(np.uint8))
     elif case == "uint8":
         io.write_zarr(im.astype(np.uint8), fn)
     elif case == "2d":
@@ -184,6 +207,19 @@ def test_file_rule(tmp_path, monkeypatch, case):
         fn = str(tmp_path / "a.tif")
         H.write_tiff(fn, im)
     assert gzarr._file_rule(fn) == want
+
+
+def test_matlab_layout_planes_wider_than_the_transposes_grid_go_to_the_cpu(tmp_path, monkeypatch):
+    """a MATLAB-layout array whose planes have more than 65535 x 32 columns: that file's CPU read
+    (the transpose's grid), never the process's MATLAB-layout reads off"""
+    import cppzarr
+
+    monkeypatch.setattr(gzarr, "_MIN_BYTES", 0)
+    for nx, want in ((32 * gzarr._GRID_MAX, True), (32 * gzarr._GRID_MAX + 1, False)):
+        fn = str(tmp_path / f"w{nx}.zarr")
+        cppzarr.create_zarr(fn, [2, nx, 3], "uint16", chunks=[2, 4096, 3], order="F")
+        assert (gzarr._file_rule(fn) is not None) == want, nx
+    assert gzarr._swap_off == ""
 
 
 def test_uncompressed_arrays_are_marked(tmp_path):
@@ -370,22 +406,125 @@ def test_nvcomp_rule(tmp_path, monkeypatch, capsys, semantics, nvcomp, compresse
             gzarr.read_tile(fns[0])
 
 
-@pytest.mark.parametrize("case", ["off", "no gpu", "matlab", "small"])
+@pytest.mark.parametrize("case", ["off", "no gpu", "small"])
 def test_read_tile_leaves_arrays_outside_the_rule_to_the_cpu(tmp_path, monkeypatch, case):
-    import cppzarr
-
     log = _gpu_read_stand_ins(monkeypatch)
     fn = _array(tmp_path)
     if case == "no gpu":
         monkeypatch.setattr(gzarr, "_select", lambda: False)
-    if case == "matlab":
-        fn = str(tmp_path / "m.zarr")
-        cppzarr.write_zarr(fn, np.asfortranarray(np.moveaxis(H.frame(1), 0, -1)), order="F")
     if case == "small":
         monkeypatch.setattr(gzarr, "_MIN_BYTES", 1 << 40)
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "off" if case == "off" else "required")
     assert gzarr.read_tile(fn) is None
     assert log.gpu == 0
+
+
+def _swap_stand_in(monkeypatch, fail=None):
+    """gpu.zarr.swap_planes on FakeArrays (raising ``fail``), its calls counted"""
+    calls = []
+
+    def swap(cp, src, stream=None):
+        calls.append(src.shape)
+        if fail is not None:
+            raise fail
+        return H.FakeArray(np.ascontiguousarray(np.swapaxes(src.a, 1, 2)))
+
+    monkeypatch.setattr(gzarr, "swap_planes", swap)
+    return calls
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+@pytest.mark.parametrize(
+    "box", [None, (0, 0, 0, *IM), (3, 5, 7, 21, 33, 30), (4, 0, 0, 5, 40, 36)], ids=str
+)
+def test_matlab_layout_read_stand_in_equals_the_cpu_read(tmp_path, monkeypatch, ahead, box):
+    """an array in MATLAB's layout: cpp-zarr's read in order F into the Fortran view of a C
+    (z, x, y) buffer, the planes turned around after it: io.read_zarr's values, shape and box"""
+    log = _gpu_read_stand_ins(monkeypatch)
+    calls = _swap_stand_in(monkeypatch)
+    im = H.frame(1)
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", im, (8, 16, 16))
+    t = gzarr.read_tile(fn, ahead=ahead) if box is None else gzarr.read_box(fn, box, ahead=ahead)
+    ref = io.read_zarr(fn, input_bbox=box)
+    assert t is not None and log.gpu == 1 and t.ahead == ahead
+    b = box or (0, 0, 0, *IM)
+    assert calls == [(b[3] - b[0], b[5] - b[2], b[4] - b[1])]
+    assert log.outs[0].shape == (b[4] - b[1], b[5] - b[2], b[3] - b[0])  # (the Fortran view)
+    assert t.shape == ref.shape and t.dtype == ref.dtype
+    assert t.to_host().tobytes() == ref.tobytes()
+
+
+def test_matlab_layout_image_is_an_image(tmp_path, monkeypatch):
+    _gpu_read_stand_ins(monkeypatch)
+    _swap_stand_in(monkeypatch)
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", H.frame(1)[:1])
+    t = gzarr.read_tile(fn)
+    ref = io.read_zarr(fn)
+    assert t.shape == ref.shape == IM[1:]
+    assert t.to_host().tobytes() == ref.tobytes()
+
+
+def test_matlab_layout_transpose_out_of_memory_reads_on_the_cpu(tmp_path, monkeypatch):
+    """no GPU memory for the transposed tile: the CPU read, not sticky; required raises"""
+    log = _gpu_read_stand_ins(monkeypatch)
+    calls = _swap_stand_in(monkeypatch, fail=H.FakeOOM("out of memory to allocate"))
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", H.frame(1))
+    assert gzarr.read_tile(fn) is None and gzarr.read_tile(fn) is None
+    assert log.gpu == 2 and len(calls) == 2 and gzarr._swap_off == "" and gio._lost == []
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "required")
+    with pytest.raises(gzarr.GPUZarrReadError, match="no GPU memory for the transposed tile"):
+        gzarr.read_tile(fn)
+
+
+def test_matlab_layout_transpose_failure_turns_the_layout_off(tmp_path, monkeypatch, capsys):
+    """a failed transpose (its kernel's compile or launch): MATLAB-layout arrays are read on the
+    CPU for the process (one line), native arrays still on the GPU; required raises"""
+    log = _gpu_read_stand_ins(monkeypatch)
+    calls = _swap_stand_in(monkeypatch, fail=RuntimeError("NVRTC_ERROR_COMPILATION"))
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", H.frame(1))
+    assert gzarr.read_tile(fn) is None and log.gpu == 1 and len(calls) == 1
+    assert "NVRTC_ERROR_COMPILATION" in gzarr._swap_off and gzarr._off == ""
+    out = capsys.readouterr().out
+    assert out.count("MATLAB's layout are read on the CPU") == 1
+    assert gzarr.read_tile(fn) is None and log.gpu == 1  # (no GPU call any more)
+    assert gzarr.read_tile(_array(tmp_path)) is not None and log.gpu == 2
+    assert capsys.readouterr().out == ""
+    monkeypatch.setattr(gzarr, "_swap_off", "")
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "required")
+    with pytest.raises(gzarr.GPUZarrReadError, match="GPU transpose of MATLAB's layout failed"):
+        gzarr.read_tile(fn)
+
+
+@pytest.mark.parametrize("ahead", [False, True])
+def test_matlab_layout_failed_read_keeps_its_buffer(tmp_path, monkeypatch, ahead):
+    """a failed read whose work may still run keeps the C buffer it read into (the Fortran
+    view's memory), and nothing is transposed"""
+    import gc
+
+    log = _gpu_read_stand_ins(
+        monkeypatch, fail=RuntimeError("The GPU did not finish decompressing within 30 s")
+    )
+    calls = _swap_stand_in(monkeypatch)
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", H.frame(1))
+    assert gzarr.read_tile(fn, ahead=ahead) is None
+    gc.collect()
+    assert len(gio._lost) == 1 and calls == []
+    assert gio._lost[0].shape == (IM[0], IM[2], IM[1])  # (the buffer, (z, x, y))
+    assert np.shares_memory(gio._lost[0].a, log.outs[0].a)
+
+
+@pytest.mark.parametrize("method", ["omw", "simplified"])
+def test_matlab_layout_tile_goes_to_the_decon(tmp_path, monkeypatch, method):
+    """rl_decon_file of a MATLAB-layout zarr: one GPU read, the CPU read's result"""
+    (fn,) = H.make(tmp_path)
+    mfn = H.write_matlab_zarr(tmp_path / "data" / "m.zarr", io.read_zarr(fn))
+    H.rl_decon_file(mfn, str(tmp_path / "cpu" / "t.tif"), tmp_path, rl_method=method, use_gpu=False)
+    log = _gpu_read_stand_ins(monkeypatch)
+    calls = _swap_stand_in(monkeypatch)
+    rl.clear_otf_cache()
+    H.rl_decon_file(mfn, str(tmp_path / "gpu" / "t.tif"), tmp_path, rl_method=method, use_gpu=None)
+    assert log.gpu == 1 and len(calls) == 1
+    H.compare_trees(str(tmp_path / "cpu"), str(tmp_path / "gpu"))
 
 
 @pytest.mark.parametrize("ahead", [False, True])
@@ -900,11 +1039,97 @@ def test_gpu_read_of_other_arrays(gpu, tmp_path, variant):
 
 
 @pytest.mark.gpu
-def test_arrays_in_matlabs_layout_go_to_the_cpu(gpu, tmp_path):
-    import cppzarr
+@pytest.mark.parametrize("cls", ["uint16", "single", "double"])
+@pytest.mark.parametrize(
+    "shape", [(37, 70, 53), (1, 70, 53), (5, 33, 1), (3, 1, 29)], ids=["3d", "image", "x1", "y1"]
+)
+@pytest.mark.parametrize("chunks", [(16, 32, 32), (37, 35, 53), (10, 64, 20), (7, 13, 11)])
+def test_gpu_read_of_matlab_layout_equals_the_cpu_read(gpu, tmp_path, cls, shape, chunks):
+    """arrays in MATLAB's layout ([ny, nx, nz], order F, as MATLAB writes them): read in order F
+    on the GPU and transposed there, the CPU read's bits; chunks that divide the array and that
+    don't, odd sizes"""
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", _data(cls, shape), chunks)
+    _check_tile(fn)
 
-    fn = str(tmp_path / "m.zarr")
-    cppzarr.write_zarr(fn, np.asfortranarray(np.moveaxis(H.frame(1), 0, -1)), order="F")
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("cls", ["uint16", "single", "double"])
+@pytest.mark.parametrize(
+    "box",
+    [
+        (0, 0, 0, 37, 70, 53),
+        (5, 7, 3, 31, 61, 50),
+        (16, 32, 32, 32, 64, 48),
+        (9, 0, 0, 10, 70, 53),
+        (0, 31, 0, 37, 33, 53),
+        (36, 69, 52, 37, 70, 53),
+    ],
+    ids=str,
+)
+@pytest.mark.parametrize("ahead", [False, True])
+def test_gpu_box_read_of_matlab_layout_equals_the_cpu_read(gpu, tmp_path, cls, box, ahead):
+    """boxes of a MATLAB-layout array (the block tasks' batches): inside chunks, across chunk
+    edges, one plane, one row, one voxel; on the read stream and on the read-ahead's"""
+    cp = gpu
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", _data(cls, (37, 70, 53)), (16, 32, 32))
+    t = gzarr.read_box(fn, box, ahead=ahead)
+    ref = io.read_zarr(fn, input_bbox=box)
+    assert t is not None and t.shape == ref.shape and t.dtype == ref.dtype
+    if not ahead:
+        cp.cuda.get_current_stream().synchronize()
+    assert t.to_host().tobytes() == ref.tobytes()
+
+
+@pytest.mark.gpu
+def test_gpu_read_of_matlab_layout_v3_and_dot_separator(gpu, tmp_path):
+    """MATLAB-layout arrays of Zarr v3 (the transpose codec) and with '.'-named chunk files"""
+    im = _data("uint16", (21, 45, 38))
+    for k, kw in enumerate(({"zarr_format": 3}, {"dimension_separator": "."})):
+        fn = H.write_matlab_zarr(tmp_path / f"m{k}.zarr", im, (8, 16, 16), **kw)
+        _check_tile(fn)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("cls", [np.float32, np.float64])
+@pytest.mark.parametrize("method", ["omw", "simplified"])
+def test_zeros_and_nan_tile_is_not_deconvolved_on_the_gpu(gpu, tmp_path, monkeypatch, cls, method):
+    """MATLAB's any ignores NaN: a tile of zeros and NaN read into GPU memory is returned as it
+    is (the GPU all-zero check), as the CPU decon and MATLAB's RLdecon return it; the result has
+    the input's NaN bits in place"""
+    from petakit5d.core.dtypes import NAN
+
+    (fn,) = H.make(tmp_path)  # (the PSF)
+    a = np.zeros((40, 96, 88), cls)
+    a[7, 11, 13] = NAN
+    mfn = H.write_matlab_zarr(tmp_path / "data" / "nan.zarr", a, (16, 32, 32))
+    reads = _gpu_reads(monkeypatch)
+    out = {}
+    for name, use_gpu in (("gpu", True), ("cpu", False)):
+        rl.clear_otf_cache()
+        o = str(tmp_path / name / "nan.zarr")
+        H.rl_decon_file(mfn, o, tmp_path, rl_method=method, use_gpu=use_gpu, save_16bit=False,
+                        save_zarr=True)  # fmt: skip
+        out[name] = io.read_zarr(o)
+    assert reads[0] == 1
+    assert out["gpu"].dtype == out["cpu"].dtype and out["gpu"].tobytes() == out["cpu"].tobytes()
+    r = out["gpu"]
+    assert np.isnan(r[7, 11, 13]) and np.count_nonzero(r) == 1  # (as it was, not deconvolved)
+
+
+@pytest.mark.gpu
+def test_matlab_layout_transpose_of_wide_planes_and_many_planes(gpu):
+    """the transpose kernel past one block row and past the grid's plane axis (a stride loop)"""
+    cp = gpu
+    for shape, cls in (((3, 2100, 37), np.uint16), ((70000, 2, 3), np.float64)):
+        a = np.random.default_rng(1).integers(0, 65535, shape).astype(cls)
+        got = gzarr.swap_planes(cp, cp.asarray(a))
+        cp.cuda.get_current_stream().synchronize()
+        assert got.get().tobytes() == np.ascontiguousarray(np.swapaxes(a, 1, 2)).tobytes()
+
+
+@pytest.mark.gpu
+def test_arrays_in_matlabs_layout_of_other_classes_go_to_the_cpu(gpu, tmp_path):
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", H.frame(1).astype(np.uint8))
     assert gzarr.read_tile(fn) is None
 
 
@@ -935,6 +1160,69 @@ def test_decon_file_of_zarr_files_off_and_required(gpu, tmp_path, monkeypatch, c
     assert out["off"] == 0
     assert out["read"] == n, out
     assert H.compare_trees(str(tmp_path / "off"), str(tmp_path / "read"), zarr_bytes=True) >= n
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("config", list(H.CONFIGS))
+def test_decon_file_of_matlab_layout_zarr_off_and_required(gpu, tmp_path, monkeypatch, config):
+    """zarr inputs in MATLAB's layout: the same files with the switch off and required (``read``,
+    as above); every file read on the GPU once (the next one by the read-ahead)"""
+    fns, n, kw = H.config_setup(monkeypatch, tmp_path, config, ext=".mzarr")
+    from petakit5d.io.imagesize import zarr_layout, zarr_meta
+
+    assert zarr_layout(zarr_meta(fns[0])) == "yxz"
+    reads = _gpu_reads(monkeypatch)
+    out = {}
+    for m in ("off", "read"):
+        monkeypatch.setenv("PETAKIT5D_GPU_IO", m)
+        rl.clear_otf_cache()
+        before = reads[0]
+        H.decon_file(fns, str(tmp_path / m), str(tmp_path), gpu_job=True, **kw)
+        out[m] = reads[0] - before
+    assert out["off"] == 0
+    assert out["read"] == n, out
+    assert H.compare_trees(str(tmp_path / "off"), str(tmp_path / "read"), zarr_bytes=True) >= n
+
+
+_SPIN = r"""
+extern "C" __global__ void gr1_spin(long long cycles) {
+    long long t0 = clock64();
+    while (clock64() - t0 < cycles) {
+    }
+}
+"""
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("ahead", [True, False])
+def test_read_ahead_of_matlab_layout_is_whole_when_handed_over(gpu, tmp_path, monkeypatch, ahead):
+    """the read-ahead's tile of a MATLAB-layout array is whole when read_tile returns (the next
+    file's decon uses it on another stream): a ~50 ms kernel queued on the read's stream before
+    the transpose, and the stream is done at the return; a read at a file's start leaves the
+    ordering to the decon's stream (an event) and returns at once"""
+    cp = gpu
+    fn = H.write_matlab_zarr(tmp_path / "m.zarr", _data("uint16", (37, 70, 53)), (16, 32, 32))
+    spin = cp.RawKernel(_SPIN, "gr1_spin")
+    hz = cp.cuda.Device().attributes["ClockRate"] * 1000
+    real = gzarr.swap_planes
+    seen = {}
+
+    def slow(cp_, src, stream=None):
+        spin((1,), (1,), (np.int64(hz // 20),), stream=stream)
+        seen["stream"] = stream
+        return real(cp_, src, stream)
+
+    # (compiled first: the transpose's module and the spin kernel)
+    assert gzarr.read_tile(fn) is not None
+    spin((1,), (1,), (np.int64(1),))
+    cp.cuda.Device().synchronize()
+    monkeypatch.setattr(gzarr, "swap_planes", slow)
+    t = gzarr.read_tile(fn, ahead=ahead)
+    done = seen["stream"].done
+    assert t is not None and t.ahead == ahead
+    assert done if ahead else not done
+    cp.cuda.get_current_stream().synchronize()
+    assert t.to_host().tobytes() == io.read_zarr(fn).tobytes()
 
 
 @pytest.mark.gpu

@@ -246,19 +246,43 @@ def _flip_z(a: np.ndarray, own: bool) -> np.ndarray:
     return a
 
 
+_ANY_HEAD = 1 << 16  # the host check's first piece (a usual tile answers at once)
+_ANY_STEP = 1 << 20  # its later pieces, at most (in the CPU's caches; few calls per GB)
+
+
+def _any_piece(p: np.ndarray) -> bool:
+    """MATLAB's ``any`` of a piece: nonzero and not NaN (MATLAB's ``any`` ignores NaN; a complex
+    element with a NaN part is NaN); temporaries of the piece's size only"""
+    if p.dtype.kind in "fc":
+        with np.errstate(invalid="ignore"):  # (NumPy warns on complex NaN compared)
+            return bool(np.logical_and(p != 0, p == p).any())
+    return bool(p.any())
+
+
 def _any_nonzero(a: np.ndarray) -> bool:
-    """MATLAB's ``any(a, 'all')`` (NaN counts): the first plane first"""
+    """MATLAB's ``any(a, 'all')``: subnormals and Inf count; -0 and NaN don't (MATLAB ignores
+    NaN, so data of zeros and NaN are not deconvolved, as in MATLAB). On the GPU for a tile there;
+    on the host by pieces in memory order, the first 65536 elements first and then growing
+    pieces, returning at the first nonzero piece, with no full-size temporary"""
     if is_tile(a):
         from petakit5d.gpu import io as gpu_io
 
         return gpu_io.any_nonzero(a._a)
     if a.size == 0:
         return False
-    flat = a.reshape(-1)
-    head = flat[: min(flat.size, 1 << 16)]
-    if np.any(head != 0):
-        return True
-    return bool(np.any(a != 0))
+    if not (a.flags.c_contiguous or a.flags.f_contiguous):
+        # (a view: slabs of its first axis of about _ANY_STEP elements, never a copy of the whole)
+        step = max(1, _ANY_STEP // max(1, a.size // a.shape[0]))
+        return any(_any_piece(a[k : k + step]) for k in range(0, a.shape[0], step))
+    flat = a.ravel(order="K")  # (a view: its elements in memory order)
+    n = flat.size
+    k, step = 0, _ANY_HEAD
+    while k < n:
+        if _any_piece(flat[k : k + step]):
+            return True
+        k += step
+        step = min(2 * step, _ANY_STEP)
+    return False
 
 
 def _single(a: np.ndarray, threads: int) -> np.ndarray:

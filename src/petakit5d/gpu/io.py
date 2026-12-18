@@ -597,35 +597,46 @@ def retire(a: Any) -> None:
 
 # The all-zero check of a tile in GPU memory (``any_nonzero``): a kernel over a grid of blocks,
 # each thread looking at the elements' bits (viewed as unsigned integers of their size, the sign
-# bit masked for floating-point classes) along a grid-stride loop and setting a 4-byte flag. It
-# was a cp.ReductionKernel to one value, which CuPy runs in a single block: 0.45 s for the demo
-# tile (500 x 1800 x 512 uint16) on an A100, against 1.5 ms over a grid (2026-12-09).
+# bit masked for floating-point classes) along a grid-stride loop and setting a 4-byte flag. An
+# element counts when its masked bits are not 0 and not above those of Inf (a NaN's are, since
+# 2026-12-17: MATLAB's ``any`` ignores NaN). A complex element is a pair of parts (``P`` 2): it
+# counts when a part is nonzero and neither part is NaN, as MATLAB's. It was a
+# cp.ReductionKernel to one value, which CuPy runs in a single block: 0.45 s for the demo tile
+# (500 x 1800 x 512 uint16) on an A100, against 1.5 ms over a grid (2026-12-09).
 # Compiled by gpu.kernels as the decon's kernels are (no CuPy-generated kernel). Contiguous
 # arrays (C or F order) go through ``pk5d_any_bits`` as one run of elements; other views through
 # ``pk5d_any_bits3``, by their strides (up to 3 axes a launch; more axes loop on the host), so no
 # view is copied.
 _ANY_SOURCE = r"""
-template <typename U>
-__global__ void pk5d_any_bits(const U* x, long long n, U m, int* flag) {
+template <typename U, int P>
+__device__ __forceinline__ bool pk5d_any_counts(const U* e, U m, U lim) {
+    U a = e[0] & m;
+    if (P == 1) return a != 0 && a <= lim;
+    U b = e[1] & m;
+    return (a != 0 || b != 0) && a <= lim && b <= lim;
+}
+
+template <typename U, int P>
+__global__ void pk5d_any_bits(const U* x, long long n, U m, U lim, int* flag) {
     long long stride = (long long)gridDim.x * blockDim.x;
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
-        if (x[i] & m) {
+        if (pk5d_any_counts<U, P>(x + P * i, m, lim)) {
             *flag = 1;
             return;
         }
     }
 }
 
-template <typename U>
+template <typename U, int P>
 __global__ void pk5d_any_bits3(const U* x, long long n1, long long n2, long long n,
-                               long long s0, long long s1, long long s2, U m, int* flag) {
+                               long long s0, long long s1, long long s2, U m, U lim, int* flag) {
     long long stride = (long long)gridDim.x * blockDim.x;
     for (long long i = (long long)blockIdx.x * blockDim.x + threadIdx.x; i < n; i += stride) {
         long long i2 = i % n2;
         long long t = i / n2;
         long long i1 = t % n1;
         long long i0 = t / n1;
-        if (x[i0 * s0 + i1 * s1 + i2 * s2] & m) {
+        if (pk5d_any_counts<U, P>(x + P * (i0 * s0 + i1 * s1 + i2 * s2), m, lim)) {
             *flag = 1;
             return;
         }
@@ -634,11 +645,15 @@ __global__ void pk5d_any_bits3(const U* x, long long n1, long long n2, long long
 """
 _ANY_TYPES = {1: "unsigned char", 2: "unsigned short", 4: "unsigned int", 8: "unsigned long long"}
 _ANY_NAMES = tuple(
-    f"{k}<{t}>" for k in ("pk5d_any_bits", "pk5d_any_bits3") for t in _ANY_TYPES.values()
+    f"{k}<{t}, {p}>"
+    for k in ("pk5d_any_bits", "pk5d_any_bits3")
+    for t in _ANY_TYPES.values()
+    for p in (1, 2)
 )
 _ANY_THREADS = 256
 _ANY_MAX_BLOCKS = 8192  # (2 M threads: every SM of the largest GPUs busy; grid-stride beyond)
 _ANY_HEAD = 1 << 16  # the first elements, checked first (a usual tile answers at once)
+_ANY_INF = {2: 0x7C00, 4: 0x7F800000, 8: 0x7FF0000000000000}  # (Inf's bits, by part size)
 _any_modules: dict[int, Any] = {}
 
 
@@ -647,12 +662,25 @@ def _any_grid(n: int) -> int:
     return int(max(1, min(-(-int(n) // _ANY_THREADS), _ANY_MAX_BLOCKS)))
 
 
+def _any_part(dtype: Any) -> tuple[int, bool]:
+    """(the bytes of one part of an element, floating point): a complex class has two parts"""
+    k = int(dtype.itemsize)
+    return (k // 2, True) if dtype.kind == "c" else (k, dtype.kind == "f")
+
+
 def _any_mask(dtype: Any) -> int:
-    """the bits that make an element of ``dtype`` nonzero: all of them, but a floating-point
-    class's sign bit (-0 is zero; NaN, Inf and subnormals are not)"""
-    n = 8 * dtype.itemsize
-    full = (1 << n) - 1
-    return full >> 1 if dtype.kind == "f" else full
+    """the bits that make a part of an element of ``dtype`` nonzero: all of them, but a
+    floating-point class's sign bit (-0 is zero; NaN, Inf and subnormals are not)"""
+    k, fp = _any_part(dtype)
+    full = (1 << (8 * k)) - 1
+    return full >> 1 if fp else full
+
+
+def _any_lim(dtype: Any) -> int:
+    """the largest masked part that counts: Inf's bits for a floating-point class (above them,
+    NaN, which MATLAB's ``any`` ignores), all bits for the others"""
+    k, fp = _any_part(dtype)
+    return _ANY_INF[k] if fp else _any_mask(dtype)
 
 
 def _any_module() -> Any:
@@ -675,26 +703,26 @@ def _any_bits(a: Any) -> bool:
     import numpy as np
 
     cp = cupy()
-    if a.dtype.kind == "c":
-        return _any_bits(a.real) or _any_bits(a.imag)
-    k = int(a.dtype.itemsize)
+    k, _ = _any_part(a.dtype)
     if k not in _ANY_TYPES:
         raise TypeError(f"no all-zero check for GPU arrays of class {a.dtype}")
+    pairs = 2 if a.dtype.kind == "c" else 1
     ut = {1: np.uint8, 2: np.uint16, 4: np.uint32, 8: np.uint64}[k]
-    mask = ut(_any_mask(a.dtype))
+    mask, lim = ut(_any_mask(a.dtype)), ut(_any_lim(a.dtype))
     m = _any_module()
     flag = cp.zeros(1, dtype=cp.int32)
     n = int(a.size)
     if a.flags.c_contiguous or a.flags.f_contiguous:
-        fn = m[f"pk5d_any_bits<{_ANY_TYPES[k]}>"]
+        fn = m[f"pk5d_any_bits<{_ANY_TYPES[k]}, {pairs}>"]
         head = min(n, _ANY_HEAD)
         if head < n:
-            fn(_any_grid(head), _ANY_THREADS, (a, np.int64(head), mask, flag))
+            fn(_any_grid(head), _ANY_THREADS, (a, np.int64(head), mask, lim, flag))
             if int(flag[0]):
                 return True
-        fn(_any_grid(n), _ANY_THREADS, (a, np.int64(n), mask, flag))
+        fn(_any_grid(n), _ANY_THREADS, (a, np.int64(n), mask, lim, flag))
         return bool(int(flag[0]))
-    fn = m[f"pk5d_any_bits3<{_ANY_TYPES[k]}>"]
+    fn = m[f"pk5d_any_bits3<{_ANY_TYPES[k]}, {pairs}>"]
+    k = int(a.dtype.itemsize)  # (strides in whole elements; a complex element is 2 parts)
     if any(s % k for s in a.strides):
         # (strides that aren't whole elements: a view this check can't walk; a copy)
         return _any_bits(cp.ascontiguousarray(a))
@@ -703,7 +731,7 @@ def _any_bits(a: Any) -> bool:
         st = (0,) * (3 - sub.ndim) + tuple(int(s) // k for s in sub.strides)
         nn = shape[0] * shape[1] * shape[2]
         args = (sub, np.int64(shape[1]), np.int64(shape[2]), np.int64(nn))
-        fn(_any_grid(nn), _ANY_THREADS, (*args, *(np.int64(s) for s in st), mask, flag))
+        fn(_any_grid(nn), _ANY_THREADS, (*args, *(np.int64(s) for s in st), mask, lim, flag))
         if int(flag[0]):
             return True
     return False
@@ -720,15 +748,14 @@ def _any_views3(a: Any) -> Any:
 
 
 def _any_host_bits(h: Any) -> bool:
+    """MATLAB's ``any(h, 'all')`` of a host piece: nonzero and not NaN (a complex element with a
+    NaN part is NaN)"""
     import numpy as np
 
-    if h.dtype.kind == "c":
-        return _any_host_bits(h.real) or _any_host_bits(h.imag)
-    if h.dtype.kind != "f":
-        return bool(np.any(h != 0))
-    ut = {2: np.uint16, 4: np.uint32, 8: np.uint64}[h.dtype.itemsize]
-    bits = np.ascontiguousarray(h).view(ut)
-    return bool(np.any(bits & ut(_any_mask(h.dtype))))
+    if h.dtype.kind in "fc":
+        with np.errstate(invalid="ignore"):  # (NumPy warns on complex NaN compared)
+            return bool(np.logical_and(h != 0, h == h).any())
+    return bool(np.any(h != 0))
 
 
 def _any_host(a: Any) -> bool:
@@ -747,8 +774,9 @@ def _any_host(a: Any) -> bool:
 
 
 def any_nonzero(a: Any) -> bool:
-    """MATLAB's ``any(a, 'all')`` of a GPU array (NaN and subnormals count, -0 doesn't): on the
-    bits (CuPy's kernels flush subnormals to zero), by a kernel over a grid of blocks with no
+    """MATLAB's ``any(a, 'all')`` of a GPU array (subnormals and Inf count; -0 and NaN, which
+    MATLAB's ``any`` ignores, don't; a complex element with a NaN part is NaN): on the bits
+    (CuPy's kernels flush subnormals to zero), by a kernel over a grid of blocks with no
     full-size temporary (a 4-byte flag). Out of GPU memory, the libraries' buffers and the
     pool's cached blocks are given back and it is tried once more, then it is done by pieces on
     the host: never a failed task."""
@@ -792,16 +820,22 @@ def releases_after(fn: Any) -> Any:
                 _depth -= 1
                 outer, read = _depth == 0, _reads != start
             if outer and read:
-                release()
+                release(call_end=True)
+            elif outer and not _forked:
+                # (no GPU read or write: nothing to give back, but the write rule counts the call)
+                from petakit5d.gpu import io_rule
+
+                io_rule.call_ended()
 
     return call
 
 
-def release() -> bool:
+def release(call_end: bool = False) -> bool:
     """Give back the GPU and pinned memory cpp-tiff and cpp-zarr keep for GPU reads and writes
     (cpp-tiff's when it is loaded and has the call, cpp-zarr's when its GPU path was entered in
     this process; never in a forked child); True if one was asked to. Starts nothing (no CUDA
-    without a GPU read or write before)."""
+    without a GPU read or write before). ``call_end``: the release at an outermost decon call's
+    end, the one the write rule times and counts (``gpu.io_rule``)."""
     if _forked:
         return False
     from petakit5d.gpu import io_rule
@@ -820,7 +854,7 @@ def release() -> bool:
             continue
         # (the write rule: the next GPU write pays the library's set-up again; the release's
         # time is part of the one-time cost of a call that wrote from GPU memory)
-        io_rule.released(name, time.perf_counter() - t0)
+        io_rule.released(name, time.perf_counter() - t0, call_end)
         asked = True
     return asked
 

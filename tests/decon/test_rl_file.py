@@ -373,6 +373,32 @@ CASES += file_cases(
     ],
 )
 CASES += file_cases("file.zero_data", [], root=make_root(data=lambda: np.zeros(IM, np.uint16)))
+
+
+def _zeros_and_nan(cls):
+    """zeros of class cls with one NaN (MATLAB's bits): MATLAB's any(..., 'all') ignores NaN, so
+    RLdecon returns the data undeconvolved"""
+    from petakit5d.core.dtypes import NAN
+
+    a = np.zeros(IM, cls)
+    a[7, 11, 13] = NAN
+    return a
+
+
+CASES += file_cases(
+    "file.nan_data_single",
+    ["save16bit", False],
+    root=make_root(data=lambda: _zeros_and_nan(np.float32)),
+    single=True,
+)
+CASES += file_cases(
+    "file.nan_data_double",
+    ["save16bit", False, "saveZarr", True],
+    root=make_root(data=lambda: _zeros_and_nan(np.float64), zarr_input=True),
+    name=FSN + ".zarr",
+    out="out/" + FSN + ".zarr",
+    single=True,
+)
 CASES += file_cases(
     "file.original_zero_iter",
     [],

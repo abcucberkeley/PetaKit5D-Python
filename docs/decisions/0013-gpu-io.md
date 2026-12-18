@@ -5,7 +5,9 @@ by default, zarr results are written from GPU memory by default with `PETAKIT5D_
 the CPU writer's bytes, and the block tasks of large files are in the same release; and of
 2026-12-09: `auto` decides each write from the process's own timings, the new value `on` writes
 from GPU memory wherever the rules hold, cpp-zarr's GPUDirect Storage default is kept with a guard
-on the reads, section 10). In 1.0.0rc2, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on
+on the reads, section 10); extended on 2026-12-17 (section 11: zarr arrays in MATLAB's layout read
+on the GPU too, the host's all-zero check by pieces, the all-zero checks with MATLAB's NaN rule, and
+the write rule's one-time cost from its lower timings, capped and aging out). In 1.0.0rc2, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on
 1.8.2 and 1.8.4; the lock file has cpp-tiff 1.9.1 since 2026-12-10, whose GPU changes need none
 of the port's code: [release.md](../release.md), checklist item 1). Measured on NVIDIA Titan V
 (compute capability 7.0), A100 (8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15
@@ -69,8 +71,9 @@ single copy, and there is little to gain.
 ### 3. The rules
 
 - **Reads:** Linux; not a forked child; the library has the GPU API; tiff: one sample, uint16,
-  single or double, not an ImageJ hyperstack; zarr: the native layout (`(z, y, x)`, order C),
-  uint16, single or double, 3D (an image stored `[1, ny, nx]` comes back `(ny, nx)`), and nvCOMP
+  single or double, not an ImageJ hyperstack; zarr: the native layout (`(z, y, x)`, order C) or,
+  since 2026-12-17, MATLAB's (`[ny, nx, nz]`, order F: section 11), uint16, single or double, 3D
+  (an image stored `[1, ny, nx]` or `[ny, nx, 1]` comes back `(ny, nx)`), and nvCOMP
   loaded or the array uncompressed; the decon's GPU selected (`gpu.device.select_device`) with
   compute capability 7.0 or more, and `gpu_available()` true (asked once per process, after the
   selection, since it starts CUDA).
@@ -168,7 +171,8 @@ single copy, and there is little to gain.
   with a margin). Without room the result goes to the CPU writer, with no attempt.
 - **The block tasks' read-ahead** checks the driver's free memory (not CuPy's cached blocks, which
   the running decon reuses) against 5 x the batch plus 256 MiB (the tile and cpp-zarr's read
-  buffers, about 3.6 x the tile); else the CPU read. A batch whose decon doesn't fit beside the
+  buffers, about 3.6 x the tile; 6 x for MATLAB's layout, whose tile is read and then transposed
+  into a second one, section 11); else the CPU read. A batch whose decon doesn't fit beside the
   GPU I/O runs again on the GPU with the GPU I/O off for the rest of the task (after one pool
   flush); one that doesn't fit with the GPU I/O off runs again after a pool flush. If the retry
   doesn't fit either, the task fails with a `GPUOutOfMemoryError` that keeps the original's
@@ -201,8 +205,8 @@ GPU path: the all-zero check of a tile in GPU memory
 `cp.ReductionKernel` to one value, to avoid a full-size temporary. CuPy runs such a reduction in a
 single block of threads: 0.446 s for the demo tile on an A100 in every file, whatever the data
 and the threads, against 0.004 s before that fix. It is now a kernel over a grid of blocks (the
-elements' bits, the sign bit masked for floating-point classes, a 4-byte flag; the first 65536
-elements first), compiled by `gpu.kernels` as the decon's kernels are: 1.4-1.5 ms for the whole
+elements' bits, the sign bit masked for floating-point classes, NaN not counted since 2026-12-17
+(section 11), a 4-byte flag; the first 65536 elements first), compiled by `gpu.kernels` as the decon's kernels are: 1.4-1.5 ms for the whole
 tile, 0.06 ms for a usual tile whose first elements are nonzero. Views (transposes, steps, boxes)
 are walked by their strides, without a copy. The out-of-memory fallbacks are as before. The
 one-piece timings of section "Measurements" were taken before that fix and still hold.
@@ -254,7 +258,18 @@ for the event's status as well and has `synchronize` raise the error: a failed k
 task, as a blocking wait does.
 
 Bounds: a wrong prior costs at most one result's difference per process (the timing then replaces
-it); the trial costs at most the set-up of the call's first GPU write plus one result's
+it). A wrong timing of the one-time cost or of a call's first GPU write (a slow set-up or
+release on a shared node) is bounded since 2026-12-17 (section 11): only the release at a decon
+call's end is timed (a task's end, the memory check and the out-of-memory paths are not), and every
+outermost decon call counts, with or without a GPU read; the lower median of the last 3 calls'
+set-ups and releases counts, at most 3 x the prior; and after 3 calls that the timings alone kept
+on the CPU writer (with the priors they would have written from GPU memory; a call that writes
+from GPU memory starts the count again, calls the priors would also send to the CPU writer leave
+it as it is) the oldest set-up and release, and a first write that has no steady one, are dropped.
+So a one-off slow set-up, release or first write keeps at most 3 calls on the CPU writer that
+would otherwise have written from GPU memory, and a cost that is truly high is timed again once in
+4 such calls (before, one 3.9 s release, or one slow first write, kept a process on the CPU writer
+to its end). The trial costs at most the set-up of the call's first GPU write plus one result's
 difference, and is made only where the results left could earn the one-time cost back; without a
 timing and without a prior the rule is `read`, which was never slower than `off` except in a
 block task of one batch at 16 threads (2-6% slower). In block tasks
@@ -319,6 +334,103 @@ cpp-zarr reads with cuFile where the nvidia-fs driver is loaded (`CPPZARR_GDS` o
 which removes the host file read but reads past the page cache, so it can help cold reads from
 fast storage and hurt files in the page cache. No GPU node here has the driver, so nothing of it
 is measured; the self-test's `"io_rule"` block shows the driver and the setting.
+
+### 11. Zarr arrays in MATLAB's layout, and the host's all-zero check (2026-12-17)
+
+**Why.** The decon of MATLAB-written zarr (`[ny, nx, nz]`, order F: what MATLAB PetaKit5D's
+stitching writes, and so the input of a mixed MATLAB and Python pipeline) read on the CPU, with a
+transposing pass into `(z, y, x)`, the copy to the GPU and the host's all-zero check. A profile of
+a large-file in-place decon of a real stitched timepoint (A100, 4 CPUs, 14 batches of 1024 x 1024
+x 767 plus border a channel) found MATLAB-written input slower than the same voxels written by
+the port (native layout, read on the GPU): 24.9-27.1 s a channel against 23.0-23.6 s, and the host's all-zero check 0.31 s
+a batch where a batch's first 65536 elements were zero: it then compared the whole batch with 0
+into a full-size temporary.
+
+**The read.** cpp-zarr's GPU read fills a Fortran-ordered `(ny, nx, nz)` CuPy array in order F
+(`read_zarr(order="F", out=, stream=)`): the transposed view of a C `(nz, nx, ny)` buffer taken
+from the read's stream's part of CuPy's pool, as a native read's `out` is. Each z plane is then
+turned around on the GPU into a new C `(nz, ny, nx)` array, on the same stream, by a kernel
+compiled by `gpu.kernels` as the decon's are (`gpu.zarr.swap_planes`: 32 x 32 tiles through
+shared memory, the elements' bits copied as unsigned integers of their size, so every value
+(NaN payloads, -0, subnormals) is the CPU read's); the buffer goes back to the pool behind the
+kernel. Boxes `(z0, y0, x0, z1, y1, x1)` are read as `(y0, x0, z0)`-`(y1, x1, z1)` of the file.
+The read stream's event then orders the decon after the transpose, as after a native read; a
+read-ahead waits for its transpose by polling an event (as the block writer waits), so its tile is
+whole when it is handed over, as a native read's is when cpp-zarr returns. Everything else is the
+native read's: the rule, the switch, `required`'s error, the classification of cpp-zarr's
+failures (a failed read keeps the C buffer it read into), the read guard and the bound. The
+result goes on as a `DeviceTile` of the native read's shape, so no decon code changed.
+
+**Its own fallbacks.** No GPU memory for the transposed tile: the CPU read of that file (not
+sticky; `required` raises `GPUZarrReadError`). Any other failure of the transpose (its kernel's
+compile or launch): MATLAB-layout arrays are read on the CPU for the rest of the process, with
+one printed line (`required` raises); native arrays keep their GPU reads.
+
+**Memory.** The transpose holds the tile twice for one kernel. The block tasks' read-ahead asks
+for 6 x the batch plus 256 MiB of free memory for MATLAB's layout instead of 5 x; a read at a
+batch's or file's start is not checked, as before (an out-of-memory error reads on the CPU). The
+one-piece decon's read-ahead needs room for the decon twice over (76 bytes a voxel for OMW), so
+the transpose's 2 bytes a voxel more (uint16) is within it.
+
+**The host's all-zero check** (`decon.rl_file._any_nonzero`, MATLAB's `any(a, 'all')` before
+the decon of data in host memory) now reads the array in memory order by pieces (`p != 0` and
+`p == p` for floating-point and complex classes, `ndarray.any` for the others), the first 65536
+elements, then pieces that double up to 1 M elements, and returns at the first nonzero piece:
+no full-size temporary, and a batch whose data start after its first planes costs what it reads
+up to them. An all-zero array is still read whole (about 2.5 times faster than before, without
+the temporary). Views are walked by slabs of their first axis, never copied. A tile in GPU
+memory keeps the GPU check of section 10.
+
+**MATLAB's NaN rule** (a fix against 1.0.0rc2). MATLAB R2024b's `any(a, 'all')` ignores NaN:
+`any(NaN)`, `any([0 NaN])`, zeros with one NaN, `any(complex(NaN, 1))` and `any(complex(1, NaN))`
+are all 0; -0 is 0; subnormals and Inf are 1 (measured, Update 5). 1.0.0rc2 counted NaN in both
+checks (the host's `a != 0`, the GPU kernel's bits), so a single or double input of zeros and NaN
+(a file, or a block batch outside the sample of data with a NaN background) was deconvolved,
+where MATLAB's `RLdecon` returns it as it is; the FFTs spread the NaN over the whole result. Both
+checks follow MATLAB now: the host's as above, the GPU kernel by an element's masked bits
+not 0 and not above Inf's (a complex element as a pair: a part nonzero and neither part NaN),
+and its host fallback as the host's. The oracle cases `file.nan_data_single` and
+`file.nan_data_double` (`RLdecon` of zeros with one NaN, single and double, single results) hold
+MATLAB's results.
+
+**Measured** (synthetic skewed stacks, uint16, the first planes empty; OMW, 2 iterations, edge
+erosion 12; 4 CPUs; files in memory-backed storage; all arms in one job on one GPU, a process and
+a data copy each, rotating order, two `off` arms for the noise, the first call of each arm
+discarded, the device synchronized before each timer stops; medians of 4 rounds, as times
+`off`'s). `off` is this build's (with the new host check), so the 1.0.0rc2 column compares rc2's
+`auto` with this build's `off`, not with rc2's. Before the NaN rule and the write rule's fixes
+of this section. The A100 is one GPU of one node, three runs within 25 minutes, the last two
+beside another user's 7-GPU job; the Titan V runs were on two nodes, two of them beside other
+GPU jobs:
+
+| cell | GPU, runs | A/A | `auto` | 1.0.0rc2's `auto` | `auto`, native input |
+|---|---|---|---|---|---|
+| block task, 767 x 3072 x 1441, `batch_size` (1024, 1024, 1024): 6 batches | A100, 3 | 0.3-1.5% | 0.83-0.88 | 0.88-0.93 | 0.84-0.86 |
+| block task, 256 x 1536 x 1024, (256, 512, 512): 6 batches | Titan V, 3 | 0.4-1.1% | 0.90-0.94 | 0.91-0.95 | 0.90-0.95 |
+| `decon_file`, 4 files of 500 x 1800 x 512 | A100, 3 | 0.6, 10.9, 13.1% | 0.51, 0.85, 0.54 | 1.05, 0.69, 0.76 | 0.50-0.54 |
+| `decon_file`, 4 files of 200 x 1800 x 512 | Titan V, 3 | 0.2-2.7% | 0.82 | 1.08-1.09 | 0.81-0.83 |
+
+In these cells (uint16, OMW, 4 CPUs) no median of `auto` was slower than `off`. Against rc2's
+`auto`: faster in the A100 block task (0.91-0.97, 3 of 3 runs) and the Titan V file cell (0.75,
+3 of 3), equal in the Titan V block task (its 134 MiB batches' CPU read was hidden by the reader
+thread), and in the A100 file cell faster in 2 runs (0.48, 0.71) and 1.23 times slower in the
+third: there `auto`'s write rule timed a one-time cost of 3.88 s once (a release of about 3 s,
+beside the other user's job) and kept the CPU writer for the rest of the process. That run was
+explained, not rerun; the write rule is fixed (section 10: the one-time cost from the lower timings,
+capped, aging out). MATLAB-layout input took what native input took (0.98-1.02) in 11 of 12
+runs. Voxels were identical in every arm. These numbers size the change; they are not release
+benchmarks (one A100, shared).
+
+Rerun with the fixes of this section (the same method, the same A100 of the same node, three runs
+within 30 minutes; the first started with the node to itself, the other user's 7-GPU job came
+during it and ran beside the next two; no other A100 was free): block task `auto` 0.84-0.88 x
+`off` (A/A 2.8-3.4%), 0.94-0.96 of rc2's `auto`, native input 0.83-0.85; `decon_file` `auto`
+0.50-0.53 x `off` (A/A 1.3-8.0%), 0.68-0.71 of rc2's `auto`, native input 0.52-0.54. The write
+rule kept every process on the GPU writer (that code forgot its one-time timings at every
+release, so this says little about the rule; the block task's writes are by prior on 8.0, and no
+file run printed a change of decision). MATLAB-layout against native input 0.95-1.02, but one
+block run at 1.06 (A/A 3.0%; one round 1.33 x `off`). Still one GPU of one node: not release
+numbers.
 
 ## Measurements
 
@@ -446,3 +558,9 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
   library already holds): today a write can go to the CPU writer although it would have fit.
 - **Block tasks:** a batch's time is the decon's GPU time; a further gain needs a shorter decon or
   no host synchronization at a batch's start (the all-zero check's read of its flag).
+- **Release-grade speed numbers for section 11** on several A100s, on different machines, and on a
+  B200.
+- **MATLAB's layout straight to the kernels** (section 11): the decon's kernels work on MATLAB's
+  layout inside (`kernels.decon_gpu`, layout `"matlab"`), so a tile read in order F is already
+  their internal array; handing it over as such would save the transpose here and theirs. A
+  change of the decon call (`rl_gpu`), not of the read.

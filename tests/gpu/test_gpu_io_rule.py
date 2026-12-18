@@ -233,7 +233,7 @@ def test_once_paid_in_a_call_and_back_after_a_release():
     r.note_gpu(TILE, 0.40)  # (a write from GPU memory in this call: its set-up paid)
     p = r.plan(TILE, 16, 1, 80)
     assert p.once_s == 0.0 and p.gpu
-    r.released(0.15)
+    r.released(0.15, call_end=True)
     p = r.plan(TILE, 16, 1, 80)
     assert p.once_s > 0 and not p.gpu
 
@@ -243,7 +243,7 @@ def test_once_timed_from_a_first_and_a_steady_write_and_the_release():
     r.note_gpu(TILE, 0.40)  # (first: 0.25 s of set-up in it)
     r.note_gpu(TILE, 0.15)
     r.note_gpu(TILE, 0.15)
-    r.released(0.10)
+    r.released(0.10, call_end=True)
     assert r._once() == pytest.approx(0.25 + 0.10)
     assert r._gpu_s(TILE, None) == pytest.approx(0.15)
 
@@ -272,7 +272,7 @@ def test_no_flapping_once_on_the_gpu():
     cpu(r, 0.25)  # (faster)
     assert r.plan(TILE, 4, 3, 80).gpu
     # (a new call, after a release, decides afresh with the one-time cost)
-    r.released(0.15)
+    r.released(0.15, call_end=True)
     assert not r.plan(TILE, 4, 2, 80).gpu
 
 
@@ -284,6 +284,186 @@ def test_a_wrong_prior_is_corrected_after_one_result():
     assert r.plan(TILE, 4, 8, 80).gpu
     r.note_gpu(TILE, 2.0)  # (the call's first: set-up and a slow write)
     assert not r.plan(TILE, 4, 7, 80).gpu
+
+
+def _first_call_with_a_slow_release(r, release_s):
+    """a call that wrote 3 results from GPU memory (first 0.40 s, steady 0.16 s: 0.24 s of
+    set-up) and whose release at its end took ``release_s``"""
+    r.note_gpu(TILE, 0.40)
+    r.note_gpu(TILE, 0.16)
+    r.note_gpu(TILE, 0.16)
+    r.released(release_s, call_end=True)
+
+
+def _call(r, release_s, *, results=4, slow_first=0.0, task_end=True, cc=80):
+    """one decon call as gpu.io drives the rule (A100-like: the CPU way 0.29 s a result, a steady
+    GPU write 0.13 s, 0.24 s of set-up in a call's first one, plus ``slow_first``), its release at
+    the call's end (``release_s`` when it wrote from GPU memory), then a task's end; the GPU
+    writes made"""
+    gpu = 0
+    for left in range(results, 0, -1):
+        if r.plan(TILE, 4, left, cc).gpu:
+            first = not r.warm
+            r.note_gpu(TILE, 0.13 + ((0.24 + slow_first) if first else 0.0))
+            gpu += 1
+        else:
+            r.note_cpu(TILE, 0.29 - TILE / R.DOWNLOAD_RATE, 4)
+    r.released(release_s if gpu else 0.01, call_end=True)
+    if task_end:
+        r.released(0.01)  # (the task's end: the runner's release, after the call's)
+    return gpu
+
+
+@pytest.mark.parametrize("task_end", [True, False], ids=["tasks", "one process"])
+def test_a_normal_release_writes_every_call_from_gpu_memory(task_end):
+    r = _rule()
+    assert [_call(r, 0.12, task_end=task_end) for _ in range(8)] == [4] * 8
+    assert len(r.releases) == R.KEEP  # (timings kept over the tasks' ends)
+
+
+@pytest.mark.parametrize("slow", ["release", "set-up"])
+@pytest.mark.parametrize("task_end", [True, False], ids=["tasks", "one process"])
+def test_a_consistently_slow_one_time_cost_is_learned(task_end, slow):
+    """a release of 0.8 s, or a set-up 0.8 s longer, in every call (a one-time cost of about
+    1.1 s against 0.58 s of gain): the CPU writer from the second call on, as 1.0.0rc2 learned
+    it, the cost timed again once in KEEP + 1 calls, never alternating; the tasks' ends change
+    nothing"""
+    r = _rule()
+    rel, first = (0.80, 0.0) if slow == "release" else (0.12, 0.80)
+    seq = [_call(r, rel, slow_first=first, task_end=task_end) for _ in range(9)]
+    # (a slow set-up: the call's first write alone times the GPU write, too slow for the rest)
+    n = 4 if slow == "release" else 1
+    assert seq == [n, 0, 0, 0, n, 0, 0, 0, n], seq
+
+
+def test_aging_drops_the_oldest_timings():
+    """the oldest set-up and release; a first write with no steady one, and the trial again"""
+    r = _rule()
+    _first_call_with_a_slow_release(r, 0.5)
+    _first_call_with_a_slow_release(r, 0.6)
+    r._age()
+    assert len(r.firsts) == 1 and r.releases == [0.6] and r.first is not None
+    r = _rule()
+    r.note_gpu(TILE, 3.4)
+    r.tried = True
+    r._age()
+    assert r.first is None and not r.tried
+
+
+def test_cpu_calls_the_timings_did_not_decide_keep_them():
+    """calls of one result (the gain never repays even the prior one-time cost): the CPU writer
+    whatever the timings, so they are not aged"""
+    r = _rule()
+    _first_call_with_a_slow_release(r, 0.8)
+    for _ in range(2 * R.KEEP):
+        _call(r, 0.8, results=1)
+    assert r.releases == [0.8] and len(r.firsts) == 1 and r.held_calls == 0
+
+
+def test_a_call_that_writes_from_gpu_memory_ends_a_run_of_held_calls():
+    r = _rule()
+    r.held_calls = R.KEEP - 1
+    _first_call_with_a_slow_release(r, 0.12)
+    assert r.held_calls == 0
+
+
+@pytest.mark.parametrize("task_end", [True, False], ids=["tasks", "one process"])
+def test_one_slow_release_ages_out(task_end):
+    """the A100 file cell of 2026-12-17 on a shared node: one release of 3.9 s (the one-time cost
+    then 3.88 s), then normal ones. Capped at 3 x the prior, it holds KEEP calls on the CPU writer
+    (1.0.0rc2: every later call of the process), then the process is back on the GPU writer"""
+    r = _rule()
+    seq = [_call(r, 3.9 if k == 0 else 0.12, task_end=task_end) for k in range(8)]
+    assert seq == [4, 0, 0, 0, 4, 4, 4, 4], seq
+
+
+@pytest.mark.parametrize("cc", [80, None], ids=["prior rate", "no prior"])
+@pytest.mark.parametrize("task_end", [True, False], ids=["tasks", "one process"])
+def test_one_slow_first_write_ages_out(task_end, cc):
+    """a call's first GPU write 3 s slower once (its set-up on a shared node): the GPU write is
+    estimated from it while no steady write was timed, so the call's other results and KEEP calls
+    go to the CPU writer; then the first write is forgotten (the GPU's prior rate decides, or a
+    new trial) and the process is back on the GPU writer (1.0.0rc2: never)"""
+    r = _rule()
+    seq = [_call(r, 0.12, slow_first=3.0 if k == 0 else 0.0, task_end=task_end, cc=cc)
+           for k in range(8)]  # fmt: skip
+    assert seq[:4] == [1, 0, 0, 0], seq
+    assert all(g >= 3 for g in seq[4:]), seq
+
+
+@pytest.mark.parametrize("pattern", [(4, 1), (4, 4, 1)], ids=["4,1", "4,4,1"])
+def test_one_slow_release_ages_out_between_calls_of_one_result(pattern):
+    """calls of 4 results and of 1 (which the priors send to the CPU writer too) in turn, after
+    one 3.9 s release: the 1-result calls don't start the count again, so after 3 held 4-result
+    calls the process writes them from GPU memory again (1.0.0rc2 and round 3: never)"""
+    r = _rule()
+    _call(r, 3.9)
+    seq = [(_call(r, 0.12, results=n), n) for _ in range(4) for n in pattern]
+    fours = [g for g, n in seq if n == 4]
+    assert fours[:3] == [0, 0, 0] and all(g == 4 for g in fours[3:]), seq
+    assert all(g == 0 for g, n in seq if n == 1), seq
+
+
+def test_calls_without_a_gpu_read_or_release_count_too(monkeypatch):
+    """after one 3.9 s release, calls that read on the CPU (no GPU read or write, so no release
+    at their end): releases_after counts them (io_rule.call_ended), so they age the timing"""
+    r = R.rule("cppzarr")
+    _first_call_with_a_slow_release(r, 3.9)
+
+    @gio.releases_after
+    def call():
+        gpu = 0
+        for left in range(4, 0, -1):
+            if r.plan(TILE, 4, left, 80).gpu:
+                r.note_gpu(TILE, 0.13 + (0.24 if not r.warm else 0.0))
+                gio.counted()
+                gpu += 1
+            else:
+                r.note_cpu(TILE, 0.29 - TILE / R.DOWNLOAD_RATE, 4)
+        return gpu
+
+    monkeypatch.setattr(gio, "release", lambda call_end=False: r.released(0.12, call_end))
+    assert [call() for _ in range(6)] == [0, 0, 0, 4, 4, 4]
+
+
+def test_releases_other_than_a_calls_end_count_nothing():
+    """a task's end, the memory check or an out-of-memory path: the set-up is paid again, but
+    no release is timed and no call is counted"""
+    r = _rule()
+    _first_call_with_a_slow_release(r, 0.8)
+    for _ in range(10):
+        r.plan(TILE, 4, 4, 80)
+        r.released(0.01)
+    assert r.releases == [0.8] and len(r.firsts) == 1 and r.held_calls == 0
+
+
+def test_one_time_cost_takes_the_lower_median_of_its_timings():
+    """two calls' releases, a normal one and a slow one: the lower one counts (interference only
+    lengthens them), so the process stays on the GPU writer"""
+    r = _rule()
+    _first_call_with_a_slow_release(r, 0.12)
+    _first_call_with_a_slow_release(r, 3.9)
+    p = r.plan(TILE, 4, 4, 80)
+    assert p.once_s == pytest.approx(0.24 + 0.12) and p.gpu
+
+
+def test_one_time_cost_takes_the_lower_median_of_the_set_ups():
+    """two calls' first writes, a normal one (0.24 s of set-up) and a slow one (3 s): the lower
+    set-up counts"""
+    r = _rule()
+    _first_call_with_a_slow_release(r, 0.12)
+    r.note_gpu(TILE, 3.16)  # (the next call's first write: 3 s of set-up)
+    r.note_gpu(TILE, 0.16)
+    r.released(0.12, call_end=True)
+    p = r.plan(TILE, 4, 4, 80)
+    assert p.once_s == pytest.approx(0.24 + 0.12) and p.gpu
+
+
+def test_the_cap_bounds_a_timed_one_time_cost():
+    r = _rule()
+    _first_call_with_a_slow_release(r, 3.9)
+    p = r.plan(TILE, 4, 4, 80)
+    assert p.once_s == pytest.approx(R.ONCE_CAP * R.PRIOR_ONCE["cppzarr"]) and not p.gpu
 
 
 def test_cpu_timings_are_kept_per_thread_count():
@@ -332,7 +512,7 @@ def test_thread_safety():
                 r.note_cpu(TILE, 0.2 + (k % 7) * 0.01, 16)
                 r.note_gpu(TILE, 0.15 + (k % 5) * 0.01)
                 if k % 100 == 0:
-                    r.released(0.1)
+                    r.released(0.1, call_end=k % 200 == 0)
         except Exception as e:  # noqa: BLE001
             errors.append(e)
 
@@ -816,8 +996,33 @@ def test_release_tells_the_rule(monkeypatch):
     r = R.rule("cpptiff")
     r.note_gpu(TILE, 0.5)
     assert r.warm
-    assert gio.release()
+    assert gio.release()  # (a task's end, the memory check: no timing, no call counted)
+    assert not r.warm and r.releases == []
+    r.note_gpu(TILE, 0.5)
+    assert gio.release(call_end=True)  # (a decon call's end: timed)
     assert not r.warm and len(r.releases) == 1
+
+
+def test_a_decon_calls_end_release_is_timed_and_counted(monkeypatch):
+    """releases_after (an outermost decon call's end) releases with call_end: the rule times the
+    release of a call that wrote from GPU memory and counts a held call"""
+    import cpptiff
+
+    monkeypatch.setattr(cpptiff, "gpu_release_buffers", lambda: None, raising=False)
+    r = R.rule("cpptiff")
+
+    @gio.releases_after
+    def call(write):
+        gio.counted()  # (a GPU read or write in the call)
+        if write:
+            r.note_gpu(TILE, 0.5)
+        else:
+            r.held = True
+
+    call(True)
+    assert not r.warm and len(r.releases) == 1
+    call(False)
+    assert r.held_calls == 1 and not r.held
 
 
 # ---------------------------------------------------------------------------------------------

@@ -35,6 +35,7 @@ def fresh_state(monkeypatch) -> None:
         monkeypatch.setattr(mod, "_write_off", "")
         monkeypatch.setattr(mod, "_printed", False)
     monkeypatch.setattr(gzarr, "_nvcomp", None)
+    monkeypatch.setattr(gzarr, "_swap_off", "")
     monkeypatch.setattr(gio, "_forked", False)
     monkeypatch.setattr(gio, "_fences", {})
     monkeypatch.setattr(gio, "_lost", [])
@@ -70,17 +71,32 @@ def psf() -> np.ndarray:
     return np.floor(decon_psf((21, 21, 21), (2.0, 1.5)) + np.float32(0.5)).astype(np.uint16)
 
 
+def write_matlab_zarr(fn, im, chunks=None, **kw) -> str:
+    """``im`` ((z, y, x)) as MATLAB writes a zarr array: ``[ny, nx, nz]`` in order F, blosc zstd
+    1 (``chunks`` in (z, y, x)); ``kw``: cpp-zarr's write options"""
+    import cppzarr
+
+    a = np.asfortranarray(np.moveaxis(np.asarray(im), 0, -1))
+    if chunks is not None:
+        kw["chunks"] = [int(chunks[1]), int(chunks[2]), int(chunks[0])]
+    cppzarr.write_zarr(os.fspath(fn), a, order="F", **kw)
+    return os.fspath(fn)
+
+
 def make(folder, n=1, data=frame, ext=".zarr", block=(16, 32, 32)):
-    """n tiles as native zarr arrays (blosc zstd, the port's writer) or LZW tiffs, and the PSF"""
+    """n tiles as native zarr arrays (blosc zstd, the port's writer), zarr arrays in MATLAB's
+    layout (``ext`` '.mzarr': named .zarr) or LZW tiffs, and the PSF"""
     from petakit5d import io
 
     folder = os.fspath(folder)
     os.makedirs(os.path.join(folder, "data"), exist_ok=True)
     fns = []
     for k in range(n):
-        fn = os.path.join(folder, "data", f"tile_{k:03d}{ext}")
+        fn = os.path.join(folder, "data", f"tile_{k:03d}{'.zarr' if ext == '.mzarr' else ext}")
         if ext == ".zarr":
             io.write_zarr(data(k + 1), fn, block_size=block)
+        elif ext == ".mzarr":
+            write_matlab_zarr(fn, data(k + 1), block)
         else:
             write_tiff(fn, data(k + 1))
         fns.append(fn)
@@ -104,6 +120,9 @@ class FakeArray:
     def reshape(self, shape):
         return FakeArray(self.a.reshape(shape))
 
+    def transpose(self, *axes):
+        return FakeArray(self.a.transpose(*axes))
+
     def get(self):
         return self.a.copy()
 
@@ -125,6 +144,8 @@ class Stream:
 
 
 class Event:
+    done = True
+
     def __init__(self, *a, **kw):
         pass
 
