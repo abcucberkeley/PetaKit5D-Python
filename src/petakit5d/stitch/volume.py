@@ -19,7 +19,11 @@ The steps, in MATLAB's order:
    information file, and makes its own block information when its tile sizes or its stitched
    size differ from the primary's (with the primary's tile positions);
 5. **placement** (S03's ``geometry.place_tiles``): half-overlap regions, canvas, batches; the
-   block information (S07's ``blockinfo.process_block_info``);
+   block information (S07's ``blockinfo.process_block_info``). A secondary channel that uses
+   the primary's per-block information at another batch size, or whose per-block files are
+   incomplete, is refused before its block information and stitched result are made (after the
+   tile preparation; ``petakit5d:stitch:batchSizeMismatch``, ``blockInfoIncomplete``, parity
+   row ST1), where MATLAB publishes an empty or wrong result;
 6. **the temporary stitched zarr** ``<name>.zarr_<uuid>``, resumed when one of the same size and
    chunks exists (a master whose job ran out of time leaves it for the next one);
 7. **feather distance maps** (S06's ``distance.compute_tile_distance_transform``) and the stitch
@@ -114,7 +118,8 @@ BIG_DATA_BYTES = 100 * 2**30
 
 
 class StitchVolumeError(RuntimeError):
-    """An error MATLAB raises here; ``identifier`` is its error id (empty for ``error(msg)``)."""
+    """An error of the stitching of a volume; ``identifier`` is MATLAB's error id where MATLAB
+    raises it (empty for ``error(msg)``), else the port's own (``petakit5d:stitch:<name>``)."""
 
     def __init__(self, message: str, identifier: str = ""):
         super().__init__(message)
@@ -236,6 +241,155 @@ def _mat_has(path: str, name: str) -> bool:
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         return name in read_mat(path, [name])
+
+
+# A secondary channel, or a volume stitched with a reused stitch information, blends with the
+# primary's per-block information, which is made for the primary's batches. With another batch
+# size MATLAB blends with files that are missing (the job framework skips those tasks) or made
+# for other batches, and publishes an empty or wrong result as done; the port refuses it before
+# this volume's block information and stitched result are made (parity row ST1).
+_BATCH_ADVICE = (
+    "Stitch with the batch size the primary channel was stitched with, or stitch the primary "
+    "channel again with this batch size."
+)
+_MISMATCH = "petakit5d:stitch:batchSizeMismatch"
+_INCOMPLETE = "petakit5d:stitch:blockInfoIncomplete"
+
+
+def _batch_text(batch_size: Sequence[int], bsz: Sequence[int]) -> str:
+    """the batch size the caller gave, and the one in effect when it differs (``(z, y, x)``;
+    a value that is not finite, as MATLAB takes ``Inf``: the one in effect)"""
+    pairs = zip(batch_size, bsz, strict=False)
+    given = [int(v) if math.isfinite(float(v)) else int(b) for v, b in pairs]
+    if given == [int(v) for v in bsz]:
+        return f"The batch size {_size_text(bsz)}"
+    return (
+        f"The batch size {_size_text(given)} (in effect {_size_text(bsz)}, after the stitched "
+        f"size, the tile sizes and the block size)"
+    )
+
+
+def _check_primary_block_info(
+    stitch_info_fullpath: str,
+    task_size: int,
+    batch_size: Sequence[int],
+    bsz: Sequence[int],
+    num_batches: int,
+    max_file_num_per_folder: int,
+    im_sizes: Any,
+    nv_size: Sequence[int],
+    border_size: Sequence[int],
+) -> None:
+    """Before this volume's block information is written (it may have the primary's name): the
+    batch size of the primary's block information file (next to its stitch information) must
+    be this stitch's ``bsz`` (``(z, y, x)``); every per-block information file of this stitch's
+    tasks must be among the primary's; and without a readable block information file, the
+    first and last task files must hold this stitch's batches: their number, and each entry's
+    box in the stitched volume equal to its tile (at the entry's own position, the primary's,
+    as the blending places it; ``im_sizes`` in the stitched volume's axes, clipped to
+    ``nv_size``) cut to this stitch's batch with its border. A missing per-block folder is left
+    to ``process_block_info`` (MATLAB's error)."""
+    from petakit5d.core import axes as ax
+    from petakit5d.core.paths import fileparts
+    from petakit5d.io import read_mat
+    from petakit5d.stitch.blockinfo import per_block_info_paths, read_per_block_info
+
+    ts = int(task_size)
+    pstr, fsn, _ = fileparts(stitch_info_fullpath)
+    mat = f"{pstr}/{fsn}_block_info_task_size_{ts}.mat"
+    p_bsz = None
+    if os.path.isfile(mat):
+        try:
+            with warnings.catch_warnings():
+                warnings.simplefilter("ignore")
+                a = read_mat(mat, ["blockSize"])
+            v = np.asarray(a["blockSize"], dtype=np.float64).ravel()
+            if v.size == 3:
+                p_bsz = [int(x) for x in ax.from_yxz(v)]
+        except (OSError, KeyError, ValueError):
+            p_bsz = None  # (unreadable: the files decide)
+    if p_bsz is not None and p_bsz != [int(x) for x in bsz]:
+        raise StitchVolumeError(
+            f"{_batch_text(batch_size, bsz)} differs from the primary channel's "
+            f"{_size_text(p_bsz)}, for which its block information {mat} is made; blended "
+            f"with it, the result would be empty or wrong. {_BATCH_ADVICE}",
+            _MISMATCH,
+        )
+
+    pbi_path = f"{pstr}/{fsn}_task_size_{ts}/"
+    if not os.path.isdir(pbi_path):
+        return
+    _, paths = per_block_info_paths(pbi_path, ts, int(num_batches), int(max_file_num_per_folder))
+    listed: dict[str, set[str]] = {}
+    missing = []
+    for p in paths:
+        d = os.path.normpath(os.path.dirname(p))
+        if d not in listed:
+            try:
+                listed[d] = set(os.listdir(d))
+            except OSError:
+                listed[d] = set()
+        if os.path.basename(p) not in listed[d]:
+            missing.append(p)
+    if missing:
+        n = f"{len(missing)} of the {len(paths)} per-block information files"
+        if p_bsz is not None:
+            raise StitchVolumeError(
+                f"{n} of this stitch's batches are missing among the primary channel's (of "
+                f"{stitch_info_fullpath}), e.g. {missing[0]}, although its batch size is this "
+                f"stitch's: its per-block information is incomplete or laid out in other "
+                f"folders (another max_file_num_per_folder); blended without them, the result "
+                f"would be empty. Stitch the primary channel again, or with the "
+                f"max_file_num_per_folder it was stitched with.",
+                _INCOMPLETE,
+            )
+        raise StitchVolumeError(
+            f"{n} of this stitch's batches are not among the primary channel's (of "
+            f"{stitch_info_fullpath}), e.g. {missing[0]}: its stitching had another batch size "
+            f"(or its files are incomplete); blended without them, the result would be empty. "
+            f"{_BATCH_ADVICE}",
+            _MISMATCH,
+        )
+    if p_bsz is not None or not paths:
+        return
+    # without the primary's batch size: the first and last task files against this stitch's
+    # batches (positions from the entries, the primary's)
+    from petakit5d.stitch.block import _batch_sub
+
+    nb = int(num_batches)
+    nv = [int(v) for v in nv_size]
+    bs = [int(v) for v in bsz]
+    bd = [int(v) for v in border_size] if len(border_size) == 3 else [0, 0, 0]
+    sizes = np.asarray(im_sizes, dtype=np.float64).reshape(-1, 3)
+    b_sub = [-(-a // b) for a, b in zip(nv, bs, strict=True)]
+    for t in sorted({0, len(paths) - 1}):
+        first, last = t * ts, min((t + 1) * ts, nb) - 1
+        got = read_per_block_info(paths[t])
+        same = len(got) == last - first + 1
+        for k, entries in enumerate(got if same else []):
+            sub = _batch_sub(first + k, b_sub)
+            for e in entries:
+                if e.canvas_box is None or e.tile_box is None:
+                    continue
+                want = []
+                for q in range(3):
+                    o = e.canvas_box[q] - e.tile_box[q]
+                    lo = max(o, 0, sub[q] * bs[q] - (sub[q] > 0) * bd[q])
+                    hi = min(o + int(sizes[e.tile, q]), nv[q], (sub[q] + 1) * bs[q] + bd[q])
+                    want.append((lo, hi))
+                if tuple(w[0] for w in want) + tuple(w[1] for w in want) != tuple(e.canvas_box):
+                    same = False
+                    break
+            if not same:
+                break
+        if not same:
+            raise StitchVolumeError(
+                f"The primary channel's per-block information {paths[t]} (of "
+                f"{stitch_info_fullpath}) does not hold this stitch's batches {first + 1} to "
+                f"{last + 1} of {_size_text(bsz)}: its stitching had another batch size; "
+                f"blended with it, the result would be wrong. {_BATCH_ADVICE}",
+                _MISMATCH,
+            )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1293,6 +1447,13 @@ def stitch_volume(
         if tok:
             task_size = int(tok.group(1))
 
+    # (checked before this volume's block information file is written: it may have the
+    # primary's name)
+    if not (is_primary_ch or own_block_info) and blend_method.lower() != "separate":
+        _check_primary_block_info(
+            stitch_info_fullpath, task_size, batch_size, bsz, num_batches,
+            int(max_file_num_per_folder), im_sizes, nv_size, tuple(int(v) for v in border_size),
+        )  # fmt: skip
     block_info_fullname, per_block_info_fullpaths, block_info_bytes = SBI.process_block_info(
         pl.int_xyz_shift,
         im_sizes,

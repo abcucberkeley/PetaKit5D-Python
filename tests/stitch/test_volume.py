@@ -20,7 +20,9 @@ zarr tiles (and zarr tiles cut by a box); a single tile;
 an output box; resampled DSR; large files with pooled distance maps; 'separate'; tiles of
 another data order; single and uint8 tiles; the tile information file; secondary channels of
 the same sizes (feather and not), with a short tile (its own block information and maps), of
-another stitched size and with the primary's coordinates; MIP stitching; local workers.
+another stitched size and with the primary's coordinates; MIP stitching; local workers. A
+secondary channel at twice its primary's batch size, which the port refuses (parity row ST1),
+has a reference-only case: MATLAB's run, its results' voxel and chunk-file counts.
 
 The pytest functions port the volume-level intent of StitchingTest (exact positions give the
 ground truth for every method, the canvas convention, the IO scan and skewed-space
@@ -33,6 +35,7 @@ pixel-size marker, resuming a temporary result, the errors).
 
 from __future__ import annotations
 
+import math
 import os
 import shutil
 import warnings
@@ -231,6 +234,13 @@ s = _grid(BlendMethod="max")
 s.secondary = {"BlendMethod": "max", "usePrimaryCoords": True}
 SCENES["secondary.primary_coords"] = s
 SCENES["secondary.primary_coords"].extra = {"b_stage_offset": 2 * PX}
+# a secondary channel stitched with twice the primary's batch size (a reused stitch information
+# with another batchSize): MATLAB publishes an all-zero result, the port refuses it (parity row
+# ST1; MATLAB's run is recorded by the reference-only case frame.secondary.other_batch_size)
+s = _grid(BlendMethod="feather", **_SMALL)
+s.secondary = {"BlendMethod": "feather", "batchSize": [64, 64, 32], "blockSize": [16, 16, 16]}
+SCENES["secondary.other_batch_size"] = s
+REFUSED = ("secondary.other_batch_size",)
 
 
 def _gt(sc: Scene, cam: str = "A") -> np.ndarray:
@@ -471,7 +481,31 @@ def _frame_case(name: str) -> Case:
     )
 
 
-CASES = [_frame_case(n) for n in SCENES]
+CASES = [_frame_case(n) for n in SCENES if n not in REFUSED]
+
+# MATLAB's run of a scene the port refuses: per run the number of nonzero voxels of the result,
+# its number of voxels and of chunk files
+FRAME_STATS_CODE = FRAME_CODE.replace(
+    "\tout{k} = readzarr([r q.result '.zarr']);\n",
+    "\tv = readzarr([r q.result '.zarr']);\n"
+    "\tc = dir([r q.result '.zarr']);\n"
+    "\tout{k} = [nnz(v), numel(v), sum(~startsWith({c.name}, '.'))];\n",
+)
+assert FRAME_STATS_CODE != FRAME_CODE
+OTHER_BATCH_SIZE = Case(
+    "frame.secondary.other_batch_size",
+    code=FRAME_STATS_CODE,
+    args=[In("p"), InPath("root")],
+    nargout=2,
+    outputs=("primary", "secondary"),
+    inputs={
+        "p": Value(lambda: params("secondary.other_batch_size")),
+        "root": Tree(make_root("secondary.other_batch_size"), "root"),
+    },
+    files=False,
+    note="a secondary channel with twice the primary's batch size (parity row ST1)",
+)
+CASES.append(OTHER_BATCH_SIZE)
 
 # the golden scenario stitch_feather_xcorr (GoldenOutputTest: two tiles, the second 400 brighter
 # and listed 2 voxels off, registered and feather blended by XR_matlab_stitching_wrapper): its
@@ -1263,6 +1297,295 @@ def test_secondary_channel_uses_the_task_size_of_the_primary(tmp_path):
     name_b = NAME.replace("CamA", "CamB")
     assert f"{name_b}_block_info_task_size_6.mat" in info
     np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+MISMATCH_ID = "petakit5d:stitch:batchSizeMismatch"
+
+
+@pytest.mark.parametrize(
+    ("primary", "secondary", "drop_block_info"),
+    [
+        # (48 batches in one task: its file blocks_1_48; the secondary's 8 batches look for
+        # blocks_1_8, so MATLAB blends nothing and publishes an empty result)
+        ((16, 32, 32), (32, 64, 64), False),
+        ((16, 32, 32), (32, 64, 64), True),
+        # (8 batches in one task, blocks_1_8, which the secondary's first task of 8 of its 48
+        # batches finds: MATLAB blends other regions into them and leaves the rest empty)
+        ((32, 64, 64), (16, 32, 32), False),
+        ((32, 64, 64), (16, 32, 32), True),
+    ],
+)
+def test_secondary_with_another_batch_size_is_refused(
+    tmp_path, primary, secondary, drop_block_info
+):
+    # PetaKit5D-Python 1.0.0rc2 published an all-zero result as done (a reused stitch
+    # information made with another batch size); the port refuses it (parity row ST1). Without
+    # the primary's block information file, the per-block files the secondary needs are missing
+    # (the secondary's tasks look for files the primary did not make)
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    _stitch(root, fa, ca, ta, blend_method="feather", batch_size=primary, block_size=(16, 16, 16))
+    si = f"{root}/matlab_stitch/stitchInfo/{NAME}.mat"
+    if drop_block_info:
+        info = f"{root}/matlab_stitch/stitchInfo"
+        (fn,) = [f for f in os.listdir(info) if f.startswith(NAME + "_block_info_task_size_")]
+        os.remove(f"{info}/{fn}")
+    kw = {"is_primary_ch": False, "stitch_info_fullpath": si, "blend_method": "feather",
+          "batch_size": secondary, "block_size": (16, 16, 16)}  # fmt: skip
+    name_b = NAME.replace("CamA", "CamB")
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fb, cb, tb, **kw)
+    assert e.value.identifier == MISMATCH_ID
+    text = str(e.value)
+    if drop_block_info:
+        assert "per-block information files of this stitch's batches are not among" in text
+    else:
+        p = "x".join(str(v) for v in (primary[1], primary[2], primary[0]))
+        q = "x".join(str(v) for v in (secondary[1], secondary[2], secondary[0]))
+        assert text.startswith(f"The batch size {q} differs from the primary channel's {p},")
+    assert "Stitch with the batch size the primary channel was stitched with" in text
+    # nothing published, nothing left of the secondary's result
+    left = os.listdir(f"{root}/matlab_stitch")
+    assert not any(f.startswith(name_b) for f in left)
+    # the primary is untouched, and the secondary stitches with the primary's batch size
+    np.testing.assert_array_equal(_result(root)[:32, :100, :120], _gt(sc, "A"))
+    if not drop_block_info:
+        _stitch(root, fb, cb, tb, **{**kw, "batch_size": primary})
+        np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+@pytest.mark.parametrize(
+    ("workers", "secondary"),
+    [
+        # tasks of 6 batches (2 local workers): the primary's blocks_1_6 to blocks_43_48; the
+        # secondary's 24 batches, twice as long in x, look for blocks_1_6 to blocks_19_24
+        (2, (16, 32, 64)),
+        # tasks of 4 (3 workers); the secondary's 16 batches, one along z, look for blocks_1_4
+        # to blocks_13_16: each primary batch lies inside the secondary's of its number
+        (3, (64, 32, 32)),
+    ],
+)
+def test_secondary_with_another_batch_size_and_the_same_file_names_is_refused(
+    tmp_path, workers, secondary
+):
+    # every file the secondary looks for exists; without the primary's block information file
+    # (its batch size), the first and last task files, rebuilt from the secondary's geometry,
+    # show it
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    _stitch(root, fa, ca, ta, blend_method="mean", local_worker_num=workers,
+            batch_size=(16, 32, 32), block_size=(16, 16, 16))  # fmt: skip
+    info = f"{root}/matlab_stitch/stitchInfo"
+    (fn,) = [f for f in os.listdir(info) if f.startswith(NAME + "_block_info_task_size_")]
+    os.remove(f"{info}/{fn}")
+    si = f"{info}/{NAME}.mat"
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=si,
+                blend_method="mean", batch_size=secondary, block_size=(16, 16, 16))  # fmt: skip
+    assert e.value.identifier == MISMATCH_ID
+    assert "does not hold this stitch's batches 1 to " in str(e.value)
+    name_b = NAME.replace("CamA", "CamB")
+    assert not any(f.startswith(name_b) for f in os.listdir(info[:-11]))
+    # (refused before its block information is written)
+    assert not any(f.startswith(name_b) for f in os.listdir(info))
+    # without the file, the primary's batch size passes the rebuilt files and stitches
+    _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=si,
+            blend_method="mean", batch_size=(16, 32, 32), block_size=(16, 16, 16))  # fmt: skip
+    np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+def test_without_the_primary_block_info_the_last_task_file_is_checked_too(tmp_path):
+    # the primary's batch size, but its last task file holds another task's batches (the first
+    # file is right): refused
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    small = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    _stitch(root, fa, ca, ta, blend_method="mean", local_worker_num=2, **small)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    os.remove(f"{info}/{NAME}_block_info_task_size_6.mat")
+    pbi = f"{info}/{NAME}_task_size_6"
+    shutil.copyfile(f"{pbi}/stitch_block_info_blocks_1_6.json",
+                    f"{pbi}/stitch_block_info_blocks_43_48.json")  # fmt: skip
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=f"{info}/{NAME}.mat",
+                blend_method="mean", **small)  # fmt: skip
+    assert e.value.identifier == MISMATCH_ID
+    assert "does not hold this stitch's batches 43 to 48 of 32x32x16" in str(e.value)
+
+
+def test_without_the_primary_block_info_positions_other_than_the_primary_s_stitch(tmp_path):
+    # a secondary whose second tile's stage x is one voxel off (encoder readings, a channel
+    # offset), at the primary's batch size, without the primary's block information file: the
+    # blending places the tiles at the primary's positions (its per-block files), so it is not
+    # refused, and its result is the one 1.0.0rc2 made, the ground truth
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    cb = np.array(cb, dtype=np.float64)
+    cb[1, 0] += PX
+    small = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    _stitch(root, fa, ca, ta, blend_method="feather", **small)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    (fn,) = [f for f in os.listdir(info) if f.startswith(NAME + "_block_info_task_size_")]
+    os.remove(f"{info}/{fn}")
+    _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=f"{info}/{NAME}.mat",
+            blend_method="feather", **small)  # fmt: skip
+    out = _result(root, NAME.replace("CamA", "CamB"))
+    assert out.shape == (34, 102, 122)
+    np.testing.assert_array_equal(out[:32, :100, :120], _gt(sc, "B"))
+
+
+def test_an_infinite_batch_size_is_named_by_the_size_in_effect(tmp_path):
+    # (MATLAB takes Inf: the stitched size)
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    _stitch(root, fa, ca, ta, blend_method="mean", batch_size=(16, 32, 32),
+            block_size=(16, 16, 16))  # fmt: skip
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fb, cb, tb, is_primary_ch=False,
+                stitch_info_fullpath=f"{root}/matlab_stitch/stitchInfo/{NAME}.mat",
+                blend_method="mean", batch_size=(math.inf, 32, 32),
+                block_size=(16, 16, 16))  # fmt: skip
+    assert e.value.identifier == MISMATCH_ID
+    assert "inf" not in str(e.value).lower().split("information")[0]
+    assert str(e.value).startswith("The batch size 32x32x")
+
+
+def test_without_the_primary_block_info_a_task_file_of_fewer_batches_is_refused(tmp_path):
+    # the primary's batch size, its first task file with one batch less: refused
+    import json
+
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    small = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    _stitch(root, fa, ca, ta, blend_method="mean", local_worker_num=2, **small)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    os.remove(f"{info}/{NAME}_block_info_task_size_6.mat")
+    fn = f"{info}/{NAME}_task_size_6/stitch_block_info_blocks_1_6.json"
+    with open(fn, encoding="utf-8") as f:
+        blocks = json.load(f)
+    assert isinstance(blocks, list) and len(blocks) == 6
+    with open(fn, "w", encoding="utf-8") as f:
+        json.dump(blocks[:5], f)
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=f"{info}/{NAME}.mat",
+                blend_method="mean", **small)  # fmt: skip
+    assert e.value.identifier == MISMATCH_ID
+    assert "does not hold this stitch's batches 1 to 6 of 32x32x16" in str(e.value)
+
+
+def _block_size_of(path: str) -> list:
+    from petakit5d.io import read_mat
+
+    return [int(v) for v in np.asarray(read_mat(path, ["blockSize"])["blockSize"]).ravel()]
+
+
+def test_the_primary_restitched_at_another_batch_size_keeps_its_block_info(tmp_path):
+    # the pinned stitch information's own volume, its result removed, stitched again as a
+    # secondary of it at another batch size: refused before its block information file, which
+    # has the primary's name, is written; at the primary's batch size it stitches again
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    small = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    _stitch(root, fa, ca, ta, blend_method="feather", **small)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    (fn,) = [f for f in os.listdir(info) if f.startswith(NAME + "_block_info_task_size_")]
+    assert _block_size_of(f"{info}/{fn}") == [32, 32, 16]
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    si = f"{info}/{NAME}.mat"
+    kw = {"is_primary_ch": False, "stitch_info_fullpath": si, "blend_method": "feather"}
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fa, ca, ta, batch_size=(32, 64, 64), block_size=(16, 16, 16), **kw)
+    assert e.value.identifier == MISMATCH_ID
+    assert _block_size_of(f"{info}/{fn}") == [32, 32, 16]
+    assert not os.path.exists(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch(root, fa, ca, ta, **small, **kw)
+    np.testing.assert_array_equal(_result(root)[:32, :100, :120], _gt(sc))
+
+
+def test_incomplete_per_block_info_of_the_same_batch_size_is_refused(tmp_path):
+    # the primary's batch size, one of its task files gone: its own identifier and message
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    small = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    _stitch(root, fa, ca, ta, blend_method="mean", local_worker_num=2, **small)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    os.remove(f"{info}/{NAME}_task_size_6/stitch_block_info_blocks_7_12.json")
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=f"{info}/{NAME}.mat",
+                blend_method="mean", **small)  # fmt: skip
+    assert e.value.identifier == "petakit5d:stitch:blockInfoIncomplete"
+    assert str(e.value).startswith("1 of the 8 per-block information files of this stitch's")
+    assert "although its batch size is this stitch's" in str(e.value)
+
+
+@pytest.mark.parametrize("batch", [(16, 32, 32), (32, 64, 64)])
+def test_an_unreadable_primary_block_info_falls_back_to_the_files(tmp_path, batch):
+    # a damaged block information file of the primary: no OSError; the task files decide
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    _stitch(root, fa, ca, ta, blend_method="mean", batch_size=(16, 32, 32),
+            block_size=(16, 16, 16))  # fmt: skip
+    info = f"{root}/matlab_stitch/stitchInfo"
+    (fn,) = [f for f in os.listdir(info) if f.startswith(NAME + "_block_info_task_size_")]
+    with open(f"{info}/{fn}", "wb") as f:
+        f.write(b"not a mat file")
+    kw = {"is_primary_ch": False, "stitch_info_fullpath": f"{info}/{NAME}.mat",
+          "blend_method": "mean", "batch_size": batch, "block_size": (16, 16, 16)}  # fmt: skip
+    if batch == (16, 32, 32):
+        _stitch(root, fb, cb, tb, **kw)
+        name_b = NAME.replace("CamA", "CamB")
+        np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+    else:
+        with pytest.raises(V.StitchVolumeError) as e:
+            _stitch(root, fb, cb, tb, **kw)
+        assert e.value.identifier == MISMATCH_ID
+
+
+def test_the_message_gives_the_batch_size_passed_and_the_one_in_effect(tmp_path):
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    _stitch(root, fa, ca, ta, blend_method="mean", batch_size=(16, 32, 32),
+            block_size=(16, 16, 16))  # fmt: skip
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fb, cb, tb, is_primary_ch=False,
+                stitch_info_fullpath=f"{root}/matlab_stitch/stitchInfo/{NAME}.mat",
+                blend_method="mean", batch_size=(32, 64, 200), block_size=(16, 16, 16))  # fmt: skip
+    assert str(e.value).startswith("The batch size 64x200x32 (in effect ")
+    assert "after the stitched size, the tile sizes and the block size) differs from" in str(
+        e.value
+    )
+
+
+def test_matlab_publishes_an_empty_secondary_of_another_batch_size():
+    # what the port refuses (parity row ST1): MATLAB's frame stitched the primary and published
+    # the secondary of twice its batch size with no voxel and no chunk file
+    ref = oracle.reference(OTHER_BATCH_SIZE)
+    data = [getattr(v, "data", None) for v in ref.outputs]
+    if any(d is None for d in data):
+        pytest.skip("the case's values are in the golden store (the manifest has hashes)")
+    # (nonzero voxels, voxels, chunk files: the primary's 32 x 100 x 120 tile voxels)
+    a, b = (np.asarray(d, dtype=np.float64).ravel() for d in data)
+    assert a[0] == 32 * 100 * 120 and a[2] > 0
+    assert b[0] == 0 and b[1] == a[1] and b[2] == 0
 
 
 def test_process_function_is_applied_to_tiles(tmp_path):
