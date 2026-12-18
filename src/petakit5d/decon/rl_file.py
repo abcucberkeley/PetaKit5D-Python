@@ -78,6 +78,7 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from petakit5d.core.forks import renew_in_child
+from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.gpu.io import is_result, is_tile, releases_after
 from petakit5d.params import Param, register
 
@@ -850,6 +851,7 @@ def _decon_call(rawdata, psf, psf_b, n_iter, method, kw, threads):
         "debug_folder": kw["debug_folder"],
         "save_step": kw["save_step"],
         "overlap_fcn": kw["overlap_fcn"],
+        "fft_padding": kw["fft_padding"],
     }
     if method == "simplified":
         r = _registered(rl.decon_lucy, (rawdata, psf, n_iter), common)
@@ -1049,6 +1051,7 @@ def _matlab_out(r: RLDeconResult):
         "PSF as it is or cropped to the data or one of them (decon.md DC1).",
         python_only=True,
     ),
+    FFT_PADDING_PARAM,
     task="R05",
     matlab_out=_matlab_out,
 )
@@ -1102,16 +1105,19 @@ def rl_decon_file(
     overlap_fcn=None,
     task_psf: bool | str = False,
     file_shapes=None,
+    fft_padding: str | None = None,
 ) -> RLDeconResult:
     """Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): see the
     module. Arrays are (z, y, x); boxes, sizes and MIP axes in (z, y, x)."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
+    from petakit5d.decon.padding import check_fft_padding
     from petakit5d.matlabcompat.elementary import sind
 
     t = _threads()
     input_fn = os.fspath(input_fn) if input_fn else ""
     output_fn = os.fspath(output_fn) if output_fn else ""
+    fft_padding = check_fft_padding(fft_padding)
     # (inputParser's check of RLMethod: before anything is read or written)
     if not (isinstance(rl_method, str) and rl_method in _METHODS):
         from petakit5d.params.spec import MatlabArgumentError
@@ -1299,6 +1305,7 @@ def rl_decon_file(
                 "debug_folder": debug_folder,
                 "save_step": n_save,
                 "overlap_fcn": overlap_fcn,
+                "fft_padding": fft_padding,
             }
             # the result written from GPU memory where nothing after the decon needs it on the
             # host (gpu.io's result sink; petakit5d.gpu.zarr and petakit5d.gpu.tiff decide)

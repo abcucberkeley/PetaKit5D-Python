@@ -72,6 +72,7 @@ def main() -> None:
             decon_iter=2,
             debug=False,
             **decon_common,
+            **_common.decon_kw(),
         )
 
     with steps("deskew/rotation used by some tools (separate deskew and rotation)"):
@@ -175,6 +176,7 @@ def main() -> None:
             save_step=2,
             debug=True,
             **decon_common,
+            **_common.decon_kw(),
         )
     steps.skip("FSC analysis", "a Phase 2 step: examples/phase2/demo_useful_tools.py")
 

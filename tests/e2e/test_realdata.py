@@ -310,6 +310,11 @@ def select(steps: Sequence[Step], names: Iterable[str] | None) -> list[Step]:
     return [s for s in steps if s.name in names]
 
 
+# the port's own options of the steps (not in the MATLAB driver's spec): MATLAB's FFT domain for
+# the decon (parity row DC2), so that the workflow compares with MATLAB's
+PYTHON_ONLY = {"XR_decon_data_wrapper": ["fftPadding", "none"]}
+
+
 def run_python(data: str, steps: Sequence[Step], *, function_files_too: bool = True) -> dict:
     """runs the steps through the MATLAB-name layer; returns each step's wall time (s)"""
     import time
@@ -323,7 +328,7 @@ def run_python(data: str, steps: Sequence[Step], *, function_files_too: bool = T
         times["function_files"] = time.perf_counter() - t0
     for s in steps:
         t0 = time.perf_counter()
-        nv = [x for kv in s.kw.items() for x in kv]
+        nv = [x for kv in s.kw.items() for x in kv] + PYTHON_ONLY.get(s.fun, [])
         getattr(matlab, s.fun)(*s.args, *nv)
         times[s.name] = time.perf_counter() - t0
     return times

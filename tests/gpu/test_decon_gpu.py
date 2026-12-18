@@ -151,6 +151,7 @@ def _iterations_out(r):
 
 
 def py_gpu(im, *args, method, nargout=1, **kw):
+    kw.setdefault("fft_padding", "none")  # (MATLAB's FFT domain)
     if method == "omw":
         psf, psfb, numit = args
         r = _rl_gpu().decon_lucy_omw(im, psf, psfb, numit, use_gpu=True, **kw)
@@ -1141,3 +1142,298 @@ def test_the_registered_functions_run_on_the_gpu(gpu):
         .decon
     )
     assert a.tobytes() == b.tobytes()
+
+
+# ---------------------------------------------------------------------------------------------
+# the FFT domain padded to 7-smooth sizes (fft_padding, parity row DC2)
+# ---------------------------------------------------------------------------------------------
+
+PAD_OPTIONS = {
+    "plain": {"save_16bit": False},
+    "uint16": {},
+    "post": {"damp_factor": 1.5, "scale_factor": 2.0, "decon_offset": 3, "save_16bit": False},
+    "bbox": {"bbox": (2, 3, 4, 30, 40, 33)},
+}
+PATHS = {
+    "loop": {"use_mex": None},
+    "mex": {"use_mex": True},
+    "native": {"use_mex": True, "layout": "native"},
+}
+# MATLAB sizes (y, x, z): (z, y, x) (37, 46, 41) -> (40, 48, 42), every axis padded, by different
+# amounts (so a swapped axis shows); an image (46, 41) -> (48, 42)
+PAD_SHAPES = {"3d": (46, 41, 37), "2d": (46, 41)}
+MIRROR = {"fft_padding": "mirror"}
+
+
+def _mirror_identity(method, im, psf, psfb, n, **kw):
+    """the GPU's 'mirror' result and the 'none' result of the mirrored data, cropped"""
+    from petakit5d.decon import padding as FP
+
+    pads = FP.fft_pads(im.shape, "mirror")
+    assert pads is not None and all(hi for _, hi in pads)
+    got = _run(method, im, psf, psfb, n, **MIRROR, **kw)
+    ref = _run(method, FP.pad(im, pads), psf, psfb, n, fft_padding="none", **kw)
+    rd = ref.decon if "bbox" in kw else FP.crop(ref.decon, im.shape, pads)
+    assert got.decon.shape == rd.shape and got.decon.tobytes() == rd.tobytes()
+    assert not np.array_equal(
+        got.decon, _run(method, im, psf, psfb, n, fft_padding="none", **kw).decon
+    )
+    return got
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["simplified", "omw"])
+@pytest.mark.parametrize("path", list(PATHS))
+@pytest.mark.parametrize("opt", list(PAD_OPTIONS))
+@pytest.mark.parametrize("dims", list(PAD_SHAPES))
+def test_gpu_mirror_is_the_decon_of_the_mirrored_data_cropped(gpu, method, path, opt, dims):
+    # 'mirror': the 'none' decon of the data padded with their mirror image at the high ends to
+    # 7-smooth sizes, cropped; bit for bit on each GPU path, every axis padded
+    if dims == "2d" and opt == "bbox":
+        pytest.skip("the box is a 3D one")
+    im, psf, psfb = _data(PAD_SHAPES[dims], 13)
+    kw = {"background": 100.0, "use_gpu": True, **PATHS[path], **PAD_OPTIONS[opt]}
+    _mirror_identity(method, im, psf, psfb, 4 if method == "simplified" else 2, **kw)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["simplified", "omw"])
+@pytest.mark.parametrize("what", ["double", "background_per_voxel"])
+def test_gpu_mirror_of_double_data_and_a_background_per_voxel(gpu, method, what):
+    # (MATLAB's GPU loop: the mex takes neither)
+    from petakit5d.decon import padding as FP
+
+    im, psf, psfb = _data(PAD_SHAPES["3d"], 16, "double" if what == "double" else "uint16")
+    kw = {"use_gpu": True, "save_16bit": False}
+    if what == "double":
+        _mirror_identity(method, im, psf, psfb, 3, background=100.0, **kw)
+        return
+    bg = np.broadcast_to(
+        (90 + np.arange(im.shape[2], dtype=np.float64) % 7).astype(np.float32), im.shape
+    ).copy()
+    pads = FP.fft_pads(im.shape, "mirror")
+    got = _run(method, im, psf, psfb, 3, background=bg, **MIRROR, **kw).decon
+    ref = _run(
+        method,
+        FP.pad(im, pads),
+        psf,
+        psfb,
+        3,
+        background=FP.pad(bg, pads),
+        fft_padding="none",
+        **kw,
+    ).decon
+    assert got.tobytes() == FP.crop(ref, im.shape, pads).tobytes()
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["simplified", "omw"])
+@pytest.mark.parametrize("cls", ["uint16", "single"])
+def test_gpu_mirror_matches_cpu_mirror(gpu, method, cls):
+    # CPU and GPU agree with padding as without it (test_gpu_matches_cpu's bounds)
+    from petakit5d import fft as P
+
+    im, psf, psfb = _data(PAD_SHAPES["3d"], 3, cls)
+    n = 5 if method == "simplified" else 2
+    kw = {"background": 100.0, **MIRROR}
+    g = _run(method, im, psf, psfb, n, save_16bit=False, use_gpu=True, **kw).decon
+    assert g.shape == im.shape
+    for be in P.available():
+        c = _cpu(method, im, psf, psfb, n, save_16bit=False, backend=be, **kw).decon
+        assert _rel(g, c) < 1e-4, be
+    u = _run(method, im, psf, psfb, n, use_gpu=True, **kw).decon
+    cu = _cpu(method, im, psf, psfb, n, **kw).decon
+    d = np.abs(u.astype(np.int64) - cu.astype(np.int64))
+    assert d.max() <= 1 and (d > 0).mean() < 1e-3
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["simplified", "omw"])
+@pytest.mark.parametrize("use_mex", [None, True])
+def test_gpu_mirror_erodes_with_the_datas_own_mask(gpu, method, use_mex):
+    from petakit5d.decon.erosion import decon_mask_edge_erosion
+
+    im = from_matlab(zero_border([46, 46, 38], 12))  # (38, 46, 46) -> (40, 48, 48)
+    _, psf, psfb = _data([46, 46, 38], 12)
+    mask = decon_mask_edge_erosion(im > 0, 4)
+    n = 5 if method == "simplified" else 2
+    kw = {"background": 100.0, "save_16bit": False, "use_gpu": True, "use_mex": use_mex, **MIRROR}
+    plain = _run(method, im, psf, psfb, n, **kw).decon
+    eroded = _run(method, im, psf, psfb, n, edge_erosion=4, **kw).decon
+    assert np.array_equal(eroded, plain * mask.astype(np.float32))
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["simplified", "omw"])
+def test_gpu_mirror_debug_outputs_are_of_the_datas_part(gpu, method, tmp_path):
+    from petakit5d.io import read_tiff
+
+    im, psf, psfb = _data(PAD_SHAPES["3d"], 14)
+    folder = str(tmp_path / "dbg") + "/"
+    kw = {"background": 100.0, "use_gpu": True, **MIRROR}
+    r = _run(method, im, psf, psfb, 4, debug=True, debug_folder=folder, save_step=2, **kw)
+    plain = _run(method, im, psf, psfb, 4, **kw).decon
+    est = read_tiff(folder + "Iter_0004.tif")
+    assert est.shape == im.shape and est.tobytes() == plain.tobytes()
+    assert r.decon.tobytes() == plain.tobytes()
+    # err_mat: the mean squared difference of the data's part of J_k and of the data
+    assert r.err_mat.shape == (2, 4)
+    data = np.maximum(im.astype(np.float64) - 100.0, 0)
+    for k in (1, 2):
+        jk = _run(method, im, psf, psfb, k, save_16bit=False, **kw).decon.astype(np.float64)
+        mse = np.mean((jk - data) ** 2)
+        assert r.err_mat[k - 1, 0] == k
+        assert abs(r.err_mat[k - 1, 1] - mse) <= 1e-6 * mse, (k, r.err_mat[k - 1, 1], mse)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["simplified", "omw"])
+@pytest.mark.parametrize("use_mex", [False, True])
+def test_gpu_mirror_peak_memory_is_at_most_the_padded_need(gpu, method, use_mex):
+    # the memory check uses the padded size; the pad's copy of the data comes before the
+    # iterations' peak
+    from petakit5d.decon import padding as FP
+    from petakit5d.gpu import fft, memory
+
+    im, psf, psfb = _noise_data((125, 150, 61), 5)  # (61, 125, 150) -> (63, 125, 150)
+    shape = FP.padded_shape(im.shape, FP.fft_pads(im.shape, "mirror"))
+    assert shape == (63, 125, 150)
+    n = 3 if method == "simplified" else 2
+    _rl_gpu().clear_otf_cache()
+    fft.clear_plan_cache()
+    memory.release_cached()
+    with memory.track_peak() as p:
+        _run(method, im, psf, psfb, n, background=100.0, use_gpu=True, use_mex=use_mex, **MIRROR)
+    need = _rl_gpu().memory_need(method, shape, im.dtype, use_mex=use_mex)
+    assert p.peak_above_start <= need.total + (1 << 20), (p.peak_above_start, need.total)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("method", ["omw", "simplified"])
+@pytest.mark.parametrize("ext", [".zarr", ".tif"])
+def test_gpu_mirror_of_data_read_into_gpu_memory(gpu, tmp_path, monkeypatch, method, ext):
+    # rl_decon_file's GPU read (a tile in GPU memory: padded, then given back) and the host read
+    # (rawdata) give the same result; one tile read on the GPU
+    from petakit5d.decon import padding as FP
+    from petakit5d.decon.rl_file import rl_decon_file
+    from petakit5d.gpu import tiff as gtiff
+    from petakit5d.gpu import zarr as gzarr
+    from petakit5d.io import write_tiff, write_zarr
+
+    monkeypatch.setenv("PETAKIT5D_GPU_IO_MIN_BYTES", "0")
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "required")
+    if ext == ".zarr":
+        ok, why = gzarr.usable()
+    else:
+        ok, why = gtiff.usable()
+    if not ok:
+        pytest.skip(f"no GPU read here: {why}")
+    im, psf, psfb = _data(PAD_SHAPES["3d"], 15)
+    assert FP.fft_pads(im.shape, "mirror") is not None
+    fn = str(tmp_path / f"a{ext}")
+    (write_zarr if ext == ".zarr" else write_tiff)(im, fn)
+    pfn = str(tmp_path / "psf.tif")
+    write_tiff(psf, pfn)
+    mod = gzarr if ext == ".zarr" else gtiff
+    real, reads = mod.read_tile, []
+
+    def spy(*a, **k):
+        t = real(*a, **k)
+        reads.append(t is not None)
+        return t
+
+    monkeypatch.setattr(mod, "read_tile", spy)
+    kw = {"rl_method": method, "psf_gen": False, "use_gpu": True, "background": 100, **MIRROR}
+    a = rl_decon_file(fn, "", pfn, 0.108, 0.3, 0.3, decon_iter=2, **kw).decon
+    assert reads == [True]
+    b = rl_decon_file("", "", pfn, 0.108, 0.3, 0.3, rawdata=im, decon_iter=2, **kw)
+    assert a.shape == im.shape and a.tobytes() == b.decon.tobytes()
+
+
+@pytest.mark.gpu
+def test_gpu_pad_and_crop_are_numpys(gpu):
+    from petakit5d.decon import padding as FP
+
+    rng = np.random.default_rng(4)
+    for shape in ((5, 7, 9), (1, 3, 4), (3, 2, 2), (7, 11), (13, 1, 17), (2, 3, 5)):
+        a = rng.integers(0, 1000, shape).astype(np.uint16)
+        for ks in ((1, 2, 3), (0, 1, 0), (2, 2, 2), (3, 0, 1), (2, 3, 5)):
+            pads = tuple((0, k) for k in ks)[-len(shape) :]
+            p = FP.pad(gpu.asarray(a), pads)
+            assert p.flags.c_contiguous
+            assert np.array_equal(p.get(), np.pad(a, pads, mode="symmetric"))
+            assert np.array_equal(FP.crop(p, shape, pads).get(), a)
+
+
+@pytest.mark.gpu
+def test_a_padded_batch_that_does_not_fit_names_both_needs_and_the_remedies(
+    gpu, tmp_path, monkeypatch
+):
+    # (a GPU block batch never runs on the CPU: its error says what the padded and the unpadded
+    # FFT domains need, and that fft_padding='none' or a smaller batch_size are the remedies)
+    import re
+
+    from petakit5d.decon import padding as FP
+    from petakit5d.decon.block import decon_zarr_block
+    from petakit5d.gpu import fft, memory
+    from petakit5d.io import create_zarr, write_tiff, write_zarr
+    from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
+
+    rg = _rl_gpu()
+    im, psf, psfb = _data(PAD_SHAPES["3d"], 17)
+    ps = FP.padded_shape(im.shape, FP.fft_pads(im.shape, "mirror"))
+
+    def gib(shape, plan_bytes):
+        n = rg.memory_need("omw", shape, im.dtype, use_mex=False, plan_bytes=plan_bytes)
+        return f"{n.total / 2**30:.3g}"
+
+    rg.clear_otf_cache()
+    fft.clear_plan_cache()
+    padded = gib(ps, rg._complex_plan(rg._geom(ps), True).work_bytes)
+    monkeypatch.setattr(memory, "available_bytes", lambda: 1 << 20)
+    with pytest.raises(GPUOutOfMemoryError) as e:
+        rg.decon_lucy_omw(im, psf, psfb, 2, background=100.0, use_gpu=True, **MIRROR)
+    msg = str(e.value)
+    assert f"padded to {ps}" in msg and f"own size {im.shape}" in msg
+    assert "fft_padding='none'" in msg and "smaller batch_size" in msg
+    assert e.value.identifier == "parallel:gpu:array:OOM"
+    # (in GiB, as the check; the unpadded plan not cached: a range, from no work area to one
+    # spectrum)
+    assert re.findall(r"\d+\.\d+(?:e[+-]?\d+)?", msg.split("In all")[1]) == [
+        padded,
+        gib(im.shape, 0),
+        gib(im.shape, None),
+    ]
+    assert "between none and one spectrum" in msg
+    # (not padded: no such note; the unpadded plan is made and cached by this call)
+    with pytest.raises(GPUOutOfMemoryError) as e:
+        rg.decon_lucy_omw(im, psf, psfb, 2, background=100.0, use_gpu=True, fft_padding="none")
+    assert "padded to" not in str(e.value)
+    own = fft.cached_work_bytes("complex", rg._geom(im.shape).mshape)
+    assert own is not None
+    with pytest.raises(GPUOutOfMemoryError) as e:
+        rg.decon_lucy_omw(im, psf, psfb, 2, background=100.0, use_gpu=True, **MIRROR)
+    msg = str(e.value)
+    assert re.findall(r"\d+\.\d+(?:e[+-]?\d+)?", msg.split("In all")[1]) == [
+        padded,
+        gib(im.shape, own),
+    ]
+    assert "between none" not in msg
+    # the block task's error after its retry
+    fn = str(tmp_path / "a.zarr")
+    write_zarr(im, fn)
+    pfn = str(tmp_path / "psf.tif")
+    write_tiff(psf, pfn)
+    res = str(tmp_path / "res.zarr")
+    create_zarr(res, data_size=im.shape, block_size=(16, 32, 32), dtype="uint16")
+    os.makedirs(tmp_path / "flags")
+    box = [0, 0, 0, *im.shape]
+    with pytest.raises(GPUOutOfMemoryError) as e:
+        decon_zarr_block(
+            [0], fn, pfn, res, str(tmp_path / "flags" / "blocks_1_1.mat"), [box], [box], 0.108,
+            0.3, background=100, dz_psf=0.3, decon_iter=2, rl_method="omw", use_gpu=True,
+            psf_gen=False,
+        )  # fmt: skip
+    msg = str(e.value)
+    assert "does not fit on the GPU" in msg and f"padded to {ps}" in msg
+    assert "fft_padding='none'" in msg and "smaller batch_size" in msg

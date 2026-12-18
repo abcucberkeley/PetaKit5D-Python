@@ -74,6 +74,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -469,6 +470,7 @@ def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
         "reused (decon.md DC1).",
         python_only=True,
     ),
+    FFT_PADDING_PARAM,
     keep_unmatched=True,
     task="R06",
 )
@@ -523,10 +525,14 @@ def decon_dataset(
     config_file="",
     gpu_config_file="",
     matlab_quirks: bool = False,
+    fft_padding: str | None = None,
 ) -> None:
     """Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
     (z, y, x)."""
     values = dict(locals())
+    from petakit5d.decon.padding import check_fft_padding
+
+    fft_padding = check_fft_padding(fft_padding)
     from petakit5d.core.ids import get_uuid
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs.publish import remove_path
@@ -677,6 +683,7 @@ def decon_dataset(
         "batch_size": batch_size,
         "block_size": block_size,
         "matlab_quirks": bool(matlab_quirks),
+        "fft_padding": fft_padding,
     }
     loop.run(settings)
 
@@ -1022,6 +1029,9 @@ class _Loop:
         if s["matlab_quirks"]:
             # (the port's parameter, after MATLAB's string)
             func_str = func_str[:-1] + ",'matlab_quirks',true)"
+        if s["fft_padding"] is not None:
+            # (the port's parameter, given, after MATLAB's string)
+            func_str = func_str[:-1] + f",'fftPadding','{s['fft_padding']}')"
         return func_str
 
     def _candidate(self, s, f, frame, func_str, task_id, rname, controller) -> dict[str, Any]:

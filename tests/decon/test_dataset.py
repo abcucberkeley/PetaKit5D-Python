@@ -186,7 +186,7 @@ def p_wrapper(d, data, *opts, backend):
             a[i + 1] = [d + x for x in a[i + 1]]
     rl.clear_otf_cache()
     with P.using(backend):
-        matlab.XR_decon_data_wrapper(p, *a)
+        matlab.XR_decon_data_wrapper(p, *a, fftPadding="none")
     return []
 
 

@@ -213,7 +213,14 @@ def p_mem(d, frame_fn, psf_fn, out_fn, xy, dz, *opts, backend, quirks=True):
     rl.clear_otf_cache()
     with P.using(backend):
         matlab.RLdecon_large_in_memory(
-            d + frame_fn, d + psf_fn, d + out_fn, xy, dz, *_rooted(opts, d), matlab_quirks=quirks
+            d + frame_fn,
+            d + psf_fn,
+            d + out_fn,
+            xy,
+            dz,
+            *_rooted(opts, d),
+            matlab_quirks=quirks,
+            fftPadding="none",
         )
     return []
 
@@ -225,7 +232,14 @@ def p_place(d, frame_fn, psf_fn, decon_dir, xy, dz, *opts, backend, quirks=True)
     rl.clear_otf_cache()
     with P.using(backend):
         matlab.RLdecon_large_in_place(
-            d + frame_fn, xy, dz, d + decon_dir, d + psf_fn, *_rooted(opts, d), matlab_quirks=quirks
+            d + frame_fn,
+            xy,
+            dz,
+            d + decon_dir,
+            d + psf_fn,
+            *_rooted(opts, d),
+            matlab_quirks=quirks,
+            fftPadding="none",
         )
     return []
 
@@ -241,7 +255,17 @@ def p_block(d, frame_fn, psf_fn, flag_fn, xy, dz, *opts, backend):
     box = [1, 1, 1, 61, 55, 37]
     with P.using(backend):
         matlab.RLdecon_for_zarr_block(
-            1, d + frame_fn, d + psf_fn, out_fn, d + flag_fn, box, box, xy, dz, *_rooted(opts, d)
+            1,
+            d + frame_fn,
+            d + psf_fn,
+            out_fn,
+            d + flag_fn,
+            box,
+            box,
+            xy,
+            dz,
+            *_rooted(opts, d),
+            fftPadding="none",
         )
     return []
 

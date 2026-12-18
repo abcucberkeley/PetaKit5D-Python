@@ -176,7 +176,13 @@ def p_frame(d, files, xy, dz, decon_path, *opts, backend, quirks=False):
     rl.clear_otf_cache()
     with P.using(backend):
         matlab.XR_RLdeconFrame3D(
-            f, xy, dz, decon_path, *a, **({"matlab_quirks": True} if quirks else {})
+            f,
+            xy,
+            dz,
+            decon_path,
+            *a,
+            **({"matlab_quirks": True} if quirks else {}),
+            fftPadding="none",
         )
     return []
 
@@ -238,7 +244,7 @@ def p_frame_here(d, files, xy, dz, decon_path, *opts, backend):
     os.chdir(d + "data")
     try:
         with P.using(backend):
-            matlab.XR_RLdeconFrame3D(files, xy, dz, decon_path, *a)
+            matlab.XR_RLdeconFrame3D(files, xy, dz, decon_path, *a, fftPadding="none")
     finally:
         os.chdir(here)
     return []

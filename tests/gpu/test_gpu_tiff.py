@@ -1197,6 +1197,11 @@ _CONFIGS = {
     "all_zero": ({"rl_method": "omw", "_zero": True}, 2),
     "does_not_fit": ({"rl_method": "omw", "_no_fit": True}, 2),
     "single_tiles": ({"rl_method": "omw", "_cls": np.float32}, 3),
+    # (the decon's FFT domain padded, parity row DC2: 38 = 2 x 19 and 92 = 4 x 23 are padded under
+    # P = 13, so the tile is padded and given back on the per-file path)
+    "omw_padded": ({"rl_method": "omw", "_shape": (38, 96, 92)}, 2),
+    "omw_padded_mex": ({"rl_method": "omw", "_use_mex": True, "_shape": (38, 96, 92)}, 2),
+    "rl_padded": ({"rl_method": "simplified", "fft_padding": "mirror", "_shape": (38, 96, 92)}, 2),
     "double_tiles": ({"rl_method": "simplified", "_cls": np.float64}, 2),
 }
 
@@ -1250,7 +1255,7 @@ def test_decon_file_off_and_required_give_the_same_files(gpu, tmp_path, monkeypa
     no_fit = kw.pop("_no_fit", False)
     use_mex = kw.pop("_use_mex", False)
     cls = kw.pop("_cls", None)
-    shape = (40, 96, 88)
+    shape = kw.pop("_shape", (40, 96, 88))
     data = (lambda k: np.zeros(shape, np.uint16)) if zero else (lambda k: frame(k, shape))
     if cls is not None:
         # (single and double tiles: the frame with a fraction, a NaN-free real class)
@@ -1357,7 +1362,7 @@ def test_memory_back_after_a_task(gpu, tmp_path):
 def test_memory_check_counts_the_tile_and_releases_cpptiff(gpu, tmp_path, monkeypatch):
     from petakit5d.decon import rl_gpu
 
-    need = rl_gpu.memory_need("omw", (40, 96, 88))
+    need = rl_gpu.memory_need("omw", (40, 96, 92))
     seen = []
     real = rl_gpu._check_memory
 
@@ -1366,11 +1371,23 @@ def test_memory_check_counts_the_tile_and_releases_cpptiff(gpu, tmp_path, monkey
         return real(n, cached)
 
     monkeypatch.setattr(rl_gpu, "_check_memory", check)
-    (fn,) = make(tmp_path, 1, lambda k: frame(k, (40, 96, 88)))
+    (fn,) = make(tmp_path, 1, lambda k: frame(k, (40, 96, 92)))
     rl.clear_otf_cache()
     rl_gpu.clear_otf_cache()
-    _rl_decon_file(fn, str(tmp_path / "o" / "t.tif"), tmp_path, rl_method="omw", use_gpu=True)
-    assert seen and seen[-1] >= 40 * 96 * 88 * 2
+    # (the tile is the data of the call; with the FFT domain padded the padded copy is new, and
+    # the tile is not counted: the second call)
+    kw = {"rl_method": "omw", "use_gpu": True}
+    _rl_decon_file(fn, str(tmp_path / "o" / "t.tif"), tmp_path, fft_padding="none", **kw)
+    assert seen and seen[-1] >= 40 * 96 * 92 * 2
+    from petakit5d.gpu import fft
+
+    seen.clear()
+    rl_gpu.clear_otf_cache()
+    fft.clear_plan_cache()
+    _rl_decon_file(fn, str(tmp_path / "o2" / "t.tif"), tmp_path, **kw)
+    # (cached: only the padded FFT plan's work area, made just before the check)
+    plan = rl_gpu._complex_plan(rl_gpu._geom((40, 96, 96)), True).work_bytes
+    assert seen == [plan]
     released = []
     import cpptiff
 

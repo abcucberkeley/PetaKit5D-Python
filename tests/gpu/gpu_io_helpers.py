@@ -384,6 +384,11 @@ CONFIGS = {
     "all_zero": ({"rl_method": "omw", "_zero": True}, 2),
     "does_not_fit": ({"rl_method": "omw", "_no_fit": True}, 2),
     "single_tiles": ({"rl_method": "omw", "_cls": np.float32}, 3),
+    # (the decon's FFT domain padded, parity row DC2: 38 = 2 x 19 and 92 = 4 x 23 are padded under
+    # P = 13, so the tile is padded and given back on the per-file path)
+    "omw_padded": ({"rl_method": "omw", "_shape": (38, 96, 92)}, 2),
+    "omw_padded_mex": ({"rl_method": "omw", "_use_mex": True, "_shape": (38, 96, 92)}, 2),
+    "rl_padded": ({"rl_method": "simplified", "fft_padding": "mirror", "_shape": (38, 96, 92)}, 2),
     "double_tiles": ({"rl_method": "simplified", "_cls": np.float64}, 2),
 }
 
@@ -400,7 +405,7 @@ def config_setup(monkeypatch, tmp_path, config, ext=".zarr"):
     no_fit = kw.pop("_no_fit", False)
     use_mex = kw.pop("_use_mex", False)
     cls = kw.pop("_cls", None)
-    shape = (40, 96, 88)
+    shape = kw.pop("_shape", (40, 96, 88))
     data = (lambda k: np.zeros(shape, np.uint16)) if zero else (lambda k: frame(k, shape))
     if cls is not None:
         data = lambda k: (frame(k, shape) + np.float64(0.25)).astype(cls)  # noqa: E731

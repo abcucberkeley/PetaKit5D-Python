@@ -858,6 +858,54 @@ def _check_memory(need: MemoryNeed, cached: int) -> None:
         )
 
 
+def _padded_need_note(
+    err: BaseException,
+    method: str,
+    g0: _Geom,
+    g: _Geom,
+    dtype: Any,
+    use: bool,
+    layout: str,
+    mask: bool,
+    need: MemoryNeed,
+) -> None:
+    """add to a padded call's out-of-memory error its need in all and the data's own (in GiB, as
+    the check: arithmetic only, no GPU call, no plan made): the data's own with its FFT plan's real
+    work area where the plan cache holds that plan, else as a range from no work area to one
+    spectrum; and the two remedies"""
+    from petakit5d.gpu import fft
+
+    if use:
+        from petakit5d.kernels.decon_gpu import geometry
+
+        work = fft.cached_work_bytes("real", geometry(g0.shape, layout).fft_shape, True)
+    else:
+        work = fft.cached_work_bytes("complex", g0.mshape)
+
+    def gib(plan_bytes: int | None) -> float:
+        return (
+            memory_need(
+                method, g0.shape, dtype, use_mex=use, mask=mask, plan_bytes=plan_bytes
+            ).total
+            / 2**30
+        )
+
+    if work is not None:
+        own = f"needs {gib(work):.3g} GiB"
+    else:
+        own = (
+            f"needs between {gib(0):.3g} and {gib(None):.3g} GiB (its FFT plan's work area, "
+            "between none and one spectrum, is not known here)"
+        )
+    err.args = (
+        f"{err} In all (the figure above is what is not on the GPU already), the FFT domain "
+        f"padded to {g.zyx} (z, y, x; fft_padding 'mirror') needs {need.total / 2**30:.3g} GiB; "
+        f"the data's own size {g0.zyx} {own}. fft_padding='none' gives MATLAB's FFT domain, which "
+        f"needs the data's own figure; a smaller batch_size is the other remedy (parity row DC2).",
+        *err.args[1:],
+    )
+
+
 def _run(fn: Callable[..., Any], *args: Any, **kw: Any) -> Any:
     """fn(*args, **kw), with out-of-memory errors as MATLAB's GPU code gives them; the failed call's
     arrays are released before the error reaches the caller"""
@@ -1082,20 +1130,58 @@ def _host_zyx(a: Any, matlab_layout: bool) -> np.ndarray:
     return np.ascontiguousarray(np.swapaxes(h, -1, -2)) if matlab_layout else h
 
 
+def _layout_pads(pads: Any, ndim: int, matlab_layout: bool) -> tuple:
+    """the (z, y, x) pads of ``decon.padding`` in an array's layout: (z, y, x) or MATLAB's
+    (z, x, y); a 2D array's (y, x) or (x, y)"""
+    p = tuple(pads)[-ndim:] if ndim == 2 else tuple(pads)
+    if not matlab_layout:
+        return p
+    return (*p[:-2], p[-1], p[-2])
+
+
+def _pad_layout(a: Any, pads: Any, matlab_layout: bool) -> Any:
+    """the data on the GPU padded with their mirror image (decon.padding)"""
+    from petakit5d.decon.padding import pad
+
+    return pad(a, _layout_pads(pads, a.ndim, matlab_layout))
+
+
+def _crop_layout(a: Any, g0: _Geom, pads: Any, matlab_layout: bool) -> Any:
+    """the data's part (of geometry g0) of a padded array on the GPU"""
+    from petakit5d.decon.padding import crop
+
+    shape = g0.mshape if matlab_layout else g0.shape
+    return crop(a, shape, _layout_pads(pads, a.ndim, matlab_layout))
+
+
 class _DebugGPU:
     """the debug outputs of MATLAB's GPU loops: err_mat with the error metric's gpuArray mean, the
-    estimates as uint16 of the gathered single array"""
+    estimates as uint16 of the gathered single array (of the data's part where the FFT domain is
+    padded: ``g0``, ``pads``)"""
 
-    def __init__(self, n_iter: int, save_step: Any, folder: str, n: int, matlab_layout: bool):
+    def __init__(
+        self,
+        n_iter: int,
+        save_step: Any,
+        folder: str,
+        n: int,
+        matlab_layout: bool,
+        g0: _Geom | None = None,
+        pads: Any = None,
+    ):
         from petakit5d.core.threads import resolve_threads
         from petakit5d.decon.rl import _Debug
 
         self.dbg = _Debug(n_iter, save_step, folder, resolve_threads(None))
         self.scratch = _cp().empty(n, dtype=np.float64)
         self.ml = matlab_layout
+        self.g0, self.pads = g0, pads
 
     def __call__(self, k: int, j: Any, im: Any) -> None:
         cp = _cp()
+        if self.pads is not None:
+            j = _crop_layout(j, self.g0, self.pads, self.ml)
+            im = _crop_layout(im, self.g0, self.pads, self.ml)
         n = j.size
         _mod()[f"sqdiff<{_CT[im.dtype]}>"](_grid(n), _THREADS, (self.scratch, j, im, np.int64(n)))
         out = cp.zeros(1, dtype=cp.float64)
@@ -1331,7 +1417,9 @@ def _post(
 
 def _decon(method: str, i, psfs, numit, kw: dict) -> Any:
     from petakit5d.decon import rl
+    from petakit5d.decon.padding import check_fft_padding
 
+    kw["fft_padding"] = check_fft_padding(kw.get("fft_padding"))
     use_gpu = kw["use_gpu"]
     cpu = rl.lucy if method == "simplified" else rl.lucy_omw
     reg = {k: v for k, v in kw.items() if k not in ("layout", "keep_plans")}
@@ -1364,7 +1452,15 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     from petakit5d.decon.rl import DeconError
     from petakit5d.gpu import fft
 
-    g = _geom(data.shape)
+    # the FFT domain: the data's size (g0), or padded to 7-smooth sizes (decon.padding); the
+    # mask, the background and the post-processing are the data's
+    g0 = _geom(data.shape)
+    pads, fshape, _ = rl.fft_domain(
+        g0.shape, rl.fft_padding_of(kw.get("fft_padding"), method), numit, psfs=ps
+    )
+    g = _geom(fshape)
+    if pads is not None:
+        rl.say_padded(g0.shape, fshape)
     keep = bool(kw.get("keep_plans", True))
     native = use and layout == "native"
     offset, erosion = _scalar(kw["decon_offset"]), _scalar(kw["edge_erosion"])
@@ -1384,14 +1480,28 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     need = memory_need(
         method, g.shape, data.dtype, use_mex=use, mask=need_mask, plan_bytes=plan_bytes
     )
-    # (a tile read into GPU memory is held already)
+    # (a tile read into GPU memory is held already; padded, the padded copy is new)
     tile = rl._is_tile(data)
-    held = data.nbytes if tile else 0
-    _check_memory(need, _cached_otf_bytes(method) + (fft.cached_plan_bytes() if keep else 0) + held)
+    held = data.nbytes if tile and pads is None else 0
+    try:
+        _check_memory(
+            need, _cached_otf_bytes(method) + (fft.cached_plan_bytes() if keep else 0) + held
+        )
+    except MemoryError as e:
+        if pads is not None:
+            _padded_need_note(e, method, g0, g, data.dtype, use, layout, need_mask, need)
+        raise
     data_first = use and method == "omw"
     if data_first:
         raw = data.take() if tile else _to_gpu(data)
         mask = (raw != 0) if need_mask else None
+        if pads is not None:
+            # (padded before the OTFs, as the data; the tile is not needed after the pad)
+            rawp = _pad_layout(raw, pads, False)
+            if tile:
+                _retire(raw)
+            raw = rawp
+            del rawp
     otfs = _otfs(method, ps, g, use, layout, keep)
     supported = data.dtype in (np.uint16, np.float32, np.float64)
     im = kept = None
@@ -1399,13 +1509,34 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
         raw = data.take() if tile else _to_gpu(data)
         mask = (raw != 0) if need_mask else None
         if supported:
-            im = _prep(g, raw, bg, scalar_bg, not native)
-            if tile and im is not raw:
+            gp = g0
+            if pads is not None and scalar_bg:
+                # padded before the background and the layout (both voxel by voxel, so the same
+                # values): the data are padded in their class, and _prep makes the padded array
+                # (one large array less to allocate than a pad after _prep); a tile is not
+                # needed after the pad
+                rawp = _pad_layout(raw, pads, False)
+                if tile:
+                    _retire(raw)
+                tile_raw = False
+                raw, gp = rawp, g
+                del rawp
+            else:
+                tile_raw = tile
+            im = _prep(gp, raw, bg, scalar_bg, not native)
+            if tile_raw and im is not raw:
                 # (the next read-ahead reuses its memory after these kernels)
                 _retire(raw)
-            elif tile:
+            elif tile_raw:
                 kept = raw
             raw = None
+            if pads is not None and gp is g0:
+                # (a background per voxel: padded after its subtraction)
+                im = _pad_layout(im, pads, not native)
+                # (a tile kept as the data (the native layout's in-place prep) is not needed
+                # after the pad)
+                _retire(kept)
+                kept = None
     n_iter = rl._iterations(numit)
     if not supported:
         # MATLAB's GPU loop keeps other classes as they are; its first iteration mixes them with
@@ -1421,19 +1552,26 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     if use and method == "omw":
         from petakit5d.kernels.decon_gpu import LucyRFFTGPU
 
+        # (a tile read into GPU memory is kept to the end: its memory, freed while the
+        # iterations run, would make the read-ahead wait for them; padded, it was retired)
+        kept = raw if tile and pads is None else None
         k = LucyRFFTGPU(g.shape, layout=layout, keep_plans=keep)
         j = k.omw(raw, otfs[0], otfs[1], numit, bg)
         damp_in = k.omw(raw, otfs[0], otfs[1], 0, bg) if damp else None
-        # (a tile read into GPU memory is kept to the end: its memory, freed while the
-        # iterations run, would make the read-ahead wait for them)
-        kept = raw if tile else None
         del raw
+        if pads is not None:
+            j = _crop_layout(j, g0, pads, False)
+            damp_in = _crop_layout(damp_in, g0, pads, False) if damp else None
         err_mat = np.zeros((rl._iterations(numit), 4))
         overlap = overlap_fcn() if overlap_fcn is not None else None
-        res = _post(g, j, False, damp_in, mask, **_post_kw(kw))
+        res = _post(g0, j, False, damp_in, mask, **_post_kw(kw))
         _retire(kept)
         return res, err_mat, n_iter, overlap
-    dbg = _DebugGPU(n_iter, kw["save_step"], kw["debug_folder"], g.n, not native) if debug else None
+    dbg = (
+        _DebugGPU(n_iter, kw["save_step"], kw["debug_folder"], g0.n, not native, g0, pads)
+        if debug
+        else None
+    )
     if use:
         from petakit5d.kernels.decon_gpu import LucyRFFTGPU
 
@@ -1463,6 +1601,10 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     else:
         err_mat = np.zeros((n_iter, 4))
     overlap = overlap_fcn() if overlap_fcn is not None else None
+    if pads is not None:
+        # (the data's part; J is single here: padded calls have iterations)
+        j = _crop_layout(j, g0, pads, not native)
+        im = _crop_layout(im, g0, pads, not native) if damp else None
     if j.dtype == cp.float64:
         # double data and no iterations: J = I stays double (MATLAB's post-processing of a double
         # array, the same on the CPU)
@@ -1473,7 +1615,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
         )
         _retire(kept)
         return res, err_mat, n_iter, overlap
-    res = _post(g, j, not native, im if damp else None, mask, **_post_kw(kw))
+    res = _post(g0, j, not native, im if damp else None, mask, **_post_kw(kw))
     _retire(kept)
     return res, err_mat, n_iter, overlap
 
@@ -1510,6 +1652,7 @@ def decon_lucy(
     save_step: Any = 1,
     use_mex: bool | None = None,
     overlap_fcn: Callable[[], Any] | None = None,
+    fft_padding: str | None = None,
     layout: str = "matlab",
     keep_plans: bool = True,
 ):
@@ -1540,6 +1683,7 @@ def decon_lucy_omw(
     save_step: Any = 1,
     use_mex: bool | None = None,
     overlap_fcn: Callable[[], Any] | None = None,
+    fft_padding: str | None = None,
     layout: str = "matlab",
     keep_plans: bool = True,
 ):

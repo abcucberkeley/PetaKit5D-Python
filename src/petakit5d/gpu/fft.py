@@ -44,6 +44,7 @@ __all__ = [
     "CuFFTMemoryError",
     "MatlabFFTPlan",
     "RealFFTPlan",
+    "cached_work_bytes",
     "clear_plan_cache",
     "cufft_info",
     "get_complex_plan",
@@ -585,6 +586,17 @@ def get_matlab_plan(shape: Sequence[int]) -> MatlabFFTPlan:
     cp = import_cupy()
     shape = tuple(int(n) for n in shape)
     return _cached((cp.cuda.Device().id, "matlab", shape), lambda: MatlabFFTPlan(shape))
+
+
+def cached_work_bytes(kind: str, shape: Sequence[int], *rest: Any) -> int | None:
+    """The work area of a cached plan of ``kind`` ('complex', 'real', 'matlab') and ``shape`` on
+    any GPU, or None when none is cached (looked up only: nothing made, no GPU call)."""
+    shape = tuple(int(n) for n in shape)
+    with _plans_lock:
+        for key, p in _plans.items():
+            if key[1:3] == (kind, shape) and tuple(key[3:]) == tuple(rest) and not p.closed:
+                return int(p.work_bytes)
+    return None
 
 
 def clear_plan_cache() -> None:

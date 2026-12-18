@@ -186,3 +186,29 @@ libraries built elsewhere (GPL; the project doesn't ship them,
 the package stays BSD-licensed), FFT-based results (deconvolution, registration peaks, spectra, FSC
 curves) differ in the last bits within the approved tolerances. Every known difference, with its
 size and status, is in [parity/index.md](parity/index.md).
+
+**Behaviour change: the OMW deconvolution pads its FFTs.** By default the port's OMW
+deconvolution (every function that runs one, CPU and GPU) pads each axis whose size has a prime
+factor above 13 to the next size whose prime factors are 2, 3, 5 and 7, with the data's mirror
+image, and crops the result back
+(`fft_padding='mirror'`); RL ('simplified', the wrappers' default method) keeps MATLAB's result
+unless you pass `fft_padding='mirror'`. Axes whose sizes have no prime factor above 13 are not
+padded (their FFTs are about as fast). Padding is faster on an A100 and on the CPU, about even on a
+Titan V (parity/decon.md). On MATLAB's GPU loop (the default) its GPU memory need is 0.80-1.28
+times the unpadded call's (cuFFT's plan work
+areas decide; they vary by GPU), a few percent more on the half-spectrum path, plus the read tile
+for a batch read into GPU memory. So a block batch sized close to the GPU's memory can run out of
+it with padding on: block batches never fall back to the CPU and are not made smaller. Pass
+`fft_padding='none'` or a smaller `batch_size`; the error gives both figures. It changes the result near the data's ends: on a real
+light-sheet timepoint (OMW, 2 iterations) about 0.5% of the voxels changed, by 0.01 grey levels on
+average, almost all within 64 voxels of the volume's edges; RL with many iterations changes more,
+and so do many OMW iterations on data with signal up to their ends (the widefield demo's
+20-iteration OMW: about half the voxels, relative L2 0.18; parity/decon.md). To get MATLAB's result, pass `fft_padding='none'` (`'fftPadding', 'none'` in
+the MATLAB-name layer, `--fft-padding none` with `pk5d`; parity row DC2).
+
+**Runs started with 1.0.0rc2.** The tasks such a run left (its `call.json` files and function
+strings) hold no `fft_padding`, so under this version they run with the new default: an OMW run
+resumed after the upgrade would mix results made with and without padding. To continue an rc2 run
+unchanged, pass `fft_padding='none'` to the wrapper that resumes it. A padded decon says so in its
+job log ("FFT domain padded (fft_padding 'mirror'): ..." with the sizes; a decon with no axis to pad
+prints nothing); `parameters.json` does not record the mode.
