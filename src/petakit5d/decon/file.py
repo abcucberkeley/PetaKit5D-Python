@@ -50,6 +50,8 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
+from petakit5d.decon.defaults import resolve as resolve_method
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.gpu.io import is_tile, releases_after
 from petakit5d.params import Param, register
@@ -253,11 +255,23 @@ _UNDEFINED = "MATLAB:UndefinedFunction"
     Param("EdgeSoften", "@isnumeric", "Accepted; not used (as in MATLAB)."),
     Param("zEdgeSoften", "@isnumeric", "Accepted; not used (as in MATLAB)."),
     Param("dzPSF", "@isnumeric", "z step of the PSF (um)."),
-    Param("DeconIter", "@isnumeric", "Number of iterations."),
+    Param(
+        "DeconIter",
+        "@isnumeric",
+        "Number of iterations (None: 2 for OMW, 15 for the other methods).",
+        matlab_default="15",
+        differs=ITERATIONS_DIFFERS,
+    ),
     Param("EdgeErosion", "@isnumeric", "Erosion of the edges of the mask of nonzero data."),
     Param("ErodeMaskfile", "@ischar", "Eroded mask zarr used instead of the erosion."),
     Param("SaveMaskfile", "@islogical", "Save the eroded mask (for the other time points)."),
-    Param("RLMethod", "@ischar", "'simplified', 'omw', 'original' or 'cudagen' (any case)."),
+    Param(
+        "RLMethod",
+        "@ischar",
+        "'omw', 'simplified', 'original' or 'cudagen' (any case).",
+        matlab_default="'simplified'",
+        differs=METHOD_DIFFERS,
+    ),
     Param("wienerAlpha", "@isnumeric", "Wiener alpha of the OMW back projector."),
     Param("OTFCumThresh", "@isnumeric", "OTF cumulative sum threshold (OMW)."),
     Param("hannWinBounds", "@isnumeric", "Apodization range of the distance matrix (OMW)."),
@@ -330,11 +344,11 @@ def decon_file(
     edge_soften=5,
     z_edge_soften=2,
     dz_psf=0.1,
-    decon_iter=15,
+    decon_iter=None,
     edge_erosion=8,
     erode_maskfile="",
     save_maskfile=False,
-    rl_method="simplified",
+    rl_method="omw",
     wiener_alpha=0.005,
     otf_cum_thresh=0.9,
     hann_win_bounds=(0.8, 1),
@@ -374,6 +388,8 @@ def decon_file(
 ) -> None:
     """Deconvolve each file of a job (XR_RLdeconFrame3D): see the module. Sizes and MIP axes in
     (z, y, x)."""
+    # (the method's default and its iterations, DC3; passed on as resolved)
+    rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.decon import rl_file as F

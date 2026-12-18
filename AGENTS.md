@@ -59,9 +59,13 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
   `petakit5d.decon.decon_dataset`, `petakit5d.tools.imaris_conversion_dataset`, `petakit5d.pipeline.automatic_processing`.
 - Python API and `pk5d`: volumes `(z, y, x)`; boxes `(z0, y0, x0, z1, y1, x1)`, 0-based and end-exclusive;
   sizes `(z, y, x)`. `petakit5d.matlab`, `pk5d-master`, config and parameter files: MATLAB's values, boxes
-  `[ymin xmin zmin ymax xmax zmax]`, 1-based and inclusive; sizes `[y x z]`. Defaults are MATLAB's in both.
+  `[ymin xmin zmin ymax xmax zmax]`, 1-based and inclusive; sizes `[y x z]`. Defaults are MATLAB's in both, but for the decon's below.
 - Results are MATLAB's bit for bit on Linux with the exact FFT backend; else last bits differ in FFT-based and
   a few other steps (`docs/guide/index.md`, "Results"). Deliberate differences: `docs/parity/index.md`.
+- Deconvolution defaults to OMW (`rl_method='omw'`; MATLAB's wrappers: 'simplified') with
+  `decon_iter` by the method: 2 for OMW, 15 for the others; a value given wins (parity row DC3).
+  MATLAB's result: `rl_method='simplified'`, `decon_iter=15`, `fft_padding='none'` (`rl_decon_file`:
+  `decon_iter=15`, `fft_padding='none'`; MATLAB's RLdecon defaults to 'omw').
 - OMW deconvolution pads axes whose size has a prime factor above 13 to 7-smooth sizes (mirror) by
   default (`fft_padding`, Python-only; RL keeps MATLAB's result unless `fft_padding='mirror'`): faster
   on an A100 and the CPU, about even on a Titan V; the GPU memory check up to 1.37x (median 1.07) for a

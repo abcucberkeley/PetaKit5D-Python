@@ -58,6 +58,7 @@ from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, InPath, Tree
 from petakit5d.testing.compare import Masks, compare_trees, scan_tree, tol, tree
 from petakit5d.testing.fft_reference import digests_hold_here
+from petakit5d.testing.matlab_defaults import matlab_values
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff, write_zarr_matlab
 
 BACKENDS = ("exact", "permissive")
@@ -256,7 +257,11 @@ def run_wrapper(
     with _without_wrapper_psfs(lone), link, P.using(backend), warnings.catch_warnings():
         warnings.simplefilter("ignore")
         matlab.XR_decon_data_wrapper(
-            d + data, *a, **({"matlab_quirks": True} if quirks else {}), fftPadding="none"
+            d + data,
+            *a,
+            **({"matlab_quirks": True} if quirks else {}),
+            **matlab_values(*a),
+            fftPadding="none",
         )
     return []
 
@@ -508,6 +513,7 @@ def run_block(d, frame_fn, xy, dz, *opts, backend, quirks=True, decon="decon/"):
             dz,
             *opts,
             matlab_quirks=quirks,
+            **matlab_values(*opts),
             fftPadding="none",
         )
     return []
@@ -704,7 +710,7 @@ def test_quirks_keep_matlabs_lone_frame_task(tmp_path):
             matlab.XR_RLdeconFrame3D(
                 d + "data/" + FSN + ".tif", XY, DZ, "", "PSFfile", d + "psf/PSF_CamA.tif",
                 "dzPSF", DZ_PSF, "Background", BG, "EdgeErosion", 0, "parseCluster", False,
-                "DeconIter", 2, matlab_quirks=quirks,
+                "DeconIter", 2, "RLMethod", "simplified", matlab_quirks=quirks,
             )  # fmt: skip
         shapes[name] = read_tiff(d + "data/matlab_decon/psfgen/PSF_CamA_simplified.tif")
     assert np.array_equal(shapes["port"], wrapper_psf(psf_raw(), DZ_PSF, DZ, "simplified"))
@@ -805,7 +811,8 @@ def test_frame_task_passes_quirks_to_the_large_file_functions(tmp_path, method, 
 
 
 def _frame(d, *opts, quirks=False, psf="psf/PSF_CamA.tif", dz=DZ):
-    """XR_RLdeconFrame3D of the root's frame into data/matlab_decon (MATLAB names)"""
+    """XR_RLdeconFrame3D of the root's frame into data/matlab_decon (MATLAB names), with
+    MATLAB's default method 'simplified' unless ``opts`` name one (the last value wins; DC3)"""
     from petakit5d import matlab
 
     rl.clear_otf_cache()
@@ -813,8 +820,8 @@ def _frame(d, *opts, quirks=False, psf="psf/PSF_CamA.tif", dz=DZ):
         warnings.simplefilter("ignore")
         matlab.XR_RLdeconFrame3D(
             d + "data/" + FSN + ".tif", XY, dz, "", "PSFfile", d + psf, "dzPSF", DZ_PSF,
-            "Background", BG, "EdgeErosion", 0, "parseCluster", False, "DeconIter", 1, *opts,
-            matlab_quirks=quirks,
+            "Background", BG, "EdgeErosion", 0, "parseCluster", False, "DeconIter", 1,
+            "RLMethod", "simplified", *opts, matlab_quirks=quirks,
         )  # fmt: skip
 
 

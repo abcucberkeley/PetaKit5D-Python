@@ -100,6 +100,10 @@ def same_python(a: Any, b: Any) -> bool:
 def _check_default(spec: FunctionSpec, p: ParamSpec, m: MatlabParam) -> list[str]:
     where = f"{spec.matlab_name}.{p.matlab}"
     if p.differs:
+        # (a default the port changes on purpose: a declared MATLAB text must still be MATLAB's)
+        if p.matlab_default is not None and m.default is not None:
+            if not _same_text(p.matlab_default, m.default):
+                return [f"{where}: default text {p.matlab_default!r}, MATLAB has {m.default!r}"]
         return []
     if m.default is None:
         return [f"{where}: MATLAB has no default text"]

@@ -79,7 +79,7 @@ defaults and MATLAB names.
 | boxes | `(z0, y0, x0, z1, y1, x1)`, 0-based, end-exclusive | `[ymin xmin zmin ymax xmax zmax]`, 1-based, inclusive |
 | sizes and per-axis vectors (block, batch, border sizes, resample factors) | `(z, y, x)` | `[y x z]` (or what MATLAB takes for that parameter) |
 | parameter names | `xy_pixel_size`, `dsr_dir_name`, `save_16bit` | `xyPixelSize`, `DSRDirName`, `save16bit` |
-| defaults | MATLAB's | MATLAB's |
+| defaults | MATLAB's, but the deconvolution's method and iterations (DC3) and FFT domain (DC2) | the same as the Python API |
 
 The registry converts between the two forms at the layer's edge, so a parameter file written by
 the port holds MATLAB's values, as MATLAB writes them. Details: [conventions.md](../conventions.md).
@@ -106,7 +106,7 @@ MATLAB-name layer and on the command line). `'mirror'` pads the data at the high
 whose size has a prime factor above 13 to the next size whose prime factors are 2, 3, 5 and 7, with
 their mirror image, runs the
 iterations on that size and crops the result back. It is the default for OMW (the lab's method);
-RL ('simplified', the wrappers' default method) keeps MATLAB's result unless you pass
+RL ('simplified', MATLAB's wrappers' default method) keeps MATLAB's result unless you pass
 `fft_padding='mirror'`. The padded decon is faster on an A100 and on the CPU (by about 10% on
 average in a benchmark sweep), about even on a Titan V. Its GPU memory can be more or less than the unpadded call's
 (0.80-1.28 times on MATLAB's GPU loop, a few percent more on the half-spectrum path, plus the read
@@ -118,6 +118,15 @@ with many iterations on data that have signal up to their ends throughout (the w
 20-iteration OMW: about half the voxels, relative L2 0.18) (parity row DC2,
 [parity/decon.md](../parity/decon.md)). `'none'` gives MATLAB's result: pass it
 where results must match MATLAB's, for example to compare with results MATLAB made.
+
+**The deconvolution's default method is OMW with 2 iterations.** The decon functions default to
+`rl_method='omw'` (MATLAB's wrappers: `'simplified'`), and `decon_iter` defaults by the method: 2
+for OMW, 15 for 'simplified' and 'original'; a value you give always wins, and the other OMW
+parameters keep MATLAB's defaults. With the padding above, a call that names neither runs OMW with
+2 iterations on the padded FFT domain. For MATLAB's result pass `rl_method='simplified'`,
+`decon_iter=15` and `fft_padding='none'`; to `rl_decon_file` (MATLAB's RLdecon, whose default
+method is 'omw') `decon_iter=15` and `fft_padding='none'` (parity row DC3,
+[parity/decon.md](../parity/decon.md)).
 
 Process pools (`multiprocessing`, `concurrent.futures.ProcessPoolExecutor`) can use the `fork`
 start method (Linux's default before Python 3.14) on Linux: the workers' kernels, reads and writes

@@ -27,6 +27,7 @@ import pytest
 
 from petakit5d.cli import master
 from petakit5d.params import values as mv
+from petakit5d.params.literal import parse
 from petakit5d.params.registry import REGISTRY
 from petakit5d.params.spec import MatlabArgumentError
 from petakit5d.testing import compare as cmp
@@ -138,11 +139,18 @@ def py_master(ipcode, drop, function, *argv):
     for p in spec.params:
         if p.python_only:
             continue
+        v = res[p.matlab]
+        if p.py not in kwargs and p.differs and p.matlab_default is not None:
+            # a default the port changes on purpose (a parity row, e.g. the decon's RLMethod and
+            # deconIter, DC3), left out by the strings so no bound value is replaced, is compared
+            # as MATLAB's text declares it (check_registry keeps that text MATLAB's;
+            # test_port_defaults_of_the_binding checks the port's own default)
+            v = parse(p.matlab_default)
         if p.kind != "parameter":
             k += 1
-            fields[f"pos{k}"] = mvalue(res[p.matlab])
+            fields[f"pos{k}"] = mvalue(v)
         elif p.matlab.lower() not in low:
-            fields[p.matlab] = mvalue(res[p.matlab])
+            fields[p.matlab] = mvalue(v)
     return cmp.MStruct((1, 1), list(fields), [fields]), master.header(function, list(argv))
 
 
@@ -272,6 +280,18 @@ def test_master_binds_as_mccmaster(case, tmp_path, request):
     if case.id in KNOWN_DIFFERENCES:
         request.applymarker(pytest.mark.xfail(strict=True, reason=KNOWN_DIFFERENCES[case.id]))
     oracle.check(case, tmp_path)
+
+
+def test_port_defaults_of_the_binding():
+    """the defaults compared as MATLAB's above are the port's in what pk5d-master binds: the decon
+    task left without RLMethod and DeconIter gets 'omw' and None (2 iterations, DC3)"""
+    spec = master.find_function("XR_RLdeconFrame3D")
+    argv = ["{'/mnt/projects/a.tif'}", "0.108", "0.5", "", "PSFfile", "/mnt/projects/psf.tif"]
+    res = spec.matlab_results(master.bind(spec, argv))
+    assert res["RLMethod"].text() == "omw"
+    assert res["DeconIter"].shape == (0, 0)
+    differs = [(p.matlab, p.matlab_default) for p in spec.params if p.differs]
+    assert differs == [("DeconIter", "15"), ("RLMethod", "'simplified'")]
 
 
 def test_corpus_covers_the_phase1_callers():

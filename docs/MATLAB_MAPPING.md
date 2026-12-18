@@ -887,8 +887,8 @@ Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): s
 | `xStepThresh` | `x_step_thresh` | par |  | `2` | `2` | `@isnumeric` | x step above which the combined path interpolates. |
 | `Background` | `background` | par | same | `[]` | `None` | `@isnumeric` | Background ([]: 0 for 'simplified' and 'omw'). |
 | `Resample` | `resample` | par | resample_xyz | `[]` | `None` | `@isnumeric` | Resample factor of the combined deskew and rotation (z, y, x). |
-| `DeconIter` | `decon_iter` | par |  | `15` | `15` | `@isnumeric` | Number of iterations. |
-| `RLMethod` | `rl_method` | par |  | `'omw'` | `'omw'` | `@(x) any(strcmp(x, {'original', 'simplified', 'omw', 'cudagen'}))` | 'simplified', 'omw', 'original' or 'cudagen'. |
+| `DeconIter` | `decon_iter` | par |  | `15` | `None` | `@isnumeric` | Number of iterations (None: 2 for OMW, 15 for the other methods). (default differs from MATLAB: None: by the method, 2 for OMW and 15 for the others (parity row DC3)) |
+| `RLMethod` | `rl_method` | par |  | `'omw'` | `'omw'` | `@(x) any(strcmp(x, {'original', 'simplified', 'omw', 'cudagen'}))` | 'omw', 'simplified', 'original' or 'cudagen'. |
 | `wienerAlpha` | `wiener_alpha` | par |  | `0.005` | `0.005` | `@isnumeric` | Wiener alpha of the OMW back projector. |
 | `OTFCumThresh` | `otf_cum_thresh` | par |  | `0.9` | `0.9` | `@isnumeric` | OTF cumulative sum threshold (OMW). |
 | `hannWinBounds` | `hann_win_bounds` | par |  | `[0.8,1]` | `(0.8, 1)` | `@isnumeric` | Apodization range of the distance matrix (OMW). |
@@ -936,13 +936,13 @@ Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): s
 | `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Accepted; not used (as in MATLAB). |
 | `Background` | `background` | par | same | `[]` | `None` | `@isnumeric` | Background. |
 | `dzPSF` | `dz_psf` | par |  | `0.1` | `0.1` | `@isnumeric` | z step of the PSF (um). |
-| `DeconIter` | `decon_iter` | par |  | `15` | `15` | `@isnumeric` | Number of iterations. |
+| `DeconIter` | `decon_iter` | par |  | `15` | `None` | `@isnumeric` | Number of iterations (None: 2 for OMW, 15 for the other methods). (default differs from MATLAB: None: by the method, 2 for OMW and 15 for the others (parity row DC3)) |
 | `dampFactor` | `damp_factor` | par |  | `1` | `1` | `@isnumeric` | Damp factor of the result. |
 | `scaleFactor` | `scale_factor` | par |  | `1` | `1.0` | `@isnumeric` | Scale factor of the result ([]: 1). |
 | `deconOffset` | `decon_offset` | par | same | `0` | `0` | `@isnumeric` | Offset of the result. |
 | `EdgeErosion` | `edge_erosion` | par |  | `0` | `0` | `@isnumeric` | Erosion of the edges of each batch's mask. |
 | `maskFullpaths` | `mask_fullpaths` | par |  | `{}` | `()` | `@iscell` | 2D masks (xy, xz, yz) of the regions to decon. |
-| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'simplified'` | `@ischar` | 'simplified', 'omw', 'original' or 'cudagen'. |
+| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'omw'` | `@ischar` | 'omw', 'simplified', 'original' or 'cudagen'. (default differs from MATLAB: the port's default is OMW, the lab's method (parity row DC3); MATLAB's result needs 'simplified' with 15 iterations and fft_padding 'none') |
 | `wienerAlpha` | `wiener_alpha` | par |  | `0.005` | `0.005` | `@isnumeric` | Wiener alpha of the OMW back projector. |
 | `OTFCumThresh` | `otf_cum_thresh` | par |  | `0.9` | `0.9` | `@isnumeric` | OTF cumulative sum threshold (OMW). |
 | `hannWinBounds` | `hann_win_bounds` | par |  | `[0.8,1]` | `(0.8, 1)` | `@isnumeric` | Apodization range of the distance matrix (OMW). |
@@ -981,7 +981,7 @@ Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): 
 | `zFlip` | `z_flip` | par |  | `false` | `False` | `@islogical` | Accepted; not used (as in MATLAB). |
 | `GenMaxZproj` | `gen_max_zproj` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Accepted; not used (as in MATLAB; (z, y, x)). |
 | `dzPSF` | `dz_psf` | par |  | `0.1` | `0.1` | `@isnumeric` | z step of the PSF (um). |
-| `DeconIter` | `decon_iter` | par |  | `15` | `15` | `@isnumeric` | Number of iterations. |
+| `DeconIter` | `decon_iter` | par |  | `15` | `None` | `@isnumeric` | Number of iterations (None: 2 for OMW, 15 for the other methods). (default differs from MATLAB: None: by the method, 2 for OMW and 15 for the others (parity row DC3)) |
 | `EdgeErosion` | `edge_erosion` | par |  | `8` | `8` | `@isnumeric` | Erosion of the edges of the mask of nonzero data. |
 | `ErodeMaskfile` | `erode_maskfile` | par |  | `''` | `''` | `@ischar` | Eroded mask tiff multiplied with the result instead. |
 | `SaveMaskfile` | `save_maskfile` | par |  | `false` | `False` | `@islogical` | Save the eroded mask (Masks/<name>_eroded.tif). |
@@ -990,7 +990,7 @@ Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): 
 | `deconOffset` | `decon_offset` | par | same | `0` | `0` | `@isnumeric` | Offset of the result. |
 | `maskFullpaths` | `mask_fullpaths` | par |  | `{}` | `()` | `@iscell` | 2D masks (xy, xz, yz) of the regions to decon. |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the result as zarr. |
-| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'simplified'` | `@ischar` | 'simplified', 'omw', 'original' or 'cudagen'. |
+| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'omw'` | `@ischar` | 'omw', 'simplified', 'original' or 'cudagen'. (default differs from MATLAB: the port's default is OMW, the lab's method (parity row DC3); MATLAB's result needs 'simplified' with 15 iterations and fft_padding 'none') |
 | `wienerAlpha` | `wiener_alpha` | par |  | `0.005` | `0.005` | `@isnumeric` | Wiener alpha of the OMW back projector. |
 | `OTFCumThresh` | `otf_cum_thresh` | par |  | `0.9` | `0.9` | `@isnumeric` | OTF cumulative sum threshold (OMW). |
 | `hannWinBounds` | `hann_win_bounds` | par |  | `[0.8,1]` | `(0.8, 1)` | `@isnumeric` | Apodization range of the distance matrix (OMW). |
@@ -1027,8 +1027,8 @@ Deconvolve a large zarr file in blocks, each written into the result (RLdecon_la
 | `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | Passed to the blocks, which ignore it (as in MATLAB). |
 | `Background` | `background` | par | same | `[]` | `None` | `@isnumeric` | Background ([]: 100). |
 | `dzPSF` | `dz_psf` | par |  | `0.1` | `0.1` | `@isnumeric` | z step of the PSF (um). |
-| `DeconIter` | `decon_iter` | par |  | `15` | `15` | `@isnumeric` | Number of iterations. |
-| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'simplified'` | `@ischar` | 'simplified', 'omw', 'original' or 'cudagen'. |
+| `DeconIter` | `decon_iter` | par |  | `15` | `None` | `@isnumeric` | Number of iterations (None: 2 for OMW, 15 for the other methods). (default differs from MATLAB: None: by the method, 2 for OMW and 15 for the others (parity row DC3)) |
+| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'omw'` | `@ischar` | 'omw', 'simplified', 'original' or 'cudagen'. (default differs from MATLAB: the port's default is OMW, the lab's method (parity row DC3); MATLAB's result needs 'simplified' with 15 iterations and fft_padding 'none') |
 | `wienerAlpha` | `wiener_alpha` | par |  | `0.005` | `0.005` | `@isnumeric` | Wiener alpha of the OMW back projector. |
 | `OTFCumThresh` | `otf_cum_thresh` | par |  | `0.9` | `0.9` | `@isnumeric` | OTF cumulative sum threshold (OMW). |
 | `hannWinBounds` | `hann_win_bounds` | par |  | `[0.8,1]` | `(0.8, 1)` | `@isnumeric` | Apodization range of the distance matrix (OMW). |
@@ -1800,8 +1800,8 @@ Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
 | `edgeErosion` | `edge_erosion` | par |  | `0` | `0` | `@isnumeric` | Erosion of the edges after the decon (voxels). |
 | `erodeByFTP` | `erode_by_ftp` | par |  | `true` | `True` | `@islogical` | Erode with the mask of the first time point. |
 | `psfFullpaths` | `psf_fullpaths` | par |  | `{'','',''}` | `('', '', '')` | `@iscell` | PSF files, in the order of channel_patterns. |
-| `deconIter` | `decon_iter` | par |  | `15` | `15` | `@isnumeric` | Iterations, or one per dataset. |
-| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'simplified'` | `@ischar` | 'simplified', 'omw' or 'original'. |
+| `deconIter` | `decon_iter` | par |  | `15` | `None` | `@isnumeric` | Iterations, or one per dataset (None: 2 for OMW, 15 for the other methods). (default differs from MATLAB: None: by the method, 2 for OMW and 15 for the others (parity row DC3)) |
+| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'omw'` | `@ischar` | 'omw', 'simplified' or 'original'. (default differs from MATLAB: the port's default is OMW, the lab's method (parity row DC3); MATLAB's result needs 'simplified' with 15 iterations and fft_padding 'none') |
 | `wienerAlpha` | `wiener_alpha` | par |  | `0.005` | `0.005` | `@isnumeric` | Wiener alpha (OMW), or one per channel. |
 | `OTFCumThresh` | `otf_cum_thresh` | par |  | `0.9` | `0.9` | `@isnumeric` | OTF cumulative sum threshold (OMW), or one per channel. |
 | `hannWinBounds` | `hann_win_bounds` | par |  | `[0.8,1]` | `(0.8, 1.0)` | `@isnumeric` | Apodization range of the distance matrix (OMW). |
@@ -2899,11 +2899,11 @@ Deconvolve each file of a job (XR_RLdeconFrame3D): see the module. Sizes and MIP
 | `EdgeSoften` | `edge_soften` | par |  | `5` | `5` | `@isnumeric` | Accepted; not used (as in MATLAB). |
 | `zEdgeSoften` | `z_edge_soften` | par |  | `2` | `2` | `@isnumeric` | Accepted; not used (as in MATLAB). |
 | `dzPSF` | `dz_psf` | par |  | `0.1` | `0.1` | `@isnumeric` | z step of the PSF (um). |
-| `DeconIter` | `decon_iter` | par |  | `15` | `15` | `@isnumeric` | Number of iterations. |
+| `DeconIter` | `decon_iter` | par |  | `15` | `None` | `@isnumeric` | Number of iterations (None: 2 for OMW, 15 for the other methods). (default differs from MATLAB: None: by the method, 2 for OMW and 15 for the others (parity row DC3)) |
 | `EdgeErosion` | `edge_erosion` | par |  | `8` | `8` | `@isnumeric` | Erosion of the edges of the mask of nonzero data. |
 | `ErodeMaskfile` | `erode_maskfile` | par |  | `''` | `''` | `@ischar` | Eroded mask zarr used instead of the erosion. |
 | `SaveMaskfile` | `save_maskfile` | par |  | `false` | `False` | `@islogical` | Save the eroded mask (for the other time points). |
-| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'simplified'` | `@ischar` | 'simplified', 'omw', 'original' or 'cudagen' (any case). |
+| `RLMethod` | `rl_method` | par |  | `'simplified'` | `'omw'` | `@ischar` | 'omw', 'simplified', 'original' or 'cudagen' (any case). (default differs from MATLAB: the port's default is OMW, the lab's method (parity row DC3); MATLAB's result needs 'simplified' with 15 iterations and fft_padding 'none') |
 | `wienerAlpha` | `wiener_alpha` | par |  | `0.005` | `0.005` | `@isnumeric` | Wiener alpha of the OMW back projector. |
 | `OTFCumThresh` | `otf_cum_thresh` | par |  | `0.9` | `0.9` | `@isnumeric` | OTF cumulative sum threshold (OMW). |
 | `hannWinBounds` | `hann_win_bounds` | par |  | `[0.8,1]` | `(0.8, 1)` | `@isnumeric` | Apodization range of the distance matrix (OMW). |

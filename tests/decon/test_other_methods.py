@@ -34,6 +34,7 @@ from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, File, In, InPath, Value, Vol
 from petakit5d.testing.compare import tol
 from petakit5d.testing.fft_reference import digests_hold_here
+from petakit5d.testing.matlab_defaults import matlab_values
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff
 
 BACKENDS = ("exact", "permissive")
@@ -197,7 +198,10 @@ def py_rldecon(psf_fn, im, *opts, backend):
     from petakit5d import matlab
 
     with P.using(backend):
-        r = matlab.RLdecon("", "", psf_fn, 0.108, 0.2, 0.2, "rawdata", im, *opts, fftPadding="none")
+        r = matlab.RLdecon(
+            "", "", psf_fn, 0.108, 0.2, 0.2, "rawdata", im, *opts,
+            **matlab_values(*opts, method=None), fftPadding="none",
+        )  # fmt: skip
     return r[0]
 
 
