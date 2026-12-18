@@ -134,7 +134,10 @@ script under that name has the same convention (not tested yet). The full gramma
 tests of the GUI's and PyPetaKit5D's calls are in [cli.md](cli.md).
 
 **PyPetaKit5D without the MATLAB Runtime:** its wrappers take MATLAB's parameter names as keyword
-arguments, and so do the functions of `petakit5d.matlab`, so a script changes only its import:
+arguments, and so do the functions of `petakit5d.matlab`, so a script changes only its import, but
+for the deconvolution's defaults, which differ (parity row DC3: OMW with 2 iterations where
+PyPetaKit5D runs 'simplified' with 15): name `RLMethod` and `deconIter` to keep a script's results,
+and with `'omw'` also `fftPadding='none'` (parity row DC2):
 
 ```python
 from petakit5d.matlab import XR_decon_data_wrapper
@@ -144,6 +147,7 @@ XR_decon_data_wrapper(
     xyPixelSize=0.108,
     dz=0.3,
     psfFullpaths=["/mnt/projects/psfs/488.tif"],
+    RLMethod="simplified",  # (PyPetaKit5D's default; the port's is 'omw', DC3)
     deconIter=2,
     channelPatterns=["CamA_ch0"],
 )
@@ -191,8 +195,9 @@ size and status, is in [parity/index.md](parity/index.md).
 deconvolution (every function that runs one, CPU and GPU) pads each axis whose size has a prime
 factor above 13 to the next size whose prime factors are 2, 3, 5 and 7, with the data's mirror
 image, and crops the result back
-(`fft_padding='mirror'`); RL ('simplified', the wrappers' default method) keeps MATLAB's result
-unless you pass `fft_padding='mirror'`. Axes whose sizes have no prime factor above 13 are not
+(`fft_padding='mirror'`); RL ('simplified', MATLAB's wrappers' default method) keeps MATLAB's
+result unless you pass `fft_padding='mirror'`. OMW is the port's default method (below), so a call
+that names no method is padded. Axes whose sizes have no prime factor above 13 are not
 padded (their FFTs are about as fast). Padding is faster on an A100 and on the CPU, about even on a
 Titan V (parity/decon.md). On MATLAB's GPU loop (the default) its GPU memory need is 0.80-1.28
 times the unpadded call's (cuFFT's plan work
@@ -206,9 +211,28 @@ and so do many OMW iterations on data with signal up to their ends (the widefiel
 20-iteration OMW: about half the voxels, relative L2 0.18; parity/decon.md). To get MATLAB's result, pass `fft_padding='none'` (`'fftPadding', 'none'` in
 the MATLAB-name layer, `--fft-padding none` with `pk5d`; parity row DC2).
 
+**Behaviour change: OMW with 2 iterations is the default deconvolution.** The decon functions
+(`decon_dataset`, `decon_file`, the large-file functions, the block task; XR_decon_data_wrapper,
+XR_RLdeconFrame3D, RLdecon_large_in_memory, RLdecon_large_in_place and RLdecon_for_zarr_block in
+the MATLAB-name layer, `pk5d` and `pk5d-master`) default to `RLMethod` `'omw'` where MATLAB's default
+to `'simplified'`, and the number of iterations defaults by the method: 2 for OMW, MATLAB's 15 for
+'simplified' and 'original' (RLdecon, `rl_decon_file`, defaulted to OMW already; it now runs 2
+iterations unless given). A value you give always wins. So a MATLAB script that leaves `RLMethod`
+out now runs OMW (with 2 iterations if it leaves `deconIter` out too) and, by DC2, the mirror
+padding; one that names `'RLMethod', 'simplified'` runs RL with 15 as before. For MATLAB's result
+pass `'RLMethod', 'simplified', 'deconIter', 15, 'fftPadding', 'none'` (`rl_method='simplified',
+decon_iter=15, fft_padding='none'`; parity row DC3); for RLdecon (`rl_decon_file`), whose MATLAB
+default method is 'omw', `'deconIter', 15, 'fftPadding', 'none'`. The other OMW parameters keep
+MATLAB's defaults.
+The dataset wrapper keeps the results that exist: resuming a dataset started with the old default
+without naming the method would deconvolve the files left with OMW while the files done stay RL,
+so name the method and iterations the run started with.
+
 **Runs started with 1.0.0rc2.** The tasks such a run left (its `call.json` files and function
 strings) hold no `fft_padding`, so under this version they run with the new default: an OMW run
 resumed after the upgrade would mix results made with and without padding. To continue an rc2 run
-unchanged, pass `fft_padding='none'` to the wrapper that resumes it. A padded decon says so in its
+unchanged, pass `fft_padding='none'` to the wrapper that resumes it (and the method and iterations it
+started with: the tasks name theirs, but a wrapper called again without them makes new tasks with
+OMW and 2, DC3). A padded decon says so in its
 job log ("FFT domain padded (fft_padding 'mirror'): ..." with the sizes; a decon with no axis to pad
 prints nothing); `parameters.json` does not record the mode.

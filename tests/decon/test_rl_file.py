@@ -45,6 +45,7 @@ from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, In, InPath, Tree, Value
 from petakit5d.testing.compare import tol, tree
 from petakit5d.testing.fft_reference import digests_hold_here
+from petakit5d.testing.matlab_defaults import matlab_values
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff, write_zarr_matlab
 
 BACKENDS = ("exact", "permissive")
@@ -197,6 +198,7 @@ def p_file(d, name, out, psf, xy, dz, dz_psf, *opts, backend):
             dz,
             dz_psf,
             *a,
+            **matlab_values(*a, method=None),
             fftPadding="none",
         )
     return []
@@ -515,6 +517,7 @@ def p_mem(d, o, overlap, im, *opts, backend):
             "rawdata",
             im,
             *a,
+            **matlab_values(*a, method=None),
             fftPadding="none",
         )
     return [r[0], r[3]]

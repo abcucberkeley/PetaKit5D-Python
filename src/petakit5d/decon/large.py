@@ -73,6 +73,8 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
+from petakit5d.decon.defaults import resolve as resolve_method
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.params import Param, register
 
@@ -475,7 +477,13 @@ def _rl_batch(
         convert="flags_yxz",
     ),
     Param("dzPSF", "@isnumeric", "z step of the PSF (um)."),
-    Param("DeconIter", "@isnumeric", "Number of iterations."),
+    Param(
+        "DeconIter",
+        "@isnumeric",
+        "Number of iterations (None: 2 for OMW, 15 for the other methods).",
+        matlab_default="15",
+        differs=ITERATIONS_DIFFERS,
+    ),
     Param("EdgeErosion", "@isnumeric", "Erosion of the edges of the mask of nonzero data."),
     Param("ErodeMaskfile", "@ischar", "Eroded mask tiff multiplied with the result instead."),
     Param("SaveMaskfile", "@islogical", "Save the eroded mask (Masks/<name>_eroded.tif)."),
@@ -484,7 +492,13 @@ def _rl_batch(
     Param("deconOffset", "@isnumeric", "Offset of the result.", convert="same"),
     Param("maskFullpaths", "@iscell", "2D masks (xy, xz, yz) of the regions to decon."),
     Param("saveZarr", "@islogical", "Save the result as zarr."),
-    Param("RLMethod", "@ischar", "'simplified', 'omw', 'original' or 'cudagen'."),
+    Param(
+        "RLMethod",
+        "@ischar",
+        "'omw', 'simplified', 'original' or 'cudagen'.",
+        matlab_default="'simplified'",
+        differs=METHOD_DIFFERS,
+    ),
     Param("wienerAlpha", "@isnumeric", "Wiener alpha of the OMW back projector."),
     Param("OTFCumThresh", "@isnumeric", "OTF cumulative sum threshold (OMW)."),
     Param("hannWinBounds", "@isnumeric", "Apodization range of the distance matrix (OMW)."),
@@ -548,7 +562,7 @@ def decon_large_in_memory(
     z_flip=False,
     gen_max_zproj=(1, 0, 0),
     dz_psf=0.1,
-    decon_iter=15,
+    decon_iter=None,
     edge_erosion=8,
     erode_maskfile="",
     save_maskfile=False,
@@ -557,7 +571,7 @@ def decon_large_in_memory(
     decon_offset=0,
     mask_fullpaths=(),
     save_zarr=False,
-    rl_method="simplified",
+    rl_method="omw",
     wiener_alpha=0.005,
     otf_cum_thresh=0.9,
     hann_win_bounds=(0.8, 1),
@@ -579,6 +593,8 @@ def decon_large_in_memory(
 ) -> None:
     """Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): see the
     module. Sizes are (z, y, x)."""
+    # (the method's default and its iterations, DC3)
+    rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     from petakit5d import io
     from petakit5d.core import dtypes
     from petakit5d.core.arrays import matlab_class
@@ -860,8 +876,20 @@ def in_place_controller_resources(
     Param("flipZstack", "@islogical", "Passed to the blocks, which ignore it (as in MATLAB)."),
     Param("Background", "@isnumeric", "Background ([]: 100).", convert="same"),
     Param("dzPSF", "@isnumeric", "z step of the PSF (um)."),
-    Param("DeconIter", "@isnumeric", "Number of iterations."),
-    Param("RLMethod", "@ischar", "'simplified', 'omw', 'original' or 'cudagen'."),
+    Param(
+        "DeconIter",
+        "@isnumeric",
+        "Number of iterations (None: 2 for OMW, 15 for the other methods).",
+        matlab_default="15",
+        differs=ITERATIONS_DIFFERS,
+    ),
+    Param(
+        "RLMethod",
+        "@ischar",
+        "'omw', 'simplified', 'original' or 'cudagen'.",
+        matlab_default="'simplified'",
+        differs=METHOD_DIFFERS,
+    ),
     Param("wienerAlpha", "@isnumeric", "Wiener alpha of the OMW back projector."),
     Param("OTFCumThresh", "@isnumeric", "OTF cumulative sum threshold (OMW)."),
     Param("hannWinBounds", "@isnumeric", "Apodization range of the distance matrix (OMW)."),
@@ -921,8 +949,8 @@ def decon_large_in_place(
     flip_zstack=False,
     background=None,
     dz_psf=0.1,
-    decon_iter=15,
-    rl_method="simplified",
+    decon_iter=None,
+    rl_method="omw",
     wiener_alpha=0.005,
     otf_cum_thresh=0.9,
     hann_win_bounds=(0.8, 1),
@@ -953,6 +981,8 @@ def decon_large_in_place(
 ) -> None:
     """Deconvolve a large zarr file in blocks, each written into the result (RLdecon_large_in_
     place): see the module. Sizes are (z, y, x)."""
+    # (the method's default and its iterations, DC3; the block tasks get them as resolved)
+    rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, mkdir_recursive
     from petakit5d.decon.block import decon_zarr_block

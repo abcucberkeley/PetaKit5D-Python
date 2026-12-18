@@ -184,9 +184,10 @@ FFTs, and cuFFT's work area for them is larger than for smooth sizes.
 
 **The port.** `fft_padding` (Python-only; `'fftPadding'` in the MATLAB-name layer,
 `--fft-padding` with `pk5d`) chooses the FFT domain. Its default (None) depends on the method
-(`decon.padding.MIRROR_BY_DEFAULT`): **`'mirror'` for OMW, the lab's method; RL ('simplified',
-the wrappers' default, and 'original') keeps MATLAB's result unless `fft_padding='mirror'` is
-given** (the user, 2026-12-17). `'mirror'` pads the data at the high end of each axis whose size
+(`decon.padding.MIRROR_BY_DEFAULT`): **`'mirror'` for OMW, the lab's method and the port's default
+method (DC3, below); RL ('simplified', MATLAB's wrappers' default, and 'original') keeps
+MATLAB's result unless `fft_padding='mirror'` is given** (the user, 2026-12-17). So a call that
+names no method runs OMW with the mirror padding. `'mirror'` pads the data at the high end of each axis whose size
 has a prime factor above 13 (`decon.padding.PAD_PRIME_ABOVE`; below) to the next size whose only
 prime factors are 2, 3, 5 and 7 (`decon.padding.smooth_size`: 767 = 13 x 59 to 768, 1072 = 16 x 67
 to 1080, 1143 = 9 x 127 to 1152; 1100 = 4 x 25 x 11 and 1144 = 8 x 11 x 13 stay), with their mirror
@@ -418,3 +419,59 @@ an end:
 
 Not measured: the real timepoint again (no longer at hand when this implementation
 was measured), a B200, other GPU models' timings (the tests ran on a Titan V, a V100 and an A100).
+
+## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
+
+**What MATLAB does.** XR_decon_data_wrapper, XR_RLdeconFrame3D, RLdecon_large_in_memory,
+RLdecon_large_in_place and RLdecon_for_zarr_block default to `RLMethod` `'simplified'` (RL) with
+`deconIter` 15; RLdecon defaults to `'omw'` with 15. MATLAB's demo_RL_deconvolution,
+demo_large_scale_processing and demo_useful_tools' first decon, and the lab's pipeline, run OMW
+with 2 iterations, naming both (the widefield demo runs OMW with 20, the confocal one with 3,
+demo_useful_tools' FSC decon with 20). MATLAB fails on `deconIter` `[]` (the wrapper at
+`[] * ones(nd, 1)`, and RLdecon too).
+
+**The port.** `rl_method` defaults to `'omw'` in every one of them, and `decon_iter` to None,
+which resolves from the method (`decon.defaults`): 2 for OMW (in any case), 15 for 'simplified',
+'original' and 'cudagen'. A value given always wins: `rl_method='omw', decon_iter=15` runs 15
+iterations, `rl_method='simplified'` alone runs MATLAB's 15. An empty `deconIter` of any shape
+(MATLAB's `[]`, a 1-by-0 array; MATLAB's `isempty`) counts as not given: a deliberate difference
+from MATLAB's error, and the registry's `[]` <-> None of every parameter. `matlab_quirks` does not
+restore MATLAB's defaults (as with DC2's padding: it reproduces MATLAB's bugs, not its defaults).
+The other OMW parameters keep MATLAB's defaults (`wiener_alpha` 0.005, `otf_cum_thresh` 0.9,
+`hann_win_bounds` (0.8, 1)). The low-level kernels (`decon_lucy`, `decon_lucy_omw`, their GPU
+forms) have no default method or count: the function names the method and the iterations are
+required; `deconvlucy` keeps MATLAB's NUMIT default of 10. `tools.fsc`'s iteration interval
+(`iter_interval`) reads the iterations a decon saved and has no decon default of its own.
+
+**Where the defaults resolve.** Each function resolves them first thing, where the call enters it
+(before `parameters.json` is made from its values), and passes the resolved values on explicitly:
+the dataset wrapper's function strings (`'deconIter',2,'RLMethod','omw'`), its Slurm jobs' task
+records (`call.json`), `decon_file`'s calls of RLdecon and the large-file functions, and the in-place
+controller's block tasks. So what a run records is what it ran, and a task never depends on its
+own default. The MATLAB-name layer, `pk5d` and `pk5d-master` take the port's defaults, as they do
+for DC2's `fftPadding`; the mapping table shows MATLAB's default beside the port's.
+
+**With DC2.** OMW pads axes with a prime factor above 13 by default, so the default call is OMW
+with 2 iterations on the mirror-padded FFT domain.
+
+**MATLAB's result.** Pass `rl_method='simplified'`, `decon_iter=15` and `fft_padding='none'`
+(`'RLMethod', 'simplified', 'deconIter', 15, 'fftPadding', 'none'`; `--rl-method simplified
+--decon-iter 15 --fft-padding none` with `pk5d`). For RLdecon (`rl_decon_file`), whose MATLAB
+default method is already 'omw', pass `decon_iter=15` and `fft_padding='none'`. Every oracle,
+golden and demo comparison with MATLAB that left them out passes MATLAB's values (RLdecon's cases:
+`deconIter` 15 only; `petakit5d.testing.matlab_defaults`); the comparisons are unchanged and stay
+bit for bit.
+
+**Resuming.** The dataset wrapper keeps results that exist. A dataset started without naming the
+method under MATLAB or a port before this change ran RL with 15 iterations; calling the wrapper
+again on it without naming the method deconvolves the files left with OMW and 2 iterations (and a
+new generated PSF, `psfgen/<psf>_omw.tif`), so the result folder mixes the two methods, and its
+`parameters.json` then names OMW. Name the method (and the iterations) the run started with to
+resume it. The task records a cluster run left behind name their method and iterations, so jobs
+of such a run that are still queued run what they were submitted with.
+
+**Checked.** A call without the method or the iterations equals an explicit `'omw'` call with 2
+iterations bit for bit through `rl_decon_file`, `decon_file` (in one piece, in memory and in
+place), `decon_large_in_memory`, `decon_large_in_place` (and its block task called without them),
+`decon_dataset` in local mode and in a Slurm job, the MATLAB-name layer, `pk5d` and `pk5d-master`
+(`tests/decon/test_method_defaults.py`).

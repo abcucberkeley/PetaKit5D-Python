@@ -44,6 +44,7 @@ from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, InPath, Tree, Work
 from petakit5d.testing.compare import tol, tree
 from petakit5d.testing.fft_reference import digests_hold_here
+from petakit5d.testing.matlab_defaults import matlab_values
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff, write_zarr_matlab
 
 BACKENDS = ("exact", "permissive")
@@ -182,6 +183,7 @@ def p_frame(d, files, xy, dz, decon_path, *opts, backend, quirks=False):
             decon_path,
             *a,
             **({"matlab_quirks": True} if quirks else {}),
+            **matlab_values(*a),
             fftPadding="none",
         )
     return []
@@ -244,7 +246,9 @@ def p_frame_here(d, files, xy, dz, decon_path, *opts, backend):
     os.chdir(d + "data")
     try:
         with P.using(backend):
-            matlab.XR_RLdeconFrame3D(files, xy, dz, decon_path, *a, fftPadding="none")
+            matlab.XR_RLdeconFrame3D(
+                files, xy, dz, decon_path, *a, **matlab_values(*a), fftPadding="none"
+            )
     finally:
         os.chdir(here)
     return []

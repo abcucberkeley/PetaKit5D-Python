@@ -6,7 +6,9 @@ in Slurm jobs.
 
 - **Folders and parameters**: the result folder ``<data path>/<result_dir_name>/`` of each
   dataset (removed first with ``overwrite``), made group-writable, with parameters.mat (v7.3) and
-  parameters.json of the call (MATLAB's ``ip.Results``: the values as given).
+  parameters.json of the call (MATLAB's ``ip.Results``: the values as given, but for the method
+  and the iterations, which hold what ran: 'omw' for a method left out and the method's default
+  for iterations left out or empty, where MATLAB's hold 'simplified' and 15 or []; parity row DC3).
 - **PSFs**: with ``psf_gen``, each PSF is cleaned and resampled to ``dz`` (psf_gen_new 'masked',
   1.5) and, for methods other than OMW in any case, cropped to its support
   (``crop_psf_support``), then written to ``<result folder>/psfgen/<psf>_<RLMethod>.tif`` of each
@@ -74,6 +76,8 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
+from petakit5d.decon.defaults import resolve as resolve_method
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.params import Param, register
 
@@ -427,8 +431,20 @@ def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
     Param("edgeErosion", "@isnumeric", "Erosion of the edges after the decon (voxels)."),
     Param("erodeByFTP", "@islogical", "Erode with the mask of the first time point."),
     Param("psfFullpaths", "@iscell", "PSF files, in the order of channel_patterns."),
-    Param("deconIter", "@isnumeric", "Iterations, or one per dataset."),
-    Param("RLMethod", "@ischar", "'simplified', 'omw' or 'original'."),
+    Param(
+        "deconIter",
+        "@isnumeric",
+        "Iterations, or one per dataset (None: 2 for OMW, 15 for the other methods).",
+        matlab_default="15",
+        differs=ITERATIONS_DIFFERS,
+    ),
+    Param(
+        "RLMethod",
+        "@ischar",
+        "'omw', 'simplified' or 'original'.",
+        matlab_default="'simplified'",
+        differs=METHOD_DIFFERS,
+    ),
     Param("wienerAlpha", "@isnumeric", "Wiener alpha (OMW), or one per channel."),
     Param("OTFCumThresh", "@isnumeric", "OTF cumulative sum threshold (OMW), or one per channel."),
     Param("hannWinBounds", "@isnumeric", "Apodization range of the distance matrix (OMW)."),
@@ -491,8 +507,8 @@ def decon_dataset(
     edge_erosion=0,
     erode_by_ftp=True,
     psf_fullpaths=("", "", ""),
-    decon_iter=15,
-    rl_method="simplified",
+    decon_iter=None,
+    rl_method="omw",
     wiener_alpha=0.005,
     otf_cum_thresh=0.9,
     hann_win_bounds=(0.8, 1.0),
@@ -529,6 +545,8 @@ def decon_dataset(
 ) -> None:
     """Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
     (z, y, x)."""
+    # (the method's default and its iterations, DC3: resolved before the parameters are recorded)
+    rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     values = dict(locals())
     from petakit5d.decon.padding import check_fft_padding
 

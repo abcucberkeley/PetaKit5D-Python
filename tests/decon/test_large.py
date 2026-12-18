@@ -41,6 +41,7 @@ from petakit5d.testing import oracle, slurm_fake
 from petakit5d.testing.cases import Case, InPath, Tree
 from petakit5d.testing.compare import tol, tree
 from petakit5d.testing.fft_reference import digests_hold_here
+from petakit5d.testing.matlab_defaults import matlab_values
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff, write_zarr
 
 BACKENDS = ("exact", "permissive")
@@ -220,6 +221,7 @@ def p_mem(d, frame_fn, psf_fn, out_fn, xy, dz, *opts, backend, quirks=True):
             dz,
             *_rooted(opts, d),
             matlab_quirks=quirks,
+            **matlab_values(*opts),
             fftPadding="none",
         )
     return []
@@ -239,6 +241,7 @@ def p_place(d, frame_fn, psf_fn, decon_dir, xy, dz, *opts, backend, quirks=True)
             d + psf_fn,
             *_rooted(opts, d),
             matlab_quirks=quirks,
+            **matlab_values(*opts),
             fftPadding="none",
         )
     return []
@@ -265,6 +268,7 @@ def p_block(d, frame_fn, psf_fn, flag_fn, xy, dz, *opts, backend):
             xy,
             dz,
             *_rooted(opts, d),
+            **matlab_values(*opts),
             fftPadding="none",
         )
     return []

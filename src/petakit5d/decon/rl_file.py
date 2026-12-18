@@ -78,6 +78,8 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from petakit5d.core.forks import renew_in_child
+from petakit5d.decon.defaults import ITERATIONS_DIFFERS
+from petakit5d.decon.defaults import resolve as resolve_method
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.gpu.io import is_result, is_tile, releases_after
 from petakit5d.params import Param, register
@@ -992,8 +994,14 @@ def _matlab_out(r: RLDeconResult):
         "Resample factor of the combined deskew and rotation (z, y, x).",
         convert="resample_xyz",
     ),
-    Param("DeconIter", "@isnumeric", "Number of iterations."),
-    Param("RLMethod", _METHOD_VALIDATOR, "'simplified', 'omw', 'original' or 'cudagen'."),
+    Param(
+        "DeconIter",
+        "@isnumeric",
+        "Number of iterations (None: 2 for OMW, 15 for the other methods).",
+        matlab_default="15",
+        differs=ITERATIONS_DIFFERS,
+    ),
+    Param("RLMethod", _METHOD_VALIDATOR, "'omw', 'simplified', 'original' or 'cudagen'."),
     Param("wienerAlpha", "@isnumeric", "Wiener alpha of the OMW back projector."),
     Param("OTFCumThresh", "@isnumeric", "OTF cumulative sum threshold (OMW)."),
     Param("hannWinBounds", "@isnumeric", "Apodization range of the distance matrix (OMW)."),
@@ -1079,7 +1087,7 @@ def rl_decon_file(
     x_step_thresh=2,
     background=None,
     resample=None,
-    decon_iter=15,
+    decon_iter=None,
     rl_method="omw",
     wiener_alpha=0.005,
     otf_cum_thresh=0.9,
@@ -1109,6 +1117,8 @@ def rl_decon_file(
 ) -> RLDeconResult:
     """Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): see the
     module. Arrays are (z, y, x); boxes, sizes and MIP axes in (z, y, x)."""
+    # (the method's iterations, DC3: 2 for OMW, MATLAB's default method here)
+    rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.decon.padding import check_fft_padding

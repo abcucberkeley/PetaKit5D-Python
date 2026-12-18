@@ -40,6 +40,7 @@ from petakit5d.testing import oracle, slurm_fake
 from petakit5d.testing.cases import Case, InPath, Tree
 from petakit5d.testing.compare import tol, tree
 from petakit5d.testing.fft_reference import digests_hold_here
+from petakit5d.testing.matlab_defaults import matlab_values
 from petakit5d.testing.slurm_fake import SLURM_JOB_VARIABLES, hide_slurm
 from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff, write_zarr_matlab
 
@@ -186,7 +187,8 @@ def p_wrapper(d, data, *opts, backend):
             a[i + 1] = [d + x for x in a[i + 1]]
     rl.clear_otf_cache()
     with P.using(backend):
-        matlab.XR_decon_data_wrapper(p, *a, fftPadding="none")
+        # (MATLAB's defaults where the case leaves them out: DC2, DC3)
+        matlab.XR_decon_data_wrapper(p, *a, **matlab_values(*a), fftPadding="none")
     return []
 
 
@@ -757,7 +759,7 @@ def test_decon_rotate_writes_the_deskewed_rotated_result(tmp_path):
 
 def test_save16bit_false_writes_single(tmp_path):
     d = DS(tmp_path)
-    run_wrapper(d, decon_iter=3, save_16bit=False)
+    run_wrapper(d, rl_method="simplified", decon_iter=3, save_16bit=False)
     out = _read(d.out(d.fsns[0]))
     assert out.dtype == np.float32
     psf = _read(d.data + "matlab_decon/psfgen/PSF_CamA_simplified.tif")
@@ -780,7 +782,7 @@ def test_zarr_output_matches_tiff_output(tmp_path):
 def test_each_channel_uses_its_own_psf_and_background(tmp_path):
     d = DS(tmp_path, cams=("A", "B"), sigmas={"B": (3.0, 2.5)})
     bg = [100, 80]
-    run_wrapper(d, decon_iter=3, background=bg)
+    run_wrapper(d, rl_method="simplified", decon_iter=3, background=bg)
     for c, cam in enumerate(d.cams):
         psf = _read(d.data + f"matlab_decon/psfgen/PSF_Cam{cam}_simplified.tif")
         rl.clear_otf_cache()

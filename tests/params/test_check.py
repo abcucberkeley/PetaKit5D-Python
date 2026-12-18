@@ -161,6 +161,17 @@ def test_differs_skips_a_site_specific_default(sample_crop, extract):
     assert check_spec(spec, extract["XR_crop_dataset"]) == []
 
 
+def test_differs_still_checks_a_declared_matlab_text(sample_crop, extract):
+    """a default the port changes on purpose (differs=) keeps its declared MATLAB text MATLAB's
+    (the decon's RLMethod and deconIter, parity row DC3)"""
+    crop = sample_crop.REG.find("XR_crop_dataset")
+    ok = _mutated(crop, "jobLogDir", default="/x", differs="why", matlab_default="'../job_logs'")
+    assert check_spec(ok, extract["XR_crop_dataset"]) == []
+    bad = _mutated(crop, "jobLogDir", default="/x", differs="why", matlab_default="'../logs'")
+    problems = check_spec(bad, extract["XR_crop_dataset"])
+    assert any("default text" in p for p in problems), problems
+
+
 def test_generator_rule_matches_every_mcc_parser(extract):
     """The command-line conversion rule (mcc_mode) gives what every parser file does."""
     n = 0

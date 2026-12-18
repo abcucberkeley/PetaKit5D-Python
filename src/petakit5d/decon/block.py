@@ -58,6 +58,8 @@ from collections.abc import Sequence
 
 import numpy as np
 
+from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
+from petakit5d.decon.defaults import resolve as resolve_method
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.gpu.io import releases_after
 from petakit5d.params import Param, register
@@ -321,13 +323,25 @@ class _GPUIO:
     Param("flipZstack", "@islogical", "Accepted; not used (as in MATLAB)."),
     Param("Background", "@isnumeric", "Background.", convert="same"),
     Param("dzPSF", "@isnumeric", "z step of the PSF (um)."),
-    Param("DeconIter", "@isnumeric", "Number of iterations."),
+    Param(
+        "DeconIter",
+        "@isnumeric",
+        "Number of iterations (None: 2 for OMW, 15 for the other methods).",
+        matlab_default="15",
+        differs=ITERATIONS_DIFFERS,
+    ),
     Param("dampFactor", "@isnumeric", "Damp factor of the result."),
     Param("scaleFactor", "@isnumeric", "Scale factor of the result ([]: 1)."),
     Param("deconOffset", "@isnumeric", "Offset of the result.", convert="same"),
     Param("EdgeErosion", "@isnumeric", "Erosion of the edges of each batch's mask."),
     Param("maskFullpaths", "@iscell", "2D masks (xy, xz, yz) of the regions to decon."),
-    Param("RLMethod", "@ischar", "'simplified', 'omw', 'original' or 'cudagen'."),
+    Param(
+        "RLMethod",
+        "@ischar",
+        "'omw', 'simplified', 'original' or 'cudagen'.",
+        matlab_default="'simplified'",
+        differs=METHOD_DIFFERS,
+    ),
     Param("wienerAlpha", "@isnumeric", "Wiener alpha of the OMW back projector."),
     Param("OTFCumThresh", "@isnumeric", "OTF cumulative sum threshold (OMW)."),
     Param("hannWinBounds", "@isnumeric", "Apodization range of the distance matrix (OMW)."),
@@ -389,13 +403,13 @@ def decon_zarr_block(
     flip_zstack: bool = False,
     background=None,
     dz_psf=0.1,
-    decon_iter=15,
+    decon_iter=None,
     damp_factor=1,
     scale_factor=1.0,
     decon_offset=0,
     edge_erosion=0,
     mask_fullpaths: Sequence[str] = (),
-    rl_method: str = "simplified",
+    rl_method: str = "omw",
     wiener_alpha=0.005,
     otf_cum_thresh=0.9,
     hann_win_bounds=(0.8, 1),
@@ -414,6 +428,8 @@ def decon_zarr_block(
     """``RLdecon_for_zarr_block``: deconvolve the batches of a large zarr file into the result
     zarr and write the task's flag (see the module). Returns the batches' done flags (None if
     nothing was done)."""
+    # (the method's default and its iterations, DC3)
+    rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     from petakit5d.core.arrays import numpy_dtype
     from petakit5d.decon.file import is_gpu_capacity_error
     from petakit5d.decon.large import (
