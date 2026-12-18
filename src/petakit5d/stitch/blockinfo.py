@@ -27,6 +27,14 @@ their x, y, z columns (exception 2 of the conventions). Paths are built as MATLA
 (``'%s/...'`` after folders that end with ``/``: the per-block names have ``//``), so that the
 stitch information files hold the same strings.
 
+A primary stitched again with another layout (parity row ST2): the flags and per-block files
+are named by the task size and batch numbers only, so the port records the layout they are
+organized for (``block_flags/layout_<digest>.txt``, Python-only). Without the stamp of this
+layout, its own flags and per-block files are removed before the new block information file
+replaces the old one, and organizing runs again (MATLAB skips it and blends with the earlier
+files); a flag whose per-block files are not all there is removed too. A run with the same
+layout keeps them.
+
 Quirks kept: a tile takes a batch when its box and the batch's overlap by MATLAB's test (each
 axis: the batch's start or end in the tile, or the tile's end in the batch; that is any
 overlap); the organizing tasks' flags are made after their JSON files; with ``max_file_num_per
@@ -726,6 +734,136 @@ def _mkdir(path: str) -> None:
     os.makedirs(path, exist_ok=True)
 
 
+# The organizing tasks' flags and per-block files are named by the task size and the batch
+# numbers only, so a primary stitched again with another layout (batch size, stitched size, tile
+# positions, overlaps or border) whose names coincide found the earlier flags, skipped organizing
+# and blended with the earlier per-block files. The block information file does not record what
+# they were organized for (every run replaces it, also when organizing is skipped, and a
+# secondary stitch of the primary's own volume writes it too), so the port records it: a stamp
+# ``block_flags/layout_<digest>.txt`` of the values organizing reads. Without the stamp of this
+# layout (another layout, or files of MATLAB or an earlier version) the flags and per-block files
+# are removed and organized again (MATLAB keeps them; parity row ST2).
+_STAMP = re.compile(r"layout_[0-9a-f]+\.txt")
+
+
+def _layout_digest(
+    canvas_boxes, tile_boxes, valid, overlap_matrix, pairs, half_regions, nv_size, block_size,
+    border_size,
+) -> str:  # fmt: skip
+    """a digest of what organizing reads (the tiles' boxes in the stitched volume and in the
+    tiles, the overlaps, the pairs and their half-overlap regions, the stitched size, the batch
+    size) and the border, in the block information file's values"""
+    import hashlib
+
+    from petakit5d.stitch.geometry import (
+        overlap_map_to_matlab,
+        region_to_matlab,
+        tile_canvas_boxes_to_matlab,
+    )
+
+    v = np.asarray(valid, dtype=bool).reshape(-1)
+    n = v.size
+    bboxes, bstart, bend = tile_canvas_boxes_to_matlab(canvas_boxes, tile_boxes, v)
+    half = [[region_to_matlab(a), region_to_matlab(b)] for a, b in half_regions]
+    parts = (
+        ("bboxes", bboxes),
+        ("bboxStart", bstart),
+        ("bboxEnd", bend),
+        ("overlap_matrix", np.asarray(overlap_matrix, dtype=bool).reshape(n, n)),
+        ("overlap_map", overlap_map_to_matlab(pairs, n).reshape(-1, 2)),
+        ("half_regions", np.asarray(half, dtype=np.float64).reshape(-1, 2, 3, 2)),
+        ("nvSize", [int(x) for x in nv_size]),
+        ("blockSize", [int(x) for x in block_size]),
+        ("BorderSize", [] if border_size is None else [int(x) for x in border_size]),
+    )
+    # (the version: bump it with any change to what organize_blocks or block_info_json make, so
+    # that stamps of an earlier port do not keep per-block files of the earlier form)
+    h = hashlib.sha256(b"petakit5d per-block layout 1\n")
+    for name, value in parts:
+        a = np.ascontiguousarray(np.asarray(value, dtype="<f8"))
+        h.update(f"{name}{a.shape}\n".encode())
+        h.update(a.tobytes())
+    return h.hexdigest()[:32]
+
+
+def _listdir(path: str) -> list[str]:
+    try:
+        return os.listdir(path)
+    except OSError:
+        return []
+
+
+def _clear_per_block_info(per_block_info_path: str, task_size: int) -> None:
+    """remove the layout stamps, the organizing tasks' flags and the per-block files of this
+    task size, with their temporary files (``<name>_<uuid>``), in this stitch's own per-block
+    folder and its ``task_size_<k>_tasks_<a>_<b>/`` subfolders, by their names; the stamps
+    first, then the flags, so that a run stopped in between clears again"""
+    ts = int(task_size)
+    flag_dir = f"{per_block_info_path}/block_flags/"
+    flag_re = re.compile(rf"stitch_block_info_task_size_{ts}_blocks_\d+_\d+(_[^/\\]+)?\.mat")
+    json_re = re.compile(r"stitch_block_info_blocks_\d+_\d+(_[^/\\]+)?\.json")
+    sub_re = re.compile(rf"task_size_{ts}_tasks_\d+_\d+")
+    names = _listdir(flag_dir)
+    stamps = [join_path(flag_dir, f) for f in names if _STAMP.fullmatch(f)]
+    flags = [join_path(flag_dir, f) for f in names if flag_re.fullmatch(f)]
+    jsons = []
+    for f in _listdir(per_block_info_path):
+        p = join_path(per_block_info_path, f)
+        if json_re.fullmatch(f):
+            jsons.append(p)
+        elif sub_re.fullmatch(f) and os.path.isdir(p):
+            jsons.extend(join_path(p, g) for g in _listdir(p) if json_re.fullmatch(g))
+    if flags or jsons:
+        print(
+            f"The per-block information in {per_block_info_path} was organized for another "
+            f"layout (batch size, stitched size, tiles, overlaps or border), or has no record "
+            f"of its layout (made by MATLAB or an earlier version); it is removed and organized "
+            f"again.",
+            flush=True,
+        )
+    for p in stamps + flags + jsons:
+        try:
+            os.remove(p)
+        except FileNotFoundError:
+            pass
+        except PermissionError as e:
+            raise BlockInfoError(
+                f"The per-block information file {p} cannot be removed ({e.strerror}): another "
+                f"process has it open (a stitch that blends with it). Stitch again when it has "
+                f"finished.",
+                "petakit5d:stitch:perBlockInfoInUse",
+            ) from e
+
+
+def _drop_flags_without_files(
+    flags: Sequence[str],
+    blk: int,
+    task_size: int,
+    num_blocks: int,
+    per_block_fullpaths: Sequence[str],
+) -> None:
+    """remove each organizing task's flag whose per-block files are not all there (removed, or
+    laid out for another ``max_file_num_per_folder``), so that the task runs again"""
+    ts = int(task_size)
+    listed: dict[str, set[str]] = {}
+
+    def there(p: str) -> bool:
+        d = os.path.normpath(os.path.dirname(p))
+        if d not in listed:
+            listed[d] = set(_listdir(d))
+        return os.path.basename(p) in listed[d]
+
+    for t, flag in enumerate(flags):
+        if not os.path.isfile(flag):
+            continue
+        first, last = t * blk, min((t + 1) * blk, num_blocks) - 1
+        if not all(there(per_block_fullpaths[k]) for k in range(first // ts, last // ts + 1)):
+            try:
+                os.remove(flag)
+            except FileNotFoundError:
+                pass
+
+
 def process_block_info(
     int_xyz_shift,
     im_sizes,
@@ -796,13 +934,29 @@ def process_block_info(
         border_size=border_size,
         data_order=data_order,
     )
+    if is_primary_ch:
+        pbi_path = f"{stitch_info_path}/{nv_fsname}_task_size_{ts}/"
+        flag_path = f"{pbi_path}/block_flags/"
+        stamp = join_path(
+            flag_path,
+            "layout_"
+            + _layout_digest(cb, tb, valid, overlap_matrix, pairs, half_regions, nv, bsz,
+                             border_size)
+            + ".txt",
+        )  # fmt: skip
+        # (before the new file is in place, as MATLAB's order of the files)
+        if not os.path.isfile(stamp):
+            _clear_per_block_info(pbi_path, ts)
     os.replace(tmp_fn, block_info_fullname)
 
     if is_primary_ch:
-        pbi_path = f"{stitch_info_path}/{nv_fsname}_task_size_{ts}/"
         _mkdir(pbi_path)
-        flag_path = f"{pbi_path}/block_flags/"
         _mkdir(flag_path)
+        # the record of the layout the flags and per-block files are organized for, before
+        # organizing
+        if not os.path.isfile(stamp):
+            with open(stamp, "w", encoding="utf-8") as f:
+                f.write("petakit5d per-block layout\n")
     else:
         from petakit5d.core.paths import fileparts
 
@@ -845,6 +999,7 @@ def process_block_info(
                 border_size=border,
             )
         )
+    _drop_flags_without_files(flags, blk, ts, num_blocks, pbi_fullpaths)
     done: list[bool] = []
     for _ in range(3):
         done = framework.run_tasks(

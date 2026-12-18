@@ -23,7 +23,10 @@ The steps, in MATLAB's order:
    the primary's per-block information at another batch size, or whose per-block files are
    incomplete, is refused before its block information and stitched result are made (after the
    tile preparation; ``petakit5d:stitch:batchSizeMismatch``, ``blockInfoIncomplete``, parity
-   row ST1), where MATLAB publishes an empty or wrong result;
+   row ST1), where MATLAB publishes an empty or wrong result. A primary stitched again with
+   another layout organizes its per-block information again, and a blending task whose
+   per-block file is missing fails the stitch (``petakit5d:stitch:perBlockInfoMissing``)
+   instead of leaving its batches empty (parity row ST2);
 6. **the temporary stitched zarr** ``<name>.zarr_<uuid>``, resumed when one of the same size and
    chunks exists (a master whose job ran out of time leaves it for the next one);
 7. **feather distance maps** (S06's ``distance.compute_tile_distance_transform``) and the stitch
@@ -254,6 +257,8 @@ _BATCH_ADVICE = (
 )
 _MISMATCH = "petakit5d:stitch:batchSizeMismatch"
 _INCOMPLETE = "petakit5d:stitch:blockInfoIncomplete"
+_PBI_MISSING = "petakit5d:stitch:perBlockInfoMissing"
+_OTHER_COPY = "petakit5d:stitch:otherCopyFailed"
 
 
 def _batch_text(batch_size: Sequence[int], bsz: Sequence[int]) -> str:
@@ -283,8 +288,10 @@ def _check_primary_block_info(
     """Before this volume's block information is written (it may have the primary's name): the
     batch size of the primary's block information file (next to its stitch information) must
     be this stitch's ``bsz`` (``(z, y, x)``); every per-block information file of this stitch's
-    tasks must be among the primary's; and without a readable block information file, the
-    first and last task files must hold this stitch's batches: their number, and each entry's
+    tasks must be among the primary's; and without a readable block information file, or
+    without the port's layout stamp in the primary's ``block_flags/`` (a folder of MATLAB or an
+    earlier version, parity row ST2), the first and last task files must hold this stitch's
+    batches: their number, and each entry's
     box in the stitched volume equal to its tile (at the entry's own position, the primary's,
     as the blending places it; ``im_sizes`` in the stitched volume's axes, clipped to
     ``nv_size``) cut to this stitch's batch with its border. A missing per-block folder is left
@@ -292,7 +299,12 @@ def _check_primary_block_info(
     from petakit5d.core import axes as ax
     from petakit5d.core.paths import fileparts
     from petakit5d.io import read_mat
-    from petakit5d.stitch.blockinfo import per_block_info_paths, read_per_block_info
+    from petakit5d.stitch.blockinfo import (
+        _STAMP,
+        _listdir,
+        per_block_info_paths,
+        read_per_block_info,
+    )
 
     ts = int(task_size)
     pstr, fsn, _ = fileparts(stitch_info_fullpath)
@@ -350,10 +362,14 @@ def _check_primary_block_info(
             f"{_BATCH_ADVICE}",
             _MISMATCH,
         )
-    if p_bsz is not None or not paths:
+    # a folder without the port's layout stamp (made by MATLAB, 1.0.0rc2 or 41b36bb, which keep
+    # per-block files of an earlier layout next to a new block information file; parity row
+    # ST2) is not vouched for by the block information file: its files are checked too
+    stamped = any(_STAMP.fullmatch(f) for f in _listdir(f"{pbi_path}/block_flags"))
+    if (p_bsz is not None and stamped) or not paths:
         return
-    # without the primary's batch size: the first and last task files against this stitch's
-    # batches (positions from the entries, the primary's)
+    # without the primary's batch size, or without a stamp: the first and last task files
+    # against this stitch's batches (positions from the entries, the primary's)
     from petakit5d.stitch.block import _batch_sub
 
     nb = int(num_batches)
@@ -386,8 +402,9 @@ def _check_primary_block_info(
             raise StitchVolumeError(
                 f"The primary channel's per-block information {paths[t]} (of "
                 f"{stitch_info_fullpath}) does not hold this stitch's batches {first + 1} to "
-                f"{last + 1} of {_size_text(bsz)}: its stitching had another batch size; "
-                f"blended with it, the result would be wrong. {_BATCH_ADVICE}",
+                f"{last + 1} of {_size_text(bsz)}: its stitching had another batch size (or its "
+                f"per-block files are an earlier stitching's, kept by MATLAB or an earlier "
+                f"version); blended with it, the result would be wrong. {_BATCH_ADVICE}",
                 _MISMATCH,
             )
 
@@ -1784,8 +1801,52 @@ def _blend(**k: Any) -> None:
         "mcc_mode": k["mcc_mode"],
         "config_file": k["config_file"],
     }
+
+    def refuse_missing(after: bool) -> bool:
+        # the job framework counts a task whose input is missing as done (MATLAB's rule), which
+        # would publish its batches empty: a blending task without its flag must have its
+        # per-block file before the framework runs, and its flag after (parity row ST2).
+        # Returns True when another copy of this volume (the same uuid) finished the tasks and
+        # removed their flags: it publishes the result
+        if _isdir(nv_fullname):
+            return False
+        if after and not _isdir(flag_path):
+            if not _isdir(nv_tmp):
+                # (the other copy failed: its failure path removed both)
+                raise StitchVolumeError(
+                    f"The flags of the blending tasks of {nv_fullname} and its temporary result "
+                    f"{nv_tmp} were removed by another copy of this volume (the same uuid), "
+                    f"which did not publish it: it failed. Nothing is published; stitch this "
+                    f"volume again.",
+                    _OTHER_COPY,
+                )
+            _print(f"Stitched result {nv_fullname} is finished by another job, skip it!")
+            return True
+        have = batch_file_exist(outputs, None, True)
+        bad = [i for i, h in enumerate(have) if not h]
+        if not after and bad:
+            # (the framework's listing: files other nodes just made)
+            there = batch_file_exist([inputs[i] for i in bad], None, True)
+            bad = [i for i, t in zip(bad, there, strict=True) if not t]
+        if not bad:
+            return False
+        if not debug:
+            _rmtree(nv_tmp)
+            _rmtree(flag_path)
+        raise StitchVolumeError(
+            f"{len(bad)} of the {len(inputs)} blending tasks of {nv_fullname} have no per-block "
+            f"information file, e.g. {inputs[bad[0]]}"
+            f"{' (it was missing while the tasks ran)' if after else ''}: the per-block "
+            f"information was probably made again while this volume was stitched (its primary "
+            f"channel, or this volume, stitched again at the same time); blended without it, "
+            f"the result would be empty. Nothing is published; stitch this volume again when "
+            f"the other stitch has finished.",
+            _PBI_MISSING,
+        )
+
     done = None
     if not _isdir(nv_fullname):
+        refuse_missing(False)
         done = framework.run_tasks(
             inputs, outputs, tasks, cpus_per_task=cpus, mem_allocate=mem, job_time_limit=jtl,
             local_worker_num=k["local_worker_num"], **common,
@@ -1793,10 +1854,16 @@ def _blend(**k: Any) -> None:
     # retries with more CPUs, memory and time, on the same local workers
     for i in range(1, 4):
         if not _isdir(nv_fullname) and not all(done or [False]):
+            refuse_missing(False)
             done = framework.run_tasks(
                 inputs, outputs, tasks, cpus_per_task=cpus * 2**i, mem_allocate=mem * 2**i,
                 job_time_limit=jtl * 2**i, local_worker_num=k["local_worker_num"], **common,
             )  # fmt: skip
+    if done is not None and all(done):
+        if refuse_missing(True):
+            return
+    else:
+        refuse_missing(False)
     if not _isdir(nv_fullname) and done is not None and not all(done):
         if not debug:
             _rmtree(nv_tmp)

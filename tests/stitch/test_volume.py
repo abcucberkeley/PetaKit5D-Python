@@ -47,10 +47,12 @@ import pytest
 from petakit5d.core.paths import slash_path
 from petakit5d.stitch import distance as sd
 from petakit5d.stitch import volume as V
-from petakit5d.testing import oracle
+from petakit5d.testing import oracle, slurm_fake
 from petakit5d.testing.cases import Case, In, InPath, Tree, Value, mcell
 from petakit5d.testing.compare import tree
 from petakit5d.testing.synth import CounterRNG, cut_tiles, stitch_tile_name, write_tiff, write_zarr
+
+fake_slurm = slurm_fake.fake_slurm  # (the fixture)
 
 PX = 0.108
 
@@ -1513,6 +1515,398 @@ def test_the_primary_restitched_at_another_batch_size_keeps_its_block_info(tmp_p
     assert not os.path.exists(f"{root}/matlab_stitch/{NAME}.zarr")
     _stitch(root, fa, ca, ta, **small, **kw)
     np.testing.assert_array_equal(_result(root)[:32, :100, :120], _gt(sc))
+
+
+@pytest.mark.parametrize("method", ["mean", "feather"])
+def test_the_primary_stitched_again_at_another_batch_size_organizes_again(tmp_path, method):
+    # R2-N1 (parity row ST2): the result removed, the primary stitched again at a batch size of
+    # the same batch count and task size; the earlier organizing flag and per-block files are
+    # removed and made again, so the primary and its secondary are right (MATLAB: 179,200 of
+    # 384,000 voxels wrong with 'mean', an error with 'feather')
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    blk = {"block_size": (16, 16, 16), "blend_method": method}
+    _stitch(root, fa, ca, ta, batch_size=(16, 32, 64), **blk)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    pbi = [f for f in os.listdir(info) if f.startswith(NAME + "_task_size_")]
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch(root, fa, ca, ta, batch_size=(16, 32, 112), **blk)
+    assert [f for f in os.listdir(info) if f.startswith(NAME + "_task_size_")] == pbi
+    np.testing.assert_array_equal(_result(root)[:32, :100, :120], _gt(sc))
+    _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=f"{info}/{NAME}.mat",
+            batch_size=(16, 32, 112), **blk)  # fmt: skip
+    name_b = NAME.replace("CamA", "CamB")
+    np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+def test_the_primary_stitched_again_with_its_layout_keeps_its_per_block_info(tmp_path, capsys):
+    # a resumed or repeated run: the organizing tasks are skipped, their files kept
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    kw = {"batch_size": (16, 32, 64), "block_size": (16, 16, 16), "blend_method": "mean"}
+    _stitch(root, fa, ca, ta, **kw)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    (pbi,) = [f for f in os.listdir(info) if f.startswith(NAME + "_task_size_")]
+    files = []
+    for d, _, fs in os.walk(f"{info}/{pbi}"):
+        files += [os.path.join(d, f) for f in fs]
+    before = {p: (os.stat(p).st_ino, os.stat(p).st_mtime_ns) for p in files}
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    capsys.readouterr()
+    _stitch(root, fa, ca, ta, **kw)
+    assert {p: (os.stat(p).st_ino, os.stat(p).st_mtime_ns) for p in files} == before
+    out = capsys.readouterr().out
+    assert "already exist" in out and "for another layout" not in out
+    np.testing.assert_array_equal(_result(root)[:32, :100, :120], _gt(sc))
+
+
+PBI_MISSING = "petakit5d:stitch:perBlockInfoMissing"
+
+
+def _remove_per_block_files(k):
+    for p in k["per_block_info_fullpaths"]:
+        if os.path.exists(p):
+            os.remove(p)
+
+
+def _blend_with(monkeypatch, before=None, during=False, cluster=False):
+    """the stitch's blending, after ``before(k)``; ``during``: the per-block files removed when
+    the blending's job framework starts (after the stitch's own check), and with "restored"
+    written again when it returns; ``cluster``: the blending with the cluster (the fake
+    Slurm)"""
+    from petakit5d.jobs import framework
+
+    blend, run_tasks = V._blend, framework.run_tasks
+
+    def removing(*a, **kw):
+        saved = {}
+        for p in state["per_block_info_fullpaths"]:
+            with open(p, "rb") as f:
+                saved[p] = f.read()
+        _remove_per_block_files(state)
+        out = run_tasks(*a, **kw)
+        if during == "restored":
+            # (made again, as the primary's organizing does, before the stitch looks)
+            for p, b in saved.items():
+                with open(p, "wb") as f:
+                    f.write(b)
+        return out
+
+    state = {}
+
+    def wrapped(**k):
+        if cluster:
+            k["block_info_bytes"] = [os.path.getsize(p) for p in k["per_block_info_fullpaths"]]
+            k["parse_cluster"] = True
+        if before is not None:
+            before(k)
+        if during:
+            state.update(k)
+            monkeypatch.setattr(framework, "run_tasks", removing)
+        return blend(**k)
+
+    monkeypatch.setattr(V, "_blend", wrapped)
+
+
+def _nothing_published(root, name=NAME):
+    folder = f"{root}/matlab_stitch"
+    return not any(f == f"{name}.zarr" or f.startswith(f"{name}.zarr_") for f in os.listdir(folder))
+
+
+@pytest.mark.parametrize("during", [False, True, "restored"], ids=["before", "during", "restored"])
+@pytest.mark.parametrize("cluster", [False, True], ids=["local", "cluster"])
+def test_blending_without_its_per_block_files_is_refused(
+    tmp_path, monkeypatch, request, cluster, during
+):
+    # the race of parity row ST2: the primary's per-block files removed (the primary stitched
+    # again) between organizing and blending, or after the stitch's check while the job
+    # framework starts, which counts a task whose input is missing as done: refused, nothing
+    # published (on 41b36bb the result was published empty)
+    if cluster:
+        if os.name == "nt":
+            pytest.skip("The fake Slurm needs a POSIX shell.")
+        request.getfixturevalue("fake_slurm")
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    _blend_with(monkeypatch, None if during else _remove_per_block_files, during, cluster)
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fa, ca, ta, blend_method="mean", batch_size=(16, 32, 32),
+                block_size=(16, 16, 16))  # fmt: skip
+    assert e.value.identifier == PBI_MISSING
+    assert ("missing while the tasks ran" in str(e.value)) == bool(during)
+    assert "stitched again at the same time" in str(e.value)
+    assert _nothing_published(root)
+
+
+def test_a_resumed_blending_with_every_batch_done_still_skips(tmp_path, monkeypatch, capsys):
+    # a run that blended every batch and stopped before publishing, resumed (same uuid) after
+    # its per-block files are gone: its tasks are done, so it publishes
+    from petakit5d.jobs import publish
+
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    kw = {"blend_method": "mean", "batch_size": (16, 32, 32), "block_size": (16, 16, 16),
+          "uuid": "u1"}  # fmt: skip
+
+    def stop(*a, **k):
+        raise RuntimeError("stopped before publishing")
+
+    blend = V._blend
+
+    def stopping(**k):
+        # (only the blending's publication)
+        with monkeypatch.context() as m:
+            m.setattr(publish, "publish_result", stop)
+            return blend(**k)
+
+    with monkeypatch.context() as m:
+        m.setattr(V, "_blend", stopping)
+        with pytest.raises(RuntimeError):
+            _stitch(root, fa, ca, ta, debug=True, **kw)
+    assert os.path.isdir(f"{root}/matlab_stitch/{NAME}.zarr_u1")
+    _blend_with(monkeypatch, _remove_per_block_files)
+    capsys.readouterr()
+    _stitch(root, fa, ca, ta, **kw)
+    assert "already exist" in capsys.readouterr().out
+    np.testing.assert_array_equal(_result(root)[:32, :100, :120], _gt(sc))
+
+
+def _fake_blend_tasks(monkeypatch, fake):
+    """the blending's job framework replaced by ``fake(k, call, inputs, outputs)`` (call
+    numbered from 1), which returns the tasks' done flags"""
+    from petakit5d.jobs import framework
+
+    blend = V._blend
+
+    def wrapped(**k):
+        calls = []
+
+        def run_tasks(inputs, outputs, tasks, **kw):
+            calls.append(1)
+            return fake(k, len(calls), list(inputs), list(outputs))
+
+        monkeypatch.setattr(framework, "run_tasks", run_tasks)
+        return blend(**k)
+
+    monkeypatch.setattr(V, "_blend", wrapped)
+
+
+_SMALL_KW = {"blend_method": "mean", "batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+
+
+def test_a_blending_task_that_fails_with_its_per_block_file_is_not_refused_as_missing(
+    tmp_path, monkeypatch
+):
+    # L4: a task that fails (memory, a kernel) with its per-block file there: the framework's
+    # failure ("cannot be finished"), not perBlockInfoMissing
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    _fake_blend_tasks(monkeypatch, lambda k, c, i, o: [False] * len(o))
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fa, ca, ta, **_SMALL_KW)
+    assert e.value.identifier != PBI_MISSING
+    assert "cannot be finished" in str(e.value)
+    assert _nothing_published(root)
+
+
+@pytest.mark.parametrize("call", [2, 4])
+def test_per_block_files_removed_during_failing_runs_are_refused(tmp_path, monkeypatch, call):
+    # the files removed while the framework's run fails (its first run, or its last retry):
+    # the stitch's check before the next run (else the framework would count the tasks done),
+    # or after the last one, refuses it
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+
+    def fake(k, c, inputs, outputs):
+        # as the framework: a task whose input is missing when it starts counts as done, the
+        # others fail
+        done = [not os.path.exists(p) for p in inputs]
+        if c == (1 if call == 2 else 4):
+            _remove_per_block_files(k)
+        return done
+
+    _fake_blend_tasks(monkeypatch, fake)
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fa, ca, ta, **_SMALL_KW)
+    assert e.value.identifier == PBI_MISSING
+    assert "missing while the tasks ran" not in str(e.value)
+    assert _nothing_published(root)
+
+
+def test_a_result_published_by_another_job_during_the_blending_is_kept(
+    tmp_path, monkeypatch, capsys
+):
+    # another copy of the volume published it while this one's tasks ran (the framework then
+    # reports every task done): no refusal
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+
+    def fake(k, c, inputs, outputs):
+        os.makedirs(k["nv_fullname"])
+        return [True] * len(outputs)
+
+    _fake_blend_tasks(monkeypatch, fake)
+    capsys.readouterr()
+    _stitch(root, fa, ca, ta, **_SMALL_KW)
+    assert "is finished by another job" in capsys.readouterr().out
+
+
+def test_flags_removed_by_another_copy_of_the_volume_are_not_refused(tmp_path, monkeypatch, capsys):
+    # L5: another copy (the same uuid) finished the tasks and removed their flag folder before
+    # it publishes: this copy leaves the temporary result to it
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    seen = {}
+
+    def fake(k, c, inputs, outputs):
+        seen["tmp"] = k["nv_tmp_fullname"]
+        shutil.rmtree(os.path.dirname(outputs[0]))
+        return [True] * len(outputs)
+
+    _fake_blend_tasks(monkeypatch, fake)
+    capsys.readouterr()
+    _stitch(root, fa, ca, ta, **_SMALL_KW)
+    assert "is finished by another job" in capsys.readouterr().out
+    assert os.path.isdir(seen["tmp"])
+
+
+def test_flags_and_temporary_result_removed_by_a_failed_copy_are_refused(tmp_path, monkeypatch):
+    # R2-L4: the other copy failed (its failure path removes the flags and the temporary
+    # result): an error, not "finished by another job"
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+
+    def fake(k, c, inputs, outputs):
+        shutil.rmtree(os.path.dirname(outputs[0]))
+        shutil.rmtree(k["nv_tmp_fullname"])
+        return [True] * len(outputs)
+
+    _fake_blend_tasks(monkeypatch, fake)
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fa, ca, ta, **_SMALL_KW)
+    assert e.value.identifier == "petakit5d:stitch:otherCopyFailed"
+    assert _nothing_published(root)
+
+
+def _stitch_as_41b36bb(monkeypatch, root, files, **kw):
+    """a primary stitched as 41b36bb, 1.0.0rc2 and MATLAB do: the block information file
+    replaced, the earlier flags and per-block files kept, no layout stamp"""
+    from petakit5d.stitch import blockinfo as SBI
+
+    with monkeypatch.context() as m:
+        m.setattr(SBI, "_clear_per_block_info", lambda *a: None)
+        _stitch(root, *files, **kw)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    for d, _, fs in os.walk(info):
+        for f in fs:
+            if f.startswith("layout_"):
+                os.remove(os.path.join(d, f))
+
+
+def test_a_folder_left_by_an_earlier_version_is_organized_again(tmp_path, monkeypatch):
+    # P1 of the review: S8 stitched by 41b36bb (the primary published wrong, its block
+    # information file of the second batch size, its per-block files of the first), the result
+    # removed and stitched again with the fix at the same settings: right, and the secondary too
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    blk = {"block_size": (16, 16, 16), "blend_method": "mean"}
+    _stitch_as_41b36bb(monkeypatch, root, (fa, ca, ta), batch_size=(16, 32, 64), **blk)
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch_as_41b36bb(monkeypatch, root, (fa, ca, ta), batch_size=(16, 32, 112), **blk)
+    assert np.count_nonzero(_result(root)[:32, :100, :120] != _gt(sc)) == 179200
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch(root, fa, ca, ta, batch_size=(16, 32, 112), **blk)
+    np.testing.assert_array_equal(_result(root)[:32, :100, :120], _gt(sc))
+    info = f"{root}/matlab_stitch/stitchInfo"
+    _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=f"{info}/{NAME}.mat",
+            batch_size=(16, 32, 112), **blk)  # fmt: skip
+    name_b = NAME.replace("CamA", "CamB")
+    np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+def test_a_secondary_before_its_primary_on_a_stale_folder_is_refused(tmp_path, monkeypatch):
+    # P5 of the review: S8's stale folder of 41b36bb (no layout stamp; its block information
+    # file of the second batch size, its per-block files of the first), the secondary stitched
+    # before the primary organizes again (a cluster re-run, whose secondaries do not wait):
+    # refused by the content check, nothing published; after the primary, right
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    blk = {"block_size": (16, 16, 16), "blend_method": "mean"}
+    _stitch_as_41b36bb(monkeypatch, root, (fa, ca, ta), batch_size=(16, 32, 64), **blk)
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch_as_41b36bb(monkeypatch, root, (fa, ca, ta), batch_size=(16, 32, 112), **blk)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    kw = {"is_primary_ch": False, "stitch_info_fullpath": f"{info}/{NAME}.mat",
+          "batch_size": (16, 32, 112), **blk}  # fmt: skip
+    with pytest.raises(V.StitchVolumeError) as e:
+        _stitch(root, fb, cb, tb, **kw)
+    assert e.value.identifier == MISMATCH_ID
+    assert "kept by MATLAB or an earlier version" in str(e.value)
+    name_b = NAME.replace("CamA", "CamB")
+    assert _nothing_published(root, name_b)
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch(root, fa, ca, ta, batch_size=(16, 32, 112), **blk)
+    _stitch(root, fb, cb, tb, **kw)
+    np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+@pytest.mark.parametrize("batch", [(16, 32, 32), (16, 32, 112)])
+def test_a_consistent_folder_without_a_stamp_is_used(tmp_path, batch):
+    # a folder of MATLAB or an earlier version whose per-block files are of its block
+    # information (no stamp): the secondary passes the content check and is right
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    fb, cb, tb = _write(sc, root, "B")
+    blk = {"block_size": (16, 16, 16), "blend_method": "mean", "batch_size": batch}
+    _stitch(root, fa, ca, ta, **blk)
+    info = f"{root}/matlab_stitch/stitchInfo"
+    for d, _, fs in os.walk(info):
+        for f in fs:
+            if f.startswith("layout_"):
+                os.remove(os.path.join(d, f))
+    _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=f"{info}/{NAME}.mat",
+            **blk)  # fmt: skip
+    name_b = NAME.replace("CamA", "CamB")
+    np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+def test_the_primary_s_volume_stitched_as_a_secondary_does_not_keep_stale_files(tmp_path):
+    # P3 of the review: the primary's own volume stitched as a secondary (a pinned stitch
+    # information) with tile 2 one voxel off writes the block information file under the
+    # primary's name without organizing; the primary stitched again with that position gives
+    # the bytes of a fresh stitch
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    ca2 = np.array(ca, dtype=np.float64)
+    ca2[1, 0] += PX
+    info = f"{root}/matlab_stitch/stitchInfo"
+    _stitch(root, fa, ca, ta, **_SMALL_KW)
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch(root, fa, ca2, ta, is_primary_ch=False, stitch_info_fullpath=f"{info}/{NAME}.mat",
+            **_SMALL_KW)  # fmt: skip
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch(root, fa, ca2, ta, **_SMALL_KW)
+    fresh = str(tmp_path / "fresh")
+    os.makedirs(fresh)
+    fa2, _, ta2 = _write(sc, fresh, "A")
+    _stitch(fresh, fa2, ca2, ta2, **_SMALL_KW)
+    np.testing.assert_array_equal(_result(root), _result(fresh))
 
 
 def test_incomplete_per_block_info_of_the_same_batch_size_is_refused(tmp_path):

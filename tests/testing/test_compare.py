@@ -572,6 +572,45 @@ def test_missing_extra_and_changed_files(tmp_path):
     assert "files/params.json: values: JSON .a: MATLAB 1, Python 2" in text
 
 
+def test_the_port_s_own_records_are_notes(tmp_path):
+    # the stitch's layout stamp (PORT_RECORDS) is a note where Python wrote it in a per-block
+    # folder's block_flags/ that MATLAB's run has files in, and is its only one there; a second
+    # stamp, a stamp where MATLAB organized nothing, another name and a stamp only MATLAB has are
+    # problems
+    im = vol()
+    write_tree(tmp_path / "a", im)
+    write_tree(tmp_path / "b", im)
+    digest = "0123456789abcdef0123456789abcdef"
+    for side in ("a", "b"):
+        flags = tmp_path / side / "v_task_size_2" / "block_flags"
+        flags.mkdir(parents=True)
+        (flags / "stitch_block_info_task_size_2_blocks_1_9.mat").write_bytes(b"flag")
+    stamp = tmp_path / "b" / "v_task_size_2" / "block_flags" / f"layout_{digest}.txt"
+    stamp.write_text("x")
+    rep = compare_trees(scan_tree(tmp_path / "a"), scan_tree(tmp_path / "b"))
+    assert rep.ok, rep.text()
+    assert any(f"layout_{digest}.txt: the port's own record" in n for n in rep.notes)
+
+    second = stamp.with_name(f"layout_{'f' * 32}.txt")
+    second.write_text("x")
+    rep = compare_trees(scan_tree(tmp_path / "a"), scan_tree(tmp_path / "b"))
+    assert f"block_flags/layout_{digest}.txt: extra" in rep.text()
+    second.unlink()
+
+    other = tmp_path / "b" / "w_task_size_2" / "block_flags" / f"layout_{digest}.txt"
+    other.parent.mkdir(parents=True)
+    other.write_text("x")
+    rep = compare_trees(scan_tree(tmp_path / "a"), scan_tree(tmp_path / "b"))
+    assert f"w_task_size_2/block_flags/layout_{digest}.txt: extra" in rep.text()
+    other.unlink()
+
+    (tmp_path / "b" / "v_task_size_2" / "layout_0123abcd.txt").write_text("x")
+    rep = compare_trees(scan_tree(tmp_path / "a"), scan_tree(tmp_path / "b"))
+    assert "v_task_size_2/layout_0123abcd.txt: extra" in rep.text()
+    rep = compare_trees(scan_tree(tmp_path / "b"), scan_tree(tmp_path / "a"))
+    assert f"block_flags/layout_{digest}.txt: missing" in rep.text()
+
+
 def test_json_formatting_and_mat_contents(tmp_path):
     from scipy.io import savemat
 
