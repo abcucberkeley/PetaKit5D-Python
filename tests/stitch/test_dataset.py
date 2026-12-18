@@ -1133,6 +1133,28 @@ def test_a_pinned_stitch_info_file_places_every_volume(tmp_path, frames):
     ]
 
 
+def test_a_pinned_stitch_info_of_another_batch_size_is_refused(tmp_path):
+    """a stitch with the stitch information of a run of another batch size (parity row ST1):
+    MATLAB publishes an all-zero result as done; the port raises the frame's error and
+    publishes nothing, and the batch size of that run stitches"""
+    first, second = tmp_path / "first", tmp_path / "second"
+    first.mkdir()
+    second.mkdir()
+    gt = random_volume(GRID_GT)
+    small = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    stitch(first, write_tiles(first, gt), **small)
+    pinned = first / "matlab_stitch" / "stitchInfo" / f"{NAME}.mat"
+    csv = write_tiles(second, gt)
+    with pytest.raises(V.StitchVolumeError) as e:
+        stitch(second, csv, stitch_info_fullpath=str(pinned), batch_size=(32, 64, 64),
+               block_size=(16, 16, 16))  # fmt: skip
+    assert e.value.identifier == "petakit5d:stitch:batchSizeMismatch"
+    assert str(e.value).startswith("The batch size 64x64x32 differs from the primary channel's")
+    assert not (second / "matlab_stitch" / f"{NAME}.zarr").exists()
+    stitch(second, csv, stitch_info_fullpath=str(pinned), **small)
+    np.testing.assert_array_equal(result(second)[:32, :100, :120], gt)
+
+
 def test_primary_mode_skips_the_channels_of_a_time_point_without_its_primary(tmp_path, frames):
     """(StitchingTest/primaryModeSkipsTheChannelsOfATimePointWithoutItsPrimary) 'primary' skips
     the other channels of a time point whose primary channel is missing (MATLAB marked those of
