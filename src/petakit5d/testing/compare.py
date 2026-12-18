@@ -2840,6 +2840,31 @@ def tree_from_descriptor(d: dict) -> FileTree:
     return FileTree(items, list(d.get("deleted", [])))
 
 
+# Files the port writes by design next to MATLAB's outputs, which MATLAB does not write and
+# ignores: the stitch's record of the layout its per-block files are organized for
+# (stitch.blockinfo; parity row ST2), one per per-block folder that MATLAB's run organized too.
+# A Python-written one is a note, not a problem, where the reference has a file in the same
+# folder and it is the folder's only one (they are not part of a spec's key, so stored
+# references stay as they are).
+PORT_RECORDS = (r"(^|/)[^/]+_task_size_\d+/block_flags/layout_[0-9a-f]{32}\.txt$",)
+
+
+def _port_records(names, ref_names) -> set[str]:
+    """the names among ``names`` (Python's only) that are the port's own records: matching
+    PORT_RECORDS, the only such name in their folder, in a folder where the reference has a file"""
+    ref_dirs = {n.rsplit("/", 1)[0] for n in ref_names if "/" in n}
+    hits = [n for n in names if any(re.search(p, n) for p in PORT_RECORDS)]
+    per_dir: dict[str, int] = {}
+    for n in hits:
+        d = n.rsplit("/", 1)[0] if "/" in n else ""
+        per_dir[d] = per_dir.get(d, 0) + 1
+    return {
+        n
+        for n in hits
+        if (d := n.rsplit("/", 1)[0] if "/" in n else "") in ref_dirs and per_dir[d] == 1
+    }
+
+
 @dataclasses.dataclass(frozen=True)
 class TreeSpec:
     """how output files are compared
@@ -3248,7 +3273,11 @@ def compare_trees(
     for n in sorted(rnames - anames):
         kinds = ", ".join(sorted({it.kind for it in ritems[n]}))
         rep.add(f"{path}/{n}", "missing", f"MATLAB wrote this {kinds}, Python did not")
+    records = _port_records(anames - rnames, rnames)
     for n in sorted(anames - rnames):
+        if n in records:
+            rep.note(f"{path}/{n}", "the port's own record (PORT_RECORDS), MATLAB has none")
+            continue
         rep.add(f"{path}/{n}", "extra", "Python wrote this, MATLAB did not")
     # removed files were there before the call: their names hold no uuid of the run
     rdel = sorted(normalize_name(x, rm) for x in ref.deleted)

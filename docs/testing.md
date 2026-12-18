@@ -243,7 +243,10 @@ Hints name the mapping's mistakes, from the sizes alone (CI) or from the values:
 tiff_bytes=False, zarr_chunks='note', text_format=True, masks=[(regex, replacement)])`:
 
 - names are matched with uuids and 14-digit time stamps masked; files only one side wrote,
-  and files removed from the work folder, are reported;
+  and files removed from the work folder, are reported, except the port's own records that
+  MATLAB does not write (`compare.PORT_RECORDS`: the stitch's layout stamp
+  `<name>_task_size_<k>/block_flags/layout_<digest>.txt`, parity row ST2), which are notes where
+  Python wrote one in a `block_flags/` that MATLAB's run has files in, and only one there;
 - **a run's short uuids** (on Windows `get_uuid` keeps 4 characters, which only the run's own
   list tells from other names and values) are not masked everywhere but aligned with the
   reference: in the run's names, texts and values a token equal to one becomes `<uuid>` only

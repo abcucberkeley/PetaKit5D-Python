@@ -764,7 +764,7 @@ def test_gpu_mips_out_of_memory_fall_back_to_the_host_copy(tmp_path, monkeypatch
         raise MemoryError("Out of memory allocating 1,024 bytes")
 
     monkeypatch.setattr(gio, "axis_max", oom)
-    monkeypatch.setattr(gio, "release", lambda: released.append(1))
+    monkeypatch.setattr(gio, "release", lambda call_end=False: released.append(1))
     monkeypatch.setattr(gio, "_free_pool", lambda: released.append(2))
     monkeypatch.setattr(rl_gpu, "_to_host", lambda x: x.get())
     mip.save_mip_frame(

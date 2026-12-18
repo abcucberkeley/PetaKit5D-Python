@@ -9,10 +9,12 @@ compressed by nvCOMP (other bytes; ``PETAKIT5D_GPU_IO=read`` keeps the CPU write
 
 **Reads.** A tile is read on the GPU when all hold: the switch is not off (``gpu.io``); not a
 forked child; Linux; ``cppzarr`` has the GPU API (``gpu_available``, ``gpu_release_buffers``,
-``read_zarr(out=, stream=)``); the array is in the port's native layout (``zyx``), 3D (an image
-stored ``[1, ny, nx]`` comes back ``(ny, nx)``), of class uint16, single or double, of at least
-``_MIN_BYTES`` decoded; a usable GPU is selected; ``cppzarr.gpu_available()`` is true (asked once
-per process, after the selection); and nvCOMP is there (``gpu_nvcomp_version()``, cpp-zarr 1.9;
+``read_zarr(out=, stream=)``); the array is 3D, in the port's native layout (``zyx``: an image
+stored ``[1, ny, nx]`` comes back ``(ny, nx)``) or in MATLAB's (``[ny, nx, nz]``, order F: read
+in order F on the GPU and turned into ``(z, y, x)`` there by a tiled transpose, ``[ny, nx, 1]``
+an image), of class uint16, single or double, of at least ``_MIN_BYTES`` decoded; a usable GPU
+is selected; ``cppzarr.gpu_available()`` is true (asked once per process, after the selection);
+and nvCOMP is there (``gpu_nvcomp_version()``, cpp-zarr 1.9;
 1.8's ``gpu_available()`` says so already), or the array is uncompressed. Without nvCOMP the
 port's own CPU read is faster than cpp-zarr's host route, so the file is read on the CPU, with
 one printed line. The caller decides the rest (the method, the iterations, no flip in z).
@@ -34,7 +36,9 @@ from then on); a plain error with 1.9 is decided by the CPU read of the same box
 leaves the GPU read on); another error type with 1.9 turns the path off with a warning. After
 ``gpu.io._MAX_LOST`` kept arrays the GPU reads and writes are off. A failed write is the
 caller's (``decon.rl_file``: the host copy and the CPU writer). ``gpu_available()`` false prints
-its reason once and reads on the CPU.
+its reason once and reads on the CPU. MATLAB's layout: CuPy's out-of-memory error for the
+transposed tile reads on the CPU; another failure of the transpose (its kernel's compile or
+launch) turns the GPU reads of that layout off for the process, with one printed line.
 
 Imports nothing heavy: cpp-zarr and CuPy are imported by the calls that need them.
 """
@@ -73,6 +77,7 @@ _available: tuple[bool, str] | None = None  # cppzarr.gpu_available(), once per 
 _nvcomp: tuple[Any, str] | None = None  # cppzarr.gpu_nvcomp_version(), once per process
 _off = ""  # why the GPU read is off for the rest of the process ('' while it is on)
 _write_off = ""  # why the GPU write is off for the rest of the process
+_swap_off = ""  # why MATLAB-layout arrays are read on the CPU for the rest of the process
 _printed = False
 
 renew_in_child(globals(), _lock=threading.Lock)
@@ -182,9 +187,10 @@ def _compressed(meta: dict) -> bool:
     return False
 
 
-def _file_rule(path: str, box: Any = None) -> tuple[tuple[int, ...], str, bool] | None:
-    """(shape as io.read_zarr returns it, NumPy class, compressed) of an array (or of its box
-    ``(z0, y0, x0, z1, y1, x1)``) the rule takes, else None"""
+def _file_rule(path: str, box: Any = None) -> tuple[tuple[int, ...], str, bool, str] | None:
+    """(shape as io.read_zarr returns it, NumPy class, compressed, layout: ``'zyx'`` native or
+    ``'yxz'`` MATLAB's) of an array (or of its box ``(z0, y0, x0, z1, y1, x1)``) the rule takes,
+    else None"""
     p = path.rstrip("/\\")
     if os.path.splitext(p)[1].lower() != ".zarr" or not os.path.isdir(p):
         return None
@@ -194,8 +200,7 @@ def _file_rule(path: str, box: Any = None) -> tuple[tuple[int, ...], str, bool] 
 
     try:
         meta = zarr_meta(p)
-        if zarr_layout(meta) != "zyx":
-            return None  # (MATLAB's layout: the CPU read's transpose)
+        layout = zarr_layout(meta)
         dt = np.dtype(meta["dtype"] if "dtype" in meta else meta["data_type"])
         shape = tuple(int(v) for v in meta["shape"])
     except Exception:  # noqa: BLE001 (the CPU read reports a damaged array)
@@ -203,6 +208,10 @@ def _file_rule(path: str, box: Any = None) -> tuple[tuple[int, ...], str, bool] 
     cls = _CLASSES.get(dt.newbyteorder("=").name)
     if cls is None or len(shape) != 3:
         return None
+    if layout == "yxz":
+        if _swap_off:
+            return None  # (the transpose failed before: the CPU read's)
+        shape = (shape[2], shape[0], shape[1])  # (MATLAB's [ny, nx, nz] in (z, y, x))
     if box is not None:
         b = [int(v) for v in box]
         if len(b) != 6 or any(not 0 <= b[q] < b[q + 3] <= shape[q] for q in range(3)):
@@ -211,7 +220,9 @@ def _file_rule(path: str, box: Any = None) -> tuple[tuple[int, ...], str, bool] 
     nz, ny, nx = shape
     if nz * ny * nx * dt.itemsize < _min_bytes():
         return None
-    return ((ny, nx) if nz == 1 else shape), cls, _compressed(meta)
+    if layout == "yxz" and -(-nx // 32) > _GRID_MAX:
+        return None  # (planes wider than the transpose's grid: this file's CPU read)
+    return ((ny, nx) if nz == 1 else shape), cls, _compressed(meta), layout
 
 
 def _required(text: str) -> GPUZarrReadError:
@@ -271,7 +282,7 @@ def _read(path: str, box: Any, ahead: bool, num_threads: int | None) -> DeviceTi
             f"{path} is not read on the GPU: the GPU read is off after {_io.lost_count()} failed "
             "reads and writes in this process"
         )
-    shape, dtype, compressed = rule
+    shape, dtype, compressed, layout = rule
     if box is None and not _select():
         return None  # (no usable GPU: the decon doesn't run on one either)
     ok, why = usable()
@@ -288,8 +299,12 @@ def _read(path: str, box: Any, ahead: bool, num_threads: int | None) -> DeviceTi
 
     cp = _cupy()
     full = (1, *shape) if len(shape) == 2 else shape
+    matlab = layout == "yxz"
+    nz, ny, nx = full
     try:
-        stream, out = _io.read_stream(cp, "cppzarr", ahead, full, dtype)
+        # (MATLAB's layout: its (y, x, z) Fortran array, the C array (z, x, y))
+        alloc = (nz, nx, ny) if matlab else full
+        stream, out = _io.read_stream(cp, "cppzarr", ahead, alloc, dtype)
     except cp.cuda.memory.OutOfMemoryError as e:
         if m == "required":
             raise _required(f"no GPU memory for the tile of {path}: {e}") from e
@@ -301,17 +316,141 @@ def _read(path: str, box: Any, ahead: bool, num_threads: int | None) -> DeviceTi
     try:
         start = [0, 0, 0] if box is None else [int(v) for v in box[:3]]
         stop = [a + b for a, b in zip(start, full, strict=True)]
+        if matlab:
+            # (the box in the file's (y, x, z), into the Fortran (ny, nx, nz) view of out)
+            start, stop = start[1:] + start[:1], stop[1:] + stop[:1]
+            dst, order = out.transpose(2, 1, 0), "F"
+        else:
+            dst, order = out, "C"
         t0 = time.perf_counter()
-        cppzarr.read_zarr(path, start, stop, order="C", num_threads=n, out=out, stream=stream)
+        cppzarr.read_zarr(path, start, stop, order=order, num_threads=n, out=dst, stream=stream)
     except Exception as e:  # noqa: BLE001 (any GPU-path error: the CPU read)
         _io.read_failed(sys.modules[__name__], "cppzarr", e, out, lambda: _cpu_reads(path, n, box))
         return None
     _io.read_timed(sys.modules[__name__], "cppzarr", int(out.nbytes), time.perf_counter() - t0, n)
+    if matlab:
+        # (cpp-zarr's work is done: out is ours again; its planes turned around on the stream)
+        out = _to_zyx(cp, out, stream, ahead, path, m)
+        if out is None:
+            return None
     _io.read_done(cp, stream, ahead)
     _io.counted()
     if len(shape) == 2:
         out = out.reshape(shape)
     return DeviceTile(out, path, ahead)
+
+
+# ---------------------------------------------------------------------------------------------
+# MATLAB's layout: the (z, x, y) C array turned into (z, y, x) on the GPU
+# ---------------------------------------------------------------------------------------------
+
+# One z plane a block row of 32 x 32 tiles through shared memory, so reads and writes are both
+# coalesced (the tile's extra column removes shared-memory bank conflicts for 4- and 8-byte
+# classes; 2-byte ones keep 2-way conflicts in half the rows of the reads from the tile, which
+# cost little: a 1 GiB uint16 transpose took 4.3 ms on a Titan V); the elements' bits copied as
+# unsigned integers of their size (NaN payloads, -0 and subnormals as they are). Grid: (tiles
+# along y, tiles along x, planes), the planes beyond the grid's third axis by a stride loop.
+_SWAP_SOURCE = r"""
+template <typename T>
+__global__ void pk5d_zxy_to_zyx(T* dst, const T* src, long long ny, long long nx, long long nz) {
+    __shared__ T tile[32][33];
+    long long y0 = (long long)blockIdx.x * 32, x0 = (long long)blockIdx.y * 32;
+    long long plane = ny * nx;
+    for (long long z = blockIdx.z; z < nz; z += gridDim.z) {
+        const T* s = src + z * plane;
+        T* d = dst + z * plane;
+        for (int j = threadIdx.y; j < 32; j += blockDim.y) {
+            long long x = x0 + j, y = y0 + threadIdx.x;
+            if (x < nx && y < ny) tile[j][threadIdx.x] = s[x * ny + y];
+        }
+        __syncthreads();
+        for (int j = threadIdx.y; j < 32; j += blockDim.y) {
+            long long y = y0 + j, x = x0 + threadIdx.x;
+            if (x < nx && y < ny) d[y * nx + x] = tile[threadIdx.x][j];
+        }
+        __syncthreads();
+    }
+}
+"""
+_SWAP_TYPES = {2: "unsigned short", 4: "unsigned int", 8: "unsigned long long"}
+_SWAP_NAMES = tuple(f"pk5d_zxy_to_zyx<{t}>" for t in _SWAP_TYPES.values())
+_SWAP_ROWS = 8  # (block 32 x 8 threads, 4 rows of a tile each)
+_GRID_MAX = 65535  # (the grid's second and third axes)
+_swap_modules: dict[int, Any] = {}
+
+
+def _swap_module(cp: Any) -> Any:
+    from petakit5d.gpu import kernels
+
+    dev = cp.cuda.Device().id
+    with _lock:
+        mod = _swap_modules.get(dev)
+    if mod is None:
+        mod = kernels.load_source(_SWAP_SOURCE, name="zxy_to_zyx.cu", name_expressions=_SWAP_NAMES)
+        with _lock:
+            _swap_modules[dev] = mod
+    return mod
+
+
+def swap_planes(cp: Any, src: Any, stream: Any = None) -> Any:
+    """the C array ``(nz, nx, ny)`` (MATLAB's ``(y, x, z)`` Fortran array) as a new C array
+    ``(nz, ny, nx)`` on ``stream`` (None: the current one); its bits as they are"""
+    import numpy as np
+
+    nz, nx, ny = (int(v) for v in src.shape)
+    k = int(src.dtype.itemsize)
+    if k not in _SWAP_TYPES:
+        raise TypeError(f"no plane transpose for GPU arrays of class {src.dtype}")
+    st = stream if stream is not None else cp.cuda.get_current_stream()
+    with st:
+        dst = cp.empty((nz, ny, nx), dtype=src.dtype)
+    if dst.size == 0:
+        return dst
+    grid = (-(-ny // 32), -(-nx // 32), min(nz, _GRID_MAX))
+    if grid[1] > _GRID_MAX:
+        raise ValueError(f"a plane of {nx} columns is beyond the plane transpose's grid")
+    fn = _swap_module(cp)[f"pk5d_zxy_to_zyx<{_SWAP_TYPES[k]}>"]
+    fn(grid, (32, _SWAP_ROWS), (dst, src, np.int64(ny), np.int64(nx), np.int64(nz)), stream=st)
+    return dst
+
+
+def _say_swap(text: str) -> None:
+    global _swap_off
+    with _lock:
+        if _swap_off:
+            return
+        _swap_off = text
+    print(f"Zarr files in MATLAB's layout are read on the CPU ({text}); {_SAME}.", flush=True)
+
+
+def _to_zyx(cp: Any, out: Any, stream: Any, ahead: bool, path: str, m: str) -> Any:
+    """the tile read in MATLAB's layout (``out``, C ``(nz, nx, ny)``) turned into ``(z, y, x)``
+    on the read's stream (``out`` freed to that stream's pool after it); the read ahead waits
+    for it by polling, so that its tile is whole when handed over, as cpp-zarr's are. None: the
+    CPU read. Out of GPU memory for the transposed tile: this file's (not sticky). Any other
+    failure turns this layout's GPU reads off for the process: the kernel's compile (NVRTC) or
+    the module's load, including a transient CUDA out-of-memory error while loading it, and the
+    launch (planes too wide for the grid never get here: ``_file_rule`` sends them to the CPU)"""
+    try:
+        res = swap_planes(cp, out, stream)
+    except cp.cuda.memory.OutOfMemoryError as e:
+        del out
+        if m == "required":
+            raise _required(f"no GPU memory for the transposed tile of {path}: {e}") from e
+        return None
+    except Exception as e:  # noqa: BLE001 (the kernel's compile or launch: this layout's CPU read)
+        del out
+        why = f"the GPU transpose of MATLAB's layout failed ({type(e).__name__}: {e})"
+        if m == "required":
+            raise _required(f"{path} is not read on the GPU: {why}") from e
+        _say_swap(why)
+        return None
+    del out
+    if ahead:
+        ev = cp.cuda.Event(block=False, disable_timing=True)
+        ev.record(stream)
+        _io._wait_done(ev)
+    return res
 
 
 # ---------------------------------------------------------------------------------------------

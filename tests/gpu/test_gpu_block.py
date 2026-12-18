@@ -47,11 +47,17 @@ def _fresh(monkeypatch):
     F.drop_staged()
 
 
-def _big(tmp_path, shape=BIG):
+def _big(tmp_path, shape=BIG, matlab=False, cls=None):
     d = tmp_path / "data"
     d.mkdir(parents=True, exist_ok=True)
     fn = str(d / "big.zarr")
-    io.write_zarr(H.frame(3, shape), fn, block_size=(16, 32, 32))
+    im = H.frame(3, shape)
+    if cls is not None:
+        im = (im + np.float64(0.25)).astype(cls)
+    if matlab:
+        H.write_matlab_zarr(fn, im, (16, 32, 32))
+    else:
+        io.write_zarr(im, fn, block_size=(16, 32, 32))
     os.makedirs(tmp_path / "psf", exist_ok=True)
     H.write_tiff(str(tmp_path / "psf" / "psf.tif"), H.psf())
     return fn
@@ -263,6 +269,46 @@ def test_in_place_decon_in_every_mode(gpu, tmp_path, monkeypatch, method, erosio
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("cls", [None, np.float32, np.float64], ids=["uint16", "single", "double"])
+@pytest.mark.parametrize("shape", [BIG, (61, 107, 93)], ids=["even", "odd"])
+def test_in_place_decon_of_matlab_layout_input(gpu, tmp_path, monkeypatch, cls, shape):
+    """a MATLAB-layout input (order F, [ny, nx, nz]): every batch read into GPU memory once under
+    read and required (the read-ahead included), off's result and MIPs (read: byte for byte)"""
+    fn = _big(tmp_path, shape, matlab=True, cls=cls)
+    n = _counters(monkeypatch)
+    got = {}
+    for m in ("off", "read", "required"):
+        monkeypatch.setenv("PETAKIT5D_GPU_IO", m)
+        rl.clear_otf_cache()
+        before = dict(n)
+        _in_place(fn, str(tmp_path / m), tmp_path, gpu_job=True, rl_method="omw", edge_erosion=3)
+        got[m] = {k: n[k] - before[k] for k in n}
+    nb = got["read"]["reads"]
+    assert got["off"] == {"reads": 0, "writes": 0}
+    assert nb >= 2 and got["read"]["writes"] == 0 and got["required"]["reads"] == nb, got
+    assert _block_trees(str(tmp_path / "off"), str(tmp_path / "read"), zarr_bytes=True) >= 2
+    assert _block_trees(str(tmp_path / "off"), str(tmp_path / "required")) >= 2
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize(
+    "box",
+    [
+        (0, 0, 0, 64, 112, 96),
+        (5, 7, 3, 41, 90, 77),
+        (16, 32, 32, 48, 96, 64),
+        (9, 0, 0, 10, 50, 40),
+    ],
+)
+def test_box_read_of_matlab_layout_equals_the_cpu_read(gpu, tmp_path, box):
+    fn = _big(tmp_path, matlab=True)
+    t = gzarr.read_box(fn, box)
+    ref = io.read_zarr(fn, input_bbox=box)
+    assert t is not None and t.shape == ref.shape
+    assert t.to_host().tobytes() == ref.tobytes()
+
+
+@pytest.mark.gpu
 def test_in_place_decon_of_single_results_reads_on_the_gpu_only(gpu, tmp_path, monkeypatch):
     fn = _big(tmp_path)
     n = _counters(monkeypatch)
@@ -367,6 +413,13 @@ def test_room_check_counts_the_drivers_free_memory_only(tmp_path, monkeypatch):
     assert g.read(fn, box, True, 1) == "tile" and len(calls) == 1
     free["v"] = 0
     assert g.read(fn, box, False, 1) == "tile"  # (a read at a batch's start: no check)
+    # (MATLAB's layout: a tile more, for the transposed copy)
+    calls.clear()
+    mfn = H.write_matlab_zarr(tmp_path / "data" / "m.zarr", H.frame(3, BIG), (16, 32, 32))
+    free["v"] = 6 * nbytes + (256 << 20) - 1
+    assert g.read(mfn, box, True, 1) is None and calls == []
+    free["v"] = 6 * nbytes + (256 << 20)
+    assert g.read(mfn, box, True, 1) == "tile" and len(calls) == 1
 
 
 def test_block_mips_out_of_memory_fall_back_to_the_host(monkeypatch):
@@ -383,7 +436,7 @@ def test_block_mips_out_of_memory_fall_back_to_the_host(monkeypatch):
     monkeypatch.setattr(gio, "block_mips", oom)
     monkeypatch.setattr(rl_gpu, "_to_host", lambda a: a.get())
     released = []
-    monkeypatch.setattr(gio, "release", lambda: released.append(1))
+    monkeypatch.setattr(gio, "release", lambda call_end=False: released.append(1))
     monkeypatch.setattr(gio, "_free_pool", lambda: released.append(2))
     a = (np.arange(20 * 30 * 40) % 977).astype(np.uint16).reshape(20, 30, 40)
     g = B._GPUIO(False, "omw", 2, True)
@@ -405,7 +458,7 @@ def test_batch_that_doesnt_fit_runs_again_without_the_gpu_io(tmp_path, monkeypat
     calls = _flaky(monkeypatch, {2})  # (batch 2 doesn't fit beside the GPU I/O; its rerun does)
     released = []
     real_release = gio.release
-    monkeypatch.setattr(gio, "release", lambda: released.append(1) or real_release())
+    monkeypatch.setattr(gio, "release", lambda **kw: released.append(1) or real_release(**kw))
     res1, _, _ = _run_block(tmp_path, "gpu", True)
     # batch 2: in the sink, then without it on the GPU; later batches without it; all on the GPU
     assert calls[1] == (True, True) and calls[2] == (False, True)
@@ -498,7 +551,7 @@ def test_block_task_releases_once_as_an_outermost_call(tmp_path, monkeypatch):
 
     monkeypatch.setattr(F, "_decon_call", gpu_io_inside)
     released = []
-    monkeypatch.setattr(gio, "release", lambda: released.append(1))
+    monkeypatch.setattr(gio, "release", lambda call_end=False: released.append(1))
     _, _, n = _run_block(tmp_path, "gpu", True)
     assert n >= 2 and log["writes"] == n and released == [1]
 
@@ -587,7 +640,7 @@ def test_capacity_error_with_the_gpu_io_off_takes_the_plain_path(tmp_path, monke
     monkeypatch.setattr(pio, "read_zarr", lambda *a, **kw: reads.append(1) or real_read(*a, **kw))
     monkeypatch.setattr(gio, "_free_pool", lambda: flushes.append(1))
     real_release = gio.release
-    monkeypatch.setattr(gio, "release", lambda: released.append(1) or real_release())
+    monkeypatch.setattr(gio, "release", lambda **kw: released.append(1) or real_release(**kw))
     capsys.readouterr()
     res1, _, _ = _run_block(tmp_path, "gpu", True)
     out = capsys.readouterr().out

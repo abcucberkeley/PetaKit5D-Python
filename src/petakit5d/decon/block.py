@@ -183,7 +183,8 @@ class _GPUIO:
         """whether the GPU has room for a read-ahead of the box beside the running decon: the
         driver's free memory (not CuPy's cached blocks, which the decon is about to reuse)
         against the tile and cpp-zarr's read buffers (about 3.6 times the tile,
-        measured; 5 times and 256 MiB here); else the CPU read, never a failed task"""
+        measured; 5 times and 256 MiB here, 6 times for MATLAB's layout, whose tile is read
+        and then transposed into a second one); else the CPU read, never a failed task"""
         from petakit5d.gpu import io as gpu_io
         from petakit5d.gpu import zarr as gpu_zarr
 
@@ -191,11 +192,12 @@ class _GPUIO:
         if rule is None:
             return True  # (the read itself declines it)
         nbytes = int(np.prod(rule[0])) * np.dtype(rule[1]).itemsize
+        k = 6 if rule[3] == "yxz" else 5
         try:
             free, _ = gpu_io.cupy().cuda.runtime.memGetInfo()
         except Exception:  # noqa: BLE001
             return False
-        return int(free) >= 5 * nbytes + (256 << 20)
+        return int(free) >= k * nbytes + (256 << 20)
 
     def off(self) -> None:
         """GPU reads and writes off for the rest of the task (after a capacity error)"""

@@ -16,13 +16,30 @@ tiff results). For the next result of ``n`` bytes, in seconds:
   or a prior by compute capability where one was measured (``PRIOR_GPU_RATE``), else unknown.
 - ``once``: the GPU writes' one-time cost in a call not yet paid (the library's set-up at a
   call's first GPU write and the release of its buffers at the call's end): ``PRIOR_ONCE`` until
-  a first and a steady write were timed (then their difference plus the timed release); 0 once
-  the call has written from GPU memory, back after a release.
+  a first and a steady write were timed, then the lower median of the last ``KEEP`` calls' set-ups
+  (a first write less a steady one) plus the lower median of their timed releases (interference
+  only makes them longer), at most ``ONCE_CAP`` x ``PRIOR_ONCE``; 0 once the call has written from
+  GPU memory, back after a release. Only the release at a decon call's end (``call_end``) times a
+  release; it, or ``call_ended`` for a call without a GPU read or write, counts a call; other
+  releases (a task's end, the memory check, an out-of-memory path) only mean the next GPU write
+  pays its set-up again.
 - ``left``: the results the call still has to write, this one included.
 
 From GPU memory when ``left x (c - g) x MARGIN > once``; once the call writes from GPU memory it
 stays there while ``g x MARGIN < c`` (until its write takes more than 1.11 times the CPU way;
 within a call that has written from GPU memory, ``once`` is 0, so the way back needs ``g < c``).
+
+**Aging** (2026-12-17: one release of 3.9 s on a shared node kept a process on the CPU writer to
+its end). Every outermost decon call counts, with or without a GPU read (``call_ended``). A call is
+*held* when it wrote nothing from GPU memory and one of its decisions chose the CPU writer only
+because of a timing of the one-time cost or of a call's first write: with the prior one-time cost
+(and, where the GPU write was estimated from a first write alone, the prior rate of the GPU, or no
+estimate), it would have written from GPU memory. After ``KEEP`` held calls (a call that wrote
+from GPU memory starts the count again; calls the priors would also send to the CPU writer leave
+it as it is) the oldest such timings are dropped (the oldest set-up and release; the first write,
+when no steady write was timed, which also allows a new trial). So a one-off slow set-up, release
+or first write keeps at most ``KEEP`` calls on the CPU writer that would otherwise have written
+from GPU memory, and a cost that is truly high is timed again once in ``KEEP + 1`` such calls.
 
 With ``g`` unknown: the CPU writer, and one trial write from GPU memory per process when a CPU
 write was timed, ``TRY_MIN_LEFT`` results or more are left, and the results left could repay the
@@ -33,8 +50,10 @@ threads it saved about 60-70%, where the gate can only forfeit a trial, so that 
 ``read`` does, never slower than ``off``; cpp-zarr compresses on the GPU, so no bound). The
 trial pays the set-up of the call's first GPU write, so its worst case is that set-up plus one
 result's difference; the gate keeps it to calls whose results could repay it.
-A wrong prior costs at most one result's difference (then the timing replaces it); without a
-timing and a prior the rule is ``read``'s.
+A wrong prior costs at most one result's difference (then the timing replaces it). A wrong timing
+of the one-time cost or of a first write (the noise of a shared node) costs at most ``KEEP`` calls
+on the CPU writer (aging, above). Without a timing and
+a prior the rule is ``read``'s.
 
 **Block tasks** (``plan_write(..., beside=True)``): a batch's write runs on the writer thread
 beside the next batch's decon, so its wall time is neither the write's cost nor alone. In a task
@@ -111,6 +130,7 @@ PRIOR_GPU_RATE = {("cppzarr", 70): 1.7e9, ("cppzarr", 80): 5.9e9, ("cppzarr", 10
 # end, s (A100: 0.25 s set-up + 0.12-0.19 s release for cpp-zarr; 0.24-0.28 s set-up for cpp-tiff,
 # whose buffers are small)
 PRIOR_ONCE = {"cppzarr": 0.35, "cpptiff": 0.30}
+ONCE_CAP = 3.0  # a timed one-time cost counts at most this many times PRIOR_ONCE
 # the read guard: the CPU read's rate per thread, bytes/s (A100 node: cpp-zarr 0.7-0.8, LZW
 # 0.36), and its bounds
 PRIOR_CPU_READ_RATE = {"cppzarr": 0.7e9, "cpptiff": 0.35e9}
@@ -124,6 +144,13 @@ NAMES = {"cppzarr": "zarr results", "cpptiff": "LZW tiff results"}
 def _median(v: list[float]) -> float:
     w = sorted(v[-KEEP:])
     return w[len(w) // 2]
+
+
+def _low_median(v: list[float]) -> float:
+    """the lower median of the last KEEP: of two, the smaller (for timings that interference
+    only lengthens)"""
+    w = sorted(v[-KEEP:])
+    return w[(len(w) - 1) // 2]
 
 
 @dataclass
@@ -149,10 +176,13 @@ class WriteRule:
     cpu: dict[int, list[float]] = field(default_factory=dict)  # threads -> s per byte
     gpu: list[float] = field(default_factory=list)  # s per byte, steady writes
     first: tuple[float, int] | None = None  # (s, bytes) of the last call's first GPU write
+    firsts: list[tuple[float, int]] = field(default_factory=list)  # the last KEEP calls' firsts
     releases: list[float] = field(default_factory=list)  # s of the releases after GPU writes
     warm: bool = False  # this call has written from GPU memory (its set-up paid)
     staying: bool = False  # this call writes from GPU memory (stays while g < c)
     tried: bool = False  # the trial write was made
+    held: bool = False  # this call chose the CPU writer only because of a timed one-time cost
+    held_calls: int = 0  # held calls in a row (aging, see the module)
     bridge: int = 0  # plans left that stay on the GPU while the trial's write is not timed
     said: bool | None = None  # the last decision printed
     lock: threading.Lock = field(default_factory=threading.Lock, repr=False)
@@ -178,15 +208,15 @@ class WriteRule:
     def _once(self) -> float:
         if self.warm:
             return 0.0
-        if self.first is not None and self.gpu:
-            s, nb = self.first
-            setup = max(0.0, s - _median(self.gpu) * nb)
+        if self.firsts and self.gpu:
+            g = _median(self.gpu)
+            setup = _low_median([max(0.0, s - g * nb) for s, nb in self.firsts])
             rel = (
-                _median(self.releases)
+                _low_median(self.releases)
                 if self.releases
                 else (1 - FIRST_SETUP[self.lib]) * PRIOR_ONCE[self.lib]
             )
-            return setup + rel
+            return min(setup + rel, ONCE_CAP * PRIOR_ONCE[self.lib])
         return PRIOR_ONCE[self.lib]
 
     # -- the decision --------------------------------------------------------------------------
@@ -244,8 +274,36 @@ class WriteRule:
                     f"threads{'' if timed else ' (estimated)'}, {left} result"
                     f"{'s' if left != 1 else ''} left, {once:.2f} s of one-time costs"
                 )
+            held = not p.gpu and g is not None and not self.staying
+            if held and self._timed_hold(n, c, left, cc):
+                self.held = True
             self.staying = p.gpu and g is not None
             return p
+
+    def _timed_hold(self, n: int, c: float, left: int, cc: int | None) -> bool:
+        """whether a CPU decision came from a timing of the one-time cost or of a first write
+        alone: with the priors in their place the result would go from GPU memory (or, with no
+        prior rate for the GPU, to a trial)"""
+        timed_once = bool(self.firsts) and bool(self.gpu)
+        from_first = not self.gpu and self.first is not None
+        if not (timed_once or from_first):
+            return False
+        g = _median(self.gpu) * n if self.gpu else None
+        if g is None:
+            rate = PRIOR_GPU_RATE.get((self.lib, cc)) if cc is not None else None
+            if rate is None:
+                return True  # (a first write alone, no prior: its aging allows a new trial)
+            g = n / rate
+        return left * (c - g) * MARGIN > PRIOR_ONCE[self.lib]
+
+    def _age(self) -> None:
+        """drop the oldest timings of the one-time cost, and a first write that has no steady one
+        (a new trial allowed then)"""
+        del self.firsts[:1]
+        del self.releases[:1]
+        if not self.gpu:
+            self.first = None
+            self.tried = False
 
     def changed(self, gpu: bool) -> bool:
         """whether ``gpu`` differs from the last decision printed (and note it)"""
@@ -274,18 +332,32 @@ class WriteRule:
             self.bridge = 0
             if not self.warm:
                 self.first = (seconds, int(nbytes))
+                self.firsts.append(self.first)
+                del self.firsts[:-KEEP]
                 self.warm = True
             else:
                 self.gpu.append(seconds / nbytes)
                 del self.gpu[:-KEEP]
 
-    def released(self, seconds: float | None = None) -> None:
-        """the library's buffers were given back (a call's end): the next GPU write pays its
-        set-up again; ``seconds``: the release's time, when this call wrote from GPU memory"""
+    def released(self, seconds: float | None = None, call_end: bool = False) -> None:
+        """the library's buffers were given back: the next GPU write pays its set-up again. At a
+        decon call's end (``call_end``) the call counts: ``seconds`` is the release's time when
+        the call wrote from GPU memory, and a held call counts towards aging (see the module);
+        other releases (a task's end, the memory check, out of memory) count nothing"""
         with self.lock:
-            if self.warm and seconds is not None and seconds >= 0:
-                self.releases.append(seconds)
-                del self.releases[:-KEEP]
+            if call_end:
+                if self.warm:
+                    if seconds is not None and seconds >= 0:
+                        self.releases.append(seconds)
+                        del self.releases[:-KEEP]
+                    self.held_calls = 0
+                elif self.held:
+                    self.held_calls += 1
+                    if self.held_calls >= KEEP:
+                        self._age()
+                        self.held_calls = 0
+                # (a call the priors would send to the CPU writer too leaves the run as it is)
+                self.held = False
             self.warm = False
             self.staying = False
             self.bridge = 0
@@ -394,13 +466,24 @@ def gds_in_use() -> bool:
     return nvidia_fs_loaded()
 
 
-def released(lib: str, seconds: float | None) -> None:
+def released(lib: str, seconds: float | None, call_end: bool = False) -> None:
     """``lib``'s buffers were given back (``gpu.io.release``): its rule, if this process has one,
-    pays the one-time cost again (see ``WriteRule.released``)"""
+    pays the one-time cost again; ``call_end``: at a decon call's end (see
+    ``WriteRule.released``)"""
     with _lock:
         r = _rules.get(lib)
     if r is not None:
-        r.released(seconds)
+        r.released(seconds, call_end)
+
+
+def call_ended() -> None:
+    """an outermost decon call ended without a GPU read or write (so without a release): each
+    rule of this process counts it as ``released(None, call_end=True)`` would (a held call ages the
+    timings, see ``WriteRule.released``)"""
+    with _lock:
+        rules = list(_rules.values())
+    for r in rules:
+        r.released(None, True)
 
 
 def reset() -> None:

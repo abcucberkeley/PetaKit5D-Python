@@ -12,7 +12,11 @@ The pytest functions check the conversions of the per-block information (MATLAB'
 one tile, equal tile counts, none), the task sizes and file names (folders of files, the
 power-of-two split), the file sizes in task order, the skip and overwrite of organizing tasks,
 the publish order (the JSON files before the flag), that MATLAB's overlap test of the tiles
-and the batches is an interval overlap, and folders that jobs share.
+and the batches is an interval overlap, folders that jobs share, and a primary stitched
+again: another layout (tile positions, a batch size of the same names, fewer tasks in folders
+of files, an unreadable block information file, with the cluster) removes the earlier flags
+and per-block files of its own folder and organizes again, the same layout keeps them, and a
+flag without its files is redone (parity row ST2).
 """
 
 from __future__ import annotations
@@ -27,10 +31,12 @@ import pytest
 
 from petakit5d.core.paths import slash_path
 from petakit5d.stitch import blockinfo as B
-from petakit5d.testing import oracle
+from petakit5d.testing import oracle, slurm_fake
 from petakit5d.testing.cases import Case, In, Value, Work, mcell
 from petakit5d.testing.compare import MCell, mchar
 from petakit5d.testing.synth import CounterRNG
+
+fake_slurm = slurm_fake.fake_slurm  # (the fixture)
 
 # ---------------------------------------------------------------------------------------------
 # layouts
@@ -250,7 +256,9 @@ def layout_matlab(L: Layout, tile_prefix: str = "tiles/") -> dict:
     }
 
 
-def run_block_info(L: Layout, stitch_info: str, *, primary: bool = True, tile_prefix="tiles/"):
+def run_block_info(
+    L: Layout, stitch_info: str, *, primary: bool = True, tile_prefix="tiles/", parse_cluster=False
+):
     """process_block_info of a layout (as the frame calls it), locally"""
     return B.process_block_info(
         L.shift,
@@ -272,7 +280,7 @@ def run_block_info(L: Layout, stitch_info: str, *, primary: bool = True, tile_pr
         task_size=L.task_size,
         max_file_num_per_folder=L.max_files,
         uuid="u0",
-        parse_cluster=False,
+        parse_cluster=parse_cluster,
     )
 
 
@@ -625,3 +633,328 @@ def test_a_missing_border_is_matlabs_index_error():
             (0, 0), cb, tb, valid, L.om, L.half, L.pairs, L.nv_size, L.batch_size, None
         )
     assert e.value.identifier == "MATLAB:badsubscript"
+
+
+# ---------------------------------------------------------------------------------------------
+# a primary stitched again with another layout (parity row ST2)
+# ---------------------------------------------------------------------------------------------
+
+
+def _moved(L: Layout) -> Layout:
+    """the layout with its last tile one voxel lower in z: the same batches, task files and
+    flags, other per-block information"""
+    shift = np.array(L.shift, dtype=np.int64)
+    shift[-1, 2] -= 1
+    return Layout(L.im_sizes, shift, L.nv_size, L.batch_size, L.border, L.task_size, L.max_files)
+
+
+def _texts(paths) -> list[str]:
+    out = []
+    for p in paths:
+        with open(p, encoding="utf-8") as f:
+            out.append(f.read())
+    return out
+
+
+def _stamps(folder: str) -> dict[str, tuple[int, int]]:
+    """every file under a folder with its inode and modification time"""
+    out = {}
+    for d, _, fs in os.walk(folder):
+        for f in fs:
+            st = os.stat(os.path.join(d, f))
+            out[os.path.normpath(os.path.join(d, f))] = (st.st_ino, st.st_mtime_ns)
+    return out
+
+
+def _fresh(L: Layout, tmp_path, name: str) -> list[str]:
+    si = str(tmp_path / name)
+    os.makedirs(si)
+    return _texts(run_block_info(L, si)[1])
+
+
+@pytest.mark.parametrize("name", ["folders", "grid01"])
+def test_another_layout_organizes_again(tmp_path, name, capsys):
+    # the earlier flags and per-block files have this layout's names: removed, organized again
+    L = LAYOUTS[name]
+    L2 = _moved(L)
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    want = _fresh(L2, tmp_path, "fresh")
+    assert _texts(paths) != want
+    capsys.readouterr()
+    _, paths2, _ = run_block_info(L2, si)
+    assert paths2 == paths
+    assert _texts(paths2) == want
+    assert "was organized for another layout" in capsys.readouterr().out
+
+
+def test_the_same_layout_keeps_its_flags_and_files(tmp_path, capsys):
+    # a resumed run: nothing removed or written again but the block information file
+    L = LAYOUTS["folders"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    run_block_info(L, si)
+    pbi = f"{si}/vol_task_size_{L.task_size}"
+    before = _stamps(pbi)
+    capsys.readouterr()
+    run_block_info(L, si)
+    assert _stamps(pbi) == before
+    out = capsys.readouterr().out
+    assert "already exist" in out and "for another layout" not in out
+
+
+def test_another_batch_size_with_the_same_names_organizes_again(tmp_path):
+    # S8: the same number of batches and task size at another batch size
+    L = Layout(np.asarray([[8, 20, 20], [8, 20, 20]]), [[0, 0, 0], [15, 0, 0]], (8, 20, 35),
+               (8, 20, 18), task_size=2)  # fmt: skip
+    L2 = Layout(L.im_sizes, L.shift, L.nv_size, (8, 20, 30), task_size=2)
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    _, paths2, _ = run_block_info(L2, si)
+    assert paths2 == paths
+    assert _texts(paths2) == _fresh(L2, tmp_path, "fresh")
+
+
+def test_another_layout_of_fewer_tasks_leaves_only_its_own_files(tmp_path):
+    # the earlier layout's files beyond this one's are removed too (in folders of files), so the
+    # file sizes the cluster's task order takes are this layout's
+    L = LAYOUTS["folders"]
+    L2 = Layout(L.im_sizes, L.shift, L.nv_size, (2, 4, 10), task_size=2, max_files=3)
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    run_block_info(L, si)
+    _, paths, _ = run_block_info(L2, si)
+    got = [p for p in _stamps(f"{si}/vol_task_size_2") if p.endswith(".json")]
+    assert sorted(got) == sorted(os.path.normpath(p) for p in paths)
+    folders, _ = B.per_block_info_paths(f"{si}/vol_task_size_2/", 2, len(paths) * 2, 3)
+    assert B.block_info_bytes(folders) == [os.path.getsize(p) for p in paths]
+
+
+def test_files_without_flags_of_another_layout_are_removed(tmp_path):
+    # a run stopped after it removed the flags: the earlier layout's files beyond this one's go
+    L = LAYOUTS["folders"]
+    L2 = Layout(L.im_sizes, L.shift, L.nv_size, (2, 4, 10), task_size=2, max_files=3)
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    run_block_info(L, si)
+    flags = f"{si}/vol_task_size_2/block_flags"
+    for f in os.listdir(flags):
+        os.remove(os.path.join(flags, f))
+    _, paths, _ = run_block_info(L2, si)
+    got = [p for p in _stamps(f"{si}/vol_task_size_2") if p.endswith(".json")]
+    assert sorted(got) == sorted(os.path.normpath(p) for p in paths)
+
+
+def test_without_the_earlier_block_info_file_the_files_are_organized_again(tmp_path):
+    L = LAYOUTS["grid01"]
+    L2 = _moved(L)
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    f, paths, _ = run_block_info(L, si)
+    os.remove(f)
+    run_block_info(L2, si)
+    assert _texts(paths) == _fresh(L2, tmp_path, "fresh")
+
+
+def test_only_the_stitch_s_own_files_are_removed(tmp_path):
+    L = LAYOUTS["folders"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    run_block_info(L, si)
+    pbi = f"{si}/vol_task_size_{L.task_size}"
+    others = [
+        f"{pbi}/notes.txt",
+        f"{pbi}/block_flags/stitch_block_info_task_size_3_blocks_1_9.mat",
+        f"{pbi}/block_flags/layout.txt",
+        f"{pbi}/task_size_3_tasks_1_2/stitch_block_info_blocks_1_3.json",
+        f"{si}/vol_task_size_3/stitch_block_info_blocks_1_3.json",
+        f"{si}/vol_task_size_3/block_flags/layout_0123abcd.txt",
+        f"{si}/other_task_size_2/block_flags/stitch_block_info_task_size_2_blocks_1_189.mat",
+    ]
+    # this stitch's temporary files of stopped tasks (N2: a temporary JSON file breaks the
+    # file sizes of the cluster's task order) go with the rest
+    own = [
+        f"{pbi}/block_flags/stitch_block_info_task_size_2_blocks_1_9_u7.mat",
+        f"{pbi}/stitch_block_info_blocks_1_2_u7.json",
+        f"{pbi}/task_size_2_tasks_1_3/stitch_block_info_blocks_1_2_u7.json",
+    ]
+    for p in others + own:
+        os.makedirs(os.path.dirname(p), exist_ok=True)
+        open(p, "w").close()
+    run_block_info(_moved(L), si)
+    assert all(os.path.exists(p) for p in others)
+    assert not any(os.path.exists(p) for p in own)
+
+
+def test_a_flag_whose_files_are_missing_is_redone(tmp_path, capsys):
+    L = LAYOUTS["folders"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    want = _texts(paths)
+    os.remove(paths[-1])
+    capsys.readouterr()
+    run_block_info(L, si)
+    assert _texts(paths) == want
+    assert "for another layout" not in capsys.readouterr().out
+
+
+def test_a_damaged_block_info_file_is_replaced_and_the_files_kept(tmp_path):
+    # the stamp, not the earlier block information file, records what the per-block files are
+    # organized for: a damaged file is replaced, the files of this layout kept
+    L = LAYOUTS["grid01"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    f, paths, _ = run_block_info(L, si)
+    with open(f, "wb") as fh:
+        fh.write(b"not a mat file")
+    pbi = f"{si}/vol_task_size_{L.task_size}"
+    before = _stamps(pbi)
+    run_block_info(L, si)
+    assert _stamps(pbi) == before
+    assert B.read_block_info(f)["block_size"] == tuple(L.batch_size)
+    assert _texts(paths) == _fresh(L, tmp_path, "fresh")
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
+def test_cluster_mode_uses_the_same_flags(tmp_path, fake_slurm):
+    # with the cluster: a resumed run submits nothing, another layout is organized again
+    L = LAYOUTS["grid01"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    pbi = f"{si}/vol_task_size_{L.task_size}"
+    before = _stamps(pbi)
+    run_block_info(L, si, parse_cluster=True)
+    assert _stamps(pbi) == before
+    assert fake_slurm.call_count("sbatch") == 0
+    L2 = _moved(L)
+    run_block_info(L2, si, parse_cluster=True)
+    assert _texts(paths) == _fresh(L2, tmp_path, "fresh")
+
+
+def _stamps_of(si: str, ts: int) -> list[str]:
+    return sorted(
+        f for f in os.listdir(f"{si}/vol_task_size_{ts}/block_flags") if f.startswith("layout_")
+    )
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"border": (0, 1, 2)},
+        {"overlap_type": "full"},
+        {"half_order": (2, 1, 0)},
+    ],
+    ids=["border", "overlap_type", "half_order"],
+)
+def test_a_change_of_one_value_organizes_again(tmp_path, change):
+    # the border alone (on 41b36bb a stitch published 367,609 of 384,000 voxels wrong) and the
+    # half-overlap regions alone (overlap_type, half_order): the same files, other contents
+    L = LAYOUTS["grid01"]
+    kw = {
+        "border": L.border, "task_size": L.task_size, "max_files": L.max_files,
+        "overlap_type": L.overlap_type, "half_order": L.half_order,
+    }  # fmt: skip
+    L2 = Layout(L.im_sizes, L.shift, L.nv_size, L.batch_size, **{**kw, **change})
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    want = _fresh(L2, tmp_path, "fresh")
+    assert _texts(paths) != want
+    _, paths2, _ = run_block_info(L2, si)
+    assert paths2 == paths and _texts(paths2) == want
+
+
+def test_the_layout_stamp_is_kept_with_its_files(tmp_path):
+    # one stamp per folder, of this layout; a name neither a flag's nor a per-block file's, so
+    # the file sizes of the cluster's task order are the per-block files'
+    L = LAYOUTS["folders"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    (stamp,) = _stamps_of(si, 2)
+    assert stamp.endswith(".txt")
+    run_block_info(_moved(L), si)
+    (stamp2,) = _stamps_of(si, 2)
+    assert stamp2 != stamp
+    folders, _ = B.per_block_info_paths(f"{si}/vol_task_size_2/", 2, 189, 3)
+    assert B.block_info_bytes(folders) == [os.path.getsize(p) for p in paths]
+
+
+def test_files_without_a_stamp_are_organized_once_again(tmp_path, capsys):
+    # files of MATLAB, 1.0.0rc2 or 41b36bb (no stamp): organized again once, then kept
+    L = LAYOUTS["grid01"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    pbi = f"{si}/vol_task_size_{L.task_size}"
+    for f in _stamps_of(si, L.task_size):
+        os.remove(f"{pbi}/block_flags/{f}")
+    before = _stamps(pbi)
+    capsys.readouterr()
+    run_block_info(L, si)
+    assert "has no record of its layout" in capsys.readouterr().out
+    after = _stamps(pbi)
+    assert all(after[p] != before[p] for p in map(os.path.normpath, paths))
+    run_block_info(L, si)
+    assert _stamps(pbi) == after
+
+
+def test_a_block_info_file_written_without_organizing_does_not_keep_stale_files(tmp_path):
+    # P3 at this level: the block information file replaced with another layout's (as a
+    # secondary stitch of the primary's own volume writes it, or an earlier version skipping
+    # organizing), its per-block files the first layout's; the second layout is organized again
+    L = LAYOUTS["grid01"]
+    L2 = _moved(L)
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    run_block_info(L2, si, primary=False)
+    run_block_info(L2, si)
+    assert _texts(paths) == _fresh(L2, tmp_path, "fresh")
+
+
+def test_back_to_an_earlier_layout_organizes_again(tmp_path):
+    # the first layout's stamp goes with its files: back to it, the files are organized again
+    L = LAYOUTS["grid01"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    run_block_info(_moved(L), si)
+    run_block_info(L, si)
+    assert _texts(paths) == _fresh(L, tmp_path, "fresh")
+
+
+def test_a_tile_moved_without_other_overlaps_organizes_again(tmp_path):
+    # only the tiles' boxes change (a tile without overlaps, moved): the same overlaps and
+    # half-overlap regions, other per-block files
+    sizes = np.asarray([[8, 20, 20], [8, 20, 20]])
+    L = Layout(sizes, [[0, 0, 0], [25, 0, 0]], (8, 20, 45), (8, 20, 15), task_size=2)
+    L2 = Layout(sizes, [[0, 0, 0], [24, 0, 0]], (8, 20, 45), (8, 20, 15), task_size=2)
+    assert not L.half and not L2.half
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    want = _fresh(L2, tmp_path, "fresh")
+    assert _texts(paths) != want
+    _, paths2, _ = run_block_info(L2, si)
+    assert paths2 == paths and _texts(paths2) == want
+
+
+def test_another_grid_of_the_same_boxes_and_batch_count_organizes_again(tmp_path):
+    # R2-L1: two stitched sizes with the tiles' boxes and the batch count the same, the grid
+    # another (4 x 2 batches against 2 x 4): the same files, other contents
+    sizes = np.asarray([[4, 32, 20], [4, 32, 20]])
+    shift = [[0, 0, 0], [12, 0, 0]]
+    L = Layout(sizes, shift, (4, 64, 32), (4, 16, 16), task_size=2)
+    L2 = Layout(sizes, shift, (4, 32, 64), (4, 16, 16), task_size=2)
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    want = _fresh(L2, tmp_path, "fresh")
+    assert _texts(paths) != want
+    _, paths2, _ = run_block_info(L2, si)
+    assert paths2 == paths and _texts(paths2) == want

@@ -3,8 +3,9 @@
 All other stitching outputs are bit-identical to MATLAB. The 3D registration (the NCC of
 `kernels.xcorr`) is bit-identical with the exact FFT backend and within decision record 0006 on the
 permissive one (same integer shifts, peaks within 5e-3; measured 4.2e-7). The entries below are
-for the 2D registration, which uses MathWorks' `normxcorr2`, and for a stitch at another batch
-size than the primary channel's, which the port refuses.
+for the 2D registration, which uses MathWorks' `normxcorr2`, for a stitch at another batch
+size than the primary channel's, which the port refuses, and for a primary stitched again with
+another layout, whose per-block information the port organizes again.
 
 ## normxcorr2 (approved 2026-11-18, parity row P13)
 
@@ -75,7 +76,9 @@ primary again with this one. The checks, in order:
    folder). When step 1 found the same batch size, missing files are refused with
    `petakit5d:stitch:blockInfoIncomplete` instead (an incomplete per-block folder, or one laid
    out for another `max_file_num_per_folder`);
-3. without a readable block information file, the first and last task files must hold this
+3. without a readable block information file, or without the port's layout stamp in the
+   primary's `block_flags/` (a folder of MATLAB or an earlier version, whose block information
+   file can be newer than its per-block files; ST2), the first and last task files must hold this
    stitch's number of batches, and each entry's box in the stitched volume must be its tile,
    placed where the entry puts it (the primary's position, as the blending places it) and
    clipped to the stitched volume, cut to this stitch's batch with its border. Only these two
@@ -87,3 +90,86 @@ primary's, MATLAB's `ownBlockInfo`) and `'separate'` blending are not affected.
 **Results published before.** A result that 1.0.0rc2 or MATLAB published empty or wrong this way
 is an existing result: a later run skips it ("already exist, skip it"). Delete such results by
 hand before stitching again.
+
+## A primary stitched again with another layout (ST2; proposed)
+
+A primary channel's per-block information (and that of a volume that makes its own) is made by
+organizing tasks, each with a flag,
+`<stitchInfo>/<name>_task_size_<k>/block_flags/stitch_block_info_task_size_<k>_blocks_<s>_<t>.mat`.
+The flags and the per-block files are named by the task size and the batch numbers only. When a
+primary whose result was removed is stitched again with another layout (batch size, stitched
+size, tiles or overlaps) and these names are the same (for example `batch_size` `(16, 32, 64)`
+and then `(16, 32, 112)` on a canvas of 34 x 102 x 122: 24 batches and a task size of 24 both
+times), the earlier flags are there.
+
+**What MATLAB does** (`stitch_process_block_info` of the oracle tree): it writes the new block
+information file, its job framework finds the organizing flags and skips the tasks, and the
+blending reads the earlier per-block files against the new block information. Measured by a
+MATLAB run of the frame outside the oracle harness (not an oracle case: the harness records one
+frame call per channel, this needs the primary twice; 4 tiles of 32 x 64 x 72, `batchSize`
+`[32 64 16]`, the result removed, then `[32 112 16]`, then the secondary at `[32 112 16]`):
+
+| `BlendMethod` | MATLAB's primary | MATLAB's secondary |
+|---|---|---|
+| `mean` | published, 179,199 of the 384,000 tile voxels wrong | published, 179,200 wrong |
+| `feather` | fails (`MATLAB:sizeDimensionsMustMatch`) | fails the same way |
+
+**What the port does.** The block information file does not show what the per-block files were
+organized for: every run replaces it, also one that skips organizing (MATLAB, 1.0.0rc2), and a
+secondary stitch of the primary's own volume (a pinned stitch information) writes it too. So the
+port records the layout in a stamp, `block_flags/layout_<digest>.txt` (Python-only; MATLAB
+ignores it), a digest of what organizing reads: the tiles' boxes in the stitched volume and in
+the tiles, the overlaps and their half-overlap regions, the stitched size, the batch size and the
+border. Without the stamp of this layout, before the new block information file replaces the old
+one, the stamps, organizing flags and per-block files of this task size in the volume's own
+per-block folder (and its `task_size_<k>_tasks_<a>_<b>/` subfolders; only files with these names,
+with their temporary files `<name>_<uuid>`) are removed, in that order, so a run stopped in
+between clears again; then the new stamp is written and organizing runs as for a first stitch. A
+flag whose per-block files are not all there (removed by hand, or laid out for another
+`max_file_num_per_folder`) is removed as well, and its task runs again. A run with the same
+layout (a resumed or repeated run) keeps the flags and files and skips the organizing, as MATLAB
+does. Folders without a stamp (made by MATLAB, 1.0.0rc2 or an earlier development version) are
+organized again once, on their first stitch with the port, then kept. On Windows, a per-block
+file another process has open cannot be removed: the stitch then fails with
+`petakit5d:stitch:perBlockInfoInUse`, naming the file.
+
+**Results published before.** A result that 1.0.0rc2 or MATLAB published wrong this way is an
+existing result, which a later run skips. Before stitching such a dataset again, with the port
+or with MATLAB, delete the wrong results and the primary's per-block folder
+`<stitchInfo>/<name>_task_size_<k>/` (or the primary's stitch information file
+`<stitchInfo>/<name>.mat`, so that its secondaries wait for it). The port's primary organizes a
+folder without its stamp again by itself, but in a cluster run the secondaries do not wait for
+it and may reach that folder first: the port refuses them where the folder's first and last
+task files show another batch size (ST1's check 3), and MATLAB blends with it.
+
+**After upgrading.** The first stitch of each primary with this version (no stamp yet) removes
+and writes its per-block files once, also when they are right; secondaries blending with them
+at that moment can be refused (`petakit5d:stitch:perBlockInfoMissing`) and are stitched again by
+a later run. Later stitches with the same layout keep them.
+
+**Deleting by hand.** To make the port organize a per-block folder again, delete the whole
+folder (or its `block_flags/`), not only the flags: the stamp vouches for the per-block files
+next to it, and a flag made by another tool after a partial deletion would be kept.
+
+**Running at the same time.** Secondary channels of a cluster run whose primary's stitch
+information file is already there (from the earlier stitching) do not wait for the primary and
+may read its per-block files while it is stitched again. With another batch size they are
+refused (ST1) whichever block information file they find, since the old per-block files are
+removed before the new block information file is in place. With the same batch size and other
+tile positions (a primary registered again), such a secondary uses the earlier stitch
+information, in MATLAB and in the port alike; remove the primary's stitch information file too
+before stitching it again with other positions, so that its secondaries wait for the new one.
+
+**Blending without its per-block files.** The job framework counts a task whose input is missing as
+done (MATLAB's rule, kept for every other workflow). MATLAB's blending therefore skips the batches
+of a task whose per-block file is gone (removed while the volume was stitched, by the primary, or
+this volume, stitched again at the same time) and publishes them empty. The port's stitch refuses
+that instead: before the framework runs the blending tasks, each task without its flag must have its
+per-block file, and after the framework reports them done, every task must have its flag; otherwise
+the stitch fails with `petakit5d:stitch:perBlockInfoMissing`, which names a missing file, removes
+the temporary result and its flags and publishes nothing. A task that fails with its per-block file
+there gives the framework's error, as before. A resumed run whose tasks are done (their flags there)
+skips them as before, with or without the per-block files; when another copy of the volume has
+finished its tasks and removed their flags, this one leaves the result to it, and when that copy
+failed (its flags and temporary result gone, no result) the stitch fails with
+`petakit5d:stitch:otherCopyFailed`.

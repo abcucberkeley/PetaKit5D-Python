@@ -20,8 +20,10 @@ with `use_gpu` True, or left at None when a GPU is usable), with the method `'om
 `'simplified'`, at least one iteration and no `flip_zstack`:
 
 - **The input** is read into GPU memory when it is a tiff of one sample per pixel (uint16, single
-  or double, not an ImageJ hyperstack) or a zarr array in the port's native layout (`(z, y, x)`,
-  order C; uint16, single or double), of 64 MiB or more decoded. In a GPU job with several files,
+  or double, not an ImageJ hyperstack) or a 3D zarr array (uint16, single or double) in the
+  port's native layout (`(z, y, x)`, order C) or in MATLAB's (`[ny, nx, nz]`, order F, as MATLAB
+  PetaKit5D writes zarr: read on the GPU, then turned into `(z, y, x)` there), of 64 MiB or more
+  decoded. In a GPU job with several files,
   when the GPU has room for the decon twice over, the next file is read into GPU memory while the
   GPU deconvolves the current one.
 - **The result** may be written from GPU memory when it is uint16 (`save_16bit`), saved
@@ -179,8 +181,14 @@ of files, and the batch after the trial stays on the GPU until the trial's time 
 So a call of one file at 16 threads usually writes with the CPU writer (the one-time cost is not
 recovered), a call of several files on an A100 writes from GPU memory, and on a GPU whose writes
 are slow against the host's cores the results stay with the CPU writer. A wrong first estimate
-costs at most one result's difference; the timings then replace it. The timings are the
-process's own: a new process starts from the estimates again.
+costs at most one result's difference; the timings then replace it. A one-off slow set-up,
+release or first write from GPU memory (another job sharing the node, say) keeps at most three
+calls on the CPU writer that would otherwise have written from GPU memory (calls too small to repay
+the set-up go to the CPU writer anyway and don't count): only a decon call's own release is timed,
+the lower of the recent timings counts, at most three times its estimate, and after three calls
+that only those timings kept on the CPU writer they are forgotten. A cost that is truly high is
+timed again once in four such calls.
+The timings are the process's own: a new process starts from the estimates again.
 
 The decision is printed once per format at a process's first decision and again whenever it
 changes, for example:
@@ -247,8 +255,9 @@ that measured them.
 
 Every fallback gives the same results; what differs is where the work runs.
 
-- **Out of GPU memory** (for the tile, or a library's "could not allocate" or "not enough GPU
-  memory"): the file is read on the CPU, or the write gives back CuPy's cached memory and tries
+- **Out of GPU memory** (for the tile, for the transposed tile of a zarr array in MATLAB's
+  layout, or a library's "could not allocate" or "not enough GPU memory"): the file is read on the
+  CPU, or the write gives back CuPy's cached memory and tries
   once more, then writes from host memory. Nothing is turned off: the next file tries the GPU
   again.
 - **A failure after which the library's GPU work may still run** (cpp-tiff's and cpp-zarr's
@@ -264,6 +273,10 @@ Every fallback gives the same results; what differs is where the work runs.
   CPU, which reports it; when the CPU can't read it either, the GPU read stays on for the next
   files. With libraries older than 1.9.0, which have no `GpuError`, every such error is taken as
   one whose work may still run.
+- **A failed transpose of a zarr array in MATLAB's layout** (its kernel failed to compile or
+  launch): zarr arrays in MATLAB's layout are read on the CPU for the rest of the process, with
+  one printed line (`Zarr files in MATLAB's layout are read on the CPU (...)`); native arrays
+  are still read on the GPU.
 - **A GPU path that fails in a way no data explains** (the libraries' refusal while the work of
   an earlier call that timed out still runs, or an error of another type than the libraries'):
   that library's GPU path is off for the process, with one `petakit5d.gpu.io.GPUIOPathWarning`.
@@ -322,7 +335,10 @@ both libraries' buffers stay. Measured on an A100 (80 GB), OMW with 2 iterations
 512 uint16 zarr, device memory polled: with `batch_size` (512, 1024, 512) the peak was 21.5 GiB
 under `auto` against 9.6 GiB with `off` (4 and 16 CPUs, every run), and with (1024, 1024, 1024)
 22.8 GiB against 16.8 GiB (4 CPUs, one run of an earlier build). `read` (no write buffers) or
-`off` lowers it. A batch that doesn't fit beside them runs again without them (above).
+`off` lowers it. A batch that doesn't fit beside them runs again without them (above). A batch of
+a zarr array in MATLAB's layout is read and then transposed into a second tile, so its read-ahead
+needs room for one tile more (the read-ahead runs only with free memory for about 6 times the
+batch, 5 times for a native array; else the next batch is read on the CPU).
 
 cpp-zarr also reads chunk files with at least 128 threads of its own during a GPU read
 (`CPPZARR_GPU_READS`); they mostly wait on the storage.

@@ -1,6 +1,8 @@
 """The all-zero check of a tile in GPU memory (``gpu.io.any_nonzero``, MATLAB's ``any(a, 'all')``).
 
-On the elements' bits: NaN, Inf and subnormals count, -0 doesn't, on every class. It was a
+On the elements' bits, MATLAB's semantics (R2024b, measured): Inf and subnormals count; -0 and
+NaN don't (MATLAB's ``any`` ignores NaN; a complex element with a NaN part is NaN), on every
+class. It was a
 ``cp.ReductionKernel`` to one value, which CuPy runs in a single block (0.45 s for the demo tile
 on an A100, 2026-12-09); it is a kernel over a grid of blocks now. Without a GPU, the dispatch
 (the first elements first, the launch grids, the strides of views) runs with NumPy arrays in
@@ -31,12 +33,11 @@ COMPLEX = ["complex64", "complex128"]
 
 
 def _reference(a: np.ndarray) -> bool:
-    """any(a, 'all') on the bits, by NumPy on the host (MATLAB's: NaN and subnormals count, -0
-    doesn't)"""
-    if a.dtype.kind == "c":
-        return _reference(np.ascontiguousarray(a.real)) or _reference(np.ascontiguousarray(a.imag))
-    if a.dtype.kind == "f":
-        return bool(np.any((a != 0) | np.isnan(a)))
+    """MATLAB's any(a, 'all'), by NumPy on the host: nonzero and not NaN (MATLAB R2024b:
+    any(NaN) is 0, any(complex(NaN, 1)) is 0, subnormals and Inf are 1, -0 is 0)"""
+    if a.dtype.kind in "fc":
+        with np.errstate(invalid="ignore"):  # (NumPy warns on complex NaN compared)
+            return bool(np.any((a != 0) & (a == a)))
     return bool(np.any(a != 0))
 
 
@@ -86,6 +87,27 @@ def _edge_cases(cls: str, shape=(4, 5, 6)) -> list[tuple[str, np.ndarray]]:
             out.append((name + "j", b))
     a = np.full(shape, -0.0, dt)
     out.append(("all -0", a))
+    # NaN beside data and NaN payloads: only the data count (MATLAB ignores NaN)
+    a = np.zeros(shape, dt)
+    a[0, 0, 0], a[-1, -1, -1] = np.nan, 1
+    out.append(("nan and one", a))
+    a = np.zeros(shape, dt)
+    a.reshape(-1)[::7] = np.nan
+    out.append(("many nan", a))
+    ut = f"u{real.itemsize}"
+    a = np.zeros(shape, dt)
+    parts = a.view(real) if dt.kind == "c" else a
+    bits = parts.view(ut)
+    top = 1 << (8 * real.itemsize - 1)
+    inf_bits = int(np.array(np.inf, real).view(ut))
+    bits.reshape(-1)[-1] = inf_bits | 1  # (a NaN with the smallest payload)
+    bits.reshape(-1)[0] = top | inf_bits | (inf_bits >> 1 & ~inf_bits)  # (-NaN, quiet)
+    out.append(("nan payloads", a))
+    if dt.kind == "c":
+        for name, v in (("nan+1j", complex(np.nan, 1)), ("1+nanj", complex(1, np.nan))):
+            b = np.zeros(shape, dt)
+            b[-1, -1, -1] = v
+            out.append((name, b))
     return out
 
 
@@ -103,14 +125,16 @@ class _Launches:
     def __getitem__(self, name: str):
         kind = name.split("<")[0]
 
+        pairs = 2 if name.endswith(", 2>") else 1
+
         def run(grid, block, args):
             if kind == "pk5d_any_bits":
-                x, n, m, flag = args
+                x, n, m, lim, flag = args
                 flat = np.asarray(x).reshape(-1, order="A")  # (memory order of C or F arrays)
-                bits = flat.view(m.dtype)[: int(n)]
+                bits = flat.view(m.dtype)[: pairs * int(n)]
                 self.calls.append((kind, int(grid), int(block), int(n)))
             else:
-                x, n1, n2, n, s0, s1, s2, m, flag = args
+                x, n1, n2, n, s0, s1, s2, m, lim, flag = args
                 k = x.dtype.itemsize
                 shape = (int(n) // (int(n1) * int(n2)) if int(n) else 0, int(n1), int(n2))
                 view = np.lib.stride_tricks.as_strided(
@@ -118,7 +142,8 @@ class _Launches:
                 )
                 bits = np.ascontiguousarray(view).view(m.dtype)
                 self.calls.append((kind, int(grid), int(block), int(n)))
-            if np.any(bits & m):
+            v = (bits & m).reshape(-1, pairs)
+            if np.any((v != 0).any(axis=1) & (v <= lim).all(axis=1)):
                 flag[0] = 1
 
         return run
@@ -150,12 +175,20 @@ def test_launch_grid_has_many_blocks_for_a_large_array():
 
 @pytest.mark.parametrize("cls", INTS + FLOATS + COMPLEX)
 def test_mask_keeps_every_bit_but_the_sign_of_a_float(cls):
+    """the mask and the limit of a part (a complex element's real or imaginary part): every bit
+    but a float's sign; a float counts up to Inf's bits (above them: NaN, ignored)"""
     dt = np.dtype(cls)
-    if dt.kind == "c":
-        pytest.skip("complex arrays are checked as their real and imaginary parts")
-    n = 8 * dt.itemsize
-    want = (1 << n) - 1 if dt.kind != "f" else (1 << (n - 1)) - 1
+    part = np.dtype(f"f{dt.itemsize // 2}") if dt.kind == "c" else dt
+    n = 8 * part.itemsize
+    want = (1 << n) - 1 if part.kind != "f" else (1 << (n - 1)) - 1
     assert gio._any_mask(dt) == want
+    if part.kind == "f":
+        inf = int(np.array(np.inf, part).view(f"u{part.itemsize}"))
+        assert gio._any_lim(dt) == inf
+        nan = int(np.array(np.nan, part).view(f"u{part.itemsize}")) & want
+        assert nan > inf
+    else:
+        assert gio._any_lim(dt) == want
 
 
 @pytest.mark.parametrize("cls", INTS + FLOATS + COMPLEX)
