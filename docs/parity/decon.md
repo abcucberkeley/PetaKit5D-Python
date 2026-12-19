@@ -161,7 +161,13 @@ read. A file passes when its relative L2 difference from the one the task would 
 permissive backend differs by at most 5.4e-8 (the PSF) and 2.3e-7 (the back projector) on
 synthetic PSFs, and on the four demo datasets' measured PSFs (at their dz = dzPSF) not at all for
 the PSF and by at most 8.4e-7 for the back projector, with no OTF mask value flipped; PSFs that
-differ only in a 5% noise by at least 0.011 and 0.044, the cases above by 0.09 to 0.40. A
+differ only in a 5% noise by at least 0.011 and 0.044, the cases above by 0.09 to 0.40. Where
+the wrapper resamples (dz other than dzPSF, as at the demos' own z steps, dz/dzPSF 1.6 and 2), the
+permissive backend's PSF also differs from MATLAB's in which voxels are nonzero: the Fourier
+resampling leaves ringing at rounding level that the final `max(psf, 0)` keeps or zeroes, so 0.8
+to 2.0 million of a demo PSF's voxels differ, each by at most 3.9e-8 of the PSF's maximum (relative
+L2 at most 1.7e-7, within P1; on a 48x44x32 test frame the decon result moves by 1 count in 1
+voxel, as the backend's own FFTs move it). The exact backend gives MATLAB's bits. A
 check costs a PSF generation (2 to 6 ms for a 31^3 PSF) or a back projector generation (about
 0.12 s), once per process for an unchanged file. `wrapper_method` must be
 the method but for the case (`petakit5d:decon:wrapperMethod`; checked in both modes, then not
