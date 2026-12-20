@@ -36,7 +36,7 @@ Known differences, not covered by the tolerance (no case of the registration's o
    whose whole window of allowed shifts is flat gives the first allowed shift in the port and a
    place of MATLAB's noise in MATLAB.
 
-## Another batch size than the primary's (ST1; proposed, the behaviour approved by the user on 2026-12-17)
+## Another batch size than the primary's (ST1; approved by the user 2026-12-19, the behaviour on 2026-12-17)
 
 A secondary channel, and every volume of a run given a stitch information file
 (`stitch_info_fullpath`, MATLAB's `stitchInfoFullpath`), blends with the primary's per-block
@@ -91,7 +91,7 @@ primary's, MATLAB's `ownBlockInfo`) and `'separate'` blending are not affected.
 is an existing result: a later run skips it ("already exist, skip it"). Delete such results by
 hand before stitching again.
 
-## A primary stitched again with another layout (ST2; proposed)
+## A primary stitched again with another layout (ST2; approved by the user 2026-12-19)
 
 A primary channel's per-block information (and that of a volume that makes its own) is made by
 organizing tasks, each with a flag,
