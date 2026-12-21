@@ -307,7 +307,7 @@ runtime is Microsoft's own code and carries none.
 
 | Extra | Packages | Licenses |
 |---|---|---|
-| `gpu` | cupy-cuda12x, cuda-pathfinder; nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cufft-cu12; on Linux x86-64 the `gpu` extras of cpp-tiff and cpp-zarr, nvidia-libnvcomp-cu12 | MIT; Apache-2.0; NVIDIA's proprietary licenses (the CUDA EULA, and nvCOMP's License Agreement for NVIDIA Software Development Kits: not open source, installed by the user from PyPI, never bundled) |
+| `gpu` | cupy-cuda12x; cuda-pathfinder, and with CuPy 14.3.0 and later cuda-bindings, cuda-core and nvmath-python; nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cufft-cu12; on Linux x86-64 the `gpu` extras of cpp-tiff and cpp-zarr, nvidia-libnvcomp-cu12 | MIT; Apache-2.0; NVIDIA's proprietary licenses (the CUDA EULA, and nvCOMP's License Agreement for NVIDIA Software Development Kits: not open source, installed by the user from PyPI, never bundled) |
 | `figures` | matplotlib | PSF-based (matplotlib's own) |
 | `n5` | numcodecs | MIT |
 | `formats` | nd2, czifile, imagecodecs | BSD-3-Clause |
