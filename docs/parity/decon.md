@@ -254,7 +254,7 @@ slower:
 
 | device | largest prime factor up to 13 (24 cells) | 17 and above (42 cells) | 17 and above, cells above 1.05 |
 |---|---|---|---|
-| A100 | 1.024 | 0.912 | 1 |
+| A100 | 1.024 (three A100s, below: 0.995-1.030) | 0.912 (three A100s: 0.901-0.904) | 1 (three A100s: 2, 1064 along z and x) |
 | CPU, default backend (pocketfft) | 0.959 | 0.858 | 0 |
 | CPU, exact backend (FFTW) | 1.035 | 0.860 | 3 (all between 17 and 31, whose mean is 0.959) |
 | Titan V | 1.047 | 0.983 | 11 (z 5 of 14, x 5 of 14; up to 1.49) |
@@ -266,6 +266,26 @@ or 13 (0.959). Limits of the sweep: one run per device (a median of 3 calls on t
 CPU with 12 cores), no A/A pair, so a cell's noise is not known; the A100 shared its node with
 another session's GPU job; each cell varies one axis with the other two 7-smooth, where real
 batches have two or three such axes; OMW with 2 iterations only.
+
+**Rechecked on three A100s** (2026-12-19 and 20, before the release: an A100 80 GB PCIe, a second one
+in the same machine, and an A100 SXM4 80 GB in another machine; the same sizes, axes and decon, as
+arms in one job per GPU in rotating order: two `'none'` calls at the size (an A/A pair), `'none'`
+at the padded size, and the default `'mirror'` at the size (its pad and crop included); 5 warm
+rounds, each timed call after an untimed one of its own shape, the device synchronized; beside
+other jobs on the machine, except the second PCIe GPU's run, alone on it). A first sweep without
+the untimed calls was discarded: a call after one of another shape took about 5% longer. The padded
+size against the size, geometric means: 0.995-1.030 for largest prime factors up to 13 and
+0.901-0.904 for 17 and above; `'mirror'` against `'none'` for 17 and above 0.893-0.907 (two more
+runs on the SXM4 GPU: padded size 0.900 and 0.903, `'mirror'` 0.895 and 0.893). The A/A pair
+differed by a median of 0.2-1.4% per cell: at most 1.2% on the second PCIe GPU and 6% on the SXM4
+one, but by more than 5% in 14 of the 66 cells, up to 38%, on the first PCIe one. Slower than the
+size by more than 5% and beyond the A/A pair at all three places: among the padded sizes only
+1064 = 8 x 7 x 19, padded to 1080, along z (1.05 and 1.08; 1.23 on the noisy first PCIe GPU, where
+`'mirror'` took 1.05) and x (1.07-1.09; the default `'mirror'` along x 1.09-1.11, along z
+1.03-1.05); among the sizes the rule leaves alone, 1056 along z and x (1.16-1.21) and 936 along z
+(1.29-1.34), as in the sweep above, and at two of the three places 1078 along z and x and 936 along
+x (in the sweep above 1078 along x only). So the A100 figures hold (about 0.90 for the padded
+sizes), with two slower padded cells instead of one.
 
 **Paths.** The padding is inside `decon_lucy` and `decon_lucy_omw` (`decon.rl.lucy`,
 `lucy_omw`, and `decon.rl_gpu`'s body), so every path that deconvolves takes it the same way:

@@ -432,6 +432,24 @@ file run printed a change of decision). MATLAB-layout against native input 0.95-
 block run at 1.06 (A/A 3.0%; one round 1.33 x `off`). Still one GPU of one node: not release
 numbers.
 
+Checked before the release at three places (2026-12-19 and 20; the same cells and method, 5 rounds;
+the build that also pads the OMW FFT domain, parity row DC2, with `fft_padding='none'`, as the
+figures above were measured; three A100 80 GB GPUs on two machines, one PCIe and two SXM4, each
+beside other jobs' GPU work): block task `auto` 0.82-0.84 x `off` (A/A 0.5-3.6%), 0.86-0.93 of
+rc2's `auto`, native input 0.83-0.86; `decon_file` `auto` 0.51-0.55 x `off` (A/A 0.2-3.6%),
+0.72-0.73 of rc2's `auto` on the two SXM4 GPUs and 0.59 on the PCIe one, where rc2's arm was slower
+in every round (cause not found), native input 0.52-0.56. MATLAB-layout against native input
+0.96-1.02. `auto` was faster than `off` and than rc2's `auto` in both cells at all three places.
+The noise between arms is larger than the A/A pair on the PCIe GPU: in the file cell `auto` and the
+arm with DC2's default padding do the same work (the 500 x 1800 x 512 tiles are not padded), yet
+differed by 16% there (0.5% on the SXM4 GPUs). There the write rule also sent one result to the CPU
+writer in one call of three arms: rc2's, and this build's with native input and with the default
+padding; the next result was written from GPU memory again. A slow timing in a process's first
+calls can still do that; the rule above only keeps it from lasting. Against the one-GPU figures
+above, the block task gained a little more (against `off` and rc2) and the file cell a little less;
+these three-place ranges are the ones to quote. With DC2's default padding the block task's batches
+are padded and took 0.61-0.67 of `auto`'s time without it (0.50-0.56 x `off`).
+
 ## Measurements
 
 Single runs on shared nodes unless said; they size the gains and are not benchmarks.
