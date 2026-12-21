@@ -68,8 +68,8 @@ FFT_PADDING_PARAM = Param(
     None,
     "The FFT domain of the deconvolution: 'mirror' pads each axis whose size has a prime factor "
     "above 13 to the next 7-smooth size with the data's mirror image (faster on an A100 and the "
-    "CPU, about even on a Titan V; the GPU memory check up to 1.37 times (median 1.07) for a "
-    "batch read into GPU memory, so a block batch near the GPU's "
+    "CPU, about even on a Titan V; the GPU memory check up to 1.30 times (median 1.01), so a "
+    "block batch near the GPU's "
     "limit can fail; the result changes near the "
     "data's ends, more with many iterations: parity row DC2); 'none': MATLAB's, the data's own "
     "size; None: the method's default, 'mirror' for OMW and 'none' for RL.",

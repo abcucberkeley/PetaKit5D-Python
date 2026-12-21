@@ -1480,9 +1480,12 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     need = memory_need(
         method, g.shape, data.dtype, use_mex=use, mask=need_mask, plan_bytes=plan_bytes
     )
-    # (a tile read into GPU memory is held already; padded, the padded copy is new)
+    # (a tile read into GPU memory is held already. Padded, the padded copy is new and in the
+    # need, and the tile is retired right after the pad, before the iterations; the pad's moment
+    # (tile, padded copy, mask) stays below the need, so the tile counts as held there too:
+    # measured with the GPU's free memory cut to the check's figure, docs/parity/decon.md)
     tile = rl._is_tile(data)
-    held = data.nbytes if tile and pads is None else 0
+    held = data.nbytes if tile else 0
     try:
         _check_memory(
             need, _cached_otf_bytes(method) + (fft.cached_plan_bytes() if keep else 0) + held

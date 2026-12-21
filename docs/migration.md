@@ -201,8 +201,7 @@ that names no method is padded. Axes whose sizes have no prime factor above 13 a
 padded (their FFTs are about as fast). Padding is faster on an A100 and on the CPU, about even on a
 Titan V (parity/decon.md). On MATLAB's GPU loop (the default) its GPU memory need is 0.80-1.28
 times the unpadded call's (cuFFT's plan work
-areas decide; they vary by GPU), a few percent more on the half-spectrum path, plus the read tile
-for a batch read into GPU memory. So a block batch sized close to the GPU's memory can run out of
+areas decide; they vary by GPU), a few percent more on the half-spectrum path. So a block batch sized close to the GPU's memory can run out of
 it with padding on: block batches never fall back to the CPU and are not made smaller. Pass
 `fft_padding='none'` or a smaller `batch_size`; the error gives both figures. It changes the result near the data's ends: on a real
 light-sheet timepoint (OMW, 2 iterations) about 0.5% of the voxels changed, by 0.01 grey levels on

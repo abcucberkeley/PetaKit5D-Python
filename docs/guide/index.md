@@ -109,8 +109,7 @@ iterations on that size and crops the result back. It is the default for OMW (th
 RL ('simplified', MATLAB's wrappers' default method) keeps MATLAB's result unless you pass
 `fft_padding='mirror'`. The padded decon is faster on an A100 and on the CPU (by about 10% on
 average in a benchmark sweep), about even on a Titan V. Its GPU memory can be more or less than the unpadded call's
-(0.80-1.28 times on MATLAB's GPU loop, a few percent more on the half-spectrum path, plus the read
-tile for a batch read into GPU memory): a block batch sized close to the GPU's memory can fail,
+(0.80-1.28 times on MATLAB's GPU loop, a few percent more on the half-spectrum path): a block batch sized close to the GPU's memory can fail,
 with an error that names `fft_padding='none'` and a smaller `batch_size` as the remedies. The result differs
 from MATLAB's near the data's ends: with OMW and 2 iterations by less than a change of the batch
 size does; with RL and many iterations by more, also at the seams between a large file's batches;

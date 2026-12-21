@@ -1374,8 +1374,8 @@ def test_memory_check_counts_the_tile_and_releases_cpptiff(gpu, tmp_path, monkey
     (fn,) = make(tmp_path, 1, lambda k: frame(k, (40, 96, 92)))
     rl.clear_otf_cache()
     rl_gpu.clear_otf_cache()
-    # (the tile is the data of the call; with the FFT domain padded the padded copy is new, and
-    # the tile is not counted: the second call)
+    # (the tile is the data of the call, held already; with the FFT domain padded the padded
+    # copy is new and the tile, retired after the pad, is still counted as held: the second call)
     kw = {"rl_method": "omw", "use_gpu": True}
     _rl_decon_file(fn, str(tmp_path / "o" / "t.tif"), tmp_path, fft_padding="none", **kw)
     assert seen and seen[-1] >= 40 * 96 * 92 * 2
@@ -1385,9 +1385,9 @@ def test_memory_check_counts_the_tile_and_releases_cpptiff(gpu, tmp_path, monkey
     rl_gpu.clear_otf_cache()
     fft.clear_plan_cache()
     _rl_decon_file(fn, str(tmp_path / "o2" / "t.tif"), tmp_path, **kw)
-    # (cached: only the padded FFT plan's work area, made just before the check)
+    # (cached: the padded FFT plan's work area, made just before the check, and the tile)
     plan = rl_gpu._complex_plan(rl_gpu._geom((40, 96, 96)), True).work_bytes
-    assert seen == [plan]
+    assert seen == [plan + 40 * 96 * 92 * 2]
     released = []
     import cpptiff
 

@@ -68,8 +68,8 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
   `decon_iter=15`, `fft_padding='none'`; MATLAB's RLdecon defaults to 'omw').
 - OMW deconvolution pads axes whose size has a prime factor above 13 to 7-smooth sizes (mirror) by
   default (`fft_padding`, Python-only; RL keeps MATLAB's result unless `fft_padding='mirror'`): faster
-  on an A100 and the CPU, about even on a Titan V; the GPU memory check up to 1.37x (median 1.07) for a
-  batch read into GPU memory, so a block batch near the GPU's limit can fail; results differ near the
+  on an A100 and the CPU, about even on a Titan V; the GPU memory check up to 1.30x (median 1.01), so a
+  block batch near the GPU's limit can fail; results differ near the
   ends (more with many iterations). `fft_padding='none'` gives MATLAB's (parity row DC2); tests that
   compare with MATLAB pass it.
 - Worked examples with real imaging parameters: the demo scripts `examples/phase1/*.py`; their data downloads,

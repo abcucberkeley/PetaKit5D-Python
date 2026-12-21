@@ -352,21 +352,54 @@ the whole call (reads and writes included):
     area where 1064 needs none (+28%); others drop it (1036, 1044, 1066 along y: -15 to -20%); the
     sweep's median need ratio is 1.006 (the extra voxels). The work areas vary by GPU and cuFFT version.
   - The half-spectrum path (`use_mex`): +0.3 to +3%.
-  - A batch read into GPU memory: the check counts the padded copy as new and the read tile on top,
-    where the unpadded call's data are the tile itself; that adds the tile's bytes (about 2 per voxel
-    for uint16; 6-11% in all on the half-spectrum path, a median of 7% on the loop path). The tile is
-    CuPy memory from the read stream's part of the pool: it is freed during the call (after the pad)
-    but stays cached in that stream's arena, which the decon's own allocations do not reuse. Measured
-    on a real GPU-read batch (256 x 1032 x 1066 padded to 256 x 1050 x 1080, an A100): CuPy's live
-    allocations peaked at the check's figure without the tile (OMW 10.75 GB on the loop path against
-    10.76, 7.28 against 7.28 on the half-spectrum path; RL 11.91 against 11.92), but the device's
-    (with the cached blocks) at 11.93, 7.86 and 13.09 GB, so the tile is still counted. On the loop
-    paths the device's peak is about one tile above the check, unpadded as well as padded: +0.58 GB
-    with `'none'` (rc2's code) and +0.61 GB with `'mirror'`.
+  - A batch read into GPU memory: the check counts the read tile as held, padded or not, so its
+    figure is the need less the tile in both modes. Padded, the padded copy is new (in the need) and
+    the tile is given back right after the pad, before the OTFs (half-spectrum OMW) or the
+    iterations; at the pad (tile, padded copy and mask) the call holds less than the need. In the
+    sweep above the check's padded figure is 0.79-1.30 times the unpadded one on the loop path
+    (median 1.006) and 1.003-1.03 on the half-spectrum path.
+  - **Is the check enough?** Measured for a first call (nothing of another size cached: OTFs, FFT
+    plans and CuPy's pool cleared before each call) on a real GPU-read uint16 batch (256 x 1032 x
+    1066, padded to 256 x 1050 x 1080; OMW and RL, 2 iterations, edge erosion; the loop and
+    half-spectrum paths; `'none'` and `'mirror'`) with the GPU's free memory cut to just the
+    check's figure: at the check, a ballast taken outside CuPy's pool left the call its figure
+    plus 16 MiB. Every call completed (3 each on two A100 80 GB), with the result of the same
+    call without ballast; with
+    `'mirror'` at the check's figure and at the larger one of the check before, which counted the
+    tile on top of the padded need. CuPy's live allocations peak at the check's figure or
+    below (OMW 10.42 GB on the loop path with `'none'`, 10.75 with `'mirror'`; RL 11.55 and 11.91).
+    The device's peak is higher: the pool keeps freed blocks cached, the tile (in the read stream's
+    part of the pool, which the decon's own allocations do not reuse) and, padded on the loop path,
+    the data's copy before the background and the layout (0.56 GB and 0.58 GB here): on the loop
+    path about one tile above the check's figure, two when padded; on the half-spectrum path at
+    most one. When an allocation fails, CuPy's pool gives back the free blocks of every part and
+    tries again: on the loop paths the pool's total dropped during the call by those blocks, and
+    the call went on. So for such a first call what must fit is the live peak, which the check
+    bounds. Memory outside CuPy's pool that the call makes (cuFFT's own buffers) is in the check's
+    64 MiB slack; the buffers cpp-tiff and cpp-zarr keep are given back by the check when the call
+    would not fit otherwise.
+  - **Where the check's figure is not enough** (measured on a V100 32 GB; none of it new with the
+    padding, `'none'` shows it too):
+    - After a call of another size (a block task with batches of unequal sizes) blocks of CuPy's
+      pool can stay split, and a call at the check's figure can still run out of memory: up to
+      between 1 and 1.5 tiles short. The same size again (its OTFs, plan and pool cached)
+      completed, padded and not.
+    - With an FFT plan of another size cached, the check counts that plan's work area as held,
+      so it asks for too little by that work area (`'none'`, 48 then 60 planes of the batch
+      above: 204 MB short).
+    - double data, and single data with a background per voxel: the check asks for too little,
+      padded or not (OMW: the live peak 28 bytes per voxel above the check's figure for double
+      data, 12-13 for single data with such a background). uint16 data (measured here) and
+      single data with a scalar background were enough.
+    - Then a block task runs the batch again on the GPU, without the GPU reads and writes (or,
+      with them already off, after giving back the pool's cached blocks), and fails if it still
+      doesn't fit; the one-piece decon deconvolves the file on the CPU. The check before, which
+      asked for the tile's bytes more on the padded paths, refused some of these calls instead;
+      in a block task either outcome leads to the same rerun.
   - The real timepoint's batch, 767 x 1072 x 1143 padded to 768 x 1080 x 1152 (A100 80 GB, a batch read into GPU
-    memory): OMW on the loop path 29.6 GB instead of 34.8 (the unpadded plan's 7.5 GB work area goes),
-    on the half-spectrum path 25.8 instead of 23.5; RL 33.4 instead of 38.5 and 33.5 instead of 31.0:
-    about 50 GB left on an 80 GB GPU.
+    memory; the check's figures): OMW on the loop path 27.7 GB instead of 34.8 (the unpadded plan's
+    7.5 GB work area goes), on the half-spectrum path 23.9 instead of 23.5; RL 31.6 instead of 38.5
+    and 31.6 instead of 31.0: about 50 GB left on an 80 GB GPU.
   - So a block batch sized close to the GPU's memory under rc2 or MATLAB can fail with padding on:
     there is no CPU fallback for block batches, and the batch is not made smaller. Its error gives
     the padded and the unpadded need and the two remedies: `fft_padding='none'` (MATLAB's FFT
