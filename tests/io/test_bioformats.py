@@ -4,17 +4,19 @@ MATLAB has no tests of XR_bioformats_to_tiff_or_zarr_wrapper. The oracle cases r
 wrapper (bfopen, as a black box) and the port's on public sample files (Bio-Formats' sample
 images, CC BY 4.0; formats_samples.py lists them with their SHA-256): ``positions/`` (an ND2 of
 5 positions and 2 channels), ``timeseries/`` (an ND2 of 50 time points and 2 channels),
-``scenes/`` (a CZI of 3 channels and 21 z slices) and ``single/`` (a legacy ND2, BF007.nd2,
+``scenes/`` (a CZI of 3 channels and 21 z slices) and ``single/`` (an ND2, BF007.nd2,
 where the readers differ: bfopen gives 3 planes, nd2 one plane of other values; not a case, see
-test_sample_files). ``PETAKIT5D_FORMATS_SAMPLES`` names their folder; files missing there are
+test_sample_file_nd2). ``PETAKIT5D_FORMATS_SAMPLES`` names their folder; files missing there are
 fetched into it (the tests skip, naming the reason, when that fails offline). Without the
-variable, and without the formats extra (nd2, czifile), those tests skip; the references are in
-the manifest, so they need no golden store. Then the plane order, the channel dealing, the
+variable, and without the formats extra (nd2; czifile and imagecodecs, which it has on Python 3.12
+and newer), those tests skip, each for the reader it needs; the references are in the manifest, so
+they need no golden store. Then the plane order, the channel dealing, the
 names, tiff and zarr results, existing results, and the errors, on stand-in readers.
 """
 
 from __future__ import annotations
 
+import importlib.util
 import os
 import sys
 from pathlib import Path
@@ -31,13 +33,16 @@ sys.path.insert(0, str(Path(__file__).parent))
 import formats_samples as fs  # noqa: E402
 
 SAMPLES = fs.ENV
-try:
-    import czifile  # noqa: F401
-    import nd2  # noqa: F401
 
-    HAS_READERS = True
-except ImportError:
-    HAS_READERS = False
+
+def needs(*readers):
+    """skip without one of the formats extra's packages; once nd2 and the samples are there, only on
+    Python 3.11, where the extra has nd2 alone: elsewhere the extra lost one, which fails"""
+    missing = [r for r in readers if importlib.util.find_spec(r) is None]
+    if missing and "nd2" not in readers and sys.version_info >= (3, 12):
+        pytest.fail(f"{', '.join(missing)} missing: the formats extra has it on this Python")
+    if missing:
+        pytest.skip(f"{', '.join(missing)} (the formats extra) missing")
 
 
 def py_wrapper(*args):
@@ -86,8 +91,7 @@ CASES = [
 @pytest.fixture(scope="module")
 def samples() -> Path:
     """the sample files' folder (PETAKIT5D_FORMATS_SAMPLES), filled and checked"""
-    if not HAS_READERS:
-        pytest.skip("nd2 and czifile (the formats extra) are missing")
+    needs("nd2")
     root = os.environ.get(SAMPLES)
     if not root:
         pytest.skip(f"{SAMPLES} (the sample files' folder; formats_samples.py) is not set")
@@ -102,6 +106,8 @@ def samples() -> Path:
 
 @oracle.parametrize(CASES)
 def test_matlab(case, tmp_path, samples):
+    # (nd2 decodes the JPEG 2000 frames of the two ND2 files with imagecodecs)
+    needs("czifile" if case.id.startswith("bf_czi") else "imagecodecs")
     oracle.check(case, tmp_path)
 
 
@@ -233,14 +239,32 @@ def test_matlab_name_converts_the_block_size(tmp_path, fake_reader):
     assert get_zarr_info(str(d / "r" / "one_ch0.zarr")).block_size == (2, 4, 5)
 
 
-def test_sample_files(samples):
+def test_sample_file_legacy_nd2(samples):
+    needs("imagecodecs")  # JPEG 2000 frames
     series = list(bf.read_series(str(fs.path("positions"))))
     assert [s.shape for s in series] == [(2, 1040, 1392)] * 5
+
+
+def test_sample_file_czi(samples):
+    needs("czifile")
     (scene,) = bf.read_series(str(fs.path("scenes")))
     assert scene.shape == (63, 512, 672)
-    # a legacy ND2 where nd2 and Bio-Formats differ: nd2 reads one plane (bfopen three)
+
+
+def test_sample_file_nd2(samples):
+    # an ND2 where nd2 and Bio-Formats differ: nd2 reads one plane (bfopen three)
     (single,) = bf.read_series(str(fs.path("single")))
     assert single.shape == (1, 156, 164)
+
+
+def test_czi_on_python_3_11_names_the_python_it_needs(monkeypatch):
+    # (not the formats extra, which has no CZI reader there)
+    with monkeypatch.context() as m:
+        m.setattr(sys, "version_info", (3, 11, 9, "final", 0))
+        with pytest.raises(ImportError) as e:
+            list(bf.read_series("a.czi"))
+    assert "CZI files need Python 3.12 or newer" in str(e.value)
+    assert "is Python 3.11)" in str(e.value) and "pip install" not in str(e.value)
 
 
 # ---------------------------------------------------------------------------------------------

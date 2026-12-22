@@ -192,8 +192,9 @@ python tools/gen_mapping.py --check                                     # the ge
 ### CI
 
 - `.github/workflows/python.yml`: pushes to `main` and `dev`, pull requests, by hand. The suite on ubuntu-24.04,
-  macos-15 and windows-2025 with Python 3.12 and 3.14 (Windows: MinGW-w64 and MSVC), ruff and this file's check,
-  the cluster tests on a one-node Slurm; every job gates. Limits: 45 min Linux, 120 macOS, 90 Windows, 60 cluster.
+  macos-15 and windows-2025 with Python 3.12 and 3.14 (Windows: MinGW-w64 and MSVC), ruff, this file's check and
+  `tools/check_extras.py` (each extra resolves, on PyPI as of its date; needs `uv`), the cluster tests
+  on a one-node Slurm; every job gates. Limits: 45 min Linux, 120 macOS, 90 Windows, 60 cluster.
 - `.github/workflows/wheels.yml`: tags `v*`, the branch `wheels-trial`, by hand. Builds, audits and tests the
   wheels with cibuildwheel, checks them with `tools/check_wheel.py`, and checks that the source distribution
   builds (it is not released). It publishes nothing. CI has no GPU.

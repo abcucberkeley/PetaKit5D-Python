@@ -12,8 +12,7 @@ The conversion needs Parallel_Imaris_Writer 1.4.0 or newer, the `imaris` extra:
 pip install "petakit5d[imaris]"
 ```
 
-(For a release candidate of PetaKit5D-Python, `pip install --pre "petakit5d[imaris]"`; from a clone,
-`pip install ".[imaris]"`: [install.md](install.md).)
+(From a clone, `pip install ".[imaris]"`: [install.md](install.md).)
 
 Parallel_Imaris_Writer 1.4.0 is on PyPI as wheels for CPython 3.9 to 3.15 on Linux x86-64
 (manylinux_2_28), macOS ARM (13 or newer) and Windows x86-64, and for the free-threaded 3.14t and

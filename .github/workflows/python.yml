@@ -238,7 +238,7 @@ jobs:
   lint:
     name: ruff
     runs-on: ubuntu-24.04
-    timeout-minutes: 10
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v6
@@ -249,6 +249,11 @@ jobs:
       - run: ruff format --check .
       # AGENTS.md against the repository: what it names exists, and its release line is the version
       - run: python tools/check_agents_md.py
+      # every extra resolves on every supported Python and system (metadata only, under a minute):
+      # the test jobs install some of the extras, on two Pythons. On PyPI as of the date in the
+      # tool, so that no new upload there fails it; exit status 3: no answer from the network or PyPI
+      - run: python -m pip install uv==0.14.0
+      - run: python tools/check_extras.py
 
   # The job framework in Slurm cluster mode (tests/cluster, marker cluster) on a single-node
   # Slurm set up on the runner: bash and Python tasks as real jobs, and the soak test at a size

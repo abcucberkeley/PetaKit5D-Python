@@ -8,7 +8,10 @@ petakit5d[formats]``):
 
 - ``.nd2``: ``nd2`` (BSD-3-Clause; with dask, ome-types, pydantic and xsdata: BSD-3 and MIT);
 - ``.czi``: ``czifile`` (BSD-3-Clause) with ``imagecodecs`` (BSD-3-Clause; its bundled codec
-  libraries under permissive licences).
+  libraries under permissive licences), on Python 3.12 and newer: czifile's releases with the API
+  used here need it, so on Python 3.11 the extra has ``nd2`` alone and a ``.czi`` raises.
+  (``nd2`` decodes the JPEG 2000 frames of ND2 files in the legacy format with imagecodecs too:
+  add it there with ``pip install imagecodecs``.)
 
 Other formats raise ``BioformatsError`` naming the supported ones. Each file is one task of the
 job framework (in this process by default, as MATLAB converts file after file).
@@ -30,6 +33,7 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from collections.abc import Iterator, Sequence
 
 import numpy as np
@@ -121,6 +125,11 @@ def _nd2_series(path: str) -> Iterator[np.ndarray]:
 
 
 def _czi_series(path: str) -> Iterator[np.ndarray]:
+    if sys.version_info < (3, 12):
+        raise ImportError(
+            f"{path}: CZI files need Python 3.12 or newer (their reader czifile does; this "
+            f"is Python {sys.version_info[0]}.{sys.version_info[1]}). ND2 files can be read here"
+        )
     czifile = _import("czifile")
     with czifile.CziFile(path, squeeze=False) as f:
         for key in list(f.scenes.keys()):

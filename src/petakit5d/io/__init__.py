@@ -37,7 +37,8 @@ C), and MATLAB's (``[ny, nx, nz]``, order F) are still read (docs/decisions/0004
 ========================  =========================
 
 N5 blosc and zstd (before Python 3.14) need numcodecs, the ``n5`` extra; ND2 and CZI need
-nd2, czifile and imagecodecs, the ``formats`` extra (Bio-Formats is not ported).
+the ``formats`` extra: nd2, and on Python 3.12 and newer czifile and imagecodecs (no CZI on 3.11;
+Bio-Formats is not ported).
 
 Nothing is imported until a function is first used.
 """

@@ -12,8 +12,7 @@ In a fresh virtual environment:
 ```
 python -m venv /opt/envs/petakit5d
 source /opt/envs/petakit5d/bin/activate        # Windows: \opt\envs\petakit5d\Scripts\activate
-pip install --pre petakit5d                    # while only the release candidates of 1.0.0 are out
-pip install petakit5d                          # from 1.0.0 on
+pip install petakit5d
 ```
 
 The wheels need no compiler:
@@ -32,13 +31,14 @@ source build ([below](#from-source)) needs the same systems, for the cpp-tiff an
 finds no wheel of `petakit5d` (and installs old versions of cpp-tiff and cpp-zarr when asked for
 them alone), so update it first: `python -m pip install --upgrade pip`.
 
-`--pre` lets pip take pre-releases of every package it installs, the dependencies too; a
-version specifier with a pre-release in it takes one for `petakit5d` alone:
-`pip install "petakit5d>=1.0.0rc3"`.
+While only the release candidates of 1.0.0 are out, `pip install petakit5d` takes the newest
+candidate in a fresh environment (over an older one, add `-U`); `pip install "petakit5d>=1.0.0rc3"`
+asks for this one or a newer version, also where an older one is installed. Leave out `--pre`: it
+lets pip take pre-releases of every package it installs, the dependencies too, such as NumPy's and
+SciPy's candidates, which the package is not tested with.
 
 The [optional extras](#optional-extras) go in brackets after the name, quoted so that the shell
-does not expand them: `pip install --pre "petakit5d[figures,n5]"` (from 1.0.0 on without
-`--pre`).
+does not expand them: `pip install "petakit5d[figures,n5]"`.
 
 ## From source
 
@@ -123,15 +123,13 @@ of more than 300 characters.
 
 Each extra adds the dependencies of a group of functions. Without it the rest of the package
 works, and a function that needs the extra says which one to install. The table gives the
-commands for PyPI from 1.0.0 on: for a release candidate add `--pre`
-(`pip install --pre "petakit5d[figures]"`), and from a clone write `".[figures]"` for
-`"petakit5d[figures]"`.
+commands for PyPI; from a clone write `".[figures]"` for `"petakit5d[figures]"`.
 
 | Extra | Install | For | Licenses |
 |---|---|---|---|
 | `figures` | `pip install "petakit5d[figures]"` | the figures of the decon wrappers (back projector and OTF masks), the MIP masks, the PSF and FSC plots, tile positions (`petakit5d.tools.figures`): matplotlib | matplotlib (PSF-based, permissive) |
 | `n5` | `pip install "petakit5d[n5]"` | N5 with blosc, MATLAB's N5 compression, and zstd before Python 3.14 (`petakit5d.io.n5`): numcodecs | MIT |
-| `formats` | `pip install "petakit5d[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
+| `formats` | `pip install "petakit5d[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, and on Python 3.12 or newer czifile and imagecodecs (Python 3.11: ND2 only, see below). Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT, typing-extensions PSF-2.0, packaging Apache-2.0 or BSD-2) |
 | `imaris` | `pip install "petakit5d[imaris]"` | the Imaris conversion (`petakit5d.tools.imaris_conversion_dataset`, [imaris.md](imaris.md)): Parallel_Imaris_Writer 1.4.0 or newer | Apache-2.0 |
 | `basic` | `pip install "petakit5d[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
 | `gpu` | `pip install "petakit5d[gpu]"` | the GPU paths (deconvolution with its OTFs and back projectors, and SIM reconstruction on the GPU): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8, and on Linux x86-64 nvCOMP through the `gpu` extras of cpp-tiff and cpp-zarr ([GPU](#gpu) below) | CuPy MIT; cuda-pathfinder and, with CuPy 14.3.0, cuda-bindings, cuda-core and nvmath-python Apache-2.0; NVIDIA's licenses for the CUDA libraries and nvCOMP |
@@ -139,6 +137,13 @@ commands for PyPI from 1.0.0 on: for a release candidate add `--pre`
 | `dev` | in a clone: `pip install ".[dev]"` | pytest and ruff, for development | MIT |
 
 Extras combine: `pip install "petakit5d[figures,n5,formats]"`.
+
+**ND2 and CZI files on Python 3.11:** the czifile releases that read the CZI files, and the
+imagecodecs release they need, require Python 3.12, so on Python 3.11 the `formats` extra installs
+nd2 alone, and a `.czi` file raises an error that says so. ND2 files are read there, but for those
+in the old (legacy) format, whose JPEG 2000 frames nd2 decodes with imagecodecs: for them add it,
+`pip install "petakit5d[formats]" imagecodecs` (2026.3.6 is its last release for Python 3.11). On
+Python 3.12 and newer the extra has everything.
 
 **BaSiCPy:** BaSiCPy 2.0.0 declares `scipy<1.13`, which this package's `scipy>=1.13` rules out,
 although it uses only `scipy.fft`. The `basic` extra therefore installs its dependencies, and
@@ -153,11 +158,11 @@ NVIDIA GPU, a driver for CUDA 12 and the `gpu` extra's packages, all from PyPI (
 is needed):
 
 ```
-pip install "petakit5d[gpu]>=1.0.0rc3"   # a release candidate; from 1.0.0 on "petakit5d[gpu]"
+pip install "petakit5d[gpu]>=1.0.0rc3"   # this candidate or newer
 ```
 
-(The version specifier, rather than `--pre`, takes a candidate of `petakit5d` alone and keeps
-CuPy and the CUDA packages to their releases; from a clone the extra is `".[gpu]"`.)
+(Without `--pre`, which would also take pre-releases of CuPy and the CUDA packages; from a clone
+the extra is `".[gpu]"`.)
 
 The extra pins cuFFT to 11.0.8.103 and keeps CuPy, CUDA's runtime and NVRTC and cuda-pathfinder
 within the releases the GPU results were measured with (CuPy 14, CUDA 12.9). The measured

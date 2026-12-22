@@ -310,7 +310,7 @@ runtime is Microsoft's own code and carries none.
 | `gpu` | cupy-cuda12x; cuda-pathfinder, and with CuPy 14.3.0 and later cuda-bindings, cuda-core and nvmath-python; nvidia-cuda-runtime-cu12, nvidia-cuda-nvrtc-cu12, nvidia-cufft-cu12; on Linux x86-64 the `gpu` extras of cpp-tiff and cpp-zarr, nvidia-libnvcomp-cu12 | MIT; Apache-2.0; NVIDIA's proprietary licenses (the CUDA EULA, and nvCOMP's License Agreement for NVIDIA Software Development Kits: not open source, installed by the user from PyPI, never bundled) |
 | `figures` | matplotlib | PSF-based (matplotlib's own) |
 | `n5` | numcodecs | MIT |
-| `formats` | nd2, czifile, imagecodecs | BSD-3-Clause |
+| `formats` | nd2; on Python 3.12 and newer czifile, imagecodecs | BSD-3-Clause |
 | `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`; 1.4.0: HDF5 2.3.0, zlib 1.4, the readers of cpp-tiff 1.9.0 and cpp-zarr 1.9.0, whose zlib-ng 2.0.7 it lists) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause (2.3.0; 1.14.6 had HDF5's BSD-3-Clause-style terms); the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
 | `basic` | basicpy (with `--no-deps`), torch, torch-dct, hyperactive, pooch, pydantic, dask, tqdm | MIT; BSD-3-Clause; MIT; MIT; BSD-3-Clause; MIT; BSD-3-Clause; MPL-2.0 and MIT |
 | `test`, `dev` | pytest, pytest-timeout, ruff | MIT |
@@ -540,7 +540,10 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    only an earlier build of rc2 ran them (the maintainers released without that run).
    **For 1.0.0rc3**: the libraries, floors and lock files of rc2. The `gpu` extra's ranges are
    rc2's too, and a new install takes CuPy 14.3.0 for it ([0003](decisions/0003-gpu.md)).
-2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
+2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`). The install advice
+   in `README.md`, `docs/guide/install.md` and `AGENTS.md` names it, `"petakit5d>=1.0.0rcN"`: raise
+   it for a candidate, drop the specifier at 1.0.0 (`tests/release/test_version_advice.py` fails
+   until then).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the
    libraries are not part of the project), the GPU tests on a Volta, an A100-class and a Blackwell
@@ -551,6 +554,10 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    - **The GPU I/O speed check** (`off`, `on`, `read` and `auto`, by the standard method) is run
      again after any change to `gpu/io.py`, `gpu/zarr.py`, `gpu/tiff.py`, `gpu/io_rule.py` or
      `rl_gpu`'s post-processing since the last one.
+   - **The extras against today's PyPI:** `python tools/check_extras.py --latest` (needs `uv`)
+     resolves every extra on every supported Python and system. CI checks them on PyPI as of the
+     date `AS_OF` in the tool, so only this run sees later uploads. When it passes, then raise the
+     date to the time of the run, before the release commit.
 4. **The wheels:** the wheel workflow's run for the release tag (or a `wheels-trial` run of the
    release commit) is green: every wheel of the matrix passes its test command
    and the checks; one Linux wheel installed into a fresh environment on another machine passes
