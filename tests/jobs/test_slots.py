@@ -216,7 +216,6 @@ def test_gpu_for_slot():
     assert [slots.gpu_slots(3, v) for v in ("4,6", "5", None, "", "1,2,3,4")] == [2, 1, 3, 3, 3]
 
 
-@pytest.mark.skipif(sys.platform.startswith("win"), reason="bash tasks run on POSIX systems")
 def test_tasks_know_how_many_share_their_job(tmp_path, task_module, monkeypatch):
     # (the slots in use; a process in a slot divides its share again; not a job submitted from
     # a slot, which inherits the variable)
@@ -242,6 +241,7 @@ def test_tasks_know_how_many_share_their_job(tmp_path, task_module, monkeypatch)
     assert slots.job_share() == 1
 
 
+@pytest.mark.skipif(sys.platform.startswith("win"), reason="bash tasks run on POSIX systems")
 def test_bash_tasks_run_in_slots_with_bash_launch_str(tmp_path, task_module):
     specs = [("echo $GREETING $PARALLEL_JOBSLOT > {out}", None)] * 2
     folder, outs = make_call(
