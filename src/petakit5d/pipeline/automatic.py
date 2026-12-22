@@ -48,8 +48,13 @@ no longer a step of it: ``decon.dataset.decon_dataset`` is its own wrapper):
   waited for. The wait between rounds is 0.3 s per unfinished file (3 to 30 s; 30 s locally),
   returning within a second of the results still to come.
 - **Streaming** (``streaming``): new files are added each round; the run ends when every file
-  is done, the newest file of each folder is ``max_modify_time`` minutes old and
-  ``max_wait_loop_num`` idle rounds (30 s each) have passed. With ``generate_image_list``
+  is done, ``max_wait_loop_num`` idle rounds (30 s each) have passed and no new file has come to
+  any data folder for ``max_modify_time`` minutes: no look found one, or left one out as too
+  recent (``min_modify_time``). A folder whose newest files are that old at the start counts as
+  complete until a new one comes. MATLAB goes by the newest files' age at the last look that
+  found new ones: it can end while files still come, or never, and then looks for files without
+  a pause (parity row PL1). A data folder without any file yet is waited for until the run is
+  stopped, as in MATLAB. With ``generate_image_list``
   (``'from_encoder'``, ``'from_sqlite'``) a dataset's image list is made again before its
   stitching.
 
@@ -338,6 +343,12 @@ def _pause(seconds: float) -> None:
     from petakit5d.jobs import files
 
     files._pause(seconds)
+
+
+def _minutes() -> float:
+    """a clock of this computer in minutes (not the files' times, which can come from another
+    computer or from before a copy)"""
+    return time.monotonic() / 60
 
 
 def _wait_for_files(groups: list[list[str]], wait_time: float) -> None:
@@ -742,7 +753,13 @@ class _State:
         self.partialvols = [bool(v) for v in parsed.partialvols]
         self.data_sizes = [float(v) for v in parsed.data_sizes]
         self.flips = [bool(v) for v in parsed.flip_zstack]
+        # the age of each data path's newest files at the start (MATLAB's latest_modify_times, that
+        # of the N-th newest file for N channel patterns); 0 once a new file comes
         self.latest = [float(v) for v in parsed.latest_modify_times]
+        # the start of the last look for files, and the end of the last one that found new files
+        # of a data path or left some out as too recent (minutes)
+        self.look = _minutes()
+        self.last_new = [self.look] * self.nd
         n = len(self.fnames)
         self.done = [[False, False] for _ in range(n)]
         self.trials = [[0, 0] for _ in range(n)]
@@ -787,6 +804,15 @@ class _State:
             for k in (0, 1)
         )
 
+    def _files_may_come(self, d: int, max_modify: float) -> bool:
+        """(streaming) whether data path d may still get files: it has none yet, or a look found a
+        new one, or left one out as too recent, in the last max_modify minutes. The start counts
+        as such a look unless its newest files were max_modify minutes old then, as in MATLAB,
+        which goes by that age at the last look with new files for the whole run (parity row PL1)"""
+        if self.latest[d] >= max_modify:
+            return False
+        return d not in self.fd_inds or self.look - self.last_new[d] < max_modify
+
     def _deskewing(self) -> list[bool]:
         return [
             not self.done[f][0] and (self.trials[f][0] < self.max_trial or self.active[f][0])
@@ -803,7 +829,7 @@ class _State:
             self.streaming
             and (
                 len(self.fnames) == 0
-                or any(t < max_modify for t in self.latest)
+                or any(self._files_may_come(d, max_modify) for d in range(self.nd))
                 or self.wait_loop < max_wait_loops
             )
         ):
@@ -839,7 +865,9 @@ class _State:
             elif self.streaming:
                 if self.wait_loop < max_wait_loops:
                     self.wait_loop += 1
-                    _pause(30)
+                # (MATLAB pauses in the first maxWaitLoopNum idle rounds only, and then looks for
+                # new files without a pause: parity row PL1)
+                _pause(30)
             else:
                 break
             self._new_files()
@@ -889,13 +917,18 @@ class _State:
 
     def _new_files(self) -> None:
         """the files that came since the last look (streaming)"""
+        self.look = _minutes()
         parsed = self._parse()
         new_names = list(parsed.fnames)
-        if not new_names:
-            return
         # (new: no listed file of that name in its data folder)
         listed = set(zip(self.fnames, self.fd_inds, strict=True))
         new = [(x, int(fd)) not in listed for x, fd in zip(new_names, parsed.fd_inds, strict=True)]
+        coming = {int(fd) for fd, k in zip(parsed.fd_inds, new, strict=True) if k}
+        coming.update(int(d) for d in np.flatnonzero(parsed.left_out))
+        now = _minutes()
+        for d in coming:
+            self.last_new[d] = now
+            self.latest[d] = 0.0
         if not any(new):
             return
         for i, k in enumerate(new):
@@ -911,9 +944,6 @@ class _State:
             self.trials.append([0, 0])
             self.active.append([False, False])
             self.job_ids.append([-1, -1])
-        self.latest = [
-            max(a, float(b)) for a, b in zip(self.latest, parsed.latest_modify_times, strict=True)
-        ]
 
     # -- one file --------------------------------------------------------------------------
     def _file(self, f: int) -> None:

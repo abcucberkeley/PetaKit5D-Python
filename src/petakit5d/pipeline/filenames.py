@@ -654,6 +654,8 @@ class DatasetFilenames:
     latest_modify_times: np.ndarray  # float64, minutes, per data path
     ftp_inds: np.ndarray  # int64, 0-based index of each data path's first file; -1: none
     mask_fullpaths: list[str | None] = field(default_factory=list)
+    # (Python-only, not one of the nine) per data path: files left for later as too recent
+    left_out: np.ndarray | None = None
 
     def __iter__(self):
         return iter(
@@ -781,6 +783,7 @@ def parse_dataset_filenames(
     pv_cell: list[list[bool]] = [[] for _ in range(nd)]
     ds_cell: list[list[float]] = [[] for _ in range(nd)]
     latest = np.zeros(nd)
+    left_out = np.zeros(nd, bool)
 
     for d, data_path in enumerate(data_paths):
         contain, groups, gtimes, gsizes = _group_partial_volume_files(
@@ -800,6 +803,7 @@ def parse_dataset_filenames(
             if lt < min_modify_time * ngf:
                 lt = max(lt, min_modify_time)
                 keep = [a > lt for a in ages]
+                left_out[d] = not all(keep)
                 fn_d = [x for x, k in zip(fn_d, keep, strict=True) if k]
                 groups = [x for x, k in zip(groups, keep, strict=True) if k]
                 sizes_d = [x for x, k in zip(sizes_d, keep, strict=True) if k]
@@ -839,6 +843,7 @@ def parse_dataset_filenames(
             latest,
             np.zeros(0, np.int64),
             [],
+            left_out,
         )
 
     fullnames = [data_paths[d] + f for d, f in zip(fd_inds, fnames, strict=True)]
@@ -902,4 +907,5 @@ def parse_dataset_filenames(
         latest,
         ftp_inds,
         mask_fullpaths,
+        left_out,
     )

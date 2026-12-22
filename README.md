@@ -97,8 +97,8 @@ shell: `pip install --pre "petakit5d[figures,n5,imaris]"`. The extras, the GPU p
 FFT backends are in `docs/guide/install.md`, the supported systems in `docs/platforms.md`.
 
 From source, from a clone of this repository, on the same systems (the cpp-tiff and cpp-zarr
-wheels it needs exist for those only). It needs Python 3.11 to 3.14 and a C/C++17 compiler with
-OpenMP:
+wheels it needs exist for those only). It needs Python 3.11 to 3.14 with its headers (on Linux
+distributions the `python3-dev` or `python3-devel` package) and a C/C++17 compiler with OpenMP:
 
 | System | Compiler | Before `pip install .` |
 |---|---|---|

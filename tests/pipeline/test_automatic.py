@@ -872,10 +872,13 @@ def test_streaming_processes_new_files(tmp_path, monkeypatch):
             shutil.move(staged, new)
 
     monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(A, "_minutes", _clock_of(calls))
     run(dp(data), streaming=True, max_modify_time=1, max_wait_loop_num=2)
     assert os.path.isfile(dsr_of(new)), "The new file was not processed."
     assert os.path.isfile(dsr_of(tile_fn(data)))
-    assert calls == [30, 30], calls
+    # (max_modify_time after the look that found the new file, which followed the first wait;
+    # MATLAB's two waits, max_wait_loop_num: parity row PL1)
+    assert calls == [30, 30, 30], calls
 
 
 @POSIX
@@ -969,6 +972,207 @@ def test_image_lists_stay_with_their_datasets(tmp_path, strings, monkeypatch):
         assert csv == f"{data}ImageList.csv", f"Dataset {data} got another image list."
 
 
+def _clock_of(pauses: list):
+    """a virtual clock that only the pauses (s) advance; a run that goes on without one fails"""
+    asked = [0]
+
+    def minutes():
+        asked[0] += 1
+        assert asked[0] <= 1000, "The run looks for files without a pause."
+        return sum(pauses) / 60
+
+    return minutes
+
+
+class _Acquisition:
+    """a streaming run on a virtual clock: pauses advance it, files come at their times (minutes
+    from the start; copied in ``lag`` minutes after they were written), and a run that goes on
+    after ``limit`` minutes fails"""
+
+    def __init__(self, monkeypatch, limit=200):
+        real = time.time
+        self.t, self.start, self.limit = 0.0, real(), limit
+        self.files, self.pauses, self.looks = [], [], 0
+        monkeypatch.setattr(time, "time", lambda: real() + self.t * 60)
+        monkeypatch.setattr(A, "_minutes", lambda: self.t)
+        monkeypatch.setattr(jfiles, "_pause", self._pause)
+        from petakit5d.pipeline import filenames
+
+        parse = filenames.parse_dataset_filenames
+
+        def look(*a, **k):
+            self.looks += 1
+            assert self.looks <= 2 * limit + 2, "The run looks for files without a pause."
+            return parse(*a, **k)
+
+        monkeypatch.setattr(filenames, "parse_dataset_filenames", look)
+
+    def add(self, t, fn, lag=0.0):
+        self.files.append((t, fn, t - lag))
+
+    def _come(self):
+        for f in [f for f in self.files if f[0] <= self.t]:
+            self.files.remove(f)
+            os.makedirs(os.path.dirname(f[1]), exist_ok=True)
+            synth.write_tiff(f[1], np.zeros(SMALL, np.uint16))
+            when = self.start + f[2] * 60
+            os.utime(f[1], (when, when))
+
+    def _pause(self, seconds):
+        self.pauses.append(seconds)
+        self.t += seconds / 60
+        assert self.t <= self.limit, f"The run did not end in {self.limit} minutes."
+        self._come()
+
+    def run(self, paths, **kw):
+        self._come()
+        run(paths, streaming=True, **kw)
+
+
+def test_streaming_ends_when_no_new_file_comes(tmp_path, monkeypatch):
+    """(parity row PL1) the newest file is 2 minutes old at the start and no other comes: with
+    the default settings the run ends after 10 minutes, a pause of 30 s before each look
+    (MATLAB, and the port before, kept the age of the last look with new files, so the run
+    never ended, and looked for files without a pause after the 10th idle round)"""
+    acq = _Acquisition(monkeypatch)
+    fn = tile_fn(tmp_path / "data")
+    acq.add(-2, fn)
+    acq.run(dp(tmp_path / "data"))
+    assert os.path.isfile(dsr_of(fn))
+    assert acq.pauses == [30] * 20 and acq.looks == 21, (acq.pauses, acq.looks)
+
+
+def test_streaming_ends_as_matlabs_when_the_files_are_old(tmp_path, monkeypatch):
+    """(MATLAB's rule, kept) the files are older than max_modify_time at the start: the run ends
+    after max_wait_loop_num idle rounds"""
+    acq = _Acquisition(monkeypatch)
+    acq.add(-20, tile_fn(tmp_path / "data"))
+    acq.run(dp(tmp_path / "data"))
+    assert acq.pauses == [30] * 10 and acq.looks == 11, (acq.pauses, acq.looks)
+
+
+@pytest.mark.parametrize("first", [2, 4.8], ids=["taken", "left_out"])
+def test_streaming_goes_on_when_files_come_after_old_ones(tmp_path, monkeypatch, first):
+    """(parity row PL1) old files at the start, then one every 6 minutes: a new file, also one
+    left out as too recent at the last look before the end, makes the run go on (MATLAB, and the
+    port before, ended after 5 minutes)"""
+    acq = _Acquisition(monkeypatch)
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=i) for i in range(5)]
+    for t, fn in zip([-60, *(first + 6 * i for i in range(4))], fns, strict=True):
+        acq.add(t, fn)
+    acq.run(dp(data))
+    assert [os.path.isfile(dsr_of(fn)) for fn in fns] == [True] * 5, f"Ended at {acq.t} min."
+
+
+@pytest.mark.parametrize(
+    ("every", "parts", "lag", "kw"),
+    [
+        # one of the three default channel patterns has files: MATLAB's age of the newest files
+        # is that of the third newest, here 8 to 11 minutes and more while files still come
+        (4, 0, 0, {"channel_patterns": ["CamA_ch0", "CamA_ch1", "CamB_ch0"]}),
+        (4.8, 0, 0, {"channel_patterns": ["CamA_ch0", "CamA_ch1", "CamB_ch0"]}),
+        (5.5, 0, 0, {"channel_patterns": ["CamA_ch0", "CamA_ch1", "CamB_ch0"]}),
+        # a volume is left for later until it is min_modify_time x its number of files old
+        (5, 11, 0, {}),
+        (5, 0, 0, {"min_modify_time": 12}),
+        # copied in with their old modification times
+        (5, 0, 6, {}),
+        (5, 0, 12, {}),
+        (9.5, 0, 0, {}),
+    ],
+    ids=[
+        "third_newest_4",
+        "third_newest_4.8",
+        "third_newest_5.5",
+        "partial_files",
+        "min_modify_time",
+        "copied_6_min_late",
+        "copied_12_min_late",
+        "every_9.5_min",
+    ],
+)
+def test_streaming_goes_on_while_files_come(tmp_path, monkeypatch, every, parts, lag, kw):
+    """(parity row PL1) files that come less than max_modify_time minutes apart are all
+    processed, whatever their modification times and the files left for later"""
+    acq = _Acquisition(monkeypatch)
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=i) for i in range(6)]
+    for i, fn in enumerate(fns):
+        acq.add(i * every, fn, lag)
+        for k in range(1, parts + 1):
+            acq.add(i * every, f"{fn[:-4]}_part{k:04d}.tif", lag)
+    acq.run(dp(data), **kw)
+    assert [os.path.isfile(dsr_of(fn)) for fn in fns] == [True] * 6, f"Ended at {acq.t} min."
+
+
+def test_streaming_goes_on_after_a_gap_while_files_are_processed(tmp_path, monkeypatch):
+    """(parity row PL1) no file for 15 minutes while the first one's job is queued, then a file
+    every 7 minutes: the gap does not count once files come again"""
+    acq = _Acquisition(monkeypatch)
+    data = tmp_path / "data"
+    times = [0, 15, 22, 29, 36, 43]
+    for i, t in enumerate(times):
+        acq.add(t, tile_fn(data, yi=i))
+    seen = {}
+
+    def job(self, f):
+        """a job in place of the file's processing: 25 minutes for the first file, no time for
+        the others"""
+        t = seen.setdefault(self.fnames[f], acq.t)
+        self.active[f] = [True, False]
+        self.done[f] = [acq.t - t >= (25 if f == 0 else 0), True]
+
+    monkeypatch.setattr(A._State, "_file", job)
+    acq.run(dp(data))
+    assert len(seen) == 6, f"Ended at {acq.t} min with {len(seen)} of 6 files."
+
+
+def test_streaming_ends_in_a_gap_longer_than_max_modify_time(tmp_path, monkeypatch):
+    """(parity row PL1) as documented; a larger max_modify_time waits for the next file"""
+    for name, kw, n in (("a", {}, 1), ("b", {"max_modify_time": 20}, 2)):
+        with monkeypatch.context() as m:
+            acq = _Acquisition(m)
+            data = tmp_path / name
+            for i, t in enumerate((0, 15)):
+                acq.add(t, tile_fn(data, yi=i))
+            acq.run(dp(data), **kw)
+        assert len(list((data / "DSR").glob("*.tif"))) == n
+
+
+def test_streaming_ends_when_the_raw_files_are_moved_away(tmp_path, monkeypatch):
+    """(parity row PL1) MATLAB, and the port before, never ended then"""
+    acq = _Acquisition(monkeypatch)
+    fn = tile_fn(tmp_path / "data")
+    acq.add(-2, fn)
+    pause = jfiles._pause
+
+    def move_away(t):
+        pause(t)
+        if acq.t == 4:
+            os.remove(fn)
+
+    monkeypatch.setattr(jfiles, "_pause", move_away)
+    acq.run(dp(tmp_path / "data"))
+    assert os.path.isfile(dsr_of(fn))
+
+
+@pytest.mark.parametrize("n", [1, 2], ids=["one_folder", "one_of_two_folders"])
+def test_streaming_waits_for_the_first_files(tmp_path, monkeypatch, n):
+    """(parity row PL1) a data folder without files for longer than max_modify_time: the run
+    waits for its first ones, as MATLAB's, and pauses in every idle round (MATLAB, and the port
+    before, looked without a pause after the 10th)"""
+    acq = _Acquisition(monkeypatch)
+    paths = [tmp_path / f"d{d}" for d in range(n)]
+    late = tile_fn(paths[-1])
+    if n == 2:
+        acq.add(-2, tile_fn(paths[0], yi=1))
+    acq.add(40, late)
+    acq.run([dp(p) for p in paths])
+    assert os.path.isfile(dsr_of(late)), "The file that came later was not processed."
+    assert set(acq.pauses) == {30} and acq.looks == len(acq.pauses) + 1
+
+
 def test_a_file_flip_is_the_default_of_files_found_later(tmp_path, monkeypatch):
     """(MATLAB's quirk) flipZstack takes the last deskewed file's flip, and the streaming look
     for new files gets it"""
@@ -1004,11 +1208,15 @@ def test_streaming_adds_new_files_named_as_another_datasets_files(tmp_path, monk
         synth.write_tiff(fn, np.zeros(SMALL, np.uint16))
         _age(fn, 5)
 
+    calls = []
+
     def pause(t):
+        calls.append(t)
         if os.path.exists(tile_fn(stage)):
             shutil.move(tile_fn(stage), tile_fn(d2))
 
     monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(A, "_minutes", _clock_of(calls))
     run([dp(d1), dp(d2)], streaming=True, max_modify_time=1, max_wait_loop_num=2)
     assert os.path.isfile(dsr_of(tile_fn(d1)))
     assert os.path.isfile(dsr_of(tile_fn(d2))), (

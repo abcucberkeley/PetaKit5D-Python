@@ -51,7 +51,7 @@ data = "/mnt/projects/embryo_2024/"  # results in its subfolder DSR/
 deskew_rotate_dataset(
     [data], xy_pixel_size=0.108, dz=0.3, channel_patterns=["CamA_ch0"], parse_cluster=False
 )
-vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
+vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y, x), C order
 ```
 
 - From the command line: `pk5d crop_dataset <folder> '[0, 0, 0, 50, 100, 100]' --parse-cluster=false`; in
@@ -59,7 +59,11 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
   `petakit5d.decon.decon_dataset`, `petakit5d.tools.imaris_conversion_dataset`, `petakit5d.pipeline.automatic_processing`.
 - Python API and `pk5d`: volumes `(z, y, x)`; boxes `(z0, y0, x0, z1, y1, x1)`, 0-based and end-exclusive;
   sizes `(z, y, x)`. `petakit5d.matlab`, `pk5d-master`, config and parameter files: MATLAB's values, boxes
-  `[ymin xmin zmin ymax xmax zmax]`, 1-based and inclusive; sizes `[y x z]`. Defaults are MATLAB's in both, but for the decon's below.
+  `[ymin xmin zmin ymax xmax zmax]`, 1-based and inclusive; sizes `[y x z]`. Both have the same defaults:
+  MATLAB's, but for the decon's below.
+- For example `matlab.XR_crop_dataset(folder, [1, 1, 1, 100, 100, 50], resultDirName="Cropped", parseCluster=False)`
+  (`from petakit5d import matlab`); `decon_dataset([folder], psf_fullpaths=[...], channel_patterns=[...], dz_psf=...,
+  background=100)` takes one PSF per channel pattern.
 - Results are MATLAB's bit for bit on Linux with the exact FFT backend; else last bits differ in FFT-based and
   a few other steps (`docs/guide/index.md`, "Results"). Deliberate differences: `docs/parity/index.md`.
 - Deconvolution defaults to OMW (`rl_method='omw'`; MATLAB's wrappers: 'simplified') with
@@ -113,6 +117,8 @@ vol = read_tiff(data + "tile.tif")  # NumPy (z, y, x), C order
 - **Dataset-level functions submit Slurm jobs by default** (`parse_cluster=True`, when `sinfo` is found).
   Pass `parse_cluster=False` to run in the calling process. The tiff-to-zarr conversion and the stitching's
   tile preparation may still start a pool of local processes; `local_worker_num=1` keeps them in this one.
+- **`automatic_processing` waits for new files by default** (`streaming=True`): it ends once none has come for 10
+  minutes (`max_modify_time`; more for a slower acquisition). For data that are complete pass `streaming=False`.
 - A cluster's settings: a configuration file (`config_file`; GPU jobs `gpu_config_file`): `docs/guide/cluster.md`.
 
 ### Limits and pitfalls
@@ -142,8 +148,9 @@ Generated, never edited by hand: `docs/MATLAB_MAPPING.md` (`python tools/gen_map
 
 ### Build
 
-Needs a C++17 compiler with OpenMP: GCC 9 or newer on Linux; Apple Clang and `brew install libomp` on macOS;
-on Windows `bash tools/get_mingw.sh` fetches the toolchain (`docs/platforms.md`). From the repository's root:
+Needs Python's headers (Linux distributions: `python3-dev` or `python3-devel`) and a C++17 compiler with
+OpenMP: GCC 9 or newer on Linux; Apple Clang and `brew install libomp` on macOS; on Windows
+`bash tools/get_mingw.sh` fetches the toolchain (`docs/platforms.md`). From the repository's root:
 
 ```sh
 # in a new virtual environment (python -m venv), activated:
@@ -178,7 +185,7 @@ python tools/gen_mapping.py --check                                     # the ge
 | GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu` (4 minutes and 6 GB of memory on a Titan V with 8 CPUs; tests whose references come from another GPU model skip): after a change to GPU code (`src/petakit5d/gpu/`, `cpp/cuda/`), and before a release |
 | a real cluster (marker `cluster`; CI uses a one-node Slurm) | `PETAKIT5D_TEST_SLURM_CONFIG`: a cluster configuration file; `PETAKIT5D_TEST_SLURM_SCRATCH`: a folder every node sees | `python -m pytest tests -m cluster` |
 | the reference store, MATLAB's sources, the exact FFT backend | `PETAKIT5D_GOLDEN_DIR`, `PETAKIT5D_ORACLE_DIR` (`docs/testing.md`); FFTW libraries, `PETAKIT5D_FFTW` and `PETAKIT5D_FFT=exact` | the suite with them set |
-| demo data (marker `demodata`) | `PETAKIT5D_DEMO_DATA`: the folder of the demo datasets (downloads: `docs/guide/examples.md`, "The datasets"); a test skips without its dataset | `python -m pytest -m demodata` (about 200 s, 26 GB of memory) |
+| demo data (marker `demodata`) | `PETAKIT5D_DEMO_DATA`: the folder of the demo datasets (downloads: `docs/guide/examples.md`, "The datasets"); a test skips without its dataset, some also without the reference store or an extra | `python -m pytest -m demodata` (about 200 s, 26 GB of memory) |
 
 ### CI
 

@@ -42,8 +42,8 @@ does not expand them: `pip install --pre "petakit5d[figures,n5]"` (from 1.0.0 on
 
 ## From source
 
-A source build takes about a minute to build the C++ modules, and needs a C/C++17 compiler with
-OpenMP:
+A source build takes about a minute to build the C++ modules, and needs Python's headers (on Linux
+distributions the `python3-dev` or `python3-devel` package) and a C/C++17 compiler with OpenMP:
 
 | System | Compiler | Before `pip install` |
 |---|---|---|
