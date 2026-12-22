@@ -11,9 +11,10 @@ ims kind). Reference-only cases record MATLAB as shipped (the bundled 1.1.0 conv
 refusal of a box with TIFF input and a pattern without files.
 
 Then ImarisConversionTest (tests/analysis) in intent, the port's (z, y, x) zarr, the port's own
-errors (each before anything is made), the missing extra, laziness, threads and the libgomp of
-the process. Tests that convert need Parallel_Imaris_Writer (the imaris extra); the others use a
-stand-in that records what PIW is given.
+errors (each before anything is made), the missing extra, laziness, threads, the libgomp of the
+process, and the conversion with one task per volume. Tests that convert need
+Parallel_Imaris_Writer (the imaris extra); the others use a stand-in that records what PIW is
+given.
 """
 
 from __future__ import annotations
@@ -1353,6 +1354,547 @@ def test_importing_the_module_imports_neither_piw_nor_h5py():
     assert r.stdout.strip() == "[]"
 
 
+# ---------------------------------------------------------------------------------------------
+# one task per volume (task_per_volume: PIW's cluster steps)
+# ---------------------------------------------------------------------------------------------
+
+not_windows = pytest.mark.skipif(
+    os.name == "nt", reason="PIW's cluster steps for a time series need Linux or macOS"
+)
+LEFT = ["parameters.json", "parameters.mat"]
+
+
+def ims_bytes(path):
+    """an .ims file's groups, attributes and datasets, the compressed chunks as they are stored
+    (all but where they lie in the file)"""
+    import h5py
+
+    out = {}
+    with h5py.File(path, "r") as f:
+
+        def visit(name, obj):
+            out[name] = {k: np.asarray(v).tobytes() for k, v in obj.attrs.items()}
+            if not isinstance(obj, h5py.Dataset):
+                return
+            out[name]["/shape"] = (obj.shape, obj.dtype.str, obj.chunks)
+            if obj.chunks is None:
+                out[name]["/values"] = obj[()].tobytes()
+                return
+            d = obj.id
+            for i in range(d.get_num_chunks()):
+                at = d.get_chunk_info(i).chunk_offset
+                out[name][at] = d.read_direct_chunk(at)
+
+        visit("/", f)
+        f.visititems(visit)
+    return out
+
+
+def convert_volumes(path, fmt="tif", name="volumes", **kw):
+    args = {
+        "channel_patterns": ("CamA", "CamB"),
+        "pixel_sizes": (0.2, 0.108, 0.108),
+        "zarr_file": fmt == "zarr",
+        "block_size": (16, 16, 16),
+        "parse_cluster": False,
+        "cpus_per_task": 2,
+        "result_dir_name": name,
+        "task_per_volume": True,
+        **kw,
+    }
+    imaris.imaris_conversion_dataset(path, **args)
+    return Path(path) / name / f"{first_name()}.ims"
+
+
+@needs_piw
+@not_windows
+@pytest.mark.parametrize(
+    ("fmt", "layout", "cls", "kw"),
+    [
+        ("tif", "matlab", "uint16", {}),
+        ("tif", "matlab", "uint8", {"input_bbox": (3, 1, 2, 13, 31, 22)}),
+        ("zarr", "matlab", "uint16", {"process_block_size": (8, 16, 16)}),
+        ("zarr", "native", "uint16", {"input_bbox": (3, 1, 2, 13, 31, 22)}),
+        ("zarr", "native", "uint8", {"local_worker_num": 2}),
+    ],
+)
+def test_a_task_per_volume_gives_the_one_process_file(tmp_path, fmt, layout, cls, kw):
+    # three time points x two channels; every attribute, histogram, thumbnail and compressed
+    # chunk equal, and the same files beside it
+    make = series(fmt, nt=3, cls=cls, layout=layout, stamps=[0, 700, 1900], tag="tv")
+    path = dataset(tmp_path, make)
+    workers = kw.pop("local_worker_num", 1)
+    a = convert(path, fmt, **kw)
+    b = convert_volumes(path, fmt, local_worker_num=workers, **kw)
+    x, y = ims_bytes(a), ims_bytes(b)
+    assert sorted(x) == sorted(y)
+    for name in x:
+        assert x[name] == y[name], name
+    assert sorted(p.name for p in b.parent.iterdir()) == sorted(p.name for p in a.parent.iterdir())
+    lines = [(p.parent / "timepoints.txt").read_text() for p in (a, b)]
+    assert lines[0] == lines[1]
+
+
+def volume_dataset(path, name="volumes"):
+    """the dataset as the wrapper gives it to the volume tasks, planned"""
+    out = Path(path) / name / f"{first_name()}.ims"
+    out.parent.mkdir()
+    options = imaris._piw_options(
+        [path],
+        ["CamA", "CamB"],
+        zarr_file=False,
+        pixel_sizes=[0.2, 0.108, 0.108],
+        block_size=[16, 16, 16],
+        input_bbox=None,
+        input_axes="yxz",
+        process_block_size=None,
+    )
+    d = imaris._VolumeDataset(str(out)[: -len(".ims")] + "_u7.ims", str(out), options)
+    d.plan()
+    assert d.error == "" and len(d.done) == 4
+    return d
+
+
+@needs_piw
+@not_windows
+def test_a_killed_volume_task_is_run_again_to_the_same_file(tmp_path):
+    path = dataset(tmp_path, series("tif", tag="kt"))
+    want = ims_bytes(convert(path))
+    d = volume_dataset(path)
+    imaris.convert_volume_to_ims(d.workdir, 0, d.done[0])
+    # the process of task 1 is killed while it converts
+    code = (
+        "import os, signal, sys\n"
+        "import parallel_imaris_writer as piw\n"
+        "def kill(*_): os.kill(os.getpid(), signal.SIGKILL)\n"
+        "piw.cluster_task(sys.argv[1], 'convert', 1, progress=kill)\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code, d.workdir], capture_output=True)
+    assert r.returncode == -9, r.stderr
+    # the other tasks run; the file is not finished while one is missing
+    for i in (2, 3):
+        imaris.convert_volume_to_ims(d.workdir, i, d.done[i])
+    d.finish()
+    assert "1 of 4 volumes were not converted" in d.error and "no result" in d.error
+    assert first_name("CamB") in d.error
+    assert not os.path.exists(d.out) and not os.path.exists(d.tmp)
+    d.error = ""
+    imaris.convert_volume_to_ims(d.workdir, 1, d.done[1])
+    # (a volume that is in the file already is left as it is)
+    os.remove(d.done[2])
+    imaris.convert_volume_to_ims(d.workdir, 2, d.done[2])
+    d.finish()
+    assert d.error == "" and ims_bytes(d.out) == want
+    d.clean("")
+    assert sorted(p.name for p in Path(d.out).parent.iterdir()) == [
+        f"{first_name()}.ims",
+        "timepoints.txt",
+    ]
+
+
+@needs_piw
+@not_windows
+def test_a_killed_calls_volumes_are_not_used_by_the_next_call(tmp_path):
+    # the calling process is killed once every volume is converted; then one volume is made again
+    # (not the first, whose file gives the plan its start time) and the call is repeated with the
+    # same uuid
+    path = dataset(tmp_path, series("tif", tag="ku"))
+    code = (
+        "import os, signal, sys\n"
+        "import parallel_imaris_writer as piw\n"
+        "from petakit5d.tools import imaris\n"
+        "piw.cluster_finish = lambda *a, **k: os.kill(os.getpid(), signal.SIGKILL)\n"
+        "imaris.imaris_conversion_dataset(sys.argv[1], channel_patterns=('CamA', 'CamB'),\n"
+        "    pixel_sizes=(0.2, 0.108, 0.108), block_size=(16, 16, 16), parse_cluster=False,\n"
+        "    cpus_per_task=2, result_dir_name='volumes', task_per_volume=True, uuid='u7')\n"
+    )
+    r = subprocess.run([sys.executable, "-c", code, path], capture_output=True)
+    assert r.returncode == -9, r.stderr
+    (left,) = (Path(path) / "volumes").glob("*.volumes")
+    assert re.fullmatch(re.escape(first_name()) + r"_u7_[0-9a-f]{8}\.volumes", left.name)
+    assert len(list((left / "done").iterdir())) == 4
+    write(f"{path}{first_name('CamB', 1)}.tif", volume(SHAPE, "uint16", "new", 1, 1), "tif")
+    b = convert_volumes(path, uuid="u7")
+    assert ims_bytes(b) == ims_bytes(convert(path))
+    assert left.is_dir()  # (another call's: it can still be running)
+
+
+@needs_piw
+@not_windows
+def test_two_calls_with_one_uuid_leave_each_other_alone(tmp_path, monkeypatch):
+    # the second call, with other voxel sizes, runs while the first one is about to finish
+    path = dataset(tmp_path, series("tif", tag="tc"))
+    piw = imaris._piw()
+    finish = piw.cluster_finish
+    sizes = (0.4, 0.2, 0.2)
+    folders = []
+
+    def second_call_first(workdir, **kw):
+        folders.append(workdir)
+        if len(folders) == 1:
+            convert_volumes(path, uuid="u7", pixel_sizes=sizes)
+            assert os.path.isdir(workdir)
+        return finish(workdir, **kw)
+
+    monkeypatch.setattr(piw, "cluster_finish", second_call_first)
+    b = convert_volumes(path, uuid="u7")
+    assert len(set(folders)) == 2 and not any(map(os.path.exists, folders))
+    # (the first file published is kept)
+    assert ims_bytes(b) == ims_bytes(convert(path, pixel_sizes=sizes))
+    assert sorted(p.name for p in b.parent.iterdir()) == [b.name, *LEFT, "timepoints.txt"]
+
+
+@needs_piw
+@not_windows
+@pytest.mark.parametrize("workers", [1, 2])
+def test_a_volume_that_keeps_failing_is_named_and_leaves_no_file(tmp_path, workers):
+    path = dataset(tmp_path, series("zarr", layout="native", tag="kf"))
+    bad = f"{first_name('CamB', 1)}.zarr"
+    chunk = max(p for p in (Path(path) / bad).rglob("*") if p.name[0].isdigit() and p.is_file())
+    chunk.write_bytes(chunk.read_bytes()[: chunk.stat().st_size // 2])
+    markers = tmp_path / "markers"
+    markers.mkdir()
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"tmpDir": str(markers)}))
+    with pytest.raises(imaris.ImarisError, match="could not read") as e:
+        convert_volumes(path, "zarr", local_worker_num=workers, config_file=str(config))
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert "1 of 4 volumes were not converted" in str(e.value) and bad in str(e.value)
+    assert sorted(p.name for p in (Path(path) / "volumes").iterdir()) == LEFT
+    assert list(markers.iterdir()) == []
+
+
+class FakeSteps(FakePIW):
+    """the stand-in with PIW's cluster steps"""
+
+    def __init__(self):
+        super().__init__()
+        self.fail = {}
+        self.finished = []
+
+    def cluster_plan(self, workdir, file_name=None, **kw):
+        self.calls.append({"workdir": workdir, "file_name": file_name, **kw})
+        files = self.find_input_files(kw["folders"], kw["channel_patterns"], kw["reader"])
+        Path(workdir).mkdir(parents=True)
+        return {"channels": len(files), "tasks": len(files) * len(files[0])}
+
+    def cluster_task(self, workdir, stage, index, num_threads=None):
+        self.calls.append({"stage": stage, "index": index, "num_threads": num_threads})
+        if self.fail.get(index, 0) > 0:
+            self.fail[index] -= 1
+            raise RuntimeError(f"volume {index} is truncated")
+        return {"bytes": 1, "convert_seconds": 0.0, "place_seconds": 0.0}
+
+    def cluster_finish(self, workdir, num_threads=None):
+        plan = next(c for c in self.calls if c.get("workdir") == workdir)
+        self.finished.append(workdir)
+        Path(plan["file_name"]).write_bytes(b"ims")
+
+
+@pytest.fixture
+def fake_steps(monkeypatch):
+    fake = FakeSteps()
+    monkeypatch.setattr(imaris, "_piw", lambda: fake)
+    return fake
+
+
+@not_windows
+def test_the_plan_gets_what_the_conversion_gets(tmp_path, fake_steps):
+    path = dataset(tmp_path, series("tif", tag="pg"))
+    args = [*AB, "pixelSizes", [0.1, 0.2, 10.5], "blockSize", [8, 4, 128]]
+    args += ["inputBbox", [2, 3, 4, 11, 12, 13], *LOCAL]
+    conv_matlab(path, *args)
+    conv_matlab(path, *args, "resultDirName", "volumes", "taskPerVolume", True)
+    one, plan, *tasks = fake_steps.calls
+    del one["file_name"], one["num_threads"], plan["file_name"], plan["workdir"]
+    assert plan == one
+    assert [(t["stage"], t["index"]) for t in tasks] == [("convert", i) for i in range(4)]
+    names = sorted(p.name for p in (Path(path) / "volumes").iterdir())
+    assert names == [f"{first_name()}.ims", *LEFT, "timepoints.txt"]
+    # an existing result is kept: nothing is planned
+    conv_matlab(path, *args, "resultDirName", "volumes", "taskPerVolume", True)
+    assert len(fake_steps.calls) == 6 and len(fake_steps.finished) == 1
+
+
+@not_windows
+def test_the_volumes_are_the_frameworks_tasks(tmp_path, fake_steps, monkeypatch):
+    from petakit5d.jobs import framework
+
+    calls = []
+
+    def run(inputs, outputs, tasks, **kw):
+        calls.append({"inputs": inputs, "outputs": outputs, **kw})
+        for o in outputs:
+            Path(o).touch()
+        return [True] * len(tasks)
+
+    monkeypatch.setattr(framework, "run_tasks", run)
+    a = dataset(tmp_path, series("tif", tag="fa"), "a")
+    b = dataset(tmp_path, series("tif", nt=1, tag="fb"), "b")
+    conv_matlab([a, b], *AB, *LOCAL, "taskPerVolume", True, "localWorkerNum", 3)
+    (c,) = calls
+    # task i is time point i // 2, channel i % 2: PIW's order
+    assert c["inputs"] == [
+        f"{mp(p)}/{first_name(cam, t)}.tif"
+        for p, nt in ((a, 2), (b, 1))
+        for t in range(nt)
+        for cam in CAMS
+    ]
+    assert len(set(map(os.path.basename, c["outputs"]))) == 6
+    assert (c["local_worker_num"], c["cpus_per_task"], c["max_trial_num"]) == (3, 2, 1)
+    raw = 20 * 40 * 32 * 2 / 2**30
+    assert c["mem_allocate"] == pytest.approx(3.15 * raw)
+    assert len(fake_steps.finished) == 2
+
+
+def test_a_volume_that_is_done_is_not_converted_again(tmp_path, fake_steps):
+    done = tmp_path / "v.done"
+    imaris.convert_volume_to_ims("w", 3, str(done))
+    imaris.convert_volume_to_ims("w", 3, str(done))
+    assert [c["index"] for c in fake_steps.calls] == [3]
+    assert [p.name for p in tmp_path.iterdir()] == ["v.done"]
+
+
+def test_the_memory_of_a_volume_task(monkeypatch):
+    monkeypatch.setattr(imaris, "_size_yxz", lambda p: [2048, 1024, 4096])  # 16 GB of uint16
+    monkeypatch.setattr(imaris, "_volume_task_class", lambda p, z: "uint16")
+
+    def memory(path, zarr_file, box, process, block=(64, 64, 64)):
+        return imaris._volume_task_memory(path, zarr_file, box, process, block)
+
+    assert memory("v", True, None, None) == pytest.approx(16 + 1.15 * 16 + 8)
+    assert memory("v", True, None, (512, 1024, 512)) == pytest.approx(0.5 + 1.15 * 16 + 8)
+    assert memory("v", False, None, (512, 1024, 512)) == pytest.approx(2 + 1.15 * 16 + 8)
+    box = (0, 0, 0, 1024, 1024, 1024)
+    assert memory("v", True, box, None) == pytest.approx(2 + 1.15 * 2 + 2)
+    # a TIFF file's planes (2048 x 1024) are read whole and then cropped
+    box = (0, 0, 0, 1024, 512, 512)
+    assert memory("v", True, box, None) == pytest.approx(0.5 + 1.15 * 0.5 + 0.5)
+    assert memory("v", False, box, None) == pytest.approx(4 + 1.15 * 0.5 + 4)
+    assert memory("v", True, box, (256, 512, 256)) == pytest.approx(0.0625 + 1.15 * 0.5 + 0.5)
+    assert memory("v", False, box, (256, 512, 256)) == pytest.approx(1 + 1.15 * 0.5 + 1)
+    # the writer rounds a piece up to whole blocks, and holds no more than the volume
+    assert memory("v", True, None, (8, 8, 8)) == memory("v", True, None, (64, 64, 64))
+    a = memory("v", True, None, (64, 1024, 512), (200, 1024, 300))
+    assert a == pytest.approx(200 * 1024 * 600 * 2 / 2**30 + 1.15 * 16 + 8)
+    assert memory("v", False, None, (8, 8, 8)) == pytest.approx(0.25 + 1.15 * 16 + 8)
+    whole = memory("v", True, None, None)
+    assert memory("v", True, None, (4096, 2048, 1024), (300, 300, 300)) == whole
+    assert memory("v", True, None, (4000, 2000, 1000), (300, 300, 300)) == whole
+
+
+def peak_of_a_volume_task(path, **kw):
+    """GB (2^30) of a conversion with one volume: the process's memory and its part in /dev/shm"""
+    code = (
+        "import glob, json, os, sys, threading, time\n"
+        "from petakit5d.tools import imaris\n"
+        "peak, stop = [0], threading.Event()\n"
+        "def watch():\n"
+        "    while not stop.wait(0.005):\n"
+        "        part = 0\n"
+        "        for f in glob.glob(f'/dev/shm/piw_part_{os.getpid()}_*'):\n"
+        "            try: part += os.path.getsize(f)\n"
+        "            except OSError: pass\n"
+        "        rss = int(open('/proc/self/statm').read().split()[1])\n"
+        "        rss *= os.sysconf('SC_PAGE_SIZE')\n"
+        "        peak[0] = max(peak[0], rss + part)\n"
+        "kw = json.loads(sys.argv[2])\n"
+        "t = threading.Thread(target=watch); t.start()\n"
+        "try: imaris.imaris_conversion_dataset(sys.argv[1], channel_patterns=['CamA'],\n"
+        "    parse_cluster=False, task_per_volume=True, **kw)\n"
+        "finally: stop.set(); t.join()\n"
+        "print('PEAK', peak[0])\n"
+    )
+    r = subprocess.run(
+        [sys.executable, "-c", code, path, json.dumps(kw)], capture_output=True, text=True
+    )
+    assert r.returncode == 0, r.stderr
+    return int(re.search(r"PEAK (\d+)", r.stdout).group(1)) / 2**30
+
+
+@needs_piw
+@pytest.mark.slow
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="reads /proc")
+@pytest.mark.parametrize(
+    ("depth", "process", "block"),
+    [
+        (200, None, 64),
+        (100, None, 64),
+        (200, (64, 64, 64), 64),
+        (100, (64, 64, 64), 64),
+        (200, (8, 8, 8), 64),  # (the writer's pieces are whole blocks)
+        (200, (64, 64, 64), 200),
+    ],
+)
+def test_a_box_of_a_tiff_file_fits_the_memory_asked_for(tmp_path, depth, process, block):
+    # 1.6 GB of planes for a box of 25 MB
+    path = dataset(tmp_path, lambda d: None)
+    f = f"{path}{first_name()}.tif"
+    write(f, np.random.default_rng(1).integers(0, 65535, (200, 2048, 2048), np.uint16), "tif")
+    box = (0, 0, 0, depth, 256, 256)
+    blocks = (block, block, block)
+    peak = peak_of_a_volume_task(
+        path, input_bbox=box, process_block_size=process, block_size=blocks
+    )
+    asked = imaris._volume_task_memory(f, False, box, process, blocks)
+    print(f"peak {peak:.2f} GB, asked for {asked:.2f} GB")
+    assert peak < asked
+
+
+@not_windows
+def test_volume_tasks_that_fail_once_on_the_cluster_are_tried_again(
+    tmp_path, fake_steps, monkeypatch
+):
+    # the framework's tries (here in this process): the second one converts the volume
+    from petakit5d.jobs import framework
+
+    real = framework.run_tasks
+
+    def run(*a, **kw):
+        assert "max_trial_num" not in kw
+        # (no wait for the marker the failed try leaves)
+        return real(*a, **{**kw, "parse_cluster": False, "unit_wait_time": 0})
+
+    monkeypatch.setattr(framework, "run_tasks", run)
+    monkeypatch.setattr(
+        "petakit5d.jobs.slurm.check_slurm_cluster",
+        lambda *a: type("C", (), {"parse_cluster": True})(),
+    )
+    fake_steps.fail = {2: 1}
+    path = dataset(tmp_path, series("tif", tag="tr"))
+    conv_matlab(path, *AB, "taskPerVolume", True)
+    assert [c["index"] for c in fake_steps.calls if "index" in c] == [0, 1, 2, 3, 2]
+    names = sorted(p.name for p in (Path(path) / "imaris").iterdir())
+    assert names == [f"{first_name()}.ims", *LEFT, "timepoints.txt"]
+
+
+@not_windows
+def test_a_failed_dataset_does_not_stop_the_others(tmp_path, fake_steps, monkeypatch):
+    a = dataset(tmp_path, series("tif", nt=1, tag="da"), "a")
+    b = dataset(tmp_path, series("tif", nt=1, tag="db"), "b")
+    plan = fake_steps.cluster_plan
+
+    def broken(workdir, **kw):
+        if workdir.startswith(mp(a)):
+            raise ValueError("no plan")
+        return plan(workdir, **kw)
+
+    monkeypatch.setattr(fake_steps, "cluster_plan", broken)
+    with pytest.raises(imaris.ImarisError, match="1 of 2 Imaris files.*no plan") as e:
+        conv_matlab([a, b], *AB, *LOCAL, "taskPerVolume", True)
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert sorted(p.name for p in (Path(a) / "imaris").iterdir()) == LEFT
+    assert (Path(b) / "imaris" / f"{first_name()}.ims").is_file()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
+def test_volume_jobs_that_leave_nothing_make_the_wrapper_raise(tmp_path, fake_steps, cluster_here):
+    # cluster mode through the framework's own loop (the fake Slurm's jobs run nothing): one job
+    # per volume, an error that names the volume, and neither the working folder nor a marker
+    path = dataset(tmp_path, series("tif", tag="jv"))
+    logs, tmp = tmp_path / "logs", tmp_path / "tmp"
+    logs.mkdir()
+    tmp.mkdir()
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"maxTrialNum": 1, "tmpDir": str(tmp)}))
+    with pytest.raises(imaris.ImarisError, match="4 of 4 volumes were not converted") as e:
+        conv_matlab(
+            path,
+            *AB,
+            "masterCompute",
+            False,
+            "jobLogDir",
+            str(logs),
+            "configFile",
+            str(config),
+            "taskPerVolume",
+            True,
+        )
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert cluster_here.call_count("sbatch") == 4 and fake_steps.finished == []
+    assert sorted(p.name for p in (Path(path) / "imaris").iterdir()) == LEFT
+    assert list(tmp.glob("*.tmp")) == []
+
+
+@pytest.mark.parametrize("cls", ["single", "uint32"])
+def test_volume_tasks_refuse_types_whose_file_would_differ(tmp_path, fake_steps, spy, cls):
+    path = dataset(tmp_path, series("tif", nt=1, cls=cls, tag="ty"))
+    with pytest.raises(imaris.ImarisError, match="uint8 and uint16|not run on Windows") as e:
+        conv_matlab(path, *AB, *LOCAL, "taskPerVolume", True)
+    assert e.value.identifier == "petakit5d:imaris:taskPerVolume"
+    assert not (Path(path) / "imaris").exists() and spy == []
+    conv_matlab(path, *AB, *LOCAL)  # (one process takes them)
+    assert len(spy) == 1
+
+
+def test_volume_tasks_are_refused_on_windows(tmp_path, fake_steps, spy, monkeypatch):
+    monkeypatch.setattr(imaris, "_WINDOWS", True)
+    path = dataset(tmp_path, series("tif", nt=1, tag="wi"))
+    with pytest.raises(imaris.ImarisError, match="does not run on Windows") as e:
+        conv_matlab(path, *AB, *LOCAL, "taskPerVolume", True)
+    assert e.value.identifier == "petakit5d:imaris:taskPerVolume"
+    assert not (Path(path) / "imaris").exists() and spy == []
+
+
+@pytest.mark.parametrize("kw", [{"local_worker_num": 2}, {"local_worker_num": "2"}])
+def test_local_workers_need_the_volume_tasks(tmp_path, fake_steps, spy, kw):
+    path = dataset(tmp_path, series("tif", nt=1, tag="lw"))
+    with pytest.raises(imaris.ImarisError, match="task_per_volume") as e:
+        convert(path, **kw)
+    assert e.value.identifier == "petakit5d:imaris:badValue" and spy == []
+
+
+@pytest.mark.parametrize("value", [1, 2, "two", [1, 2]])
+@pytest.mark.parametrize("more", [[], ["taskPerVolume", False]])
+def test_matlabs_call_ignores_local_workers_without_the_volume_tasks(
+    tmp_path, fake_steps, spy, value, more
+):
+    # (KeepUnmatched: MATLAB's wrapper has no such parameter)
+    path = dataset(tmp_path, series("tif", nt=1, tag="lw"))
+    conv_matlab(path, *AB, *LOCAL, "localWorkerNum", value, *more)
+    assert len(spy) == 1 and len(spy[0]["tasks"]) == 1 and "local_worker_num" not in spy[0]
+
+
+def test_the_command_line_reads_the_local_workers():
+    from petakit5d.params.registry import REGISTRY
+
+    spec = REGISTRY.find("XR_imaris_conversion_data_wrapper")
+    assert spec.bind_strings(["d", "localWorkerNum", "3"])["local_worker_num"] == 3
+
+
+@needs_piw
+@pytest.mark.cluster
+@pytest.mark.slow
+def test_volume_jobs_give_the_one_process_file():
+    import shutil
+    import uuid
+
+    scratch = os.environ.get("PETAKIT5D_TEST_SLURM_SCRATCH")
+    if not scratch or not os.path.isdir(scratch):
+        pytest.skip("PETAKIT5D_TEST_SLURM_SCRATCH names no folder")
+    root = Path(scratch) / f"pk5d_ims_test_{uuid.uuid4().hex[:12]}"
+    root.mkdir()
+    try:
+        path = dataset(root, series("zarr", layout="native", tag="cl"))
+        (root / "logs").mkdir()
+        a = convert(path, "zarr")
+        b = convert_volumes(
+            path,
+            "zarr",
+            parse_cluster=True,
+            master_compute=False,
+            cpus_per_task=1,
+            job_log_dir=str(root / "logs"),
+            config_file=os.environ["PETAKIT5D_TEST_SLURM_CONFIG"],
+        )
+        assert ims_bytes(a) == ims_bytes(b)
+        # (the volumes were converted by jobs: the master computes none)
+        logs = [f.read_text() for f in (root / "logs").rglob("job_*.out")]
+        assert sum(t.count(" done in ") for t in logs) >= 4, logs
+    finally:
+        shutil.rmtree(root, ignore_errors=True)
+
+
 def test_registration():
     from petakit5d.params.registry import REGISTRY
 
@@ -1360,6 +1902,10 @@ def test_registration():
     assert spec.python_name == "petakit5d.tools.imaris.imaris_conversion_dataset"
     assert spec.param("cpusPerTask").default == 24
     assert spec.param("processBlockSize").python_only
+    assert spec.param("taskPerVolume").python_only
+    assert spec.param("taskPerVolume").default is False
+    assert spec.param("localWorkerNum").python_only
+    assert spec.param("localWorkerNum").default == 1
     kw = spec.bind_matlab(
         [
             "d",

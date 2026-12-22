@@ -2386,14 +2386,16 @@ Convert each dataset to one Imaris file, ``<data path>/<result_dir_name>/<name>.
 | `blockSize` | `block_size` | par | size_yxz | `[64,64,64]` | `(64, 64, 64)` | `@isnumeric` | Size (z, y, x) of the blocks handed to the Imaris writer. |
 | `inputBbox` | `input_bbox` | par | bbox | `[]` | `None` | `@isnumeric` | Box (z0, y0, x0, z1, y1, x1) every input is cropped to (tiff or zarr). |
 | `converterPath` | `converter_path` | par |  | `''` | `''` | `@ischar` | MATLAB's converter binary: not used, must be empty. |
-| `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the datasets as Slurm jobs. |
+| `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the datasets (with taskPerVolume, their volumes) as Slurm jobs. |
 | `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | This process converts too. |
 | `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Folder of the job logs. |
-| `cpusPerTask` | `cpus_per_task` | par |  | `24` | `24` | `@isnumeric` | CPUs of a dataset's Slurm job. |
+| `cpusPerTask` | `cpus_per_task` | par |  | `24` | `24` | `@isnumeric` | CPUs of a Slurm job (a dataset's, or a volume's). |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the temporary names (empty: a new one). |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (accepted and ignored). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
 | `processBlockSize` | `process_block_size` | par |  | `[]` | `None` |  | Size (z, y, x) of the pieces of a time point held in memory (None: a whole time point; TIFF: along z only). (Python only) |
+| `taskPerVolume` | `task_per_volume` | par |  | `false` | `False` | `@islogical` | One task per time point and channel, all writing into the one file (uint8 and uint16; not on Windows). (Python only) |
+| `localWorkerNum` | `local_worker_num` | par |  | `1` | `1` |  | With taskPerVolume and without a cluster, convert up to this many volumes at once. (Python only) |
 
 ### `XR_loadConditionData3D` -> `petakit5d.detection.condition.load_condition_data`
 

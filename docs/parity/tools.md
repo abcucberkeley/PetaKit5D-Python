@@ -237,5 +237,12 @@ the port 6.24 s, the command line 6.44 s (medians), start-up 0.15 s: met. On the
 rounds (132 to 434 s against 127 to 184 s); not decided there.
 
 **Not compared:** the speed on macOS and Windows (CI runs the conversions there with the wheels from
-PyPI since 2026-12-02, 1.4.0's since 2026-12-10, for their results), and Parallel_Imaris_Writer's
-cluster steps (one job per time point and channel), which the port does not use yet.
+PyPI since 2026-12-02, 1.4.0's since 2026-12-10, for their results).
+
+**One task per volume** (`task_per_volume`, Python only, off by default; no MATLAB counterpart).
+The volumes are converted as separate tasks through Parallel_Imaris_Writer's cluster steps. For
+uint8 and uint16 data the file equals the one-process conversion's: every group, attribute,
+histogram and thumbnail, and every compressed chunk byte for byte; only the chunks' places in the
+file differ (`test_a_task_per_volume_gives_the_one_process_file`: TIFF, both zarr layouts, a box,
+three time points of two channels). single data, whose histograms and display range the cluster
+steps do not reproduce exactly, are refused, as are uint32 data and Windows.
