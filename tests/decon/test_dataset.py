@@ -1183,6 +1183,57 @@ def test_cluster_mode_sees_masks_other_nodes_just_made(
     )
 
 
+def refuse_task(monkeypatch, task_id: int) -> list[int]:
+    """Slurm refuses the job of one task for good, and takes the others (parity row J4); the list
+    of the times it was asked for"""
+    from petakit5d.jobs.refusals import JobRefusedError
+
+    real, asked = single.submit_single_job, []
+
+    def spy(task, job_id, tid, **kw):
+        if tid == task_id:
+            asked.append(tid)
+            raise JobRefusedError("Requested node configuration is not available")
+        return real(task, job_id, tid, **kw)
+
+    monkeypatch.setattr(single, "submit_single_job", spy)
+    return asked
+
+
+@POSIX
+@pytest.mark.parametrize("batch", [1, 2])
+def test_a_refused_file_does_not_end_the_call(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys, batch
+):
+    d = DS(tmp_path, n_t=3)
+    asked = refuse_task(monkeypatch, 3)
+    cluster(d, max_trial_num=2, task_batch_num=batch)
+    assert asked == [3], "the refused file was submitted again"
+    # (the two others: a job each, or one job and then a job each)
+    assert fake_slurm.call_count("sbatch") == (4 if batch == 1 else 3)
+    said = capsys.readouterr()
+    assert said.err.count("is given up") == 1 and d.fsns[2] in said.err
+    # (the fake jobs of the others make no results)
+    assert f"The deconvolution ends: 3 results not made: {', '.join(d.fsns)}" in said.out
+
+
+@POSIX
+def test_files_waiting_for_the_mask_of_a_refused_file_are_given_up(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys
+):
+    d = DS(tmp_path, n_t=2)
+    refuse_task(monkeypatch, 1)
+    monkeypatch.setattr(jfiles, "wait_for_files", lambda g, t: pauses.append(t) or endless(pauses))
+    cluster(d, edge_erosion=2, max_trial_num=2)
+    assert fake_slurm.call_count("sbatch") == 0
+    assert capsys.readouterr().err.count("is given up") == 2
+
+
+def endless(pauses) -> bool:
+    assert len(pauses) < 20, "the call still runs"
+    return False
+
+
 @POSIX
 def test_cluster_mode_waits_for_the_last_try(tmp_path, fake_slurm, monkeypatch):
     d = DS(tmp_path)

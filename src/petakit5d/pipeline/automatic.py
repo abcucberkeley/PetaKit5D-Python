@@ -871,6 +871,26 @@ class _State:
             else:
                 break
             self._new_files()
+        if self.parse_cluster:
+            self._report_not_made()
+
+    def _report_not_made(self) -> None:
+        """at the end of a run with jobs: the files' results not made (given up)"""
+        from petakit5d.core.paths import fileparts
+        from petakit5d.jobs import single
+
+        results = []
+        for f in range(len(self.fnames)):
+            name = f"{fileparts(self.fnames[f])[1]}{self.ext}"
+            fd = self.fd_inds[f]
+            if not self.done[f][0]:
+                results.append(f"{(self.dsr_paths if self.rotate else self.ds_paths)[fd]}{name}")
+        # (a volume's stitched result has the name of its first tile: named by its pattern)
+        left = {
+            self._stitch_pattern(f): None for f in range(len(self.fnames)) if not self.done[f][1]
+        }
+        results += [p for p in left if not _dir_names(p)]
+        single.report_not_made("The processing ends", results, self.job_error_fname)
 
     def _stitch_pattern(self, f: int) -> str:
         """the stitched result of a file's volume (a pattern for dir): the file's name up to its
@@ -1239,20 +1259,25 @@ class _State:
         from petakit5d.jobs import single
 
         if trials < self.max_trial:
-            return single.submit_single_job(
-                task_of(func_str),
-                job_id,
-                task_id,
-                job_log_dir=self.job_log_dir,
-                job_log_fname=self.job_log_fname,
-                job_error_fname=self.job_error_fname,
-                master_compute=bool(self.m["masterCompute"]),
-                cpus_per_task=_number(self.m["cpusPerTask"]),
-                mem_allocate=mem,
-                mcc_mode=self.mcc_mode,
-                config_file=self.m["configFile"],
-                output=output,
-            )
+            try:
+                return single.submit_single_job(
+                    task_of(func_str),
+                    job_id,
+                    task_id,
+                    job_log_dir=self.job_log_dir,
+                    job_log_fname=self.job_log_fname,
+                    job_error_fname=self.job_error_fname,
+                    master_compute=bool(self.m["masterCompute"]),
+                    cpus_per_task=_number(self.m["cpusPerTask"]),
+                    mem_allocate=mem,
+                    mcc_mode=self.mcc_mode,
+                    config_file=self.m["configFile"],
+                    output=output,
+                )
+            except single.JobRefusedError as err:
+                # (its tries are used up; the next round sees that it has no job)
+                single.give_up(err, output or f"the stitching of file {task_id}'s dataset")
+                return job_id, single.GONE, math.ceil(self.max_trial - trials)
         return job_id, single.check_single_job_status(job_id, task_id), 0
 
 

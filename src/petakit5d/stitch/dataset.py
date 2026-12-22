@@ -1806,23 +1806,29 @@ class _Loop:
         task_id = f % ARRAY_ID_MODULUS
         known = self._known_status(sub, last_file) if job_id > 0 else None
         if self.trials[sub] < self.max_trial:
-            job_id, job_status, submit_status = single.submit_single_job(
-                self._task(func_str),
-                job_id,
-                task_id,
-                job_log_dir=s["job_log_dir"],
-                job_log_fname=s["job_log_fname"],
-                job_error_fname=s["job_error_fname"],
-                master_compute=master_compute_f,
-                cpus_per_task=cpus,
-                last_file=last_file,
-                mem_allocate=mem,
-                mcc_mode=s["mcc_mode"],
-                config_file=s["config_file"],
-                nice=self.nice,
-                known_status=known,
-                output=save_fname,
-            )
+            try:
+                job_id, job_status, submit_status = single.submit_single_job(
+                    self._task(func_str),
+                    job_id,
+                    task_id,
+                    job_log_dir=s["job_log_dir"],
+                    job_log_fname=s["job_log_fname"],
+                    job_error_fname=s["job_error_fname"],
+                    master_compute=master_compute_f,
+                    cpus_per_task=cpus,
+                    last_file=last_file,
+                    mem_allocate=mem,
+                    mcc_mode=s["mcc_mode"],
+                    config_file=s["config_file"],
+                    nice=self.nice,
+                    known_status=known,
+                    output=save_fname,
+                    caller_computes=bool(master_compute_f),
+                )
+            except single.JobRefusedError as err:
+                single.give_up(err, save_fname)
+                self.trials[sub], self.active[sub] = self.max_trial, False
+                return False
         else:
             # the last try: only whether its job (or a task runner of another job that took
             # its task) is still there

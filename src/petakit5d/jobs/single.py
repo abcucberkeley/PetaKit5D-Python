@@ -55,6 +55,18 @@ from typing import Any
 
 from petakit5d.jobs.config import default_python_launch_str
 from petakit5d.jobs.files import join_path, slash_path
+from petakit5d.jobs.refusals import (
+    HELD_LIMIT,
+    HELD_PAUSE,
+    REFUSAL_PAUSE,
+    REFUSED,
+    JobRefusedError,
+    PendingWatch,
+    Refusals,
+    SlurmSubmitError,
+    forget_accepted,
+    options_text,
+)
 from petakit5d.jobs.shapes import ARRAY_ID_MODULUS, TIME_FORMAT_SINGLE, time_str
 from petakit5d.jobs.slurm import (
     GONE,
@@ -63,6 +75,7 @@ from petakit5d.jobs.slurm import (
     Slurm,
     check_slurm_cluster,
     job_key,
+    pending_reasons,
     split_options,
 )
 from petakit5d.jobs.tasks import CALL_FILE, CALL_FORMAT, CALL_VERSION, describe, task_record
@@ -253,6 +266,9 @@ MATLAB_ONLY_PARAMS: tuple[Param, ...] = (
 _BY_PYTHON = {p.python: p for p in SINGLE_JOB_PARAMS + MATLAB_ONLY_PARAMS}
 
 
+_clock = time.monotonic  # (replaceable in tests)
+
+
 # --- the session ---------------------------------------------------------------------------
 
 
@@ -273,6 +289,9 @@ class _Session:
         self.n_folders = 0  # folders made (plain and pools; mark/end count them)
         self.folders: dict[str, TaskFolder] = {}  # plain folders by parent folder
         self.pid = os.getpid()
+        # the options of jobs that Slurm refused
+        self.refusals = Refusals()
+        self.pending = PendingWatch()
 
     def new_folder_index(self) -> tuple[str, int]:
         """the session id and the index of a new folder"""
@@ -294,6 +313,7 @@ def reset() -> None:
     """forget this process's single jobs: the Slurm check, the kinds, the folders and pools
     (MATLAB: clear generic_single_job_submit_wrapper task_runner_run single_job_pools)"""
     _SESSION.reset()
+    forget_accepted()
     pools = sys.modules.get("petakit5d.jobs.pools")
     if pools is not None:
         pools.reset()
@@ -336,6 +356,12 @@ def end(mark: int) -> None:
     folders made after mark take no more tasks (a later task makes a new one), and this process
     leaves them (see the module docstring); a folder a job still in the queue has stays until
     that job ends"""
+    # (a later call tries options that Slurm refused again: they may have been put right)
+    _SESSION.refusals = Refusals()
+    _SESSION.pending = PendingWatch()
+    alt = sys.modules.get("petakit5d.jobs.alternatives")
+    if alt is not None:
+        alt.forget_refusals()
     ended = [f for f in _SESSION.folders.values() if f.index > mark]
     for f in ended:
         _SESSION.folders.pop(f.parent, None)
@@ -651,8 +677,17 @@ def _status_of(job_id: int, array_id: int, known: int | None) -> int:
     answer: running, as MATLAB's check_slurm_job_status)"""
     if known is not None:
         return int(known)
-    st = _slurm().job_status(job_id, array_id)
+    slurm = _slurm()
+    st = slurm.job_status(job_id, array_id)
+    if st is not None:
+        _watch_pending([job_key(job_id, array_id)], slurm.reasons)
     return RUNNING if st is None else st
+
+
+def _watch_pending(asked: Sequence[str], reasons: Mapping[str, str]) -> None:
+    warning = _SESSION.pending.look(asked, reasons, _clock())
+    if warning:
+        print(warning, file=sys.stderr)
 
 
 def _pools() -> Any:
@@ -705,6 +740,7 @@ def submit_single_job(
     mcc_master_str: Any = "",
     known_status: int | None = None,
     output: str | Sequence[str] | None = None,
+    caller_computes: bool = False,
 ) -> tuple[int, int, int]:
     """Submits a task as a Slurm job of its own unless its job is pending or running
     (generic_single_job_submit_wrapper); returns (job_id, job_status, submit_status).
@@ -731,6 +767,15 @@ def submit_single_job(
                    submit_status 0). A job writes its result before it leaves the queue, so
                    this closes the window in which a caller that looked for the result before
                    the job ended submits a finished task again (MATLAB's callers have it).
+    caller_computes : the caller runs the tasks left itself, one after another (it calls with
+                   last_file for them)
+
+    A job that Slurm refuses for a reason that can't pass by itself (``jobs.refusals``) is tried
+    three times over a minute (calls in between submit nothing), then at the other places of
+    SlurmAlternatives. Then, with caller_computes or if Slurm took such jobs before, it is asked
+    again every 10 minutes (for up to 2 hours without caller_computes). A job given up raises
+    JobRefusedError if Slurm took a job of this call: the caller gives up the task and goes on. If
+    Slurm took none, the SlurmSubmitError ends the caller's loop, which MATLAB's runs for ever.
     """
     del mcc_mode, matlab_launch_str, mcr_cache_root, mcr_param, mcc_master_str
     given = dict(locals())
@@ -787,6 +832,7 @@ def submit_single_job(
     job_status = GONE
     submit_status = 0
     trial = 0
+    gave_up: tuple | None = None
     while submit_status == 0 and trial < max_trial:
         array_id = int(task_id) % ARRAY_ID_MODULUS
         # (a task without a job yet: squeue could only say so)
@@ -845,8 +891,29 @@ def submit_single_job(
         if not places_made and s["slurm_alternatives"] not in (None, [], {}):
             places = _single_job_places(s, main_param, cpus, time_option)
             places_made = True
-        if places is not None:
-            k, cpus, param, constraint, time_option = places.choose()
+        # (a job like this one that Slurm refused: not tried in every round, or given up)
+        refusals = _SESSION.refusals
+        now = _clock()
+        while True:
+            if places is not None:
+                k, cpus, param, constraint, time_option = places.choose()
+            options = (int(cpus), param, constraint, time_option)
+            message = refusals.given_up(options, array_id, now)
+            if places is None or (message is None and not refusals.held(options, array_id, now)):
+                break
+            # (refused there with jobs of another size: this one goes to another place too)
+            if not places.refused(k, message is None):
+                if message is not None:
+                    # (none is left: one that took such jobs before is asked on, if any)
+                    k, cpus, param, constraint, time_option = places.choose()
+                    options = (int(cpus), param, constraint, time_option)
+                    message = refusals.given_up(options, array_id, now)
+                break
+        if message is not None and not caller_computes:
+            gave_up = options
+            break
+        if refusals.waits(options, array_id, now):
+            break
 
         # the metrics folder of this process's single jobs ('' without metrics)
         run_dir = ""
@@ -916,6 +983,7 @@ def submit_single_job(
         if r.submitted:
             job_id = int(r.job_id)
             submit_status = 1
+            refusals.accepted(options, array_id)
             if places is not None:
                 places.submitted(job_id, array_id, k)
             if pool_task is not None:
@@ -940,13 +1008,85 @@ def submit_single_job(
                     },
                 )
         else:
+            now = _clock()
+            refusal = refusals.failed(options, array_id, r.result, now, caller_computes)
+            if refusal.held:
+                elsewhere = places is not None and places.refused(k, not refusal.given_up)
+                if refusal.given_up and not elsewhere:
+                    # (with other places the next call decides: one may have taken such jobs)
+                    gave_up = options if places is None else None
+                elif refusal.first:
+                    _warn_held(options, elsewhere, caller_computes)
+                break
+            if refusal.kind == REFUSED:
+                print(f"Slurm refuses the job; it is tried again in {REFUSAL_PAUSE:.0f} s.")
+                break
             print("Job submission failed, try again!")
+            warning = refusals.warning(options, r.result, now)
+            if warning:
+                print(warning, file=sys.stderr)
         trial += 1
 
     # a pool task whose job couldn't be submitted: taken back (the caller submits it again)
     if submit_status == 0 and pool_task is not None:
         pools.job(key, None, None)
+    if gave_up is not None:
+        raise _submit_error(gave_up, array_id, s["config_file"])
     return job_id, job_status, submit_status
+
+
+def _warn_held(options: tuple, elsewhere: bool, caller_computes: bool) -> None:
+    """Slurm has refused jobs with these options for a minute"""
+    again = f"Slurm is asked again every {HELD_PAUSE / 60:.0f} minutes"
+    if elsewhere:
+        then = "Their jobs go to another place."
+    elif caller_computes:
+        then = f"This process computes their tasks itself, one at a time; {again}."
+    else:
+        then = f"It took such jobs before: {again}, for up to {HELD_LIMIT / 3600:.0f} hours."
+    text = f"Warning: Slurm refuses jobs with these options: {options_text(options)}. {then}"
+    print(text, file=sys.stderr)
+
+
+def _submit_error(options: tuple, array_id: int, config_file: str) -> SlurmSubmitError:
+    refusals = _SESSION.refusals
+    message = refusals.given_up(options, array_id, _clock()) or ""
+    text = (
+        f'Slurm refuses a job, and this doesn\'t pass by itself. sbatch says: "{message}". The '
+        f"job's options: {options_text(options)}"
+        + (f" (config file {config_file})" if config_file else "")
+        + ". "
+    )
+    if refusals.accepted_any:
+        return JobRefusedError(
+            text + "Correct them, and wait for the jobs that still run before you start again: a "
+            "new run would do their files a second time. Finished results are kept."
+        )
+    return SlurmSubmitError(text + "Correct them and run it again; finished results are kept.")
+
+
+def report_not_made(ends: str, results: Sequence[str], job_error_fname: str | None) -> None:
+    """at the end of a call: the results that are not there (those of files given up), and where
+    the errors of failed jobs are"""
+    from petakit5d.core.paths import fileparts
+    from petakit5d.jobs.files import batch_file_exist
+
+    there = batch_file_exist(list(results)) if results else []
+    names = [fileparts(r)[1] for r, t in zip(results, there, strict=True) if not t]
+    if not names:
+        return
+    more = f" and {len(names) - 20} more" if len(names) > 20 else ""
+    print(
+        f"{ends}: {len(names)} result{'s' if len(names) > 1 else ''} not made: "
+        f"{', '.join(names[:20])}{more}"
+    )
+    logs = fileparts(job_error_fname or DEFAULT_JOB_ERROR_FNAME)[0]
+    print(f"    The errors of failed jobs are in the job logs (.err): {logs}", flush=True)
+
+
+def give_up(error: SlurmSubmitError, what: str) -> None:
+    """a caller's warning for a file whose job Slurm refuses for good, while the call goes on"""
+    print(f"Warning: {what} is given up. {error}", file=sys.stderr)
 
 
 def _outputs_exist(output: str | Sequence[str]) -> bool:
@@ -1040,6 +1180,7 @@ def job_states(
             states = None
         else:
             states = {}
+            _watch_pending(part, pending_reasons(r.stdout))
             wanted = set(part)
             # (the header first; a job is running if a line of it says R, as MATLAB's check
             # looks for ' R ' in the output of its one job)
@@ -1127,10 +1268,14 @@ class SingleJobs:
         known = self._take_known(i)
         submit_status = 0
         if self.trials[i] < self.max_trial_num:
-            job_id, job_status, submit_status = submit_single_job(
-                task, self.job_ids[i], tid, known_status=known, **params
-            )
-            self.job_ids[i] = job_id
+            try:
+                job_id, job_status, submit_status = submit_single_job(
+                    task, self.job_ids[i], tid, known_status=known, **params
+                )
+                self.job_ids[i] = job_id
+            except JobRefusedError as err:
+                give_up(err, f"task {tid}")
+                self.trials[i], job_status = self.max_trial_num, GONE
         else:
             job_status = check_single_job_status(self.job_ids[i], tid, known_status=known)
         self.trials[i] += submit_status

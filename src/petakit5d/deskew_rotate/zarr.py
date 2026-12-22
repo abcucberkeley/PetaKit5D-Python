@@ -966,7 +966,7 @@ def deskew_rotate_zarr(
     from petakit5d.io import create_zarr, get_image_dtype, get_image_size, get_zarr_info
     from petakit5d.jobs import framework, writers
     from petakit5d.jobs.publish import keep_other_result, publish_result, remove_path
-    from petakit5d.jobs.slurm import check_slurm_cluster
+    from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
     from petakit5d.jobs.tasks import Task
     from petakit5d.tools.mip import mip_zarr, mip_zarr_batch_size
 
@@ -1203,7 +1203,11 @@ def deskew_rotate_zarr(
                 uuid=uuid,
             )
         if not all(done):
-            raise DeskewRotateZarrError("Some blocks are not finished!")
+            message = "Some blocks are not finished!"
+            if parse_cluster:
+                cfg = gpu_config_file if gpu_job else config_file
+                message += " " + job_logs_text(data_path, job_log_dir, cfg, gpu_job)
+            raise DeskewRotateZarrError(message)
 
         # another writer may have published the result: keep it and its MIPs (the same
         # result), and remove this one's temporary result, which can be incomplete

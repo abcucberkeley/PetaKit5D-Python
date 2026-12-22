@@ -283,6 +283,25 @@ def test_large_file_with_failed_blocks_is_not_published(tmp_path, framework_spy)
     assert len(framework_spy.calls) == 2, "two rounds of tries"
 
 
+@pytest.mark.parametrize("gpu_job", [False, True])
+def test_failed_blocks_error_names_the_job_logs(tmp_path, framework_spy, monkeypatch, gpu_job):
+    from petakit5d.jobs import slurm
+
+    fn, _ = write_input(tmp_path)
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    monkeypatch.setattr(
+        slurm, "check_slurm_cluster", lambda *a, **k: slurm.SlurmCheck(True, "", "", str(logs))
+    )
+    framework_spy.done = False
+    kw = {**KW, "parse_cluster": True, "gpu_job": gpu_job, "job_log_dir": str(logs)}
+    with pytest.raises(dz.DeskewRotateZarrError) as err:
+        dz.deskew_rotate_zarr(fn, PX, DZ, save_mip=False, **kw)
+    kind = "GPU jobs" if gpu_job else "jobs"
+    said = f"Some blocks are not finished! The logs of their {kind} are in {logs}."
+    assert str(err.value).replace("\\", "/") == said.replace("\\", "/")
+
+
 def test_large_file_keeps_a_result_another_writer_published(tmp_path, framework_spy):
     fn, _ = write_input(tmp_path)
     dsr = str(tmp_path / "DSR" / f"{FSN}.zarr")

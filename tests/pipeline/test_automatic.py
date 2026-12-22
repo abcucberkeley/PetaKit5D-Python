@@ -507,6 +507,39 @@ def wait_pauses(pauses, n: int) -> None:
     assert pauses == [1.0] * n, pauses
 
 
+def refuse_task(monkeypatch, task_id: int) -> list[int]:
+    """Slurm refuses the job of one task for good, and takes the others (parity row J4); the list
+    of the times it was asked for"""
+    from petakit5d.jobs.refusals import JobRefusedError
+
+    real, asked = single.submit_single_job, []
+
+    def spy(task, job_id, tid, **kw):
+        if tid == task_id:
+            asked.append(tid)
+            raise JobRefusedError("Requested node configuration is not available")
+        return real(task, job_id, tid, **kw)
+
+    monkeypatch.setattr(single, "submit_single_job", spy)
+    return asked
+
+
+@POSIX
+def test_a_refused_file_does_not_end_the_pipeline(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys
+):
+    fns = small_tiles(tmp_path / "data", 3)
+    asked = refuse_task(monkeypatch, 2)
+    cluster(dp(tmp_path / "data"), tmp_path / "logs", max_trial_num=2)
+    assert asked == [2], "the refused file was submitted again"
+    assert fake_slurm.call_count("sbatch") == 4
+    said = capsys.readouterr()
+    assert said.err.count("is given up") == 1 and Path(dsr_of(fns[1])).name in said.err
+    # (the fake jobs of the others make no results)
+    names = ", ".join(Path(f).stem for f in fns)
+    assert f"The processing ends: 3 results not made: {names}" in said.out
+
+
 @POSIX
 def test_cluster_mode_wait_grows_with_unfinished_files(tmp_path, fake_slurm, monkeypatch):
     """(clusterModeWaitGrowsWithUnfinishedFiles) 0.3 s per unfinished file, for their results"""

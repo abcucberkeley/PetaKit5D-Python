@@ -547,6 +547,65 @@ def test_master_does_not_stitch_a_volume_whose_job_runs(tmp_path, fake_slurm, pa
     assert "Scan_Iter_0001" in frames.calls[0]["result_path"]
 
 
+def refuse_task(monkeypatch, task_id: int) -> list[int]:
+    """Slurm refuses the job of one task for good, and takes the others (parity row J4); the list
+    of the times it was asked for"""
+    from petakit5d.jobs.refusals import JobRefusedError
+
+    real, asked = single.submit_single_job, []
+
+    def spy(task, job_id, tid, **kw):
+        if tid == task_id:
+            asked.append(tid)
+            raise JobRefusedError("Requested node configuration is not available")
+        return real(task, job_id, tid, **kw)
+
+    monkeypatch.setattr(single, "submit_single_job", spy)
+    return asked
+
+
+@POSIX
+def test_a_refused_volume_does_not_end_the_call(
+    tmp_path, fake_slurm, pauses, frames, monkeypatch, capsys
+):
+    data, csv, res = two_volumes(tmp_path)
+    asked = refuse_task(monkeypatch, 1)
+    fake_slurm.set_job_states("1000_2", ["R", "done"], res[1:])
+    cluster(data, csv, tmp_path / "logs", master_compute=False, xcorr_mode="all")
+    assert asked == [1] and fake_slurm.call_count("sbatch") == 1
+    assert capsys.readouterr().err.count("is given up") == 1
+
+
+@POSIX
+@pytest.mark.parametrize("master", [False, True])
+def test_volumes_whose_jobs_slurm_refuses(
+    tmp_path, fake_slurm, pauses, frames, monkeypatch, master
+):
+    """(Python only, parity row J4) jobs refused for good end the call, or its master stitches
+    the volumes; MATLAB submits them for ever"""
+    from itertools import count
+
+    from petakit5d.jobs import single
+    from petakit5d.jobs.refusals import SlurmSubmitError
+
+    data, csv, _ = two_volumes(tmp_path)
+    single.reset()
+    ticks = count(0, 40)
+    monkeypatch.setattr(single, "_clock", lambda: next(ticks))
+    fake_slurm.fail(
+        "sbatch", "sbatch: error: Batch job submission failed: Invalid qos specification"
+    )
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    kw = {"master_compute": master, "xcorr_mode": "all"}
+    if master:
+        cluster(data, csv, tmp_path / "logs", **kw)
+        assert len(frames.calls) == 2
+        return
+    with pytest.raises(SlurmSubmitError, match="Invalid qos specification"):
+        cluster(data, csv, tmp_path / "logs", **kw)
+    assert frames.calls == []
+
+
 @POSIX
 def test_master_in_a_job_stitches_no_volume_that_does_not_fit_it(
     tmp_path, fake_slurm, pauses, frames, monkeypatch

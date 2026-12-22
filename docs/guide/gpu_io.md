@@ -81,7 +81,8 @@ option.
   With less free memory the parts get smaller, then there is one write at a time, then the next
   batch is no longer read ahead; a smaller `batch_size` needs less.
 - **On a cluster** the blocks are GPU jobs with `gpu_config_file` ([cluster.md](cluster.md#gpu-jobs));
-  the file's own job then computes none of them.
+  the file's own job then computes none of them, unless that config file sets `masterCompute` to
+  true and the job has a usable GPU.
 
 The kernel can be used alone on a volume that is in GPU memory already:
 `petakit5d.kernels.deskew_gpu.SkewedWarp`.

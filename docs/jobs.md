@@ -155,6 +155,31 @@ call folder in `tmp_dir` or the job log folder, and then goes round by round, in
   30 s. At the end the call also cancels the jobs `squeue --me` lists with the comment of a
   batch that had such a submission, including one Slurm listed only after the window (which
   ran the batch a second time; MATLAB left it in the queue);
+- a submission that Slurm refuses is not a try either (as in MATLAB). `jobs.refusals` tells from
+  sbatch's message whether that can pass by itself. A submit limit, a busy controller or a
+  partition that is down for now is waited for, round after round. A wrong partition, account, QOS,
+  GRES or feature, a configuration no node has or a time limit over the partition's is tried three
+  times, 30 s apart, with no other batch of the same options submitted meanwhile. Then the jobs go
+  to the other places of `SlurmAlternatives`, if there are any. Without one it depends:
+  - a process that computes tasks itself (`master_compute`, or a waiting job whose blocks fit it)
+    computes them, one batch at a time, and asks Slurm again every 10 minutes, for as long as it
+    takes;
+  - if Slurm took such jobs from this process before (the same partition, account, QOS and
+    reservation; for a refused size or time, the same options), it is asked again every 10 minutes,
+    for up to 2 hours: a controller that restarted while it couldn't look up users can refuse a good
+    account for up to an hour, and a group for 10 minutes;
+  - else, and after the 2 hours, the call submits its other batches, waits for its running jobs and
+    ends with `SlurmSubmitError`, which quotes sbatch's message and the options.
+
+  Any other message is waited for, with one warning after 10 minutes. MATLAB submits for ever (parity
+  row J4). Single jobs (`jobs.single`) do the same, but a file whose job is given up doesn't end
+  the call: its tries are used up, with a warning, and the other files go on. Only a call from
+  which Slurm took no job at all ends with the error;
+- a job that Slurm takes and may never start (some clusters take what no node or limit allows:
+  `EnforcePartLimits=NO`) is waited for, as in MATLAB. A job pending for 10 minutes with the same
+  reason that doesn't pass by itself (`PartitionConfig`, `BadConstraints`, a limit per job,
+  `InvalidAccount`, `JobHeldAdmin`, ...; read from the same `squeue`) gives one warning per reason
+  and call;
 - the master runs its batch with `run_batch_in_process(..., mode="master")` (or in slots in
   slot mode), after `min(max(30, t1 / 2), 180)` s when no job pends;
 - a pause of `query_interval` minus the round's time (doubled when all jobs pend and the

@@ -67,6 +67,15 @@ _PENDING_FIELDS = "JobArrayID:|,Partition:|,QOS:|,NumCPUs:|,tres-alloc:|,Reason:
 _ACCOUNTING_FIELDS = ("JobIDRaw", "Submit", "Start", "End", "State")
 
 
+_REASON = re.compile(r"^\s*(\d+(?:_\d+)?)\s.*\sPD\s.*\((\w+)[^()]*\)\s*$")
+
+
+def pending_reasons(output: str) -> dict[str, str]:
+    """{job key: reason} of the pending jobs in squeue's default output"""
+    found = (_REASON.match(line) for line in output.splitlines())
+    return {m.group(1): m.group(2) for m in found if m is not None}
+
+
 def job_key(job_id: int | str, array_id: int | str | None = None) -> str:
     """'<job>_<array task>', or '<job>' without an array task"""
     if array_id is None or array_id == "":
@@ -176,6 +185,8 @@ class Slurm:
         self.query_timeout = QUERY_TIMEOUT if query_timeout is None else query_timeout
         self.submit_timeout = SUBMIT_TIMEOUT if submit_timeout is None else submit_timeout
         self.env = dict(env) if env is not None else None
+        # the pending jobs' reasons in the last batch_status or job_status
+        self.reasons: dict[str, str] = {}
 
     # running a command
 
@@ -301,6 +312,7 @@ class Slurm:
                 keys.append(job_key(jid, array_ids[i]))
         order = sorted({k for k in keys if k is not None}, key=_key_order)
         found: dict[str, int | None] = {}
+        self.reasons = {}
         for b in range(0, len(order), QUERY_BATCH):
             batch = order[b : b + QUERY_BATCH]
             states = self._squeue_default(batch)
@@ -318,6 +330,7 @@ class Slurm:
             return {}
         if not r.ok:
             return None
+        self.reasons.update(pending_reasons(r.output))
         lines = r.output.strip().split("\n")[1:]  # (MATLAB drops the first line: the header)
         states: dict[str, int] = {}
         wanted = set(keys)
@@ -335,6 +348,7 @@ class Slurm:
         key = job_key(job_id, array_id)
         r = self.run(["squeue", "-j", key])
         out = r.output
+        self.reasons = pending_reasons(out)
         if key in out and _INVALID_ID not in out:
             return RUNNING if " R " in out else PENDING
         if _INVALID_ID in out or r.ok:
@@ -522,6 +536,20 @@ def check_slurm_cluster(
     folder = _dir_folder(job_log_dir)
     out, err = job_log_names(folder)
     return SlurmCheck(True, out, err, folder)
+
+
+def job_logs_text(
+    data_path: str, job_log_dir: str | None, config_file: str | None, gpu_job: bool
+) -> str:
+    """for a step's error about blocks its jobs didn't make: where the logs of these jobs are (the
+    folder run_tasks used, see check_slurm_cluster), and whether they were GPU jobs"""
+    from petakit5d.jobs.config import cluster_config_value
+
+    folder = cluster_config_value(config_file, "jobLogDir", job_log_dir) or "../job_logs"
+    if not os.path.isdir(folder):
+        folder = f"{data_path}/job_logs"
+    kind = "GPU jobs" if gpu_job else "jobs"
+    return f"The logs of their {kind} are in {_dir_folder(folder)}."
 
 
 def _dir_folder(path: str) -> str:

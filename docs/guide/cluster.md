@@ -99,6 +99,19 @@ Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the 
   (the port's slot manager replaces GNU parallel; `BashLaunchStr` still runs first). A process
   that computes tasks itself runs at most as many at once as its memory holds, where that is
   known.
+- **If Slurm refuses the jobs** for a reason that doesn't pass by itself (a wrong partition,
+  account or QOS, more CPUs than a node has, a time limit over the partition's), the run ends after
+  three tries over a minute, with `sbatch`'s message and the options; finished results are kept. If
+  Slurm took such jobs of the run before, it is asked again every 10 minutes for up to 2 hours,
+  since a restarted controller can refuse a good account for up to an hour. Where each file has a
+  job of its own (deconvolution, stitching, the live pipeline), a file whose job is refused is
+  given up with a warning and the others go on; wait for the running jobs before you start again.
+  With `masterCompute` the block and task calls and the stitching compute the tasks themselves
+  meanwhile, one at a time; the deconvolution with a job per file and the live pipeline don't.
+  Limits that pass, such as the number of jobs you may submit, are waited for.
+- **If a job may never start:** some clusters accept a job that no node can hold and leave it
+  pending. After 10 minutes with such a reason (`squeue` shows e.g. `PartitionConfig`) there is one
+  warning; the run waits for the job.
 - **`jobTimeLimit`** (hours), **`maxJobNum`**, **`SlurmConstraint`**, **`nice`**: as in MATLAB.
 - **`coordinatorCompute`** (optional, default `true`): the job of a large volume submits jobs for
   its blocks and waits for them, and computes blocks itself meanwhile, also when `masterCompute`
@@ -108,8 +121,9 @@ Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the 
   The port's jobs go on without their block jobs if the blocks fit their memory; a block tried
   again with doubled memory, a volume larger than the dataset's first, a large tile's distance
   map, or a job whose memory can't be read may not, and then the job only waits. GPU blocks are
-  left to their jobs unless the GPU config file sets `masterCompute` to true. `false` gives jobs
-  that only wait, also with `masterCompute` on ([jobs.md](../jobs.md), "Jobs that wait for jobs").
+  left to their jobs unless the GPU config file sets `masterCompute` to true (for the large-file
+  deskew/rotation the job also needs a usable GPU). `false` gives jobs that only wait, also with
+  `masterCompute` on ([jobs.md](../jobs.md), "Jobs that wait for jobs").
 - **`SlurmAlternatives`**: other partitions to place jobs on, in order of preference
   ([jobs.md](../jobs.md), "Jobs on more than one place").
 - **Ignored keys:** `MatlabLaunchStr`, `MCRParam`, `MCCMasterStr`, `MCRCacheRoot` and `mccMode`

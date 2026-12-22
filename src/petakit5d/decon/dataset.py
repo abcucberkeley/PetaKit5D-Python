@@ -70,6 +70,7 @@ import math
 import os
 import re
 import shutil
+import sys
 import time
 import warnings
 from collections.abc import Sequence
@@ -819,6 +820,7 @@ class _Loop:
         self.job_task_ids = [0] * n_files
         self.active = [False] * n_files
         self.other_writer = [False] * n_files
+        self.refused = [False] * n_files  # given up, since Slurm refuses their jobs
 
     def settled(self) -> bool:
         return all(
@@ -914,6 +916,9 @@ class _Loop:
                     elif not self.done[f]:
                         erode_mask = mask_fn
                         if not F.batch_file_exist([erode_mask])[0]:
+                            if self.refused[s["ftp_inds"][fd]]:
+                                self._give_up(f, f"{result} (its mask {mask_fn} is not made)")
+                                continue
                             awaited.append(erode_mask)
                             continue
                         from petakit5d.io import get_image_size
@@ -1003,6 +1008,15 @@ class _Loop:
                 )
         if all(self.done):
             print(f"All output files ({self.n} / {self.n}) are finished!\n", flush=True)
+        elif self.cluster:
+            from petakit5d.jobs.single import report_not_made
+
+            left = [i for i in range(self.n) if not self.done[i]]
+            results = [
+                f"{s['decon_paths'][s['fd_inds'][i]]}/{fileparts(s['fnames'][i])[1]}{out_ext}"
+                for i in left
+            ]
+            report_not_made("The deconvolution ends", results, s["job_error_fname"])
 
     def _func_str(self, s, f, frame, decon_path, erode_mask, save_mask) -> str:
         fd = s["fd_inds"][f]
@@ -1084,6 +1098,18 @@ class _Loop:
             "config_file": cfg,
         }
 
+    def _give_up(self, f: int, output: str, err: Exception | None = None) -> None:
+        """a file whose job Slurm refuses for good, or whose mask such a file would make"""
+        from petakit5d.jobs import single
+
+        if err is not None:
+            single.give_up(err, output)
+        else:
+            print(f"Warning: {output} is given up.", file=sys.stderr)
+        self.refused[f] = True
+        self.trials[f] = max(self.trials[f], math.ceil(self.max_trial))
+        self.active[f] = False
+
     # -- cluster jobs ------------------------------------------------------------------------
     def _job_params(self, s: dict[str, Any], c: dict[str, Any]) -> dict[str, Any]:
         return {
@@ -1128,15 +1154,20 @@ class _Loop:
                 known = states.get((self.job_ids[f], self.job_task_ids[f]))
                 submit_status = 0
                 if self.trials[f] < self.max_trial:
-                    job_id, job_status, submit_status = single.submit_single_job(
-                        frame_task(c["func_str"]),
-                        self.job_ids[f],
-                        c["task_id"],
-                        nice=nice,
-                        known_status=known,
-                        output=f"{c['decon_path']}/{c['out_name']}",
-                        **self._job_params(s, c),
-                    )
+                    output = f"{c['decon_path']}/{c['out_name']}"
+                    try:
+                        job_id, job_status, submit_status = single.submit_single_job(
+                            frame_task(c["func_str"]),
+                            self.job_ids[f],
+                            c["task_id"],
+                            nice=nice,
+                            known_status=known,
+                            output=output,
+                            **self._job_params(s, c),
+                        )
+                    except single.JobRefusedError as err:
+                        self._give_up(f, output, err)
+                        continue
                 else:
                     # the last try: only whether its job (or a task runner of another job that
                     # took its task) is still there
@@ -1206,13 +1237,19 @@ class _Loop:
                     func_str = f"{FRAME_NAME}({{{frames}}}{param_strs[bpos[0]]}"
                 first = bfs[0]
                 # (a file submitted again runs as before, without task runners)
-                job_id, _, submit_status = single.submit_single_job(
-                    frame_task(func_str),
-                    -1,
-                    first["task_id"],
-                    task_runner=not retry[bpos[0]],
-                    **{**self._job_params(s, first), "mem_allocate": max(c["mem"] for c in bfs)},
-                )
+                params = {**self._job_params(s, first), "mem_allocate": max(c["mem"] for c in bfs)}
+                try:
+                    job_id, _, submit_status = single.submit_single_job(
+                        frame_task(func_str),
+                        -1,
+                        first["task_id"],
+                        task_runner=not retry[bpos[0]],
+                        **params,
+                    )
+                except single.JobRefusedError as err:
+                    for c in bfs:
+                        self._give_up(c["f"], f"{c['decon_path']}/{c['out_name']}", err)
+                    continue
                 for c in bfs:
                     self.job_ids[c["f"]] = job_id
                     self.job_task_ids[c["f"]] = first["task_id"]

@@ -1226,6 +1226,18 @@ def test_large_file_in_place_blocks_log_to_the_callers_job_log_dir(tmp_path, fra
     assert len(framework_spy.calls) == 2
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
+def test_large_file_in_place_error_names_the_job_logs(tmp_path, framework_spy, fake_slurm):
+    d, fns, psf = dataset(tmp_path, zarr=True)
+    logs = str(tmp_path / "caller_logs")
+    os.makedirs(logs)
+    kw = {**IN_PLACE, "parse_cluster": True, "job_log_dir": logs}
+    with pytest.raises(L.DeconLargeError) as err:
+        run_frame(fns[0], d + "large", psf, **kw)
+    said = f"The decon of some chunks are missing! The logs of their jobs are in {logs}."
+    assert str(err.value) == said
+
+
 @pytest.mark.parametrize(
     "gpu_job, master_compute, config, cpus, want",
     [

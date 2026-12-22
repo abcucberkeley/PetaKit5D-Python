@@ -30,7 +30,12 @@ What differs from MATLAB, on purpose:
   nothing. At the end the jobs listed with the comment of such a batch are cancelled too, also
   one Slurm listed only after the window (MATLAB left it in the queue).
 - A refused submission is tried again in the next round, not at once with the tasks saved to a
-  file (the wrap no longer holds the tasks, which was why MATLAB retried that way).
+  file (the wrap no longer holds the tasks, which was why MATLAB retried that way). A refusal
+  that can't pass by itself (a wrong partition, a configuration no node has; ``jobs.refusals``)
+  is tried three times over a minute, then the other places of SlurmAlternatives. After that a
+  master that computes does the tasks and Slurm is asked again every 10 minutes; else, if Slurm
+  took such jobs before, it is asked again for up to 2 hours; else, or then, the call ends with
+  SlurmSubmitError once its other jobs have ended (MATLAB submits for ever; parity row J4).
 - The call's jobs are cancelled also when the loop ends with an exception, and on SIGTERM
   (the master then exits with status 143); MATLAB left them in the queue.
 - In-job slots give GPU slot k the k-th device of the job's CUDA_VISIBLE_DEVICES, and a job
@@ -64,6 +69,16 @@ from typing import Any
 from petakit5d.jobs import framework
 from petakit5d.jobs.config import default_python_launch_str
 from petakit5d.jobs.files import batch_file_exist, exist, fileparts
+from petakit5d.jobs.refusals import (
+    HELD_LIMIT,
+    HELD_PAUSE,
+    REFUSAL_PAUSE,
+    REFUSED,
+    PendingWatch,
+    Refusals,
+    SlurmSubmitError,
+    options_text,
+)
 from petakit5d.jobs.shapes import (
     ARRAY_ID_MODULUS,
     TIME_FORMAT_BATCH,
@@ -72,7 +87,15 @@ from petakit5d.jobs.shapes import (
     retry_cpus,
     time_str,
 )
-from petakit5d.jobs.slurm import GONE, PENDING, RUNNING, Slurm, check_slurm_cluster, split_options
+from petakit5d.jobs.slurm import (
+    GONE,
+    PENDING,
+    RUNNING,
+    CommandResult,
+    Slurm,
+    check_slurm_cluster,
+    split_options,
+)
 from petakit5d.jobs.tasks import Call, describe, new_call_folder, write_call
 
 __all__ = [
@@ -268,6 +291,9 @@ class _OnePlace:
     choose(cpus, trial, batch) -> (cpus, slurm_param, slurm_constraint, time_str)
     move(job_keys)                    pending jobs that can start now elsewhere move there
     submitted(job_id, array_id, trial, batch)
+    refused(batch, may_pass) -> bool  Slurm refuses the jobs of the batch's last choice (it took
+                                      such jobs before: may_pass): that choice isn't made for a
+                                      while; whether another one is left
     forget(job_keys)                  at the end
     """
 
@@ -282,6 +308,9 @@ class _OnePlace:
 
     def submitted(self, job_id: int, array_id: int, trial: int, batch: int = 0) -> None:
         pass
+
+    def refused(self, batch: int = 0, may_pass: bool = False) -> bool:
+        return False
 
     def forget(self, job_keys: Sequence[str]) -> None:
         pass
@@ -355,6 +384,12 @@ class _ClusterLoop:
         # Slurm lists only after the window are looked for and cancelled at the end
         self.lost: dict[int, str] = {}
         self.cancelled = False
+        self.refusals = Refusals()
+        # the batches Slurm refuses for good: (their options, sbatch's message)
+        self.refused: dict[int, tuple[tuple, str]] = {}
+        # the batches held back since Slurm refuses their jobs, which the master may take
+        self.held: set[int] = set()
+        self.pending = PendingWatch()
 
     # -- set-up ----------------------------------------------------------------------------
 
@@ -485,6 +520,8 @@ class _ClusterLoop:
             if self.loop_counter > 0 and query:
                 self._look_at_outputs([i for i in range(n) if not self.done[i]])
             self._round()
+            if self.refused and not self.master_compute:
+                self._stop_if_only_refused()
 
             # (MATLAB pauses only while a task has tries left, and otherwise loops without a
             # pause until the jobs of the last tries leave the queue)
@@ -575,6 +612,10 @@ class _ClusterLoop:
                 "Warning: squeue did not answer; the jobs keep their last known states.",
                 file=sys.stderr,
             )
+        asked = [f"{self.job_ids[i]}_{self.task_ids[i]}" for i in undone if self.job_ids[i] > 0]
+        warning = "" if lost else self.pending.look(asked, self.slurm.reasons, _clock())
+        if warning:
+            print(warning, file=sys.stderr)
         if self.unknown:
             self._find_unknown()
         self.timestamp = _clock() - self.t_start
@@ -692,7 +733,7 @@ class _ClusterLoop:
             master_batch = (
                 self.master_compute
                 and b == lastp
-                and not (self.extra_tasks and self.nb > 1 and b == 1)
+                and not (self.extra_tasks and self.nb > 1 and b == 1 and b not in self.held)
                 and b not in self.unknown
             )
 
@@ -814,12 +855,37 @@ class _ClusterLoop:
     def _submit(self, b: int, fs: range, task_id: int, names: list[str]) -> None:
         f = fs[-1]
         trial = self.trials[f]
+        place = None
+        if b in self.refused:
+            return
+        if self.refusals:
+            now = _clock()
+            while True:
+                place = self.places.choose(self._job_cpus(trial), trial, b)
+                message = self.refusals.given_up(place, task_id, now)
+                if message is None and not self.refusals.held(place, task_id, now):
+                    break
+                # (refused there with jobs of another size: this one goes to another place too)
+                if not self.places.refused(b, message is None):
+                    if message is not None:
+                        # (none is left: one that took such jobs before is asked on, if any)
+                        place = self.places.choose(self._job_cpus(trial), trial, b)
+                        message = self.refusals.given_up(place, task_id, now)
+                    break
+            if message is not None:
+                self.refused[b] = (place, message)
+                return
+            if self.refusals.waits(place, task_id, now):
+                if self.refusals.held(place, task_id, now):
+                    self.held.add(b)
+                return
         text = ";".join(describe(self.call.records[x]) for x in fs)
         if b % PRINT_FUNCTION_EVERY == 0 or b == 1:
             print(f"Task {b: 4d}:    Process {', '.join(names)} with function {text}... ")
         else:
             print(f"Task {b: 4d}:    Process {', '.join(names)} ... ")
-        place = self.places.choose(self._job_cpus(trial), trial, b)
+        if place is None:
+            place = self.places.choose(self._job_cpus(trial), trial, b)
         cpus, slurm_param, constraint, time_option = place
         argv = [
             "sbatch",
@@ -842,6 +908,8 @@ class _ClusterLoop:
         if state == "failed" and any(e in out for e in SUBMIT_UNKNOWN_ERRORS):
             state = "unknown"
         if state == "submitted":
+            self.refusals.accepted(place, task_id)
+            self.held.clear()
             self._submitted(b, fs, int(r.job_id), PENDING, trial)
         elif state == "unknown":
             print(
@@ -853,7 +921,73 @@ class _ClusterLoop:
             self.unknown_since[b] = _clock()
             self.lost[b] = self._marker(b)
         else:
+            self._not_submitted(b, place, task_id, r.result)
+
+    def _not_submitted(self, b: int, place: tuple, task_id: int, result: CommandResult) -> None:
+        """sbatch refused batch b's job: tried again, held or given up (jobs.refusals)"""
+        now = _clock()
+        r = self.refusals.failed(place, task_id, result, now, self.master_compute)
+        if r.kind != REFUSED:
             print("Unable to submit the job; it is tried again in the next round.")
+            warning = self.refusals.warning(place, result, now)
+            if warning:
+                print(warning, file=sys.stderr)
+            return
+        if not r.held:
+            print(f"Slurm refuses the job; it is tried again in {REFUSAL_PAUSE:.0f} s.")
+            return
+        elsewhere = self.places.refused(b, not r.given_up)
+        again = f"it is asked again every {HELD_PAUSE / 60:.0f} minutes"
+        if elsewhere:
+            then = "Their jobs go to another place"
+        elif self.master_compute:
+            then = f"This process computes their tasks itself, one batch at a time; {again}"
+        elif r.given_up:
+            then = (
+                "They are not submitted there again; the call ends once its other jobs have ended, "
+                "unless another place takes them"
+            )
+        else:
+            then = f"It took such jobs before: {again}, for up to {HELD_LIMIT / 3600:.0f} hours"
+        if r.first or r.given_up:
+            text = f"Warning: Slurm refuses jobs with these options: {options_text(place)}. {then}."
+            print(text, file=sys.stderr)
+        else:
+            print(f"Slurm still refuses these jobs. {then}.")
+
+    def _stop_if_only_refused(self) -> None:
+        """ends the call with SlurmSubmitError once nothing but batches that Slurm refuses for
+        good is left (their tasks may still be made by a task runner of a running job)"""
+        for b in range(1, self.nb + 1):
+            left = [f for f in self._batch(b) if not self.done[f]]
+            if not left or b in self.refused:
+                continue
+            if b in self.unknown or any(
+                self.cur[f] >= 0 or self.trials[f] < self.max_trial for f in left
+            ):
+                return
+        ids = [i for i in range(self.n) if self.job_ids[i] > 0]
+        states = self.slurm.batch_status(
+            [self.job_ids[i] for i in ids], [self.task_ids[i] for i in ids]
+        )
+        # (a status without an answer: looked at again in the next round)
+        if any(st is None or st >= 0 for st in states) or self._all_outputs_now():
+            return
+        self._look_at_outputs([i for i in range(self.n) if not self.done[i]])
+        batches = [b for b in sorted(self.refused) if not self._batch_done(b)]
+        if not batches:
+            return
+        place, message = self.refused[batches[0]]
+        tasks = sum(not self.done[f] for b in batches for f in self._batch(b))
+        kind = "GPU jobs" if self.gpu else "jobs"
+        config = self.s.get("config_file") or ""
+        raise SlurmSubmitError(
+            f"Slurm refuses the {kind} of {len(batches)} of {self.nb} batches ({tasks} tasks), "
+            f'and this doesn\'t pass by itself. sbatch says for batch {batches[0]}: "{message}". '
+            f"Its options: {options_text(place)}"
+            + (f" (config file {config})" if config else "")
+            + ". Correct them and run it again: finished tasks are kept."
+        )
 
     def _submitted(self, b: int, fs: range, job_id: int, state: int, trial: int) -> None:
         for x in fs:

@@ -988,7 +988,7 @@ def decon_large_in_place(
     from petakit5d.io import create_zarr, get_image_size, get_zarr_info
     from petakit5d.jobs import framework, writers
     from petakit5d.jobs.publish import keep_other_result, publish_result
-    from petakit5d.jobs.slurm import check_slurm_cluster
+    from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
     from petakit5d.jobs.tasks import Task
     from petakit5d.tools import mip
 
@@ -1163,7 +1163,11 @@ def decon_large_in_place(
                 uuid=uuid,
             )
         if not all(done):
-            raise DeconLargeError("The decon of some chunks are missing!")
+            message = "The decon of some chunks are missing!"
+            if parse_cluster and not parse_parfor:
+                cfg = gpu_config_file if gpu_job else config_file
+                message += " " + job_logs_text(data_path, job_log_dir, cfg, gpu_job)
+            raise DeconLargeError(message)
 
         # another writer may have published the result: keep it and its MIPs (the same
         # result), and remove this one's temporary result, which can be incomplete
