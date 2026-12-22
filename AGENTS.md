@@ -60,7 +60,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 - Python API and `pk5d`: volumes `(z, y, x)`; boxes `(z0, y0, x0, z1, y1, x1)`, 0-based and end-exclusive;
   sizes `(z, y, x)`. `petakit5d.matlab`, `pk5d-master`, config and parameter files: MATLAB's values, boxes
   `[ymin xmin zmin ymax xmax zmax]`, 1-based and inclusive; sizes `[y x z]`. Both have the same defaults:
-  MATLAB's, but for the decon's below.
+  MATLAB's, but for the decon's below and all-zero chunks of zarr DSR results (parity row F11).
 - For example `matlab.XR_crop_dataset(folder, [1, 1, 1, 100, 100, 50], resultDirName="Cropped", parseCluster=False)`
   (`from petakit5d import matlab`); `decon_dataset([folder], psf_fullpaths=[...], channel_patterns=[...], dz_psf=...,
   background=100)` takes one PSF per channel pattern.
@@ -85,18 +85,20 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 |---|---|
 | `PETAKIT5D_FFT` | CPU FFT backend: `permissive` (default, built in), `exact` (FFTW libraries you supply) or `auto` |
 | `PETAKIT5D_FFTW` | the folder (or the two paths) of the FFTW libraries for `exact` (`docs/guide/install.md`) |
-| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution: `auto` (default: writes from GPU memory where its timings say it is faster, and in block tasks of 3 or more batches on compute capability 7.0 or 8.0), `on` (wherever the write can run), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
+| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution and large-file deskew/rotation: `auto` (default; the decon writes from GPU memory where its timings say it is faster, and in block tasks of 3 or more batches on compute capability 7.0 or 8.0), `on` (wherever the write can run), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
 | `PETAKIT5D_CACHE_DIR` | where the CUDA kernels compiled at run time are cached |
 | `CUDA_VISIBLE_DEVICES` | the GPUs that may be used; empty: none |
 
 ### GPU
 
-- Optional, for deconvolution and SIM reconstruction. Needs an NVIDIA GPU (Volta or newer), a driver for
-  CUDA 12 and the `gpu` extra; no CUDA toolkit; tested on Linux only (`docs/decisions/0003-gpu.md`).
+- Optional, for deconvolution, SIM reconstruction and large-file deskew/rotation. Needs an NVIDIA GPU
+  (Volta or newer), a driver for CUDA 12 and the `gpu` extra; no CUDA toolkit; tested on Linux only (`docs/decisions/0003-gpu.md`).
 - Check it: `python -m petakit5d.gpu.selftest` (exit status 0: all checks passed; 1: one failed; 2: no GPU).
 - Deconvolution: `gpu_job=True` (default False; `pk5d doc decon_dataset`), also with `parse_cluster=False`.
   Without a usable GPU it raises `NoUsableGPUError`; only a file too large for the GPU runs on the CPU. SIM:
   `use_gpu=True` (the default) runs on the CPU, with no warning, when no GPU is usable.
+- Large-file deskew/rotation: `gpu_job=True` (default False), uint16, linear; otherwise, or with no usable
+  GPU, on the CPU, same voxels (`docs/guide/gpu_io.md`).
 - The GPU deconvolution reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which
   the extra installs on Linux x86-64 (`docs/guide/gpu_io.md`, "Getting nvCOMP").
 - Under `auto`, which zarr chunks hold GPU-compressed bytes can vary run to run (`read`, `off`: never); voxels never do.
@@ -182,7 +184,7 @@ python tools/gen_mapping.py --check                                     # the ge
 
 | Tests | Need | Run |
 |---|---|---|
-| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu` (4 minutes and 6 GB of memory on a Titan V with 8 CPUs; tests whose references come from another GPU model skip): after a change to GPU code (`src/petakit5d/gpu/`, `cpp/cuda/`), and before a release |
+| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu` (4 minutes and 6 GB of memory on a Titan V with 8 CPUs; tests whose references come from another GPU model skip): after a change to GPU code (`cpp/cuda/`, `src/petakit5d/gpu/`, the modules that use it), and before a release |
 | a real cluster (marker `cluster`; CI uses a one-node Slurm) | `PETAKIT5D_TEST_SLURM_CONFIG`: a cluster configuration file; `PETAKIT5D_TEST_SLURM_SCRATCH`: a folder every node sees | `python -m pytest tests -m cluster` |
 | the reference store, MATLAB's sources, the exact FFT backend | `PETAKIT5D_GOLDEN_DIR`, `PETAKIT5D_ORACLE_DIR` (`docs/testing.md`); FFTW libraries, `PETAKIT5D_FFTW` and `PETAKIT5D_FFT=exact` | the suite with them set |
 | demo data (marker `demodata`) | `PETAKIT5D_DEMO_DATA`: the folder of the demo datasets (downloads: `docs/guide/examples.md`, "The datasets"); a test skips without its dataset, some also without the reference store or an extra | `python -m pytest -m demodata` (about 200 s, 26 GB of memory) |

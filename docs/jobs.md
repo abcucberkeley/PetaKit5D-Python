@@ -241,7 +241,9 @@ are sure to get CPUs of their own.
   follows `masterCompute`.
 - GPU tasks keep MATLAB's rule: `master_compute`, or `masterCompute` of the call's config file,
   decides, and `coordinatorCompute` is not read. The in-place decon's coordinating jobs leave GPU
-  blocks to their jobs, unless the GPU config file sets `masterCompute` to true. If they and the
+  blocks to their jobs, unless the GPU config file sets `masterCompute` to true. So do those of the
+  large-file deskew/rotation with `gpu_job`, which follow that setting only where they have a usable
+  GPU themselves (on a CPU node they would compute the blocks without one). If they and the
   GPU jobs draw on the same CPUs, submit fewer volumes at a time than there are CPUs.
 
 ## Jobs on more than one place (SlurmAlternatives)

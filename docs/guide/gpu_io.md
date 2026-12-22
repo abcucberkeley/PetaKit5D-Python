@@ -46,6 +46,46 @@ the task), with its block MIPs taken on the GPU. Single results are
 read on the GPU and written by the CPU writer. The in-memory large-file decon reads and writes as
 before.
 
+## Large-file deskew and rotation
+
+`deskew_rotate_dataset(..., large_file=True, gpu_job=True)` (and `deskew_rotate_zarr(...,
+gpu_job=True)`; `'GPUJob', true` in the MATLAB-name layer, which MATLAB's wrapper does not have)
+runs the blocks of large zarr files on a GPU. It is off by default. Each batch's box of the input
+is read into GPU memory (the next one's meanwhile), interpolated, deskewed and rotated there, and
+written into the result zarr from GPU memory, with its block MIPs taken on the GPU. The voxels, the
+metadata, the chunk files (the all-zero ones left out: [parity/index.md](../parity/index.md), F11)
+and the MIPs are the CPU path's; the chunks written from GPU memory hold
+nvCOMP's bytes ([The files](#the-files)). `parameters.mat` and `parameters.json` do not name the
+option.
+
+- **What the GPU computes:** uint16 input and result, `interp_method='linear'`, no
+  `resample_factor`, no z flip, and an x step large enough for the interpolation in skewed space
+  (`dz * cos(angle) / xy_pixel_size` above 2). Everything else runs on the CPU, after a line that
+  says why; so does every file that is not `large_file`. A batch whose input is below the size bound
+  of the GPU reads (64 MiB, about 30 rows of 1441 x 767) runs on the CPU too, after a line.
+- **When it can't run** ([below](#when-it-runs); also no usable GPU, no room in GPU memory for a
+  batch, or a CUDA error while the GPU is set up), the CPU path does the blocks, with the same
+  files. That also happens in the middle of a task: out of GPU memory or after a CUDA error, the
+  task's other batches, and those not written yet, are done on the CPU. A write from GPU memory that fails is done again from host memory. An
+  error of the storage fails the task, as on the CPU.
+- **`PETAKIT5D_GPU_IO`:** `auto` and `on` write from GPU memory wherever the write can run (the
+  timing rule below is the decon's: this option is asked for); `read` writes with the CPU writer
+  (its bytes); `off` runs the CPU path; `required` raises where options and class have a GPU kernel
+  but a batch would run on the CPU. Batches below the size bound are an exception: they run on the
+  CPU, unless all batches of a task are that small; then `required` raises before the task starts
+  its work.
+- **Time:** about 35-50 s against about 106 s for one timepoint (2 channels) with 4 CPUs, every chunk
+  stored, on one shared A100 node (one job; the CPU times are single runs).
+- **GPU memory:** about 6 to 7 times a batch of the input (2.3 GB for 1024 rows of 1441 x 767),
+  three parts of its result (up to 4 GiB each) and up to 6 GiB for each of two writes at a time.
+  With less free memory the parts get smaller, then there is one write at a time, then the next
+  batch is no longer read ahead; a smaller `batch_size` needs less.
+- **On a cluster** the blocks are GPU jobs with `gpu_config_file` ([cluster.md](cluster.md#gpu-jobs));
+  the file's own job then computes none of them.
+
+The kernel can be used alone on a volume that is in GPU memory already:
+`petakit5d.kernels.deskew_gpu.SkewedWarp`.
+
 ## When it runs
 
 All of these must hold, else the CPU reads and writes run:
@@ -105,7 +145,8 @@ The value is read at each call, in any case. Another value gives one `GPUIOSetti
 `required` is for tests and benchmarks. Where a file or result that the rules take (the right
 kind and size, in a GPU decon) can't go through the GPU (the library has no GPU path, no nvCOMP,
 not Linux, a GPU read or write failed, or the GPU path was turned off after a failure), it
-raises instead of using the CPU:
+raises instead of using the CPU (for the large-file deskew and rotation also when all batches of a
+task are below the size bound, [above](#large-file-deskew-and-rotation)):
 
 | Error | Identifier | Raised for |
 |---|---|---|

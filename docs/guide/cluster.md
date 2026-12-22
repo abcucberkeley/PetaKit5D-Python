@@ -151,7 +151,8 @@ them off). Details: [jobs.md](../jobs.md).
 
 ## GPU jobs
 
-GPU work (decon with `gpu_job=True`) runs as GPU jobs with a configuration file of its own, as
+GPU work (decon with `gpu_job=True`, and the blocks of the large-file deskew and rotation with
+`gpu_job=True`) runs as GPU jobs with a configuration file of its own, as
 in MATLAB: its `SlurmParam` names the GPU partition and the GPUs (`--gres=gpu:1`), and `GPUNum`
 the GPUs per job. A job without GPUs of its own uses none. In jobs with several slots each task
 gets its own GPU (`CUDA_VISIBLE_DEVICES`). CPU jobs may also use GPU nodes through

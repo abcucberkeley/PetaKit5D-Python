@@ -1,6 +1,6 @@
 # CUDA kernel sources
 
-The GPU kernels are plain `.cu` files, one folder per kernel group (`decon/`, ...), compiled
+The GPU kernels are plain `.cu` files, one folder per kernel group (`decon/`, `deskew/`), compiled
 at run time by NVRTC through `petakit5d.gpu.kernels`. Nothing here is compiled when the package
 is built: no CUDA toolkit is needed to build or install, and one install serves every NVIDIA
 GPU, also those newer than the NVRTC in use (see `docs/decisions/0003-gpu.md`).

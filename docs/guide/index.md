@@ -13,7 +13,8 @@ covers:
   the demo datasets;
 - [cluster.md](cluster.md): running on a Slurm cluster with a cluster configuration file;
 - [gpu_io.md](gpu_io.md): the GPU deconvolution's reads into GPU memory and writes from it, how
-  the default decides the writes, and `PETAKIT5D_GPU_IO`, which sets or turns them off;
+  the default decides the writes, and `PETAKIT5D_GPU_IO`, which sets or turns them off; the
+  large-file deskew and rotation on a GPU (`gpu_job`);
 - coming from MATLAB, the GUI or PyPetaKit5D: [../migration.md](../migration.md).
 
 ## Three ways to call a function

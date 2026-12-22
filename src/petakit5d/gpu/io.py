@@ -914,17 +914,25 @@ def write_result(
 
 
 def write_region(
-    result: DeviceResult, path: str, box: Any, threads: int, stream: Any, timed: bool = True
+    result: DeviceResult,
+    path: str,
+    box: Any,
+    threads: int,
+    stream: Any,
+    timed: bool = True,
+    sparse: bool = False,
 ) -> bool:
     """Write ``result`` from GPU memory into the box of the existing zarr array ``path``
     (``gpu.zarr.write_region``, its GPU work on ``stream``); True when it was written there.
     False: the caller writes a host copy with the CPU writer (the same region, all of it). The
     errors as ``write_result``'s. ``timed`` False: not timed for ``auto``'s write rule (a block
-    task's batches on a GPU with a measured rate)."""
+    task's batches on a GPU with a measured rate). ``sparse``: all-zero chunks left out."""
     from petakit5d.gpu import zarr as gpu_zarr
 
+    kw = {"sparse": True} if sparse else {}
+
     def call() -> None:
-        gpu_zarr.write_region(result, path, box, stream=stream, num_threads=threads)
+        gpu_zarr.write_region(result, path, box, stream=stream, num_threads=threads, **kw)
 
     return _gpu_write(result, call, None, gpu_zarr, "cppzarr", timed)
 

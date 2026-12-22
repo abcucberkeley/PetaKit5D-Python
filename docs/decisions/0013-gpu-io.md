@@ -7,11 +7,12 @@ the CPU writer's bytes, and the block tasks of large files are in the same relea
 from GPU memory wherever the rules hold, cpp-zarr's GPUDirect Storage default is kept with a guard
 on the reads, section 10); extended on 2026-12-17 (section 11: zarr arrays in MATLAB's layout read
 on the GPU too, the host's all-zero check by pieces, the all-zero checks with MATLAB's NaN rule, and
-the write rule's one-time cost from its lower timings, capped and aging out). Sections 1 to 10 are
-in 1.0.0rc2, section 11 in 1.0.0rc3, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on
-1.8.2 and 1.8.4; the lock file has cpp-tiff 1.9.1 since 2026-12-10, whose GPU changes need none
-of the port's code: [release.md](../release.md), checklist item 1). Measured on NVIDIA Titan V
-(compute capability 7.0), A100 (8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15
+the write rule's one-time cost from its lower timings, capped and aging out) and on 2026-12-21
+(section 12: the large-file deskew and rotation). Sections 1 to 10 are in 1.0.0rc2, section 11 in
+1.0.0rc3, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on 1.8.2 and 1.8.4; the lock file has
+cpp-tiff 1.9.1 since 2026-12-10, whose GPU changes need none of the port's code:
+[release.md](../release.md), checklist item 1). Measured on NVIDIA Titan V (compute capability
+7.0), A100 (8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15
 (`nvidia-libnvcomp-cu12`). The user's side: [guide/gpu_io.md](../guide/gpu_io.md).
 
 ## Context
@@ -455,6 +456,32 @@ calls can still do that; the rule above only keeps it from lasting. Against the 
 above, the block task gained a little more (against `off` and rc2) and the file cell a little less;
 these three-place ranges are the ones to quote. With DC2's default padding the block task's batches
 are padded and took 0.61-0.67 of `auto`'s time without it (0.50-0.56 x `off`).
+
+### 12. The large-file deskew and rotation on a GPU (2026-12-21)
+
+An option of the block tasks (`deskew_rotate_block`'s `use_gpu`, from `gpu_job` of
+`deskew_rotate_zarr` and `deskew_rotate_dataset`), off by default: `deskew_rotate.gpu`.
+
+- **The same bits.** The CPU path of such a block is one kernel (`cpp/deskew/ml/skewed_warp.hpp`).
+  Its coordinates and interpolation grid are computed on the host in double, as there
+  (`kernels.deskew_gpu.warp_tables`, the same for every row), and its sums on the GPU in single,
+  without fused multiply-adds. The CPU's SIMD code adds the four terms of a voxel in pairs in the
+  first `floor(n / 16) * 16` of a line's `n` rows and from left to right in the rest, once for the
+  lines of the input and once for those of the result. The GPU kernel takes each row's number in
+  both lines and does the same, so that a batch can be computed in parts or from a slab with only
+  the rows it needs. It is an exact copy, not a tolerance: no parity row.
+- **Scope:** what that kernel does (uint16 to uint16, linear, no resampling, no z flip, the x step
+  above the threshold). Another case is the CPU path's.
+- **A failure is finished on the CPU,** unlike a decon batch (section 7): the CPU path gives the
+  same voxels and takes no more memory than the job asked for (the estimate stays the CPU's).
+- **No write rule:** section 10 weighs a write against the CPU writer beside a decon that runs
+  either way. Here the option is asked for, and `read` keeps the CPU writer.
+- **A reader thread and two writer threads,** each writer with a stream of its own (section 5) and
+  each with all the task's threads. Parts share no chunk. The threads have no initializer: a CUDA
+  error there would end the thread and leave the task waiting for it; each job makes the device
+  current itself, where its errors are caught.
+- **All-zero chunks** are left out of the result by the CPU and the GPU writer alike
+  (parity F11), and the file of a chunk that is now all zero is removed; blocks share no chunk.
 
 ## Measurements
 

@@ -45,6 +45,9 @@ cubic), within the region; the last batch gets two copies of the region's last r
 a result row samples that row exactly (``imwarp`` takes a sample past it by its last bit as
 outside). Where the batches' grids lie on the result's (or ``ry`` is 1), nothing changes.
 
+With ``gpu_job`` (Python only, off by default) the blocks run on a GPU (``deskew_rotate.gpu``): the
+same voxels, metadata and MIPs.
+
 MATLAB quirks kept: ``overwrite``, ``crop``, ``dsr_combined`` and ``save_zarr`` are accepted and
 not used (the result is always the combined deskew and rotation in zarr, and an existing result
 is never made again).
@@ -407,6 +410,18 @@ def _kernel_out(
     Param("uuid", "@ischar", "Id of the call."),
     Param("debug", "@islogical", "Not used."),
     Param(
+        "useGPU",
+        "@islogical",
+        "Run the batches on a GPU where it can (else on the CPU; the same result).",
+        python_only=True,
+    ),
+    Param(
+        "saveZeroChunks",
+        "@islogical",
+        "Zarr results: write the all-zero chunks too (else left out; readers: parity row F11).",
+        python_only=True,
+    ),
+    Param(
         "numThreads",
         None,
         "Threads of the reads, kernels and writes (None: the CPUs available).",
@@ -438,6 +453,8 @@ def deskew_rotate_block(
     input_rows: Sequence[int] | None = None,
     uuid: str = "",
     debug: bool = False,
+    use_gpu: bool = False,
+    save_zero_chunks: bool = False,
     num_threads: int | None = None,
 ) -> list[bool] | None:
     """``XR_deskewRotateBlock``: each batch (rows of the input zarr, ``in_batch_bboxes``;
@@ -447,7 +464,10 @@ def deskew_rotate_block(
     the flag: ``t``, or with the MIPs of the blocks for MIP slabs of ``mip_batch_size``. With
     ``input_rows`` (the input region's rows) each batch is resampled on the grid of the
     region's result (``deskew_rotate_volume``'s ``batch_rows``; the box's rows are the
-    result's).
+    result's). ``use_gpu``: the batches on a GPU (``deskew_rotate.gpu``) where it has a kernel for
+    them and can run it, else, with one printed line, on the CPU; the voxels and MIPs are the same.
+    The chunks that are all zero are left out (and the file an earlier try left of one removed),
+    unless ``save_zero_chunks``.
     Nothing is done if the flag exists (unless ``overwrite``) or if the writer of the result
     has ended (``writers.orphaned``). Returns the batches' done flags (None if nothing was
     done)."""
@@ -488,6 +508,7 @@ def deskew_rotate_block(
 
     save_16bit = _logical(save_16bit)
     reverse = _logical(reverse)
+    sparse = not _logical(save_zero_chunks)
     dtype = get_image_dtype(zarr_fullpath)
     mbs = None if mip_batch_size is None or np.size(mip_batch_size) == 0 else list(mip_batch_size)
     out_dtype = get_image_dtype(dsr_fullpath, True) if mbs is not None else ""
@@ -499,15 +520,18 @@ def deskew_rotate_block(
     ob_boxes = np.asarray(out_batch_bboxes, dtype=np.int64).reshape(-1, 6)
     or_boxes = np.asarray(out_region_bboxes, dtype=np.int64).reshape(-1, 6)
     ol_boxes = np.asarray(out_local_bboxes, dtype=np.int64).reshape(-1, 6)
-    mips: list[list[np.ndarray]] = []
+    # the box of each batch's region in the full result: the local box moved by the batch's x
+    # and z starts (its y is the batch's own rows)
+    dsr_boxes = ol_boxes + ob_boxes[:, [0, 1, 2, 0, 1, 2]] * np.array([1, 0, 1, 1, 0, 1])
+    mips: list[Any] = [None] * len(inds)
     done = [False] * len(inds)
     # (one buffer for the batches' reads; the kernels' results in the memory of the first one,
     # kept: each batch is written before the next is read)
     buf = ReadBuffer()
     kept = None
-    for i, bi in enumerate(inds):
-        print(f"Process Batch {bi + 1} ... ", end="", flush=True)
-        t0 = time.perf_counter()
+
+    def on_cpu(i: int) -> None:
+        nonlocal kept
         ib = [int(v) for v in in_boxes[i]]
         ob = [int(v) for v in or_boxes[i]]
         # read in the kernels' layout, MATLAB's ((z, x, y) C): an input MATLAB wrote as it is
@@ -519,16 +543,13 @@ def deskew_rotate_block(
             _flip_z_in_place(in_zxy)
         if not (save_16bit and dtype == "uint16"):
             in_zxy = np.ascontiguousarray(dtypes.to_class(in_zxy, "single"))
-        # the box of the batch's region in the full result: the local box moved by the
-        # batch's x and z starts (its y is the batch's own rows)
-        bs = ob_boxes[i]
-        dsr_box = [int(v) for v in ol_boxes[i] + np.array([bs[0], 0, bs[2], bs[0], 0, bs[2]])]
+        dsr_box = [int(v) for v in dsr_boxes[i]]
         batch_rows = None
         if rows is not None:
             # on the grid of the region's result: the box in its rows, the batch's rows placed
             # in the region's
-            dsr_box[1] += int(bs[1])
-            dsr_box[4] += int(bs[1])
+            dsr_box[1] += int(ob_boxes[i][1])
+            dsr_box[4] += int(ob_boxes[i][1])
             ny = rows[1] - rows[0]
             batch_rows = (ib[1] - rows[0], ny)
             # a last result row that samples the region's last row exactly: two copies of
@@ -579,14 +600,72 @@ def deskew_rotate_block(
             # uint16 rounds to the nearest integer
             out_zxy = np.ascontiguousarray(dtypes.to_class(out_zxy, "uint16"))
         # written from MATLAB's layout through a (z, y, x) view
-        write_zarr(_zyx_view(out_zxy), dsr_fullpath, bbox=ob, create=False, num_threads=n)
+        write_zarr(
+            _zyx_view(out_zxy),
+            dsr_fullpath,
+            bbox=ob,
+            create=False,
+            sparse_data=sparse,
+            num_threads=n,
+        )
         if mbs is not None:
-            mips.append(_block_mips_zxy(out_zxy, ob, mbs, out_dtype))
-        del out_zxy
-        done[i] = True
-        _toc(t0)
+            mips[i] = _block_mips_zxy(out_zxy, ob, mbs, out_dtype)
+
+    gpu = None
+    if _logical(use_gpu):
+        from petakit5d.deskew_rotate.gpu import open_batches
+
+        gpu, why = open_batches(
+            zarr_fullpath,
+            dsr_fullpath,
+            in_boxes,
+            dsr_boxes,
+            or_boxes,
+            angle=skew_angle,
+            dz=dz,
+            xy_pixel_size=xy_pixel_size,
+            reverse=reverse,
+            mip_batch_size=mbs,
+            num_threads=n,
+            sparse=sparse,
+            dtype=dtype,
+            out_dtype=get_image_dtype(dsr_fullpath, True),
+            save_16bit=save_16bit,
+            flip_zstack=flip_zstack,
+            interp_method=interp_method,
+            resample_factor=resample_factor,
+            batch_rows=rows,
+        )
+        if gpu is None:
+            print(
+                f"The batches are deskewed and rotated on the CPU ({why}); the results are the "
+                "same.",
+                flush=True,
+            )
+    on_gpu = []
+    try:
+        for i, bi in enumerate(inds):
+            print(f"Process Batch {bi + 1} ... ", end="", flush=True)
+            t0 = time.perf_counter()
+            if gpu is not None and gpu.batch(i):
+                on_gpu.append(i)
+            else:
+                on_cpu(i)
+                done[i] = True
+            _toc(t0)
+        # (the GPU's batches are done once their writes are; those it could not finish run here)
+        redo = gpu.finish() if gpu is not None else []
+        for i in on_gpu:
+            if i in redo:
+                on_cpu(i)
+            elif mbs is not None:
+                mips[i] = gpu.mips(i)
+            done[i] = True
+    finally:
+        if gpu is not None:
+            gpu.close()
     buf.release()
-    del kept
+    kept = None
 
     if all(done):
         t = time.perf_counter() - t_start
@@ -734,6 +813,24 @@ def large_file_geometry(
     )
 
 
+def _gpu_blocks_in_jobs(settings: dict[str, Any]) -> dict[str, Any]:
+    """``run_tasks``' settings for the GPU blocks of a file on a cluster: where the config file sets
+    ``masterCompute`` to true but this process has no usable GPU (as the job of a file in a CPU
+    partition), the file's values with ``master_compute`` False. It would compute the blocks on
+    its CPUs, or fail them under ``PETAKIT5D_GPU_IO=required``."""
+    from petakit5d.gpu.device import usable_gpu_count
+    from petakit5d.jobs import framework
+
+    if not settings["config_file"]:
+        return settings
+    defaults = {p.python: p.default for p in framework.RUN_TASKS_PARAMS}
+    applied = framework.apply_config({**defaults, **settings}, settings["config_file"])
+    if not applied["master_compute"] or usable_gpu_count()[0] > 0:
+        return settings
+    print("No usable GPU here: the GPU blocks run in jobs of their own (not masterCompute).")
+    return {**applied, "master_compute": False, "config_file": ""}
+
+
 @register(
     "XR_deskewRotateZarr",
     Param("frameFullpath", "@(x) ischar(x) || iscell(x)", "Input zarr (or a cell of one)."),
@@ -785,6 +882,24 @@ def large_file_geometry(
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "GPUJob",
+        "@islogical",
+        "Run the blocks on a GPU where it can (else on the CPU; the same result).",
+        python_only=True,
+    ),
+    Param(
+        "GPUConfigFile",
+        "@ischar",
+        "Cluster configuration file of the GPU blocks.",
+        python_only=True,
+    ),
+    Param(
+        "saveZeroChunks",
+        "@islogical",
+        "Zarr results: write the all-zero chunks too (else left out; readers: parity row F11).",
+        python_only=True,
+    ),
     task="D04",
 )
 def deskew_rotate_zarr(
@@ -819,6 +934,9 @@ def deskew_rotate_zarr(
     debug: bool = False,
     mcc_mode: bool = False,
     config_file: str = "",
+    gpu_job: bool = False,
+    gpu_config_file: str = "",
+    save_zero_chunks: bool = False,
 ) -> list[bool] | None:
     """Deskew and rotate a large zarr file in blocks (``XR_deskewRotateZarr``): the batches of
     output rows (``batch_size``'s y; all of x and z), with a border row on each side, as
@@ -826,8 +944,21 @@ def deskew_rotate_zarr(
     with ``parse_parfor`` and no cluster) into ``<dir>/<result_dir_str>/<name>.zarr_<uuid>``, then
     its MIPs (``mip_zarr``, merged from the MIPs of the blocks) and the result moved into place.
     Sample scan only. Nothing is done if the result exists; a writer of another call of the
-    same result is waited for, and a result another writer published is kept. Returns the
-    tasks' done flags (None if nothing was done)."""
+    same result is waited for, and a result another writer published is kept.
+
+    ``gpu_job``: the blocks run on a GPU where it has a kernel for them and can run it
+    (``deskew_rotate_block``'s ``use_gpu``), as GPU jobs with ``gpu_config_file`` on a cluster (this
+    process then computes none itself, unless that file sets ``masterCompute`` to true and this
+    process has a usable GPU), else one after another in this process (also with
+    ``parse_parfor``). The voxels, metadata and MIPs are the same; the chunks written from GPU
+    memory hold the GPU compressor's bytes.
+
+    Part of a deskewed and rotated volume lies outside the data (how much depends on the scan):
+    chunks that are all zero are left out of the result, on the CPU and the GPU (``fill_value`` 0:
+    the readers checked in parity row F11 give zeros), unless ``save_zero_chunks``. MATLAB writes
+    them.
+
+    Returns the tasks' done flags (None if nothing was done)."""
     from petakit5d.core.bbox import box_to_matlab, boxes_from_matlab
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
@@ -853,6 +984,7 @@ def deskew_rotate_zarr(
         raise DeskewRotateZarrError(f"The input zarr file {frame_fullpath} does not exist!")
     save_16bit = _logical(save_16bit)
     save_mip = _logical(save_mip)
+    gpu_job = _logical(gpu_job)
 
     data_path, fsname, _ = fileparts(frame_fullpath)
     dsr_path = f"{data_path}/{result_dir_str}"
@@ -967,6 +1099,10 @@ def deskew_rotate_zarr(
         if task_size is None or np.size(task_size) == 0:
             # the number of batches a job processes
             tsz = int(max(2, min(10, _mround(num_batch / 5000))))
+            if gpu_job:
+                # (a task reads the next batch and writes the last one beside the GPU's work: more
+                # batches, as the GPU blocks of the in-place decon)
+                tsz = 20
         else:
             tsz = int(np.asarray(task_size).reshape(-1)[0])
         num_tasks = math.ceil(num_batch / tsz)
@@ -1007,11 +1143,13 @@ def deskew_rotate_zarr(
                     debug=_logical(debug),
                     **mip_kw,
                     **rows_kw,
+                    **({"use_gpu": True} if gpu_job else {}),
+                    **({"save_zero_chunks": True} if _logical(save_zero_chunks) else {}),
                 )
             )
         inputs = [frame_fullpath] * num_tasks
 
-        if parse_cluster or not parse_parfor:
+        if parse_cluster or gpu_job or not parse_parfor:
             # memory of the largest batch: its input with border rows, the deskew and its
             # output region, plus the process (a batch is flipped in place: MATLAB counts its
             # flipped copy)
@@ -1031,24 +1169,25 @@ def deskew_rotate_zarr(
                 block_size=out_block,
                 data_type=get_image_dtype(frame_fullpath),
             )[0]
+            settings = {
+                "cpus_per_task": cpus_per_task,
+                "max_job_num": math.inf,
+                "task_batch_num": 1,
+                "master_compute": False if gpu_job else master_compute,
+                "parse_cluster": parse_cluster,
+                "gpu_job": gpu_job,
+                "mem_allocate": mem,
+                "job_log_dir": job_log_dir,
+                "mcc_mode": mcc_mode,
+                "config_file": gpu_config_file if gpu_job else config_file,
+                "final_out_fullpath": dsr_fullpath,
+            }
+            if gpu_job and parse_cluster:
+                settings = _gpu_blocks_in_jobs(settings)
             done: list[bool] = []
             for _ in range(2):
                 # (the blocks stop once the result exists: another writer made it)
-                done = framework.run_tasks(
-                    inputs,
-                    outputs,
-                    tasks,
-                    cpus_per_task=cpus_per_task,
-                    max_job_num=math.inf,
-                    task_batch_num=1,
-                    master_compute=master_compute,
-                    parse_cluster=parse_cluster,
-                    mem_allocate=mem,
-                    job_log_dir=job_log_dir,
-                    mcc_mode=mcc_mode,
-                    config_file=config_file,
-                    final_out_fullpath=dsr_fullpath,
-                )
+                done = framework.run_tasks(inputs, outputs, tasks, **settings)
                 if all(done):
                     break
         else:

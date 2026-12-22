@@ -445,11 +445,20 @@ def _make_folder(path: str) -> None:
             group_writable(path)
 
 
-def _write(data: np.ndarray, path: str, zarr: bool, block_size, private: bool, n: int) -> None:
+def _write(
+    data: np.ndarray, path: str, zarr: bool, block_size, private: bool, n: int, sparse: bool = False
+) -> None:
     from petakit5d.io import write_tiff, write_zarr
 
     if zarr:
-        write_zarr(data, path, block_size=block_size, uuid=not private, num_threads=n)
+        write_zarr(
+            data,
+            path,
+            block_size=block_size,
+            uuid=not private,
+            sparse_data=sparse,
+            num_threads=n,
+        )
     else:
         write_tiff(data, path, num_threads=n)
 
@@ -702,6 +711,12 @@ def _pre_resample(frame, resample, px, dz, angle):
     Param("surffix", "@ischar", "Suffix of the result folders."),
     Param("uuid", "@ischar", "Id of the temporary results (empty: a new one, private)."),
     Param(
+        "saveZeroChunks",
+        "@islogical",
+        "Zarr DSR result: write the all-zero chunks too (else left out: read as zeros).",
+        python_only=True,
+    ),
+    Param(
         "numThreads",
         None,
         "Threads of the reads, kernels and writes (None: the CPUs available).",
@@ -755,6 +770,7 @@ def deskew_rotate_file(
     interp_method: str = "linear",
     surffix: str = "",
     uuid: str = "",
+    save_zero_chunks: bool = False,
     num_threads: int | None = None,
     read_buffer: Any = None,
 ) -> None:
@@ -764,7 +780,8 @@ def deskew_rotate_file(
     ``frame_path``: a tiff or zarr file, or a list of tiff files concatenated along z.
     ``read_buffer``: a ``petakit5d.io.ReadBuffer`` the input is read into, so that a loop over
     files reuses its memory (inside ``keep_buffers``, the kept buffers are used without it).
-    A missing input warns and returns.
+    ``save_zero_chunks``: a zarr DSR result with its all-zero chunks, which are left out by
+    default (parity row F11). A missing input warns and returns.
     """
     from petakit5d.core.axes import axis_permutation
     from petakit5d.core.ids import get_uuid
@@ -999,7 +1016,7 @@ def deskew_rotate_file(
     if ml_layout:
         dsr = dsr.transpose(0, 2, 1)  # the (z, y, x) view of MATLAB's layout
     if save_3d_stack:
-        _write(dsr, tmp, save_zarr, block, private, n)
+        _write(dsr, tmp, save_zarr, block, private, n, not _logical(save_zero_chunks))
     else:
         _empty_file(tmp)
     _publish(tmp, dsr_fullname)

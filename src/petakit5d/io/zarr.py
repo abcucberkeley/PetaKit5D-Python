@@ -694,11 +694,14 @@ def _region_write(path: str, data: np.ndarray, box, sparse_data: bool, uuid: boo
     cppzarr.write_zarr(path, data, start, stop, num_threads=n, **kw)
 
 
-def _write_zarr_region_gpu(data, filepath, box, *, num_threads, stream) -> None:
-    """``write_zarr(data, filepath, bbox=box, create=False)`` with the data in GPU memory (a
-    C-contiguous CuPy array of the array's class): cpp-zarr writes the region from GPU memory with
-    its GPU work on ``stream`` (other chunk bytes than the CPU writer's, the same voxels). Private:
-    the block tasks of the in-place large-file decon (``decon.block``)."""
+def _write_zarr_region_gpu(
+    data, filepath, box, *, num_threads, stream, sparse_data: bool = False
+) -> None:
+    """``write_zarr(data, filepath, bbox=box, create=False, sparse_data=sparse_data)`` with the
+    data in GPU memory (a C-contiguous CuPy array of the array's class): cpp-zarr writes the
+    region from GPU memory with its GPU work on ``stream`` (other chunk bytes than the CPU
+    writer's, the same voxels). Private: the block tasks of the in-place large-file decon
+    (``decon.block``) and of the large-file deskew/rotation (``deskew_rotate.gpu``)."""
     import cppzarr
 
     path = path_str(filepath)
@@ -715,7 +718,7 @@ def _write_zarr_region_gpu(data, filepath, box, *, num_threads, stream) -> None:
         raise ValueError(f"{path} holds {want}, the GPU data is {data.dtype}")
     kw = {}
     if "sparse" in _write_options():
-        kw["sparse"] = False
+        kw["sparse"] = bool(sparse_data)
     cppzarr.write_zarr(
         path, data.reshape(region), start, stop, num_threads=num_threads, stream=stream, **kw
     )

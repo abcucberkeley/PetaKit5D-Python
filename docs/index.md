@@ -13,7 +13,8 @@ microscopy, with MATLAB PetaKit5D's results and files.
   - [guide/examples.md](guide/examples.md): the MATLAB demos in Python, on the demo datasets;
   - [guide/cluster.md](guide/cluster.md): Slurm jobs and cluster configuration files.
   - [guide/gpu_io.md](guide/gpu_io.md): the GPU deconvolution's reads into GPU memory and
-    writes from it (`PETAKIT5D_GPU_IO`, nvCOMP, GPU memory, the self-test).
+    writes from it, and the large-file deskew and rotation on a GPU (`PETAKIT5D_GPU_IO`, nvCOMP,
+    GPU memory, the self-test).
   - [guide/imaris.md](guide/imaris.md): the Imaris conversion (the `imaris` extra).
   - [guide/tile_functions.md](guide/tile_functions.md): tile functions written as MATLAB code
     (flat field, dark subtraction, edge erosion) and the forms the port reads.

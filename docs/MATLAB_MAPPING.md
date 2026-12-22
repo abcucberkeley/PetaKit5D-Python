@@ -1839,7 +1839,7 @@ Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
 
 ### `XR_deskew_rotate_data_wrapper` -> `petakit5d.deskew_rotate.dataset.deskew_rotate_dataset`
 
-Deskew and/or rotate the files of the datasets ``data_paths`` that match a channel pattern (``XR_deskew_rotate_data_wrapper``), one task per file through the job framework; see the module's description. Raises if files are still not done after the retries.
+Deskew and/or rotate the files of the datasets ``data_paths`` that match a channel pattern (``XR_deskew_rotate_data_wrapper``), one task per file through the job framework; see the module's description. ``gpu_job``: the blocks of large files on a GPU (``deskew_rotate_zarr``; other files run on the CPU). ``save_zero_chunks``: the zarr results in the DSR folder with their all-zero chunks, which are left out by default. Raises if files are still not done after the retries.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1890,10 +1890,13 @@ Deskew and/or rotate the files of the datasets ``data_paths`` that match a chann
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
+| `GPUJob` | `gpu_job` | par |  | `false` | `False` | `@islogical` | Large files: run the blocks on a GPU where it can (else on the CPU; the same result). (Python only) |
+| `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the GPU blocks. (Python only) |
+| `saveZeroChunks` | `save_zero_chunks` | par |  | `false` | `False` | `@islogical` | Zarr DSR results: write the all-zero chunks too (else left out: read as zeros). (Python only) |
 
 ### `XR_deskewRotateBlock` -> `petakit5d.deskew_rotate.zarr.deskew_rotate_block`
 
-``XR_deskewRotateBlock``: each batch (rows of the input zarr, ``in_batch_bboxes``; flipped along z with ``flip_zstack``) deskewed and rotated on the output box its region has in the full result (``out_local_bboxes`` moved by ``out_batch_bboxes``' x and z starts), written into its region (``out_region_bboxes``) of the result zarr ``dsr_fullpath``; then the flag: ``t``, or with the MIPs of the blocks for MIP slabs of ``mip_batch_size``. With ``input_rows`` (the input region's rows) each batch is resampled on the grid of the region's result (``deskew_rotate_volume``'s ``batch_rows``; the box's rows are the result's). Nothing is done if the flag exists (unless ``overwrite``) or if the writer of the result has ended (``writers.orphaned``). Returns the batches' done flags (None if nothing was done).
+``XR_deskewRotateBlock``: each batch (rows of the input zarr, ``in_batch_bboxes``; flipped along z with ``flip_zstack``) deskewed and rotated on the output box its region has in the full result (``out_local_bboxes`` moved by ``out_batch_bboxes``' x and z starts), written into its region (``out_region_bboxes``) of the result zarr ``dsr_fullpath``; then the flag: ``t``, or with the MIPs of the blocks for MIP slabs of ``mip_batch_size``. With ``input_rows`` (the input region's rows) each batch is resampled on the grid of the region's result (``deskew_rotate_volume``'s ``batch_rows``; the box's rows are the result's). ``use_gpu``: the batches on a GPU (``deskew_rotate.gpu``) where it has a kernel for them and can run it, else, with one printed line, on the CPU; the voxels and MIPs are the same. The chunks that are all zero are left out (and the file an earlier try left of one removed), unless ``save_zero_chunks``. Nothing is done if the flag exists (unless ``overwrite``) or if the writer of the result has ended (``writers.orphaned``). Returns the batches' done flags (None if nothing was done).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1918,6 +1921,8 @@ Deskew and/or rotate the files of the datasets ``data_paths`` that match a chann
 | `inputRows` | `input_rows` | par | range1 | `[]` | `None` | `@isnumeric` | Rows (start, stop) of the input region: the batches resample on its result's grid. |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call. |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `useGPU` | `use_gpu` | par |  | `false` | `False` | `@islogical` | Run the batches on a GPU where it can (else on the CPU; the same result). (Python only) |
+| `saveZeroChunks` | `save_zero_chunks` | par |  | `false` | `False` | `@islogical` | Zarr results: write the all-zero chunks too (else left out; readers: parity row F11). (Python only) |
 | `numThreads` | `num_threads` | par |  | `[]` | `None` |  | Threads of the reads, kernels and writes (None: the CPUs available). (Python only) |
 
 ### `XR_deskewRotateFrame` -> `petakit5d.deskew_rotate.file.deskew_rotate_file`
@@ -1962,12 +1967,13 @@ Deskew and/or rotate one file, or the partial files of one volume (``XR_deskewRo
 | `interpMethod` | `interp_method` | par |  | `'linear'` | `'linear'` | `@(x) any(strcmpi(x, {'cubic', 'linear'}))` | Interpolation: 'linear' or 'cubic'. |
 | `surffix` | `surffix` | par |  | `''` | `''` | `@ischar` | Suffix of the result folders. |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the temporary results (empty: a new one, private). |
+| `saveZeroChunks` | `save_zero_chunks` | par |  | `false` | `False` | `@islogical` | Zarr DSR result: write the all-zero chunks too (else left out: read as zeros). (Python only) |
 | `numThreads` | `num_threads` | par |  | `[]` | `None` |  | Threads of the reads, kernels and writes (None: the CPUs available). (Python only) |
 | `readBuffer` | `read_buffer` | par |  | `[]` | `None` |  | A petakit5d.io.ReadBuffer to read the input into (reused over files). (Python only) |
 
 ### `XR_deskewRotateZarr` -> `petakit5d.deskew_rotate.zarr.deskew_rotate_zarr`
 
-Deskew and rotate a large zarr file in blocks (``XR_deskewRotateZarr``): the batches of output rows (``batch_size``'s y; all of x and z), with a border row on each side, as ``deskew_rotate_block`` tasks through the job framework (or a local pool of up to 12 workers with ``parse_parfor`` and no cluster) into ``<dir>/<result_dir_str>/<name>.zarr_<uuid>``, then its MIPs (``mip_zarr``, merged from the MIPs of the blocks) and the result moved into place. Sample scan only. Nothing is done if the result exists; a writer of another call of the same result is waited for, and a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
+Deskew and rotate a large zarr file in blocks (``XR_deskewRotateZarr``): the batches of output rows (``batch_size``'s y; all of x and z), with a border row on each side, as ``deskew_rotate_block`` tasks through the job framework (or a local pool of up to 12 workers with ``parse_parfor`` and no cluster) into ``<dir>/<result_dir_str>/<name>.zarr_<uuid>``, then its MIPs (``mip_zarr``, merged from the MIPs of the blocks) and the result moved into place. Sample scan only. Nothing is done if the result exists; a writer of another call of the same result is waited for, and a result another writer published is kept.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -2001,6 +2007,9 @@ Deskew and rotate a large zarr file in blocks (``XR_deskewRotateZarr``): the bat
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
+| `GPUJob` | `gpu_job` | par |  | `false` | `False` | `@islogical` | Run the blocks on a GPU where it can (else on the CPU; the same result). (Python only) |
+| `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the GPU blocks. (Python only) |
+| `saveZeroChunks` | `save_zero_chunks` | par |  | `false` | `False` | `@islogical` | Zarr results: write the all-zero chunks too (else left out; readers: parity row F11). (Python only) |
 
 ### `XR_estimateComputingMemory` -> `petakit5d.tools.memory_estimate.estimate_computing_memory`
 
