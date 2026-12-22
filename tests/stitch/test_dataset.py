@@ -979,6 +979,7 @@ def test_the_frame_gets_the_values_of_matlabs_string(tmp_path):
 
 def test_the_wrapper_passes_matlabs_values_to_the_frame(tmp_path, frames):
     """the call's values reach the frame through MATLAB's text (%0.10f, mat2str's 15 digits)"""
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
     gt = random_volume(GRID_GT)
     csv = write_tiles(tmp_path, gt)
     stitch(tmp_path, csv, xy_pixel_size=PX + 1e-12, dz=1 / 3, batch_size=(16, 32, 64),
@@ -1005,6 +1006,7 @@ def test_axis_order_loses_its_spaces(tmp_path, frames):
 
 
 def test_coordinates_keep_15_digits(tmp_path, frames):
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
     gt = random_volume(GRID_GT)
     stage = [[t["xyz"][0] + 1e-9 / 3, *t["xyz"][1:]] for t in cut_tiles(gt, GRID_STARTS,
                                                                         GRID_TILE)]  # fmt: skip

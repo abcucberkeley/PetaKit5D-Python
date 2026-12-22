@@ -29,9 +29,9 @@ jobs:
     # macOS: the known crash restarts a worker for each of ~1,100 tests, so its suite takes from
     # 30 minutes to more than 120 (both Pythons ran out of 120 on 2026-11-18); a job out of time
     # is cancelled, and the run with it, so its test step has a limit of its own below (a step out
-    # of time fails, which macOS may). Windows: its jobs took up to 44.9 minutes (2026-11-22 to
-    # 12-01), so 60 leaves a margin
-    timeout-minutes: ${{ matrix.os == 'macos-15' && 120 || matrix.os == 'windows-2025' && 60 || 45 }}
+    # of time fails, which macOS may). Windows: its jobs take 38 to 58 minutes, by the runner's
+    # speed, and one ran out of 60 on 2026-12-21 with every test passed
+    timeout-minutes: ${{ matrix.os == 'macos-15' && 120 || matrix.os == 'windows-2025' && 90 || 45 }}
     # the figures that tests show go through pyplot: Agg, as on Linux without a display, not
     # the runners' GUI backends (Tk on Windows, macosx)
     env:
