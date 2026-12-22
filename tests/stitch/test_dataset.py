@@ -1918,6 +1918,90 @@ def test_a_secondary_of_another_time_point_does_not_wait_for_this_one(tmp_path, 
     ]
 
 
+@pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])
+def test_online_stitch_without_streaming_finds_the_primary_s_stitch_info(
+    tmp_path, monkeypatch, xcorr_mode
+):
+    """(parity row ST4) online stitching without streaming, a first stitch: the primary's frame
+    names its stitch information file by its result, with the tile count; the secondaries look
+    for that name, so the run ends, and each channel equals a plain stitch (MATLAB looks for the
+    name without the tile count and waits for ever)"""
+    data, plain = tmp_path / "data", tmp_path / "plain"
+    kw = {**ST3_KW, "xcorr_mode": xcorr_mode}
+    csv = _two_channels(data)
+    rounds = _rounds_guard(monkeypatch, 50)
+    stitch(data, csv, online_stitch=True, **kw)
+    assert rounds[0] <= 1
+    infos = sorted(p.name for p in (data / "matlab_stitch" / "stitchInfo").glob("Scan*Abs*.mat"))
+    assert infos[0] == f"{NAME}_004ntile.mat", infos
+    stitch(plain, _two_channels(plain), **kw)
+    for c in "AB":
+        np.testing.assert_array_equal(
+            result(data, name_of(0, c) + "_004ntile"), result(plain, name_of(0, c))
+        )
+
+
+def _grid(folder: Path, na: int, nb: int, it: int = 0) -> str:
+    """the first na tiles of CamA and nb of CamB of the 2 x 2 grid, at time point it"""
+    folder.mkdir(parents=True, exist_ok=True)
+    gt_a, gt_b = random_volume(GRID_GT, 1), random_volume(GRID_GT, 2)
+    tidx = [[0, 0, 0], [0, 1, 0], [1, 0, 0], [1, 1, 0]]
+    write_tiles(folder, gt_a, GRID_STARTS[:na], tidx=tidx[:na], cam="A", iter=it)
+    return write_tiles(folder, gt_b, GRID_STARTS[:nb], tidx=tidx[:nb], cam="B", iter=it)
+
+
+def test_online_stitch_skips_a_volume_with_fewer_tiles_than_the_primary(tmp_path, monkeypatch,
+                                                                        capsys):  # fmt: skip
+    """(parity row ST4, 'primaryFirst', online stitching without streaming) CamB a tile short
+    at time point 0, time point 1 complete: the volume with fewer tiles than the primary is
+    skipped with MATLAB's message and the others are made, as by a plain stitch (without the
+    check it reached the frame with the primary's information and failed the run)"""
+    made = {}
+    for online in (False, True):
+        data = tmp_path / ("online" if online else "plain")
+        _grid(data, 4, 3)
+        csv = _grid(data, 4, 4, it=1)
+        _rounds_guard(monkeypatch, 50)
+        stitch(data, csv, online_stitch=online, **{**ST3_KW, "xcorr_mode": "primaryFirst"})
+        out = capsys.readouterr().out
+        assert "The number of tiles is different from the number of tiles in the primary" in out
+        made[online] = sorted(
+            re.sub(r"_\d{3}ntile", "", p.name) for p in (data / "matlab_stitch").glob("*.zarr")
+        )
+    assert len(made[False]) == 3 and made[True] == made[False]
+
+
+def test_online_stitch_names_each_stack_s_stitch_info_by_its_tile_count(tmp_path, monkeypatch):
+    """(parity row ST4, 'primary', online stitching without streaming) two stacks, stack 1 with
+    3 tiles: each stack's secondary finds its primary's file by that stack's tile count, the
+    run ends and each volume equals a plain stitch"""
+    kw = {**ST3_KW, "xcorr_mode": "primary"}
+    trees = {}
+    for online in (False, True):
+        data = tmp_path / ("online" if online else "plain")
+        _two_channels(data)
+        rows = []
+        for cam in "AB":
+            for f in sorted(data.glob(f"*_Cam{cam}_*_stack0000_*.tif"))[:3]:
+                name = f.name.replace("_stack0000_", "_stack0001_")
+                shutil.copy(f, data / name)
+                rows.append(name)
+        lines = (data / "ImageList.csv").read_text().splitlines()
+        by_name = {ln.split(",", 1)[0]: ln for ln in lines[1:]}
+        extra = [n + "," + by_name[n.replace("_stack0001_", "_stack0000_")].split(",", 1)[1]
+                 for n in rows]  # fmt: skip
+        (data / "ImageList.csv").write_text("\n".join(lines + extra) + "\n")
+        _rounds_guard(monkeypatch, 50)
+        stitch(data, str(data / "ImageList.csv"), online_stitch=online, **kw)
+        trees[online] = data
+    for c in "AB":
+        for st, n in (("stack0000", 4), ("stack0001", 3)):
+            name = name_of(0, c).replace("stack0000", st)
+            np.testing.assert_array_equal(
+                result(trees[True], f"{name}_{n:03d}ntile"), result(trees[False], name)
+            )
+
+
 def test_online_stitch_names_by_tile_count_and_removes_fewer(tmp_path, frames):
     """(online_stitch) the result is named by its tile count; a result of fewer tiles goes"""
     gt = random_volume(GRID_GT)

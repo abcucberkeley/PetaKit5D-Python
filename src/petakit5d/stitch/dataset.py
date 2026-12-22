@@ -37,9 +37,11 @@ jobs.
 - **Streaming** (``streaming``): tiles that don't exist yet are waited for (5 s rounds), up to
   100 rounds per tile of the list without a new tile (5 with ``online_stitch``); online
   stitching stitches the tiles there are, per z layer, names the result by its tile count and
-  removes results of fewer tiles. Missing processed tiles count as tries, except in cluster
-  mode while the pipeline's marker ``deskew_in_progress.tmp`` in their folder is less than 10
-  minutes old (``processed_tiles_coming``).
+  removes results of fewer tiles. Without streaming, the secondaries look for the primary's
+  stitch information file by that name too, as the frame writes it (parity row ST4; MATLAB
+  looks for the name without the tile count and waits for ever). Missing processed tiles count
+  as tries, except in cluster mode while the pipeline's marker ``deskew_in_progress.tmp`` in
+  their folder is less than 10 minutes old (``processed_tiles_coming``).
 - **Values in transit**: MATLAB hands each volume to the frame as a function string that it
   evaluates, here and in its jobs, so every number goes through ``sprintf`` (``%0.10f`` for the
   pixel size, z step, angle, offsets, threshold and edge erosion, ``%d`` for the tile offset,
@@ -1118,7 +1120,6 @@ class _Loop:
             xcorr_mode.lower() == "primaryfirst"
             and info.primary_tab is not None
             and cur.height != info.primary_tab.height
-            and not s["online_stitch"]
         ):
             _print("The number of tiles is different from the number of tiles in the primary "
                    "channel, skip it!")  # fmt: skip
@@ -1199,6 +1200,9 @@ class _Loop:
         if xcorr_mode == "primaryFirst":
             if sub != (0, 0, 0, 0, 0):
                 is_primary = False
+            if s["online_stitch"]:
+                # the frame names the file by the result, with its tile count (parity row ST4)
+                stitch_info_fullpath = self._own_names((0, 0, 0, 0, 0))[0]
         elif xcorr_mode == "stitchInfo":
             is_primary = False
         elif xcorr_mode in ("primary", "all"):
@@ -1224,6 +1228,14 @@ class _Loop:
             if p_laser.size > 1:
                 p_laser = p_laser[:1]
             pz_str = _sprintf("_%03dz", p_z) if zlayer else ""
+            if s["online_stitch"]:
+                # the frame names the file by the result, with the tile count of the file's
+                # volume (parity row ST4)
+                pst = info.stackn[st] if specify_cam else info.stackn[0]
+                pm = (tab["ch"] == info.ch[0]) & (tab["camera"] == info.cam[0])
+                pm = pm & (tab["fullIter"] == fi) & (tab["stack"] == pst)
+                ntile = int(np.sum(np.asarray(pm, dtype=bool)))
+                pz_str = _sprintf("%s_%03dntile", pz_str, ntile)
             if specify_cam:
                 stitch_info_fullpath = _sprintf(
                     _NAME_CAM + ".mat", sip, prefix, fi, info.cam[0], info.ch[0],
@@ -1447,7 +1459,7 @@ class _Loop:
             n, ncam, st, c, _ = sub
             laser, abstime, fpgatime, z_str = self._name_parts(sub, cur)
             fi, cam, ch, stack = info.full_iter[n], info.cam[ncam], info.ch[c], info.stackn[st]
-            if info.xcorr_mode == "primaryFirst":
+            if info.xcorr_mode == "primaryFirst" and not self.s["online_stitch"]:
                 si = info.stitch_info_fullpath
             else:
                 si = self._name(self.s["stitch_info_path"], fi, cam, ch, stack, laser, abstime,

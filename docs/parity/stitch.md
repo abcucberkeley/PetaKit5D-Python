@@ -295,3 +295,37 @@ Tests, all in `tests/stitch/test_dataset.py`:
 **Results published before.** A secondary that MATLAB or an earlier version published with the
 earlier layout is an existing result, which a later run skips: delete it by hand before
 stitching again.
+
+## Online stitching without streaming: the secondaries' stitch information file (ST4; approved by the user 2026-12-21)
+
+With `online_stitch` and without `streaming`, in the modes `'primaryFirst'` and `'primary'`
+(`xcorr_mode`), each result is named by its tile count (`..._004ntile`), and the frame names the
+primary's stitch information file after its result (`stitchInfo/..._004ntile.mat`).
+
+**What MATLAB does.** The secondaries look for the name without the tile count: with
+`'primaryFirst'` the name `stitch_parse_image_list_information` makes (its z part is empty
+without streaming), with `'primary'` the name the wrapper makes from the primary's tiles (its
+z part `pz_str` has no tile count, while the volume's own `z_str` has one). That file is never
+written, so on a first stitch a secondary is skipped each round without a try counted, and the
+wrapper's loop, which ends only when every volume is done or out of tries, waits for ever. With
+an earlier file of that name there (a stitch without `online_stitch`), the secondaries blend with
+it instead of this run's. With `streaming`, online stitching takes `'all'`, where every volume is
+its own primary, so this does not arise. MATLAB's `'primaryFirst'` check that a volume has as
+many tiles as the primary is off with `onlineStitch`; its secondaries never got past the wait.
+
+**What the port does.** The secondaries look for the primary's file by the name the frame
+gives it: with `'primaryFirst'` the first volume's own name, with `'primary'` the primary's
+name with `_NNNntile` and the tile count of the primary volume whose name is used (MATLAB's first
+stack without camera names). With `'primaryFirst'`, a volume with another number of tiles than
+the primary is skipped with "The number of tiles is different from the number of tiles in the
+primary channel, skip it!", as without `online_stitch`: during an acquisition a channel or time
+point with fewer tiles so far is the normal case, and it would otherwise reach the frame with the
+primary's information and fail the run (`MATLAB:sizeDimensionsMustMatch`). The run ends, and each
+volume is made or skipped as by a plain stitch, and equals it. Without `online_stitch`, and with
+`'all'` or `'stitchInfo'`, the names are unchanged.
+
+Tests, in `tests/stitch/test_dataset.py`:
+- `test_online_stitch_without_streaming_finds_the_primary_s_stitch_info`, both modes;
+- `test_online_stitch_skips_a_volume_with_fewer_tiles_than_the_primary`;
+- `test_online_stitch_names_each_stack_s_stitch_info_by_its_tile_count` (two stacks of 4 and 3
+  tiles).
