@@ -1327,10 +1327,29 @@ def test_cluster_mode_secondaries_of_a_failed_primary_end(tmp_path, fake_slurm, 
     cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
             master_compute=False, max_trial_num=2)  # fmt: skip
     assert fake_slurm.call_count("sbatch") == 2, "Only the primary's two tries are submitted."
-    assert f"The primary channel's result {NAME} was not made in this run, skip it!" in (
-        capsys.readouterr().out
-    )
+    out = capsys.readouterr().out
+    assert f"The primary channel's result {NAME} was not made in this run, skip it!" in out
     assert not (sp / f"{name_of(0, 'B')}.zarr").exists()
+    # (the jobs' errors don't reach the caller: the run says what is missing and where to look)
+    assert (
+        f"The stitching ends: 2 results not made: {NAME}, {name_of(0, 'B')}\n"
+        f"    The errors of failed jobs are in the job logs (.err): {tmp_path / 'logs'}\n"
+    ) in out
+
+
+@POSIX
+@pytest.mark.parametrize("n", [1, 22])
+def test_cluster_mode_names_at_most_20_results_not_made(tmp_path, fake_slurm, pauses, frames,
+                                                        capsys, n):  # fmt: skip
+    """(cluster mode) the jobs end without results: the run names the first 20"""
+    data, csv, res = two_volumes(tmp_path, n)
+    cluster(data, csv, tmp_path / "logs", master_compute=False, max_trial_num=1)
+    line = [ln for ln in capsys.readouterr().out.splitlines() if "not made: " in ln]
+    names = [Path(r).stem for r in res]
+    want = "1 result not made: " + names[0]
+    if n > 1:
+        want = f"22 results not made: {', '.join(names[:20])} and 2 more"
+    assert line == [f"The stitching ends: {want}"]
 
 
 def test_secondaries_of_a_primary_without_its_tiles_end(tmp_path, frames, pauses, capsys):
@@ -1347,7 +1366,10 @@ def test_secondaries_of_a_primary_without_its_tiles_end(tmp_path, frames, pauses
     stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), processed_dir_str="DSR",
            zarr_file=False, max_trial_num=2)  # fmt: skip
     assert frames.calls == []
-    assert "was not made in this run, skip it!" in capsys.readouterr().out
+    out = capsys.readouterr().out
+    assert "was not made in this run, skip it!" in out
+    # (the pipeline's local mode calls the wrapper after each file, other volumes still to come)
+    assert "not made: " not in out
     assert sum(pauses) == 10, "The tries were not two rounds 5 s apart."
 
 

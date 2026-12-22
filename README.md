@@ -16,8 +16,9 @@ commit `tests/oracle_matlab/ORACLE_COMMIT` names (`docs/testing.md`).
 PetaKit5D-Python replaces PyPetaKit5D, the Python wrapper of the compiled MATLAB package (PyPI
 `pypetakit5d`), and the compiled package itself: `pk5d mcc-shim` lets PetaKit5D-GUI and
 PyPetaKit5D run the port in place of the MATLAB Runtime, and `pk5d-master` takes the compiled
-master's calls (`docs/migration.md`, "PetaKit5D-GUI and PyPetaKit5D: the switch"). The user
-guide starts at `docs/guide/index.md`.
+master's calls (`docs/migration.md`, "PetaKit5D-GUI and PyPetaKit5D: the switch"). The
+deconvolution's defaults are the port's own (OMW with 2 iterations, on a padded FFT domain);
+`docs/migration.md` says how to get MATLAB's. The user guide starts at `docs/guide/index.md`.
 
 ## Speed
 

@@ -1,8 +1,11 @@
 # Moving from MATLAB PetaKit5D to PetaKit5D-Python
 
 For users of MATLAB PetaKit5D, of PetaKit5D-GUI and of PyPetaKit5D. The port runs the same
-functions with the same parameters and defaults, and writes the same folders and files, so most
-work moves over without changes. This page lists what to change and what is different.
+functions with the same parameters, and writes the same folders and files, so most work moves over
+without changes. The deconvolution's defaults are not MATLAB's: they are OMW with 2 iterations and
+a padded FFT domain, so name `RLMethod`, `deconIter` and `fftPadding` where you need MATLAB's
+result ("Behaviour change", under [Results](#results)). This page lists what to change and what is
+different.
 
 ## In short
 
@@ -17,7 +20,9 @@ work moves over without changes. This page lists what to change and what is diff
 
 ## Functions and parameters
 
-Each MATLAB function of the port keeps its parameters, their names and MATLAB's defaults.
+Each MATLAB function of the port keeps its parameters, their names and MATLAB's defaults, apart
+from the deconvolution's method and iterations and the few others marked "default differs from
+MATLAB" in the mapping.
 [MATLAB_MAPPING.md](MATLAB_MAPPING.md), generated from the parameter registry, lists every
 function: its Python name, the MATLAB name, every parameter in both names with its default, and
 the functions that are not ported, each with its reason. Names: the `XR_` prefix is dropped,
@@ -204,9 +209,9 @@ times the unpadded call's (cuFFT's plan work
 areas decide; they vary by GPU), a few percent more on the half-spectrum path. So a block batch sized close to the GPU's memory can run out of
 it with padding on: block batches never fall back to the CPU and are not made smaller. Pass
 `fft_padding='none'` or a smaller `batch_size`; the error gives both figures. It changes the result near the data's ends: on a real
-light-sheet timepoint (OMW, 2 iterations) about 0.5% of the voxels changed, by 0.01 grey levels on
-average, almost all within 64 voxels of the volume's edges; RL with many iterations changes more,
-and so do many OMW iterations on data with signal up to their ends (the widefield demo's
+light-sheet timepoint (OMW, 2 iterations) 0.5-0.7% of the voxels changed (0.01 grey levels on
+average over all voxels), almost all within 64 voxels of the volume's x edges; RL with many
+iterations changes more, and so do many OMW iterations on data with signal up to their ends (the widefield demo's
 20-iteration OMW: about half the voxels, relative L2 0.18; parity/decon.md). To get MATLAB's result, pass `fft_padding='none'` (`'fftPadding', 'none'` in
 the MATLAB-name layer, `--fft-padding none` with `pk5d`; parity row DC2).
 

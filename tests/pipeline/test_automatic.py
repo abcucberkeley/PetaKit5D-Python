@@ -659,6 +659,18 @@ def test_local_stitching_finishes_without_waiting(tmp_path, monkeypatch):
     assert not any(t >= 30 for t in calls), f"The pipeline waited {calls} s."
 
 
+def test_local_stitching_names_no_volume_still_to_come(tmp_path, monkeypatch, capsys):
+    """(local mode) the stitching is called after each file's deskew, the other volumes' tiles
+    still to come: they are not reported as results not made"""
+    data, raw = dp(tmp_path / "data"), raw_volume()
+    for it in range(3):
+        _, csv = write_stitch_tiles(data, tiles_of(raw), iter=it)
+    monkeypatch.setattr(jfiles, "_pause", lambda t: None)
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z")
+    assert all(os.path.isdir(stitched(data, it)) for it in range(3)), "A result is missing."
+    assert "not made" not in capsys.readouterr().out
+
+
 def _stitch_args(csv, n):
     return {"stitch": True, "image_list_fullpaths": [csv], "max_trial_num": n}
 

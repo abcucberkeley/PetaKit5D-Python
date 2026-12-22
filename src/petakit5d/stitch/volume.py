@@ -253,7 +253,8 @@ def _mat_has(path: str, name: str) -> bool:
 # this volume's block information and stitched result are made (parity row ST1).
 _BATCH_ADVICE = (
     "Stitch with the batch size the primary channel was stitched with, or stitch the primary "
-    "channel again with this batch size."
+    "channel again with this batch size. (Sizes here are in y, x, z order, as MATLAB's "
+    "batchSize; batch_size takes (z, y, x).)"
 )
 _MISMATCH = "petakit5d:stitch:batchSizeMismatch"
 _INCOMPLETE = "petakit5d:stitch:blockInfoIncomplete"

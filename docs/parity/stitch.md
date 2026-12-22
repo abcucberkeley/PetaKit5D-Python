@@ -252,8 +252,10 @@ waiting for it; the run ends, where MATLAB and the port before kept waiting (wit
 stitch information file the port before ended, its secondaries made from that file). When the
 primary's tiles never come, the run ends after the limit too, where MATLAB, and the port before
 without a stitch information file, waited for ever. A streaming run that ends at the limit with
-volumes not done prints "No new tiles, streaming ends: `<n>` results not made: `<names>`". A
-local run whose primary raises an error ends with that error, as before.
+volumes not done prints "No new tiles, streaming ends: `<n>` results not made: `<names>`" (the
+first 20). A run in cluster mode that gives volumes up prints the same after "The stitching ends",
+and the folder of the job logs, since a failed job's error does not reach the caller. A local run
+whose primary raises an error ends with that error, as before.
 
 A resumed run whose primary had not finished (its result not there) now waits for it if the
 earlier stitch information file is there; MATLAB, and the port before, started the secondaries

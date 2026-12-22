@@ -191,8 +191,8 @@ FFTs, and cuFFT's work area for them is larger than for smooth sizes.
 **The port.** `fft_padding` (Python-only; `'fftPadding'` in the MATLAB-name layer,
 `--fft-padding` with `pk5d`) chooses the FFT domain. Its default (None) depends on the method
 (`decon.padding.MIRROR_BY_DEFAULT`): **`'mirror'` for OMW, the lab's method and the port's default
-method (DC3, below); RL ('simplified', MATLAB's wrappers' default, and 'original') keeps
-MATLAB's result unless `fft_padding='mirror'` is given** (the user, 2026-12-17). So a call that
+method (DC3, below); RL ('simplified', MATLAB's wrappers' default) keeps MATLAB's result unless
+`fft_padding='mirror'` is given, and 'original' always** (the user, 2026-12-17). So a call that
 names no method runs OMW with the mirror padding. `'mirror'` pads the data at the high end of each axis whose size
 has a prime factor above 13 (`decon.padding.PAD_PRIME_ABOVE`; below) to the next size whose only
 prime factors are 2, 3, 5 and 7 (`decon.padding.smooth_size`: 767 = 13 x 59 to 768, 1072 = 16 x 67
@@ -438,7 +438,7 @@ mean and largest change (grey levels), relative L2 change; GPU (A100) results, t
 | one file, OMW 2 | 2.8%, mean 0.038, max 54, 1.7e-2 | 0.005%, max 1, 2.8e-4 | (above) |
 | one file, RL 15 | 3.5%, mean 0.046, max 78, 1.9e-2 | 0.24%, mean 0.002, max 16, 1.9e-3 | 1.04 / 1.00 |
 | one file, RL 50 | 3.5%, mean 0.12, max 395, 4.4e-2 | 0.62%, mean 0.006, max 32, 1.9e-3 | 0.92 / 0.98 |
-| large file in place, RL 15 | 2.9%, mean 0.040, max 140, 2.0e-2 | 0.14%, mean 0.0014, max 23, 1.3e-3 | 0.63 / 0.76 |
+| large file in place, RL 15 | 2.9%, mean 0.040, max 140, 2.0e-2 | 0.14%, mean 0.0014, max 23, 1.3e-3 | 0.63 / 0.85 |
 | large file in place, RL 50 | 2.6%, mean 0.10, max 543, 4.5e-2 | 0.48%, mean 0.005, max 70, 1.6e-3 | 0.62 / 0.83 |
 | large file in place, OMW 2 | 2.5%, mean 0.036, max 174, 2.2e-2 | 0.019%, mean 0.0002, max 11, 4.4e-4 | (above) |
 | for scale: RL 15, batch 512 against 1024, both `'none'` | 6.7%, mean 0.10, max 643, 4.2e-2 | 4.4%, mean 0.045, max 596, 8.4e-3 | |

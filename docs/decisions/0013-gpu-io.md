@@ -7,7 +7,8 @@ the CPU writer's bytes, and the block tasks of large files are in the same relea
 from GPU memory wherever the rules hold, cpp-zarr's GPUDirect Storage default is kept with a guard
 on the reads, section 10); extended on 2026-12-17 (section 11: zarr arrays in MATLAB's layout read
 on the GPU too, the host's all-zero check by pieces, the all-zero checks with MATLAB's NaN rule, and
-the write rule's one-time cost from its lower timings, capped and aging out). In 1.0.0rc2, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on
+the write rule's one-time cost from its lower timings, capped and aging out). Sections 1 to 10 are
+in 1.0.0rc2, section 11 in 1.0.0rc3, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on
 1.8.2 and 1.8.4; the lock file has cpp-tiff 1.9.1 since 2026-12-10, whose GPU changes need none
 of the port's code: [release.md](../release.md), checklist item 1). Measured on NVIDIA Titan V
 (compute capability 7.0), A100 (8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15
@@ -386,9 +387,9 @@ memory keeps the GPU check of section 10.
 are all 0; -0 is 0; subnormals and Inf are 1 (measured, Update 5). 1.0.0rc2 counted NaN in both
 checks (the host's `a != 0`, the GPU kernel's bits), so a single or double input of zeros and NaN
 (a file, or a block batch outside the sample of data with a NaN background) was deconvolved,
-where MATLAB's `RLdecon` returns it as it is; the FFTs spread the NaN over the whole result. Both
-checks follow MATLAB now: the host's as above, the GPU kernel by an element's masked bits
-not 0 and not above Inf's (a complex element as a pair: a part nonzero and neither part NaN),
+where MATLAB's `RLdecon` returns it as it is; the background subtraction makes the NaN 0, so the
+result was all zeros. Both checks follow MATLAB now: the host's as above, the GPU kernel by an
+element's masked bits not 0 and not above Inf's (a complex element as a pair: a part nonzero and neither part NaN),
 and its host fallback as the host's. The oracle cases `file.nan_data_single` and
 `file.nan_data_double` (`RLdecon` of zeros with one NaN, single and double, single results) hold
 MATLAB's results.
@@ -576,8 +577,7 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
   library already holds): today a write can go to the CPU writer although it would have fit.
 - **Block tasks:** a batch's time is the decon's GPU time; a further gain needs a shorter decon or
   no host synchronization at a batch's start (the all-zero check's read of its flag).
-- **Release-grade speed numbers for section 11** on several A100s, on different machines, and on a
-  B200.
+- **Speed numbers for section 11 on a B200.**
 - **MATLAB's layout straight to the kernels** (section 11): the decon's kernels work on MATLAB's
   layout inside (`kernels.decon_gpu`, layout `"matlab"`), so a tile read in order F is already
   their internal array; handing it over as such would save the transpose here and theirs. A

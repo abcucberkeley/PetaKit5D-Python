@@ -134,7 +134,7 @@ commands for PyPI from 1.0.0 on: for a release candidate add `--pre`
 | `formats` | `pip install "petakit5d[formats]"` | ND2 and CZI files (`petakit5d.io.bioformats`): nd2, czifile, imagecodecs. Bio-Formats itself is not ported | BSD-3 (their dependencies BSD-3 or MIT) |
 | `imaris` | `pip install "petakit5d[imaris]"` | the Imaris conversion (`petakit5d.tools.imaris_conversion_dataset`, [imaris.md](imaris.md)): Parallel_Imaris_Writer 1.4.0 or newer | Apache-2.0 |
 | `basic` | `pip install "petakit5d[basic]"`, then `pip install --no-deps basicpy==2.0.0` | the phase-image flat field (`petakit5d.flatfield.basic`): BaSiCPy and PyTorch | MIT, BSD |
-| `gpu` | `pip install "petakit5d[gpu]"` | the GPU paths (deconvolution with its OTFs and back projectors, and SIM reconstruction on the GPU): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8, and on Linux x86-64 nvCOMP through the `gpu` extras of cpp-tiff and cpp-zarr ([GPU](#gpu) below) | CuPy MIT, cuda-pathfinder Apache-2.0; NVIDIA's licenses for the CUDA libraries and nvCOMP |
+| `gpu` | `pip install "petakit5d[gpu]"` | the GPU paths (deconvolution with its OTFs and back projectors, and SIM reconstruction on the GPU): CuPy, CUDA 12.9's runtime and NVRTC, cuFFT 11.0.8, and on Linux x86-64 nvCOMP through the `gpu` extras of cpp-tiff and cpp-zarr ([GPU](#gpu) below) | CuPy MIT; cuda-pathfinder and, with CuPy 14.3.0, cuda-bindings, cuda-core and nvmath-python Apache-2.0; NVIDIA's licenses for the CUDA libraries and nvCOMP |
 | `test` | in a clone: `pip install ".[test]"` | pytest, to run the test suite (the tests are in the repository, not in the wheels) | MIT |
 | `dev` | in a clone: `pip install ".[dev]"` | pytest and ruff, for development | MIT |
 

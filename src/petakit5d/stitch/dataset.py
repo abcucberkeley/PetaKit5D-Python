@@ -33,7 +33,7 @@ jobs.
   waiting for its primary is not the master's last volume (cluster mode). With streaming, the
   tiles of one waiting for its primary or for the file count as new only in the round they
   come, so a primary whose tiles come later than the limit below is not stitched, nor the
-  volumes waiting for it; a run that ends at the limit names the results not made.
+  volumes waiting for it.
 - **Streaming** (``streaming``): tiles that don't exist yet are waited for (5 s rounds), up to
   100 rounds per tile of the list without a new tile (5 with ``online_stitch``); online
   stitching stitches the tiles there are, per z layer, names the result by its tile count and
@@ -42,6 +42,11 @@ jobs.
   looks for the name without the tile count and waits for ever). Missing processed tiles count
   as tries, except in cluster mode while the pipeline's marker ``deskew_in_progress.tmp`` in
   their folder is less than 10 minutes old (``processed_tiles_coming``).
+- **The end of the run:** streaming that ends at its limit, and any run in cluster mode, where a
+  failed job's error does not reach the caller, name the results not made (volumes given up; the
+  first 20), in cluster mode with the folder of the job logs. A local run without streaming says
+  nothing: its frame's error reaches the caller, and the pipeline calls it after each file, with
+  the tiles of other volumes still to come.
 - **Values in transit**: MATLAB hands each volume to the frame as a function string that it
   evaluates, here and in its jobs, so every number goes through ``sprintf`` (``%0.10f`` for the
   pixel size, z step, angle, offsets, threshold and edge erosion, ``%d`` for the tile offset,
@@ -1061,10 +1066,11 @@ class _Loop:
     # -- one round ---------------------------------------------------------------------------
     def _rounds(self) -> None:
         s = self.s
+        ends = "The stitching ends" if self.cluster else None
         while not self._settled():
             # exit if no new images are transferred
             if s["streaming"] and self.stream_counter > self.stream_max:
-                self._report_not_made()
+                ends = "No new tiles, streaming ends"
                 break
             last_f = self._last_f()
             # the files volumes wait for (cells of paths), and the results still to come
@@ -1089,6 +1095,8 @@ class _Loop:
                     _wait([results, *awaited], ROUND_WAIT)
                 else:
                     _wait([], ROUND_WAIT)
+        if ends is not None:
+            self._report_not_made(ends)
 
     def _volume(self, sub, last_f: int, awaited: list, results: list) -> None:  # noqa: C901
         s, info = self.s, self.info
@@ -1401,19 +1409,29 @@ class _Loop:
             _print(f"The primary channel's result {pname} was not made in this run, skip it!")
         return True
 
-    def _report_not_made(self) -> None:
-        """at the end of streaming without new tiles: the results not made (volumes not done,
-        given up or waiting for tiles or for their primary)"""
+    def _report_not_made(self, ends: str) -> None:
+        """at the end of the run: the results not made (volumes not done: given up, or at the
+        end of streaming waiting for tiles or for their primary), and in cluster mode where the
+        errors of failed jobs are (they don't reach the caller)"""
         from petakit5d.core.paths import fileparts
 
-        names = []
+        results = []
         for sub in map(tuple, np.argwhere(~self.done)):
             own = self._own_names(sub) if self.row_exist[sub] else None
             if own is not None:
-                names.append(fileparts(own[1])[1])
+                results.append(own[1])
+        # (a job's result can appear after its volume's last round)
+        there = _batch_exist(results) if results else []
+        names = [fileparts(r)[1] for r, t in zip(results, there, strict=True) if not t]
         if names:
-            _print(f"No new tiles, streaming ends: {len(names)} results not made: "
-                   f"{', '.join(names)}")  # fmt: skip
+            more = f" and {len(names) - 20} more" if len(names) > 20 else ""
+            _print(f"{ends}: {len(names)} result{'s' if len(names) > 1 else ''} not made: "
+                   f"{', '.join(names[:20])}{more}")  # fmt: skip
+            if self.cluster:
+                from petakit5d.jobs.single import DEFAULT_JOB_ERROR_FNAME
+
+                logs = fileparts(self.s["job_error_fname"] or DEFAULT_JOB_ERROR_FNAME)[0]
+                _print(f"    The errors of failed jobs are in the job logs (.err): {logs}")
 
     def _record_info(self, stitch_info_fullpath: str) -> None:
         """records, at a primary's first visit, its stitch information file as it is before this

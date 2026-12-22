@@ -1348,6 +1348,7 @@ def test_secondary_with_another_batch_size_is_refused(
         q = "x".join(str(v) for v in (secondary[1], secondary[2], secondary[0]))
         assert text.startswith(f"The batch size {q} differs from the primary channel's {p},")
     assert "Stitch with the batch size the primary channel was stitched with" in text
+    assert text.endswith("batch_size takes (z, y, x).)"), "The sizes' order is not said."
     # nothing published, nothing left of the secondary's result
     left = os.listdir(f"{root}/matlab_stitch")
     assert not any(f.startswith(name_b) for f in left)
