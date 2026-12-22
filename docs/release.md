@@ -538,6 +538,8 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    `PETAKIT5D_GPU_IO=required` and both libraries' `GPU_STRICT`, on a Volta and an A100 GPU with
    nothing failed, and the release commit's GPU runs covered cpp-tiff 1.9.1; on a Blackwell GPU
    only an earlier build of rc2 ran them (the maintainers released without that run).
+   **For 1.0.0rc3**: the libraries, floors and lock files of rc2. The `gpu` extra's ranges are
+   rc2's too, and a new install takes CuPy 14.3.0 for it ([0003](decisions/0003-gpu.md)).
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`).
 3. **The suites, green:** the full CPU suite with and without the golden store, the suite with the
    exact backend on FFTW libraries built as records 0002 and 0006 describe (MATLAB's bits; the
