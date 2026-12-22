@@ -20,7 +20,20 @@ jobs.
   registered once and every time point has the same canvas; volumes with another number of
   tiles than the primary are skipped. 'primary' registers the primary channel at each time
   point, the other channels use it. 'all' registers every volume. A given stitch information
-  file (``stitch_info_fullpath``) pins every volume to it ('stitchInfo').
+  file (``stitch_info_fullpath``) pins every volume to it ('stitchInfo'). While a secondary's
+  stitch information file is the earlier one (there before the primary's first try in the run,
+  with the same modification time), it also waits for its primary, the volume of this run that
+  makes the file, to finish (done, or its result there): the primary makes the file and its
+  per-block files again, and blending before would use the earlier ones (parity row ST3; MATLAB
+  waits for the file only). A file of this run lets it go on, also if the primary fails later.
+  A primary given up in the run (its last try failed or was refused, or its tiles are missing)
+  that left no file of this run makes its secondaries count tries, as missing processed tiles
+  do, until they are given up too ("The primary channel's result ... was not made in this run,
+  skip it!"). A secondary whose result is there is done, also without the file. A secondary
+  waiting for its primary is not the master's last volume (cluster mode). With streaming, the
+  tiles of one waiting for its primary or for the file count as new only in the round they
+  come, so a primary whose tiles come later than the limit below is not stitched, nor the
+  volumes waiting for it; a run that ends at the limit names the results not made.
 - **Streaming** (``streaming``): tiles that don't exist yet are waited for (5 s rounds), up to
   100 rounds per tile of the list without a new tile (5 with ``online_stitch``); online
   stitching stitches the tiles there are, per z layer, names the result by its tile count and
@@ -56,7 +69,8 @@ jobs.
   job (``master_task_fits``), and the registered primary of 'primaryFirst' first. More than 10
   tiles go to the frame in ``stitchInfo/<name>_tile_info.mat``. A volume is done when its
   result exists (``batch_file_exist``); a volume's last try is waited for, and between rounds
-  the wait returns within a second of the results, tiles or stitch information still to come.
+  the wait returns within a second of the results, tiles or stitch information still to come
+  (for a secondary waiting for its primary: of the primary's result).
 
 A volume is named after its first tile's msec and fpga times (the tiles' msec fields may
 differ); a missing primary volume in 'primary' mode skips that time point's volumes of every
@@ -443,6 +457,18 @@ def _batch_exist(paths: Sequence[str]) -> list[bool]:
     from petakit5d.jobs import files
 
     return files.batch_file_exist(list(paths))
+
+
+def _file_identity(path: str) -> int | None:
+    """a file's modification time (ns; None if it cannot be read). The primary writes its
+    stitch information file anew and renames it, so this run's file has another time than an
+    earlier one. The inode is left out: some file systems give a file a new inode number when
+    their cache drops it, which would make the earlier file look new (blending with it, the race);
+    an equal time only makes a secondary wait for the primary's result"""
+    try:
+        return os.stat(path).st_mtime_ns
+    except OSError:
+        return None
 
 
 def _wait(groups: list[list[str]], wait_time: float) -> None:
@@ -947,6 +973,11 @@ class _Loop:
         self.max_trial = float(max_trial_num)
         self.active = np.zeros(shape, dtype=bool)
         self.job_ids = -np.ones(shape, dtype=np.int64)
+        # secondaries waiting for their primary in the last round (not the master's last volume)
+        self.waiting = np.zeros(shape, dtype=bool)
+        # volumes with all their tiles seen in an earlier round (streaming: a waiting volume's
+        # tiles count as new only in the round they come)
+        self.seen = np.zeros(shape, dtype=bool)
         self.cluster = bool(s["parse_cluster"])
         self.im_size: tuple[int, ...] | None = None
         self.stream_counter = 0
@@ -964,6 +995,11 @@ class _Loop:
         self._known_time = -math.inf
         self._task_ids: dict[tuple[int, ...], int] = {}
         self._tasks: dict[str, Any] = {}
+        # the stitch information file and result each volume makes as a primary
+        self._own: dict[tuple[int, ...], tuple[str, str] | None] = {}
+        # each primary stitch information file before the primary's first try (its modification
+        # time; None: not there), recorded at the primary's first visit or a secondary's first look
+        self._first_info: dict[str, int | None] = {}
 
     def _big_stitch_data(self) -> bool:
         s, info = self.s, self.info
@@ -988,7 +1024,7 @@ class _Loop:
         return bool(np.all(self.done | ((self.trials >= self.max_trial) & ~self.active)))
 
     def _last_f(self) -> int:
-        cand = (~self.done & (self.trials < self.max_trial)).ravel(order="F")
+        cand = (~self.done & ~self.waiting & (self.trials < self.max_trial)).ravel(order="F")
         idx = np.flatnonzero(cand)
         return int(idx[-1]) + 1 if idx.size else 0
 
@@ -1026,6 +1062,7 @@ class _Loop:
         while not self._settled():
             # exit if no new images are transferred
             if s["streaming"] and self.stream_counter > self.stream_max:
+                self._report_not_made()
                 break
             last_f = self._last_f()
             # the files volumes wait for (cells of paths), and the results still to come
@@ -1056,22 +1093,15 @@ class _Loop:
         n, ncam, st, c, z = sub
         if self.done[sub] or (self.trials[sub] >= self.max_trial and not self.active[sub]):
             return
+        self.waiting[sub] = False
         if not self.row_exist[sub]:
             self.done[sub] = True
             return
         f = self._f(sub)
         tab = info.tab
         cam = info.cam[ncam]
-        mask = (
-            (tab["ch"] == info.ch[c])
-            & (tab["camera"] == cam)
-            & (tab["fullIter"] == info.full_iter[n])
-            & (tab["stack"] == info.stackn[st])
-        )
         zlayer = _mtrue(info.zlayer_stitch)
-        if zlayer:
-            mask &= tab["z"] == info.nz[z]
-        cur = tab[np.asarray(mask, dtype=bool)]
+        cur = self._rows(sub)
         xcorr_mode = info.xcorr_mode
         if cur.height == 0:
             self.row_exist[sub] = False
@@ -1097,10 +1127,7 @@ class _Loop:
             self.done[sub] = True
             return
 
-        laser = _unique(cur["laser"])
-        # the first tile's, as its fpga time (tiles' msec fields may differ)
-        abstime = float(cur["abstime"][0])
-        fpgatime = float(cur["fpgatime"][0])
+        laser, abstime, fpgatime, z_str = self._name_parts(sub, cur)
         xyz = np.column_stack(
             [
                 np.asarray(cur[k], dtype=np.float64)
@@ -1111,9 +1138,6 @@ class _Loop:
         tile_idx = np.column_stack(
             [np.asarray(cur[k], dtype=np.float64) for k in ("x", "y", "z", "did")]
         )
-        if laser.size > 1:
-            laser = laser[:1]
-
         fnames = [str(x) for x in cur["Filename"]]
         nf = len(fnames)
         if s["multi_loc"]:
@@ -1130,6 +1154,7 @@ class _Loop:
             flipped = np.array([float(x["StageInterval"]) < 0 for x in setting], dtype=bool)
 
         # streaming: the tiles must be there; processed tiles must be there
+        counter = self.stream_counter
         if s["streaming"]:
             # (batch_file_exist sees tiles that arrived from another machine)
             if not all(_batch_exist(tile_fullpaths)):
@@ -1163,17 +1188,13 @@ class _Loop:
         else:
             processed_dir_str = ""
 
-        z_str = _sprintf("_%03dz", info.nz[z]) if zlayer else ""
-        if s["online_stitch"]:
-            z_str = _sprintf("%s_%03dntile", z_str, nf)
-
         specify_cam = _mtrue(info.specify_cam)
         prefix = info.prefix
         fi = info.full_iter[n]
         sip = s["stitch_info_path"]
         stitch_info_fullpath = info.stitch_info_fullpath
 
-        # a secondary channel waits for its primary's stitch information
+        # a secondary channel waits for its primary (see _primary_wait)
         is_primary = True
         if xcorr_mode == "primaryFirst":
             if sub != (0, 0, 0, 0, 0):
@@ -1181,9 +1202,7 @@ class _Loop:
         elif xcorr_mode == "stitchInfo":
             is_primary = False
         elif xcorr_mode in ("primary", "all"):
-            stitch_info_fullpath = self._name(
-                sip, fi, cam, info.ch[c], info.stackn[st], laser, abstime, fpgatime, z_str, ".mat"
-            )
+            stitch_info_fullpath = self._own_names(sub)[0]
         if xcorr_mode.lower() == "primary" and not (ncam == 0 and c == 0):
             is_primary = False
             pmask = (
@@ -1216,9 +1235,25 @@ class _Loop:
                     _NAME_NOCAM + ".mat", sip, prefix, fi, info.ch[0], info.stackn[0],
                     p_laser, p_abstime, p_fpgatime, pz_str,
                 )  # fmt: skip
-        # (batch_file_exist sees a file another node just made)
-        if not is_primary and not _batch_exist([stitch_info_fullpath])[0]:
+        if is_primary and xcorr_mode.lower() in ("primaryfirst", "primary"):
+            # (its stitch information file before this run's primary can replace it)
+            self._record_info(stitch_info_fullpath)
+        if not is_primary and self._primary_wait(sub, stitch_info_fullpath, awaited):
+            # (a secondary waiting for its primary is not a new tile after its first round)
+            if self.seen[sub]:
+                self.stream_counter = counter
+            self.seen[sub] = True
+            self.waiting[sub] = True
+            return
+        # (batch_file_exist sees a file another node just made; a volume whose result is there
+        # goes on to be done)
+        if not is_primary and not any(
+            _batch_exist([stitch_info_fullpath, self._own_names(sub)[1]])
+        ):
             awaited.append([stitch_info_fullpath])
+            if self.seen[sub]:
+                self.stream_counter = counter
+            self.seen[sub] = True
             return
 
         rt = s["stitching_rt"]
@@ -1301,6 +1336,156 @@ class _Loop:
         elif self.cluster and self.active[sub]:
             # (its job still makes it)
             results.append(save_fname)
+
+    # -- primaries ---------------------------------------------------------------------------
+    def _primary_wait(self, sub, stitch_info_fullpath: str, awaited: list) -> bool:
+        """whether a secondary waits (or, its primary given up, counts a try) for a volume of
+        this run that makes its stitch information file as a primary (parity row ST3): while
+        the file is the one that was there before the primary's first try in this run (its
+        modification time as recorded at the primary's first visit, or else at the secondary's
+        first look), since the primary makes it and its per-block files again and blending
+        before would use the earlier ones; a file listed but not readable counts as that one.
+        It goes on, as MATLAB does, when no such volume is in the run ('stitchInfo', 'all'),
+        when the primary has finished (done, or its result there), when its own result is
+        there, and once the file is new in this run (written after the per-block files, so
+        final also if the primary fails later). Without the file it waits for it, as MATLAB
+        does, unless the primary was given up.
+        """
+        prim = self._primaries(sub, stitch_info_fullpath)
+        if not prim or any(self.done[p] for p in prim):
+            return False
+        # (batch_file_exist sees files another node just made)
+        there = _batch_exist(
+            [stitch_info_fullpath, self._own_names(sub)[1], *(self._own[p][1] for p in prim)]
+        )
+        if any(there[1:]):
+            # (its own result or the primary's: the later checks take it)
+            return False
+        if there[0]:
+            # (listed but not readable: taken for the earlier file, nothing recorded)
+            ident = _file_identity(stitch_info_fullpath)
+            if ident is not None:
+                first = self._first_info.setdefault(stitch_info_fullpath, ident)
+                if ident != first:  # (also when there was none: first is None)
+                    # this run's file
+                    return False
+        else:
+            self._first_info.setdefault(stitch_info_fullpath, None)
+        pending = [p for p in prim if self.trials[p] < self.max_trial or self.active[p]]
+        if pending:
+            if not there[0]:
+                # (no file yet: the file is waited for, as MATLAB does)
+                return False
+            # (the wait between rounds returns soon after the primary's result comes)
+            awaited.extend([self._own[p][1]] for p in pending)
+            return True
+        # its primary was given up in this run (failed, refused or its tiles missing) and left
+        # no file of this run
+        self.trials[sub] += 1
+        if self.trials[sub] >= self.max_trial:
+            from petakit5d.core.paths import fileparts
+
+            pname = fileparts(self._own[prim[0]][1])[1]
+            _print(f"The primary channel's result {pname} was not made in this run, skip it!")
+        return True
+
+    def _report_not_made(self) -> None:
+        """at the end of streaming without new tiles: the results not made (volumes not done,
+        given up or waiting for tiles or for their primary)"""
+        from petakit5d.core.paths import fileparts
+
+        names = []
+        for sub in map(tuple, np.argwhere(~self.done)):
+            own = self._own_names(sub) if self.row_exist[sub] else None
+            if own is not None:
+                names.append(fileparts(own[1])[1])
+        if names:
+            _print(f"No new tiles, streaming ends: {len(names)} results not made: "
+                   f"{', '.join(names)}")  # fmt: skip
+
+    def _record_info(self, stitch_info_fullpath: str) -> None:
+        """records, at a primary's first visit, its stitch information file as it is before this
+        run's try (None: not there; not recorded if listed but not readable)"""
+        if stitch_info_fullpath in self._first_info:
+            return
+        if not _batch_exist([stitch_info_fullpath])[0]:
+            self._first_info[stitch_info_fullpath] = None
+            return
+        ident = _file_identity(stitch_info_fullpath)
+        if ident is not None:
+            self._first_info[stitch_info_fullpath] = ident
+
+    def _primaries(self, sub, stitch_info_fullpath: str) -> list[tuple[int, ...]]:
+        """the volumes of this run that make ``stitch_info_fullpath`` as primaries: in
+        'primaryFirst' the first volume, in 'primary' the primary channel's of the time point
+        (its first stack's without camera names, as MATLAB names the file)"""
+        mode = self.info.xcorr_mode
+        if mode == "primaryFirst":
+            cands = [(0, 0, 0, 0, 0)]
+        elif mode == "primary":
+            _, _, ns, _, nzz = self.dims
+            cands = [(sub[0], 0, s2, 0, z2) for s2 in range(ns) for z2 in range(nzz)]
+        else:
+            return []
+        out = []
+        for p in cands:
+            own = self._own_names(p)
+            if own is not None and own[0] == stitch_info_fullpath:
+                out.append(p)
+        return out
+
+    def _own_names(self, sub) -> tuple[str, str] | None:
+        """the stitch information file and the result a volume makes as a primary (None
+        without tiles)"""
+        sub = tuple(int(v) for v in sub)
+        if sub in self._own:
+            return self._own[sub]
+        info = self.info
+        cur = self._rows(sub)
+        own = None
+        if cur.height:
+            n, ncam, st, c, _ = sub
+            laser, abstime, fpgatime, z_str = self._name_parts(sub, cur)
+            fi, cam, ch, stack = info.full_iter[n], info.cam[ncam], info.ch[c], info.stackn[st]
+            if info.xcorr_mode == "primaryFirst":
+                si = info.stitch_info_fullpath
+            else:
+                si = self._name(self.s["stitch_info_path"], fi, cam, ch, stack, laser, abstime,
+                                fpgatime, z_str, ".mat")  # fmt: skip
+            rt = self.s["stitching_rt"]
+            res = self._name(rt, fi, cam, ch, stack, laser, abstime, fpgatime, z_str, "") + ".zarr"
+            own = (si, res)
+        self._own[sub] = own
+        return own
+
+    def _rows(self, sub):
+        """the image list's rows (tiles) of a volume"""
+        info = self.info
+        tab = info.tab
+        n, ncam, st, c, z = sub
+        mask = (
+            (tab["ch"] == info.ch[c])
+            & (tab["camera"] == info.cam[ncam])
+            & (tab["fullIter"] == info.full_iter[n])
+            & (tab["stack"] == info.stackn[st])
+        )
+        if _mtrue(info.zlayer_stitch):
+            mask &= tab["z"] == info.nz[z]
+        return tab[np.asarray(mask, dtype=bool)]
+
+    def _name_parts(self, sub, cur):
+        """a volume's laser, msec and fpga times and z-layer part of its names"""
+        info = self.info
+        laser = _unique(cur["laser"])
+        # the first tile's, as its fpga time (tiles' msec fields may differ)
+        abstime = float(cur["abstime"][0])
+        fpgatime = float(cur["fpgatime"][0])
+        if laser.size > 1:
+            laser = laser[:1]
+        z_str = _sprintf("_%03dz", info.nz[sub[4]]) if _mtrue(info.zlayer_stitch) else ""
+        if self.s["online_stitch"]:
+            z_str = _sprintf("%s_%03dntile", z_str, cur.height)
+        return laser, abstime, fpgatime, z_str
 
     # -- names -------------------------------------------------------------------------------
     def _name(self, folder, fi, cam, ch, stack, laser, abstime, fpgatime, z_str, ext) -> str:

@@ -1184,6 +1184,740 @@ def test_primary_mode_keeps_the_channels_of_other_time_points(tmp_path, frames, 
     assert [Path(c["result_path"]).stem for c in frames.calls] == [name_of(0, "A"), name_of(0, "B")]
 
 
+# a secondary waits for its primary stitched again in the same run (parity row ST3)
+
+ST3_KW = {"channel_patterns": ("CamA_ch0", "CamB_ch0"), "batch_size": (16, 32, 32),
+          "block_size": (16, 16, 16)}  # fmt: skip
+
+
+def _two_channels(folder: Path, moved: bool = False) -> str:
+    """the 2 x 2 tiles of CamA and CamB (one list; tile 2 one voxel further in x if moved)"""
+    folder.mkdir(parents=True, exist_ok=True)
+    (folder / "ImageList.csv").unlink(missing_ok=True)
+    gt_a, gt_b = random_volume(GRID_GT, 1), random_volume(GRID_GT, 2)
+    stage = [list(t["xyz"]) for t in cut_tiles(gt_a, GRID_STARTS, GRID_TILE)]
+    if moved:
+        stage[1][0] += PX
+    write_tiles(folder, gt_a, stage=stage, cam="A")
+    return write_tiles(folder, gt_b, stage=stage, cam="B")
+
+
+# (the other process stitches CamA alone: the list's CamB tiles are "files that do not exist")
+@pytest.mark.filterwarnings("ignore:Some files in the image list file do not exist")
+@pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])
+def test_a_secondary_waits_for_its_primary_stitched_again(tmp_path, monkeypatch, xcorr_mode):
+    """(parity row ST3) the results removed, the stitch information kept, a tile moved (the
+    primary placed again) at the same batch size; another process stitches the primary (its
+    young .tmp marker): the secondary waits for it, and is the moved layout. MATLAB, and the
+    port before, blended at once with the earlier stitch information and per-block files and
+    published the earlier layout"""
+    data, fresh = tmp_path / "data", tmp_path / "fresh"
+    # (the .tmp marker counts as another process's for 4 tiles x 60 min of wall time)
+    kw = {**ST3_KW, "xcorr_mode": xcorr_mode, "unit_wait_time": 60}
+    stitch(data, _two_channels(data), **kw)
+    name_b = name_of(0, "B")
+    earlier = result(data, name_b)
+    rt = data / "matlab_stitch"
+    for name in (NAME, name_b):
+        shutil.rmtree(rt / f"{name}.zarr")
+    csv = _two_channels(data, moved=True)
+    (rt / f"{NAME}.tmp").touch()
+    waits = [0]
+
+    def other_process(groups, t):
+        waits[0] += 1
+        if waits[0] == 1:
+            (rt / f"{NAME}.tmp").unlink()
+            stitch(data, csv, **{**kw, "channel_patterns": ("CamA_ch0",)})
+
+    monkeypatch.setattr(SD, "_wait", other_process)
+    stitch(data, csv, **kw)
+    stitch(fresh, _two_channels(fresh, moved=True), **kw)
+    want = result(fresh, name_b)
+    assert not np.array_equal(want, earlier), "The moved tile does not change the result."
+    np.testing.assert_array_equal(result(data, name_b), want)
+    np.testing.assert_array_equal(result(data), result(fresh))
+
+
+@POSIX
+def test_cluster_mode_secondaries_wait_for_their_primary_stitched_again(
+    tmp_path, fake_slurm, pauses, frames, monkeypatch
+):
+    """(parity row ST3) the primary's stitch information is there from an earlier stitching
+    and its result is not: the secondary's job is submitted only once the primary's job has
+    made its result (MATLAB and the port before: in the first round)"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    sp = data / "matlab_stitch"
+    (sp / "stitchInfo").mkdir(parents=True)
+    (sp / "stitchInfo" / f"{NAME}.mat").touch()
+    res_a, res_b = sp / f"{NAME}.zarr", sp / f"{name_of(0, 'B')}.zarr"
+    fake_slurm.set_job_states("1000_1", ["PD", "R", "done"], [res_a])
+    fake_slurm.set_job_states("1001_2", ["R", "done"], [res_b])
+    seen = []
+    real = single.submit_single_job
+
+    def spy(task, *a, **kw):
+        r = real(task, *a, **kw)
+        if r[2] > 0:
+            seen.append((Path(kw["output"]).name, res_a.exists()))
+        return r
+
+    monkeypatch.setattr(single, "submit_single_job", spy)
+    cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+            master_compute=False, max_trial_num=1)  # fmt: skip
+    assert seen == [(res_a.name, False), (res_b.name, True)]
+    assert res_b.exists()
+
+
+@POSIX
+def test_cluster_mode_looks_for_the_primary_s_result_each_second(tmp_path, fake_slurm, pauses):
+    """(parity row ST3, 'primary') two time points, their earlier stitch information there:
+    time point 0's primary makes its result during the second wait while time point 1's still
+    runs; the wait returns then (not after the round), and the secondaries are submitted in
+    the next round"""
+    data = tmp_path / "data"
+    data.mkdir()
+    gt = random_volume(GRID_GT)
+    for it in range(2):
+        for cam in "AB":
+            csv = write_tiles(data, gt, iter=it, cam=cam)
+    sp = data / "matlab_stitch"
+    (sp / "stitchInfo").mkdir(parents=True)
+    for it in range(2):
+        (sp / "stitchInfo" / f"{name_of(it)}.mat").touch()
+    # (volumes in MATLAB's order: A0, A1, B0, B1)
+    fake_slurm.set_job_states("1000_1", ["R"])
+    fake_slurm.set_job_states("1001_2", ["R"], [sp / f"{name_of(1)}.zarr"])
+    fake_slurm.set_job_states("1002_3", ["R"], [sp / f"{name_of(0, 'B')}.zarr"])
+    fake_slurm.set_job_states("1003_4", ["R"], [sp / f"{name_of(1, 'B')}.zarr"])
+    real = jfiles._pause
+    hook = at_call([0], 2, lambda: os.makedirs(sp / f"{NAME}.zarr"))
+
+    def pause(t):
+        real(t)
+        hook()
+
+    jfiles._pause = pause
+    try:
+        cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+                xcorr_mode="primary", master_compute=False, max_trial_num=1)  # fmt: skip
+    finally:
+        jfiles._pause = real
+    assert fake_slurm.call_count("sbatch") == 4
+    assert (sp / f"{name_of(0, 'B')}.zarr").exists() and (sp / f"{name_of(1, 'B')}.zarr").exists()
+    # waits of a second: two for time point 0's primary, five (a round) for the secondaries
+    assert not waits_of_a_second_problem(pauses, 7), waits_of_a_second_problem(pauses, 7)
+
+
+@POSIX
+@pytest.mark.parametrize("info", [True, False], ids=["earlier_info", "no_info"])
+def test_cluster_mode_secondaries_of_a_failed_primary_end(tmp_path, fake_slurm, pauses, frames,
+                                                          capsys, info):  # fmt: skip
+    """(parity row ST3) the primary's jobs end without its result in every try: its secondary
+    counts tries and is given up, never submitted, and the run ends (MATLAB, and the port
+    before: with the earlier stitch information the secondary blended with it; without, the
+    run waited for the file forever)"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    sp = data / "matlab_stitch"
+    if info:
+        (sp / "stitchInfo").mkdir(parents=True)
+        (sp / "stitchInfo" / f"{NAME}.mat").touch()
+    cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+            master_compute=False, max_trial_num=2)  # fmt: skip
+    assert fake_slurm.call_count("sbatch") == 2, "Only the primary's two tries are submitted."
+    assert f"The primary channel's result {NAME} was not made in this run, skip it!" in (
+        capsys.readouterr().out
+    )
+    assert not (sp / f"{name_of(0, 'B')}.zarr").exists()
+
+
+def test_secondaries_of_a_primary_without_its_tiles_end(tmp_path, frames, pauses, capsys):
+    """(parity row ST3, local mode) the primary's processed tiles are missing (tries), the
+    secondary's are there: the secondary counts tries too, and is not stitched with the
+    earlier stitch information"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    write_tiles(data, gt, cam="A")
+    csv = write_tiles(data, gt, cam="B")
+    write_tiles(data, gt, cam="B", tile_dir="DSR", image_list="ImageList_DSR.csv")
+    (data / "matlab_stitch" / "stitchInfo").mkdir(parents=True)
+    (data / "matlab_stitch" / "stitchInfo" / f"{NAME}.mat").touch()
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), processed_dir_str="DSR",
+           zarr_file=False, max_trial_num=2)  # fmt: skip
+    assert frames.calls == []
+    assert "was not made in this run, skip it!" in capsys.readouterr().out
+    assert sum(pauses) == 10, "The tries were not two rounds 5 s apart."
+
+
+def _second_stack(folder: Path, cams: str) -> None:
+    """copies of the stack-0 tiles of these cameras as stack 1, added to the image list"""
+    rows = []
+    for f in sorted(folder.glob("*_stack0000_*.tif")):
+        if any(f"_Cam{c}_" in f.name for c in cams):
+            name = f.name.replace("_stack0000_", "_stack0001_")
+            shutil.copy(f, folder / name)
+            rows.append(name)
+    lines = (folder / "ImageList.csv").read_text().splitlines()
+    by_name = {ln.split(",", 1)[0]: ln for ln in lines[1:]}
+    extra = [
+        n + "," + by_name[n.replace("_stack0001_", "_stack0000_")].split(",", 1)[1] for n in rows
+    ]
+    (folder / "ImageList.csv").write_text("\n".join(lines + extra) + "\n")
+
+
+@pytest.mark.parametrize("primary_s0", [True, False], ids=["another_process", "missing"])
+def test_a_secondary_waits_only_for_its_own_stack_s_primary(tmp_path, frames, pauses,
+                                                           monkeypatch, primary_s0):  # fmt: skip
+    """('primary', camera names) stack 1's secondary waits only for stack 1's primary: it is
+    stitched while stack 0's primary is another process's, or when stack 0 has no primary
+    (its secondary then skipped)"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    write_tiles(data, gt, cam="A")
+    csv = write_tiles(data, gt, cam="B")
+    _second_stack(data, "AB")
+    s1 = NAME.replace("stack0000", "stack0001")
+    sp = data / "matlab_stitch"
+    (sp / "stitchInfo").mkdir(parents=True)
+    for n in (NAME, s1):
+        (sp / "stitchInfo" / f"{n}.mat").touch()
+    (sp / f"{s1}.zarr").mkdir()
+    if primary_s0:
+        (sp / f"{NAME}.tmp").touch()
+    else:
+        for f in data.glob("*CamA_ch0_CAM1_stack0000_*.tif"):
+            f.unlink()
+        lines = (data / "ImageList.csv").read_text().splitlines()
+        keep = [ln for ln in lines if "CamA_ch0_CAM1_stack0000_" not in ln]
+        (data / "ImageList.csv").write_text("\n".join(keep) + "\n")
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+
+    def other_process(groups, t):
+        (sp / f"{NAME}.tmp").unlink()
+        os.makedirs(sp / f"{NAME}.zarr")
+
+    monkeypatch.setattr(SD, "_wait", other_process)
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), xcorr_mode="primary",
+           unit_wait_time=60)  # fmt: skip
+    b0, b1 = name_of(0, "B"), name_of(0, "B").replace("stack0000", "stack0001")
+    want = [b1, b0] if primary_s0 else [b1]
+    assert [Path(c["result_path"]).stem for c in frames.calls] == want
+
+
+def _spy_submissions(monkeypatch, info: Path, res_a: Path) -> list:
+    """(result name, the stitch information there, the primary's result there) per sbatch"""
+    seen = []
+    real = single.submit_single_job
+
+    def spy(task, *a, **kw):
+        r = real(task, *a, **kw)
+        if r[2] > 0:
+            seen.append((Path(kw["output"]).name, info.exists(), res_a.exists()))
+        return r
+
+    monkeypatch.setattr(single, "submit_single_job", spy)
+    return seen
+
+
+@POSIX
+@pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])
+def test_cluster_mode_a_first_stitch_starts_secondaries_with_the_stitch_info(
+    tmp_path, fake_slurm, pauses, frames, monkeypatch, xcorr_mode
+):
+    """(parity row ST3: unchanged) a first stitch: the secondary's job is submitted once the
+    primary's job has written its stitch information, while the primary still blends, as
+    MATLAB does"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    sp = data / "matlab_stitch"
+    info = sp / "stitchInfo" / f"{NAME}.mat"
+    res_a, res_b = sp / f"{NAME}.zarr", sp / f"{name_of(0, 'B')}.zarr"
+    fake_slurm.set_job_states("1000_1", ["R"] * 20 + ["done"], [info])
+    fake_slurm.set_job_states("1001_2", ["R", "done"], [res_b])
+    seen = _spy_submissions(monkeypatch, info, res_a)
+    real = jfiles._pause
+    hook = at_call([0], 14, lambda: os.makedirs(res_a))
+
+    def pause(t):
+        real(t)
+        hook()
+
+    jfiles._pause = pause
+    try:
+        cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+                xcorr_mode=xcorr_mode, master_compute=False, max_trial_num=1)  # fmt: skip
+    finally:
+        jfiles._pause = real
+    assert seen == [(res_a.name, False, False), (res_b.name, True, False)]
+
+
+@POSIX
+def test_cluster_mode_a_first_stitch_looks_for_the_stitch_info_each_second(
+    tmp_path, fake_slurm, pauses, frames
+):
+    """(parity row ST3: unchanged) a first stitch, the primary a job of this run: the
+    secondary waits for the stitch information file (it comes at the second wait), not for the
+    primary's result (at the fourth), as MATLAB does"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    sp = data / "matlab_stitch"
+    info = sp / "stitchInfo" / f"{NAME}.mat"
+    res_a, res_b = sp / f"{NAME}.zarr", sp / f"{name_of(0, 'B')}.zarr"
+    fake_slurm.set_job_states("1000_1", ["R"])
+    fake_slurm.set_job_states("1001_2", ["R"], [res_b])
+    real = jfiles._pause
+    hook = at_call([0], [2, 4], [info.touch, lambda: os.makedirs(res_a)])
+
+    def pause(t):
+        real(t)
+        hook()
+
+    jfiles._pause = pause
+    try:
+        cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+                master_compute=False, max_trial_num=1)  # fmt: skip
+    finally:
+        jfiles._pause = real
+    assert fake_slurm.call_count("sbatch") == 2 and res_b.exists()
+    # waits of a second: two for the stitch information, five (a round) for the results
+    assert not waits_of_a_second_problem(pauses, 7), waits_of_a_second_problem(pauses, 7)
+
+
+@POSIX
+@pytest.mark.parametrize(
+    ("earlier", "how"),
+    [(False, "rename"), (True, "rename"), (True, "in_place")],
+    ids=["first", "again", "again_in_place"],
+)
+def test_cluster_mode_secondaries_of_a_primary_failing_after_its_stitch_info_are_stitched(
+    tmp_path, fake_slurm, pauses, frames, monkeypatch, capsys, earlier, how
+):
+    """(parity row ST3) the primary's job writes this run's stitch information (replacing an
+    earlier one, or a first) and then ends without its result: the secondary is stitched with
+    that file, as MATLAB does. A replaced file is told by its modification time (renamed into
+    place, or written in place)"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    sp = data / "matlab_stitch"
+    info = sp / "stitchInfo" / f"{NAME}.mat"
+    res_a, res_b = sp / f"{NAME}.zarr", sp / f"{name_of(0, 'B')}.zarr"
+    if earlier:
+        info.parent.mkdir(parents=True)
+        info.write_bytes(b"earlier")
+        old = time.time() - 3600
+        os.utime(info, (old, old))
+    # (the job's output replaces the earlier file: a new file by a rename, as the frame does)
+    fake_slurm.set_job_states("1000_1", ["R", "R", "done"], [f"{info}.new"])
+    fake_slurm.set_job_states("1001_2", ["R", "done"], [res_b])
+    real = jfiles._pause
+
+    def replace():
+        if how == "in_place":
+            info.write_bytes(Path(f"{info}.new").read_bytes())
+            os.utime(info, (time.time(), time.time()))
+            os.remove(f"{info}.new")
+            return
+        os.replace(f"{info}.new", info)
+
+    hook = at_call([0], 6, replace)
+
+    def pause(t):
+        real(t)
+        hook()
+
+    seen = _spy_submissions(monkeypatch, info, res_a)
+    jfiles._pause = pause
+    try:
+        cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+                master_compute=False, max_trial_num=1)  # fmt: skip
+    finally:
+        jfiles._pause = real
+    assert [s[:2] for s in seen] == [(res_a.name, earlier), (res_b.name, True)]
+    assert res_b.exists() and not res_a.exists()
+    assert "was not made in this run" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("own_result", [False, True], ids=["to_stitch", "own_result"])
+@pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])
+def test_a_finished_primary_without_its_tiles_keeps_its_secondaries(
+    tmp_path, frames, pauses, capsys, xcorr_mode, own_result
+):
+    """(parity row ST3) the primary's result and stitch information are there, its processed
+    tiles gone: the secondary is stitched (or, its own result there, done), as MATLAB does;
+    no message"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    write_tiles(data, gt, cam="A")
+    csv = write_tiles(data, gt, cam="B")
+    write_tiles(data, gt, cam="B", tile_dir="DSR", image_list="ImageList_DSR.csv")
+    sp = data / "matlab_stitch"
+    (sp / "stitchInfo").mkdir(parents=True)
+    (sp / "stitchInfo" / f"{NAME}.mat").touch()
+    (sp / f"{NAME}.zarr").mkdir()
+    if own_result:
+        (sp / f"{name_of(0, 'B')}.zarr").mkdir()
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), processed_dir_str="DSR",
+           zarr_file=False, max_trial_num=2, xcorr_mode=xcorr_mode)  # fmt: skip
+    want = [] if own_result else [name_of(0, "B")]
+    assert [Path(c["result_path"]).stem for c in frames.calls] == want
+    assert "was not made in this run" not in capsys.readouterr().out
+
+
+def test_a_secondary_with_its_result_is_done_whatever_its_primary(tmp_path, frames, pauses,
+                                                                  capsys):  # fmt: skip
+    """(parity row ST3) only the primary's result removed, its processed tiles gone (given
+    up): the secondary, whose result is there, is done, with no message"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    write_tiles(data, gt, cam="A")
+    csv = write_tiles(data, gt, cam="B")
+    write_tiles(data, gt, cam="B", tile_dir="DSR", image_list="ImageList_DSR.csv")
+    sp = data / "matlab_stitch"
+    (sp / "stitchInfo").mkdir(parents=True)
+    (sp / "stitchInfo" / f"{NAME}.mat").touch()
+    (sp / f"{name_of(0, 'B')}.zarr").mkdir()
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), processed_dir_str="DSR",
+           zarr_file=False, max_trial_num=2)  # fmt: skip
+    assert frames.calls == []
+    assert "was not made in this run" not in capsys.readouterr().out
+    assert sum(pauses) == 5, "The secondary was not done in the first round."
+
+
+@pytest.mark.parametrize("res_there", [True, False], ids=["result_there", "no_result"])
+def test_streaming_ends_while_a_secondary_waits_for_its_primary(tmp_path, frames, monkeypatch,
+                                                                res_there):  # fmt: skip
+    """(parity row ST3, streaming) the primary's tiles never come, the secondary's are there,
+    the primary's stitch information from an earlier stitching: the run ends after the
+    streaming's rounds without new tiles (a secondary waiting is not a new tile); with the
+    primary's result there the secondary is stitched"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    write_tiles(data, gt, cam="A")
+    csv = write_tiles(data, gt, cam="B")
+    for f in data.glob("*CamA_ch0*.tif"):
+        f.unlink()
+    sp = data / "matlab_stitch"
+    (sp / "stitchInfo").mkdir(parents=True)
+    (sp / "stitchInfo" / f"{NAME}.mat").touch()
+    if res_there:
+        (sp / f"{NAME}.zarr").mkdir()
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    rounds = [0]
+
+    def count(groups, t):
+        rounds[0] += 1
+        if rounds[0] > 3000:
+            raise RuntimeError("more than 3000 rounds")
+
+    monkeypatch.setattr(SD, "_wait", count)
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), streaming=True)
+    assert rounds[0] < 1000
+    want = [name_of(0, "B")] if res_there else []
+    assert [Path(c["result_path"]).stem for c in frames.calls] == want
+
+
+def _guarded_pause(hook, limit):
+    """the fake pause, then hook; fails after limit pauses (a run that would wait for ever)"""
+    fake = jfiles._pause
+    n = [0]
+
+    def pause(t):
+        fake(t)
+        hook()
+        n[0] += 1
+        if n[0] > limit:
+            raise AssertionError(f"more than {limit} pauses")
+
+    return pause
+
+
+@POSIX
+@pytest.mark.parametrize("end", ["result_later", "fails"])
+@pytest.mark.parametrize("tiles", ["dsr", "streaming"])
+def test_cluster_mode_a_first_stitch_with_late_secondary_tiles(
+    tmp_path, fake_slurm, pauses, frames, monkeypatch, tiles, end
+):
+    """(parity row ST3: unchanged) a first stitch whose secondary's tiles (processed tiles the
+    pipeline still makes, or raw tiles while streaming) come after the primary's job has
+    written its stitch information: the secondary starts with that file, also when the
+    primary's job then ends without its result, as MATLAB does"""
+    data, stage = tmp_path / "data", tmp_path / "stage"
+    gt = random_volume(GRID_GT)
+    kw = {}
+    csv = _two_channels(data)
+    if tiles == "dsr":
+        write_tiles(data, gt, cam="A", tile_dir="DSR", image_list="ImageList_DSR.csv")
+        write_tiles(stage, gt, cam="B", tile_dir="DSR", image_list="ImageList_DSR.csv")
+        (data / "DSR" / SD.DESKEW_MARKER).touch()
+        src, dst = stage / "DSR", data / "DSR"
+        kw["processed_dir_str"] = "DSR"
+        move_at, res_at = 7, 40
+    else:
+        stage.mkdir()
+        for f in list(data.glob("*CamB_ch0*.tif")):
+            shutil.move(str(f), str(stage / f.name))
+        src, dst = stage, data
+        kw["streaming"] = True
+        move_at, res_at = 2, 12
+    sp = data / "matlab_stitch"
+    info = sp / "stitchInfo" / f"{NAME}.mat"
+    res_a, res_b = sp / f"{NAME}.zarr", sp / f"{name_of(0, 'B')}.zarr"
+    states = ["R"] * 60 + ["done"] if end == "result_later" else ["R"] * 6 + ["done"]
+    fake_slurm.set_job_states("1000_1", states, [info])
+    fake_slurm.set_job_states("1001_2", ["R", "done"], [res_b])
+    seen = _spy_submissions(monkeypatch, info, res_a)
+    was = []
+
+    def move():
+        was.append(info.exists())
+        for p in src.glob("*.tif"):
+            shutil.move(str(p), str(dst / p.name))
+
+    def finish():
+        if end == "result_later":
+            os.makedirs(res_a)
+
+    real = jfiles._pause
+    jfiles._pause = _guarded_pause(at_call([0], [move_at, res_at], [move, finish]), 400)
+    try:
+        cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+                master_compute=False, max_trial_num=1, **kw)  # fmt: skip
+    finally:
+        jfiles._pause = real
+    assert was == [True]
+    assert seen == [(res_a.name, False, False), (res_b.name, True, False)]
+
+
+@POSIX
+def test_the_master_takes_over_a_primary_job_that_stays_pending(tmp_path, fake_slurm, pauses,
+                                                                frames):  # fmt: skip
+    """(parity row ST3, 'primary') the primary's stitch information is there from an earlier
+    stitching, its job stays pending: the waiting secondary is not the master's last volume,
+    so the master stitches the primary (its job cancelled), then the secondary"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    sp = data / "matlab_stitch"
+    info = sp / "stitchInfo" / f"{NAME}.mat"
+    info.parent.mkdir(parents=True)
+    info.write_bytes(b"earlier")
+    old = time.time() - 3600
+    os.utime(info, (old, old))
+    fake_slurm.set_job_states("1000_1", ["PD"])
+
+    def act(kw):
+        os.makedirs(kw["result_path"])
+        if kw["is_primary_ch"]:
+            tmp = f"{info}.new"
+            Path(tmp).write_bytes(b"new")
+            os.replace(tmp, info)
+
+    frames.action = act
+    real = jfiles._pause
+    jfiles._pause = _guarded_pause(lambda: None, 600)
+    try:
+        cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+                xcorr_mode="primary", master_compute=True)  # fmt: skip
+    finally:
+        jfiles._pause = real
+    assert [Path(c["result_path"]).stem for c in frames.calls] == [NAME, name_of(0, "B")]
+
+
+def _rounds_guard(monkeypatch, limit):
+    """the rounds' waits, counted, without waiting; fails after limit rounds"""
+    rounds = [0]
+
+    def count(groups, t):
+        rounds[0] += 1
+        if rounds[0] > limit:
+            raise AssertionError(f"more than {limit} rounds")
+
+    monkeypatch.setattr(SD, "_wait", count)
+    return rounds
+
+
+def test_streaming_a_first_stitch_ends_without_the_primary_s_tiles(tmp_path, frames, monkeypatch,
+                                                                    capsys):  # fmt: skip
+    """(streaming) a first stitch whose primary's tiles never come, the secondary's there: a
+    secondary waiting for the stitch information file is not a new tile after its first round,
+    so the run ends after the streaming's rounds without new tiles (MATLAB, and the port
+    before, waited for ever), and says which results were not made"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    write_tiles(data, gt, cam="A")
+    csv = write_tiles(data, gt, cam="B")
+    for f in data.glob("*CamA_ch0*.tif"):
+        f.unlink()
+    rounds = _rounds_guard(monkeypatch, 3000)
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), streaming=True)
+    assert rounds[0] < 1000 and frames.calls == []
+    lines = [ln for ln in capsys.readouterr().out.splitlines() if "streaming ends" in ln]
+    assert lines == [f"No new tiles, streaming ends: 2 results not made: {NAME}, {name_of(0, 'B')}"]
+
+
+@pytest.mark.filterwarnings("ignore:Some files in the image list file do not exist")
+@pytest.mark.parametrize("again", [False, True], ids=["first", "again"])
+@pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])
+def test_streaming_a_stitch_whose_secondary_s_tiles_come_first(tmp_path, monkeypatch, xcorr_mode,
+                                                               again):  # fmt: skip
+    """(streaming) a first stitch, or one again (results removed, stitch information kept): the
+    secondary's tiles come in round 200, the primary's in round 320 (within the limit of rounds
+    without new tiles): the secondary waits for the file or for its primary, its tiles count
+    as new in the round they come, so both channels are stitched, as by a plain stitch"""
+    data, away, plain = tmp_path / "data", tmp_path / "away", tmp_path / "plain"
+    kw = {**ST3_KW, "xcorr_mode": xcorr_mode}
+    csv = _two_channels(data)
+    if again:
+        stitch(data, csv, **kw)
+        for p in (data / "matlab_stitch").glob("*.zarr"):
+            shutil.rmtree(p)
+    away.mkdir()
+    # (a tile outside the list, so that the folder has one from the start)
+    shutil.copy(next(data.glob("*.tif")), data / "dummy.tif")
+    for p in list(data.glob("*Cam*.tif")):
+        p.rename(away / p.name)
+    rounds = [0]
+
+    def wait(groups, t):
+        rounds[0] += 1
+        for when, cam in ((200, "_CamB_"), (320, "_CamA_")):
+            if when == rounds[0]:
+                for p in list(away.glob(f"*{cam}*")):
+                    p.rename(data / p.name)
+        if rounds[0] > 1200:
+            raise AssertionError("more than 1200 rounds")
+
+    monkeypatch.setattr(SD, "_wait", wait)
+    stitch(data, csv, streaming=True, **kw)
+    assert rounds[0] >= 320
+    stitch(plain, _two_channels(plain), **kw)
+    for c in "AB":
+        np.testing.assert_array_equal(result(data, name_of(0, c)), result(plain, name_of(0, c)))
+
+
+@pytest.mark.parametrize("prim", ["given_up", "result_there"])
+def test_a_secondary_with_its_result_but_no_stitch_info_is_done(tmp_path, frames, monkeypatch,
+                                                               prim):  # fmt: skip
+    """a secondary whose result is there and whose primary's stitch information file is not
+    (its primary given up, or done): it is done, not waiting for the file (MATLAB, and the port
+    before, waited for ever)"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    write_tiles(data, gt, cam="A")
+    csv = write_tiles(data, gt, cam="B")
+    write_tiles(data, gt, cam="B", tile_dir="DSR", image_list="ImageList_DSR.csv")
+    sp = data / "matlab_stitch"
+    (sp / f"{name_of(0, 'B')}.zarr").mkdir(parents=True)
+    kw = {"processed_dir_str": "DSR", "zarr_file": False}
+    if prim == "result_there":
+        (sp / f"{NAME}.zarr").mkdir()
+        kw = {}
+    rounds = _rounds_guard(monkeypatch, 200)
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), max_trial_num=2, **kw)
+    assert rounds[0] <= 1 and frames.calls == []
+
+
+@POSIX
+@pytest.mark.parametrize(
+    "how", ["stat_fails_at_the_primary", "stat_fails_at_the_secondary", "new_inode_same_mtime"]
+)
+def test_an_unchanged_stitch_info_counts_as_the_earlier_one(tmp_path, fake_slurm, pauses, frames,
+                                                           monkeypatch, how):  # fmt: skip
+    """(parity row ST3) the earlier stitch information file, unchanged, when a read of it fails
+    (at the primary's first visit: then not recorded; at the secondary's look: taken for the
+    earlier one) or when it gets another inode number with the same
+    modification time (as some file systems do when their cache drops it): the secondary
+    waits for the primary's result, not blending with the earlier file"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    sp = data / "matlab_stitch"
+    info = sp / "stitchInfo" / f"{NAME}.mat"
+    info.parent.mkdir(parents=True)
+    info.write_bytes(b"earlier")
+    res_a, res_b = sp / f"{NAME}.zarr", sp / f"{name_of(0, 'B')}.zarr"
+    fake_slurm.set_job_states("1000_1", ["R"] * 40 + ["done"])
+    fake_slurm.set_job_states("1001_2", ["R", "done"], [res_b])
+    seen = _spy_submissions(monkeypatch, info, res_a)
+    hooks = [lambda: os.makedirs(res_a)]
+    at = [14]
+    if how.startswith("stat_fails"):
+        real_id, n = SD._file_identity, [0]
+        fail = 1 if how == "stat_fails_at_the_primary" else 2
+
+        def ident(path):
+            n[0] += 1
+            return None if n[0] == fail else real_id(path)
+
+        monkeypatch.setattr(SD, "_file_identity", ident)
+    else:
+
+        def new_inode():
+            st = info.stat()
+            shutil.copy(info, f"{info}.copy")
+            os.replace(f"{info}.copy", info)
+            os.utime(info, ns=(st.st_atime_ns, st.st_mtime_ns))
+
+        hooks.insert(0, new_inode)
+        at.insert(0, 3)
+    real = jfiles._pause
+    jfiles._pause = _guarded_pause(at_call([0], at, hooks), 400)
+    try:
+        cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+                master_compute=False, max_trial_num=1)  # fmt: skip
+    finally:
+        jfiles._pause = real
+    assert seen == [(res_a.name, True, False), (res_b.name, True, True)]
+
+
+@pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])
+def test_a_resumed_run_does_not_wait_for_a_finished_primary(tmp_path, frames, pauses,
+                                                            xcorr_mode):  # fmt: skip
+    """the primary's result and stitch information are there (a resumed run): the secondary is
+    stitched in the first round, without a wait, as before"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    sp = data / "matlab_stitch"
+    (sp / "stitchInfo").mkdir(parents=True)
+    (sp / "stitchInfo" / f"{NAME}.mat").touch()
+    (sp / f"{NAME}.zarr").mkdir()
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), xcorr_mode=xcorr_mode)
+    assert [Path(c["result_path"]).stem for c in frames.calls] == [name_of(0, "B")]
+    assert pauses == []
+
+
+def test_a_secondary_of_another_time_point_does_not_wait_for_this_one(tmp_path, frames, pauses,
+                                                                      monkeypatch):  # fmt: skip
+    """('primary') a secondary waits only for its own time point's primary: time point 1's
+    secondary is stitched while time point 0's primary is another process's"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    for it in range(2):
+        for cam in "AB":
+            csv = write_tiles(data, gt, iter=it, cam=cam)
+    sp = data / "matlab_stitch"
+    (sp / "stitchInfo").mkdir(parents=True)
+    for it in range(2):
+        (sp / "stitchInfo" / f"{name_of(it)}.mat").touch()
+    (sp / f"{name_of(1)}.zarr").mkdir()
+    (sp / f"{NAME}.tmp").touch()
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+
+    def other_process(groups, t):
+        (sp / f"{NAME}.tmp").unlink()
+        os.makedirs(sp / f"{NAME}.zarr")
+
+    monkeypatch.setattr(SD, "_wait", other_process)
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), xcorr_mode="primary",
+           unit_wait_time=60)  # fmt: skip
+    assert [Path(c["result_path"]).stem for c in frames.calls] == [
+        name_of(1, "B"),
+        name_of(0, "B"),
+    ]
+
+
 def test_online_stitch_names_by_tile_count_and_removes_fewer(tmp_path, frames):
     """(online_stitch) the result is named by its tile count; a result of fewer tiles goes"""
     gt = random_volume(GRID_GT)

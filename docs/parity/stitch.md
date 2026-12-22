@@ -134,13 +134,14 @@ file another process has open cannot be removed: the stitch then fails with
 `petakit5d:stitch:perBlockInfoInUse`, naming the file.
 
 **Results published before.** A result that 1.0.0rc2 or MATLAB published wrong this way is an
-existing result, which a later run skips. Before stitching such a dataset again, with the port
-or with MATLAB, delete the wrong results and the primary's per-block folder
-`<stitchInfo>/<name>_task_size_<k>/` (or the primary's stitch information file
-`<stitchInfo>/<name>.mat`, so that its secondaries wait for it). The port's primary organizes a
-folder without its stamp again by itself, but in a cluster run the secondaries do not wait for
-it and may reach that folder first: the port refuses them where the folder's first and last
-task files show another batch size (ST1's check 3), and MATLAB blends with it.
+existing result, which a later run skips. Before stitching such a dataset again, delete the
+wrong results. With MATLAB, delete the primary's per-block folder
+`<stitchInfo>/<name>_task_size_<k>/` too (or the primary's stitch information file
+`<stitchInfo>/<name>.mat`, so that its secondaries wait for it): MATLAB's secondaries do not wait
+for a primary stitched again and blend with that folder. The port's primary organizes a folder
+without its stamp again by itself, and its secondaries wait for a primary stitched in the same
+run (ST3). A secondary stitched in a run without its primary finds the folder as it is: the port
+refuses it where the folder's first and last task files show another batch size (ST1's check 3).
 
 **After upgrading.** The first stitch of each primary with this version (no stamp yet) removes
 and writes its per-block files once, also when they are right; secondaries blending with them
@@ -151,14 +152,20 @@ a later run. Later stitches with the same layout keep them.
 folder (or its `block_flags/`), not only the flags: the stamp vouches for the per-block files
 next to it, and a flag made by another tool after a partial deletion would be kept.
 
-**Running at the same time.** Secondary channels of a cluster run whose primary's stitch
-information file is already there (from the earlier stitching) do not wait for the primary and
-may read its per-block files while it is stitched again. With another batch size they are
-refused (ST1) whichever block information file they find, since the old per-block files are
-removed before the new block information file is in place. With the same batch size and other
-tile positions (a primary registered again), such a secondary uses the earlier stitch
-information, in MATLAB and in the port alike; remove the primary's stitch information file too
-before stitching it again with other positions, so that its secondaries wait for the new one.
+**Running at the same time.** When their primary is stitched again in the same run, the port's
+secondary channels wait until its new stitch information is there (ST3), so they do not read
+its per-block files while it removes and writes them. A stitch outside that run (another run
+started at the same time, or a stitch with the primary's stitch information given as
+`stitch_info_fullpath`) still can. So can a job left over from an earlier run: if it writes the
+primary's stitch information file after this run started, the file counts as this run's and the
+secondaries start with it (as before this wait). Cancel an earlier run's jobs before stitching
+again. With another batch
+size it is refused (ST1) whichever block information file it finds, since the old per-block
+files are removed before the new block information file is in place. With the same batch size
+and other tile positions (a primary registered again), it uses the earlier stitch information,
+as MATLAB does. MATLAB's secondaries never wait for a primary whose stitch information file is
+there: with MATLAB, remove the primary's stitch information file before stitching it again, so
+that its secondaries wait for the new one.
 
 **Blending without its per-block files.** The job framework counts a task whose input is missing as
 done (MATLAB's rule, kept for every other workflow). MATLAB's blending therefore skips the batches
@@ -173,3 +180,118 @@ skips them as before, with or without the per-block files; when another copy of 
 finished its tasks and removed their flags, this one leaves the result to it, and when that copy
 failed (its flags and temporary result gone, no result) the stitch fails with
 `petakit5d:stitch:otherCopyFailed`.
+
+## A secondary channel started before its primary is stitched again (ST3; approved by the user 2026-12-21)
+
+In the modes `'primaryFirst'` and `'primary'` (`xcorr_mode`), a secondary volume (another channel
+or camera, and with `'primaryFirst'` another time point) is stitched with its primary's stitch
+information file and per-block files. MATLAB's dataset wrapper (`XR_matlab_stitching_wrapper`;
+`stitch.dataset`) makes it wait only until that file exists.
+
+**What MATLAB does.** When a dataset is stitched again with its results removed and its stitch
+information kept, every secondary finds the earlier file and starts at once (a cluster run
+submits it in its first round) while the primary is still in its tile preparation and
+registration:
+
+- a secondary that blends before the primary removes and writes its per-block files again
+  (ST2) publishes the earlier layout, as done;
+- a secondary whose blending tasks straddle that moment gets some batches from the earlier
+  per-block files and some from the new ones, and is published as done;
+- at another batch size the port refuses such secondaries (ST1), each after its tile
+  preparation.
+
+A run in one local process stitches the primary first, so this needs a cluster run or a second
+process. If the primary fails in every try, MATLAB's secondaries blend with the earlier file, or,
+without one, the wrapper waits for it for ever. Measured with the port's wrapper before this
+change, which schedules as MATLAB's does (4 tiles of 32 x 64 x 72, the canvas 34 x 102 x 122,
+`batch_size` `(16, 32, 32)`, tile 2 moved by one voxel in x before the second stitching, the
+primary stitched by a second process): the secondary published with the earlier layout, 127,079
+of its 423,096 voxels different from a fresh stitch of the moved tiles.
+
+**What the port does.** The port waits for the primary only while the stitch information file
+is the earlier one. The primary is a volume of this run that makes the secondary's stitch
+information file: with `'primaryFirst'` the first volume, with `'primary'` the primary channel's
+volume of the secondary's time point, matched by the file's name (so MATLAB's name of the first
+stack's file without camera names is kept). Before the primary's first try in the run (at its
+first visit, before it is stitched or submitted; or else at a secondary's first look, for a
+primary whose tiles are missing), the port records whether that file is there, and its
+modification time. Then:
+
+- **The earlier file, unchanged** (there before the primary's first try, with the same
+  modification time): the secondary waits until the primary has finished (done, or its result
+  there). The wait between rounds returns soon after the primary's result comes. Only the
+  modification time is compared: the frame writes a new file and renames it, so this run's file
+  has another time, while some file systems give an unchanged file a new inode number when their
+  cache drops it. A file that is listed but cannot be read counts as the earlier one, and nothing
+  is recorded for it then. Taking a new file for the earlier one only makes the secondary wait
+  for the primary's result, and gives it up if the primary then fails.
+- **A file of this run** (none before the primary's first try, or another modification time
+  since): the secondary goes on, as in MATLAB. The frame writes that file after its per-block
+  files, so they are final, also if the primary fails later.
+- **No file yet** (a first stitch): the secondary waits for the file, as in MATLAB.
+- **The primary given up** (its last try failed or was refused, or its processed tiles are
+  missing) **with no file of this run** (none, or only the earlier one): each secondary counts
+  a try per round, as for missing processed tiles. After `max_trial_num` tries it is given up
+  with "The primary channel's result `<name>` was not made in this run, skip it!". Nothing is
+  published for it and the run ends, where MATLAB blends with the earlier file or, without one,
+  waits for ever.
+
+In cluster mode with `master_compute` (the default), a secondary waiting for its primary is not
+taken as the master's last volume, so the master stitches the primary itself (as it does for the
+last volume) when the primary's job has not started, and the run does not wait on a job that
+cannot start while the master runs. A first stitch is scheduled as in MATLAB: a secondary
+waiting for the file is still the master's last volume.
+
+A secondary whose own result is there is done, whatever its primary's state, also when the
+stitch information file is not there (MATLAB, and the port before, waited for the file for ever).
+With streaming, the tiles of a secondary waiting for its primary or for the file count as new
+only in the round they come, not in its later rounds, so the limit of rounds without new tiles
+(100 per tile of the list, 5 s each) counts from the last new tile of any volume, waiting ones
+included. A primary whose tiles come later than that limit is not stitched, nor the volumes
+waiting for it; the run ends, where MATLAB and the port before kept waiting (with an earlier
+stitch information file the port before ended, its secondaries made from that file). When the
+primary's tiles never come, the run ends after the limit too, where MATLAB, and the port before
+without a stitch information file, waited for ever. A streaming run that ends at the limit with
+volumes not done prints "No new tiles, streaming ends: `<n>` results not made: `<names>`". A
+local run whose primary raises an error ends with that error, as before.
+
+A resumed run whose primary had not finished (its result not there) now waits for it if the
+earlier stitch information file is there; MATLAB, and the port before, started the secondaries
+with that file. A primary whose result is there but whose stitch information file was deleted
+makes a secondary still to stitch wait for the file for ever, as in MATLAB: delete the primary's
+result too, so that it is stitched again and writes the file.
+
+Unchanged, in local and cluster mode:
+- a first stitch without streaming: the secondaries start once the primary has written the
+  file, also when their tiles come after it (with streaming, the limit above applies);
+- a resumed run whose primary has its result: no wait;
+- a run with a given stitch information file (`'stitchInfo'`: no primary in the run), or with
+  `'all'`;
+- the scheduling order and messages otherwise.
+
+Tests, all in `tests/stitch/test_dataset.py`:
+- `test_a_secondary_waits_for_its_primary_stitched_again`: the race, reproduced with a second
+  process and fixed, both modes;
+- `test_cluster_mode_secondaries_wait_for_their_primary_stitched_again`;
+- `test_cluster_mode_looks_for_the_primary_s_result_each_second`;
+- `test_cluster_mode_a_first_stitch_starts_secondaries_with_the_stitch_info`;
+- `test_cluster_mode_a_first_stitch_looks_for_the_stitch_info_each_second`;
+- `test_cluster_mode_secondaries_of_a_primary_failing_after_its_stitch_info_are_stitched`;
+- `test_cluster_mode_secondaries_of_a_failed_primary_end`;
+- `test_secondaries_of_a_primary_without_its_tiles_end`;
+- `test_a_finished_primary_without_its_tiles_keeps_its_secondaries`;
+- `test_a_secondary_with_its_result_is_done_whatever_its_primary`;
+- `test_streaming_ends_while_a_secondary_waits_for_its_primary`;
+- `test_a_secondary_waits_only_for_its_own_stack_s_primary`;
+- `test_a_resumed_run_does_not_wait_for_a_finished_primary`;
+- `test_a_secondary_of_another_time_point_does_not_wait_for_this_one`;
+- `test_cluster_mode_a_first_stitch_with_late_secondary_tiles`;
+- `test_the_master_takes_over_a_primary_job_that_stays_pending`;
+- `test_streaming_a_first_stitch_ends_without_the_primary_s_tiles`;
+- `test_a_secondary_with_its_result_but_no_stitch_info_is_done`;
+- `test_an_unchanged_stitch_info_counts_as_the_earlier_one`;
+- `test_streaming_a_stitch_whose_secondary_s_tiles_come_first`.
+
+**Results published before.** A secondary that MATLAB or an earlier version published with the
+earlier layout is an existing result, which a later run skips: delete it by hand before
+stitching again.
