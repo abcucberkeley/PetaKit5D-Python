@@ -1279,7 +1279,10 @@ def test_large_zarr_jobs_ask_for_what_they_hold(tmp_path, framework_spy):
     )
     off = tmp_path / "cpu_config.json"
     off.write_text('{"masterCompute": false}', newline="\n")
-    for i, (mc, cfg) in enumerate([(True, ""), (False, ""), (True, str(off))]):
+    # (coordinatorCompute false: jobs that only wait, as MATLAB's with masterCompute off)
+    wait = tmp_path / "wait_config.json"
+    wait.write_text('{"coordinatorCompute": false}', newline="\n")
+    for i, (mc, cfg) in enumerate([(True, ""), (False, ""), (True, str(off)), (False, str(wait))]):
         mip.mip_dataset(
             str(tmp_path),
             axis=(1, 1, 1),
@@ -1293,9 +1296,10 @@ def test_large_zarr_jobs_ask_for_what_they_hold(tmp_path, framework_spy):
         )
     assert framework_spy[0]["cpus_per_task"] == 3
     assert framework_spy[0]["mem_allocate"] == pytest.approx(16 * 1.2, abs=1e-9)
-    for i in (1, 2):
-        assert framework_spy[i]["cpus_per_task"] == 1, i
-        assert framework_spy[i]["mem_allocate"] == PROCESS_MEMORY, i
+    for k in ("cpus_per_task", "mem_allocate"):
+        assert framework_spy[1][k] == framework_spy[2][k] == framework_spy[0][k]
+    assert framework_spy[3]["cpus_per_task"] == 1
+    assert framework_spy[3]["mem_allocate"] == PROCESS_MEMORY
     assert all("master_compute" not in t.kwargs for t in framework_spy[0]["tasks"])
     assert all(t.kwargs["master_compute"] is False for t in framework_spy[1]["tasks"])
 

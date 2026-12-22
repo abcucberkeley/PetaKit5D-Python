@@ -61,6 +61,7 @@ default and meaning of each):
 | taskRunner | task_runner | `True` |
 | SlurmAlternatives, gpuHeadroom | slurm_alternatives, gpu_headroom | `None`, `None` |
 | nice | nice | 0 |
+| coordinatorCompute (new) | coordinator_compute | `True` |
 
 `mcc_mode`, `matlab_launch_str`, `mcr_cache_root`, `mcr_param` and `mcc_master_str` (and the
 same keys in config files) are accepted and ignored. Types are checked as MATLAB's
@@ -179,6 +180,69 @@ jobs keep P slots and get CPUs x (try + 1). The master runs its batch with P - 1
 `CUDA_VISIBLE_DEVICES` (without a list, GPUs 0 to n - 1 for the n GPUs it can use, as MATLAB's
 slot_gpus: by number, so a GPU the count leaves out, such as GPU 0, can still be given), and no
 more slots than GPUs.
+
+The master runs no more CPU tasks at once than its memory holds (parity row J2): its Slurm job's
+memory, or outside Slurm the machine's (a container's own limit when lower), divided among the
+task processes that share the job (the slots its own process is one of), over a task's memory,
+up to 5% over as in `master_task_fits`; at least one task. A task that is larger than this
+process's share of the job runs in a job of its own instead (MATLAB's check compares it with the
+whole job, whoever shares it). A task's memory is `mem_allocate`, or in a Slurm job without it
+that of the task's CPUs; with `gnu_parallel` alone the job's memory over `para_job_num`.
+MATLAB's P - 1 slots stay where the memory of the job or, outside Slurm, of a task (no
+`mem_allocate`) is not known: nothing then keeps the master from running more than its memory
+holds. GPU batches are not limited by memory.
+
+## Jobs that wait for jobs (coordinatorCompute)
+
+A large volume's job (stitching, large-file deskew/rotation, in-place decon, large-file crop
+and MIP) submits block jobs and waits for them: a coordinating job. The port's coordinating
+jobs compute CPU blocks themselves while they wait, whatever `masterCompute` says:
+`masterCompute` only says whether the caller's own process computes tasks.
+
+In MATLAB `masterCompute` is one switch for both. With it off, each coordinating job holds a
+CPU and computes nothing; when as many volumes are submitted as the user can get CPUs, they
+hold every CPU while their block jobs stay pending, and the run does not move until a job's
+time limit ends it. The port's jobs go on without their block jobs, if their blocks fit their
+memory (parity row J1). The results are the same either way.
+
+A coordinating job computes only tasks that fit its memory (`master_task_fits`). If they don't,
+it only waits, as MATLAB's does, and the run can still stall. That happens to
+
+- blocks tried again with more memory: the functions run a block that failed again with twice
+  the memory, which can be more than the coordinating job has, or than its share where
+  several coordinating jobs run in one whole-node job;
+- volumes larger than the dataset's first one: every volume's job is sized from the first
+  volume (stitching: from the first tile);
+- steps that ask for more memory than a block: the distance map of a stitched tile asks for 40
+  bytes a voxel (as in MATLAB), which a large tile's coordinating job may not have;
+- jobs whose memory can't be read (no cgroup limit, and no answer from `scontrol`);
+- GPU blocks (below).
+
+Such a block goes to a job of its own and the run goes on as soon as that job gets its CPUs.
+If a run may meet these, submit fewer volumes at a time than there are CPUs, so that it does.
+
+A stitching job that is killed keeps the blocks it finished for its next try, but only until its
+blending has ended: the blocks' flags are removed before the MIP is made, so one killed during
+the MIP may stitch every block again.
+
+A task that asks for more than `maxCPUNum` x `memPerCPU` counts as that much, all its own job
+could get (MATLAB's rule), so give `maxCPUNum` enough memory for the largest task.
+
+So with `masterCompute` off such a job now asks for a block job's CPUs and memory, as with
+`masterCompute` on, where MATLAB's asks for one CPU and what it holds itself. (In both cases
+the port counts a stitching batch in whole blocks, as it is stitched, and a chromatic
+correction's batch at least as large as crop's jobs do, which can ask for somewhat more
+memory than MATLAB.) `"coordinatorCompute": false` in the config file brings back the jobs
+that only wait: one CPU each, also with `masterCompute` on. Use it only when the block jobs
+are sure to get CPUs of their own.
+
+- The switch counts in the jobs the framework submitted (`tasks.in_job_process()`), whichever
+  job submitted them, and in every call they make; a caller in a Slurm job of the user's own
+  follows `masterCompute`.
+- GPU tasks keep MATLAB's rule: `master_compute`, or `masterCompute` of the call's config file,
+  decides, and `coordinatorCompute` is not read. The in-place decon's coordinating jobs leave GPU
+  blocks to their jobs, unless the GPU config file sets `masterCompute` to true. If they and the
+  GPU jobs draw on the same CPUs, submit fewer volumes at a time than there are CPUs.
 
 ## Jobs on more than one place (SlurmAlternatives)
 

@@ -52,8 +52,9 @@ in Slurm jobs.
   the other datasets.
 - **In-place large files on the cluster**: a job per volume runs its block jobs (R07's
   ``decon_large_in_place``), with ``in_place_controller_resources`` for its CPUs and memory,
-  ``coordinator_nice`` for its priority, the caller's ``master_compute`` (when False) and
-  ``job_log_dir``; a volume another call's controller still makes is waited for, without a try.
+  ``coordinator_nice`` for its priority, the caller's ``master_compute`` (when False; a job
+  computes CPU blocks whatever it is, see ``coordinator_computes``) and ``job_log_dir``; a
+  volume another call's controller still makes is waited for, without a try.
 
 The MATLAB function's quirks are kept (each has a test): the background defaults to 100;
 ``skew_angle`` reaches the files through ``%d``; ``mask_fullpaths`` empty reaches them as
@@ -466,7 +467,7 @@ def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
     Param("maskFullpaths", "@iscell", "2D masks (xy, xz, yz) of the regions to deconvolve."),
     Param("parseCluster", "@islogical", "Deconvolve the files in Slurm jobs."),
     Param("parseParfor", "@islogical", "Use a local pool (large files)."),
-    Param("masterCompute", "@islogical", "The in-place controllers deconvolve blocks too."),
+    Param("masterCompute", "@islogical", "Passed to the in-place files' tasks."),
     Param("jobLogDir", "@ischar", "Folder of the job logs."),
     Param("cpusPerTask", "@isnumeric", "CPUs of a file's job."),
     Param("taskBatchNum", "@isnumeric", "Files per job (None: automatic for GPU jobs)."),

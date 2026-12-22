@@ -1,13 +1,18 @@
 """Jobs that coordinate jobs: what they ask for, what their master computes, and their nice.
 
 A coordinating job is a job whose task runs tasks of its own as jobs (a large-file task and
-its block jobs, a stitching job and its blending jobs) and waits for them. Three rules, as in
+its block jobs, a stitching job and its blending jobs) and waits for them. The rules, as in
 MATLAB's job framework (coordinator_resources.m, master_task_fits.m, coordinator_nice.m):
 
 - ``coordinator_resources``: it asks for what it holds itself (the process and its merges,
   with one CPU), or, if it computes some of its tasks itself, for one of these tasks too.
+- ``coordinator_computes``: whether it does: yes, unless the config file's
+  ``coordinatorCompute`` (the port's) is false; in MATLAB ``masterCompute`` decides.
 - ``master_task_fits``: a master in a Slurm job runs a task itself only if the task fits the
-  job's memory (up to 5% over); outside Slurm always.
+  job's memory (up to 5% over), divided among the processes that share the job (the port's;
+  parity row J2); outside Slurm always.
+- ``memory_slots``: a master that runs several tasks at once (slot mode) runs at most as many
+  as its share of the memory holds, and at least that one (the port's; parity row J2).
 - ``coordinator_nice``: it is submitted with ``--nice`` the part of a job's priority that age
   and size can add (Slurm's multifactor priority), so that the jobs it waits for go first.
 
@@ -31,10 +36,12 @@ __all__ = [
     "MERGE_MEMORY_FACTOR",
     "PROCESS_MEMORY",
     "MasterFit",
+    "coordinator_computes",
     "coordinator_nice",
     "coordinator_resources",
     "master_fit",
     "master_task_fits",
+    "memory_slots",
     "settings_master_fit",
 ]
 
@@ -104,6 +111,15 @@ def coordinator_resources(
     return cpus_per_task, mem_allocate
 
 
+def coordinator_computes(config_file: Any) -> bool:
+    """Whether the coordinating jobs of a call compute tasks themselves (``computes`` of
+    coordinator_resources; CPU tasks only, the caller leaves out GPU jobs): yes, unless the
+    config file's coordinatorCompute is false. The caller's master_compute doesn't count."""
+    from petakit5d.jobs.config import cluster_config_value
+
+    return bool(cluster_config_value(config_file, "coordinatorCompute", True))
+
+
 class MasterFit(NamedTuple):
     """master_fit's answer: whether the master may run the task, the task's memory and the
     master's (GB; inf outside a Slurm job, NaN if unknown)"""
@@ -120,6 +136,7 @@ def master_fit(
     max_cpu_num: float | None = None,
     min_cpu_num: float | None = None,
     master_mem: float | None = None,
+    tasks_in_mem: float = 1,
 ) -> MasterFit:
     """master_task_fits.m with all three outputs (see master_task_fits).
 
@@ -129,6 +146,10 @@ def master_fit(
     (the user's process has all of the machine). In a job, the task fits if it needs at most
     FIT_SLACK x the job's memory: master_mem if given (callers that check many tasks read it
     once), else get_system_memory(); an unknown (NaN) memory doesn't fit.
+
+    The port's: where several processes share the job (slot mode, ``slots.job_share``), one task
+    must also fit this process's equal share of it, since the others may run one too.
+    tasks_in_mem: the tasks that mem_allocate is for (GNUparallel alone: a job's paraJobNum).
     """
     max_cpu = math.inf if _empty(max_cpu_num) else float(max_cpu_num)  # type: ignore[arg-type]
     min_cpu = 1.0 if _empty(min_cpu_num) else float(min_cpu_num)  # type: ignore[arg-type]
@@ -144,7 +165,11 @@ def master_fit(
 
         master_mem = memory.get_system_memory()
     master_mem = float(master_mem)  # type: ignore[arg-type]
-    return MasterFit(task_mem <= master_mem * FIT_SLACK, task_mem, master_mem)
+    from petakit5d.jobs.slots import job_share
+
+    fits = task_mem <= master_mem * FIT_SLACK
+    fits = fits and task_mem / tasks_in_mem <= master_mem * FIT_SLACK / job_share()
+    return MasterFit(fits, task_mem, master_mem)
 
 
 def master_task_fits(
@@ -167,16 +192,32 @@ def master_task_fits(
     ).fits
 
 
+def memory_slots(task_mem: float, sharing: int = 1) -> float:
+    """How many tasks of task_mem GB a master may run at once: this process's memory (the Slurm
+    job's, else the machine's or the container's), divided among the ``sharing`` processes that
+    share it (``slots.job_share``), over task_mem, up to FIT_SLACK over as in master_fit; at
+    least 1 (whether that one fits is master_fit's to say). inf if either is unknown (NaN)."""
+    from petakit5d.jobs.local import _system_memory
+
+    memory = _system_memory()
+    if math.isnan(memory) or not task_mem > 0:
+        return math.inf
+    return max(1, math.floor(memory * FIT_SLACK / sharing / task_mem))
+
+
 def settings_master_fit(settings: Mapping[str, Any]) -> MasterFit:
     """The fit run_tasks checks in cluster mode with master_compute (MATLAB's
     generic_computing_frameworks_wrapper): the call's mem_allocate, cpus_per_task, mem_per_cpu,
     max_cpu_num and min_cpu_num (config file applied)."""
+    # (GNUparallel alone: a job's memory is that of its paraJobNum tasks)
+    gnu_alone = settings.get("gnu_parallel", False) and not settings.get("whole_node_job", False)
     return master_fit(
         settings.get("mem_allocate"),
         settings["cpus_per_task"],
         settings["mem_per_cpu"],
         settings["max_cpu_num"],
         settings["min_cpu_num"],
+        tasks_in_mem=max(1, settings.get("para_job_num", 1)) if gnu_alone else 1,
     )
 
 

@@ -69,8 +69,9 @@ jobs.
   from the second volume on, the call's pools ended with it) with ``coordinator_nice``, from
   ``config_file``. A volume of 30 batches or more (unless 2D or MIP with fewer than 50 tiles)
   runs its tile, map and block tasks as jobs it waits for, so its job is sized as a
-  coordinator (``coordinator_resources``: one CPU and its MIP's memory, or with the config's
-  ``masterCompute`` a block worker's 2 CPUs, 1 for big data); a smaller one is stitched in its
+  coordinator that computes blocks too (``coordinator_resources``: a block worker's 2 CPUs, 1
+  for big data; with the config's ``coordinatorCompute`` false one CPU and its MIP's memory,
+  whatever ``master_compute``; parity row J1); a smaller one is stitched in its
   job (``cpus_per_task``, 8 bytes per voxel of its tiles). With ``master_compute`` this process
   stitches the last unfinished volume itself if no job of it runs and it fits this process's
   job (``master_task_fits``), and the registered primary of 'primaryFirst' first. More than 10
@@ -1695,8 +1696,11 @@ class _Loop:
         """(master_compute_f, cpus, memory) of the volume's job (XR_matlab_stitching_wrapper
         lines 713-776)"""
         s = self.s
-        from petakit5d.jobs.config import cluster_config_value
-        from petakit5d.jobs.coordinator import coordinator_resources, master_task_fits
+        from petakit5d.jobs.coordinator import (
+            coordinator_computes,
+            coordinator_resources,
+            master_task_fits,
+        )
 
         if self.im_size is None:
             # (MATLAB measures the first volume's first tile once, for every volume)
@@ -1749,10 +1753,13 @@ class _Loop:
                 or (len(tile_fullpaths) > 4 and datasize * len(tile_fullpaths) * 4 > BIG_DATA_BYTES)
             )
             bsz = [float(v) for v in np.asarray(s["estimate"]["batch_size"]).ravel()]
-            block_mem = math.prod(min(b, v) for b, v in zip(bsz, nv, strict=True)) * nbytes
-            block_mem = block_mem / 2**30 * 20
-            computes = cluster_config_value(s["config_file"], "masterCompute", s["master_compute"])
-            cpus, mem = coordinator_resources(mip_mem, bool(computes), 2 - int(big), block_mem)
+            blk = [float(v) for v in np.asarray(s["estimate"]["block_size"]).ravel()]
+            # (rounded up to whole blocks, as the frame's batch_grid does)
+            bsz = [min(b, v) for b, v in zip(bsz, nv, strict=True)]
+            bsz = [math.ceil(b / min(b, c)) * min(b, c) for b, c in zip(bsz, blk, strict=True)]
+            block_mem = math.prod(bsz) * nbytes / 2**30 * 20
+            computes = coordinator_computes(s["config_file"])
+            cpus, mem = coordinator_resources(mip_mem, computes, 2 - int(big), block_mem)
         return master_compute_f, cpus, mem
 
     def _job_id_at(self, f: int) -> int:

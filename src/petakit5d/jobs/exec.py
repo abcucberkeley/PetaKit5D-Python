@@ -167,10 +167,13 @@ def main(argv: list[str] | None = None) -> int:
         return 2
     import signal
 
+    from petakit5d.jobs.tasks import job_process
+
     # (only in the main thread; a bash batch's shell gets Slurm's signal itself)
     previous = signal.signal(signal.SIGTERM, _on_sigterm)
     try:
-        return run_batch(args[0], batch)
+        with job_process():
+            return run_batch(args[0], batch)
     except (OSError, ValueError, KeyError) as err:
         print(f"petakit5d.jobs.exec: {args[0]}: {err}", file=sys.stderr)
         return 2

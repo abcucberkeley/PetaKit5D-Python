@@ -741,8 +741,13 @@ def imaris_conversion_dataset(
     # master compute on a cluster): a conversion that fails is not run again; Slurm jobs get
     # the framework's tries
     from petakit5d.jobs.config import cluster_config_value
+    from petakit5d.jobs.coordinator import coordinator_computes
+    from petakit5d.jobs.tasks import in_job_process
 
-    computes = cluster_config_value(config_file, "masterCompute", master_compute)
+    if in_job_process():
+        computes = coordinator_computes(config_file)
+    else:
+        computes = cluster_config_value(config_file, "masterCompute", master_compute)
     here = not parse_cluster or (len(tasks) == 1 and bool(computes))
     tries = {"max_trial_num": 1} if here else {}
     done = framework.run_tasks(

@@ -1543,8 +1543,11 @@ def mip_dataset(
     from petakit5d.io import get_image_size, get_zarr_info
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
-    from petakit5d.jobs.config import cluster_config_value
-    from petakit5d.jobs.coordinator import coordinator_nice, coordinator_resources
+    from petakit5d.jobs.coordinator import (
+        coordinator_computes,
+        coordinator_nice,
+        coordinator_resources,
+    )
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline.filenames import parse_image_filenames
@@ -1628,8 +1631,8 @@ def mip_dataset(
     coord_nice = 0
     if zarr_file and large_file:
         # each file's job (mip_zarr) runs its MIP batches as jobs: it holds the process, and if
-        # it computes batches itself (master_compute, the config's if it sets it), cpus_per_task
-        # and a batch's estimate
+        # it computes batches itself (coordinator_computes), cpus_per_task and a batch's
+        # estimate
         info = get_zarr_info(filepaths[0])
         in_size = [int(v) for v in info.size]
         if input_bbox is not None and len(input_bbox):
@@ -1642,7 +1645,7 @@ def mip_dataset(
             / 2**30
             * BATCH_MEMORY_FACTOR
         )
-        computes = cluster_config_value(config_file, "masterCompute", master_compute)
+        computes = coordinator_computes(config_file)
         cpus_per_task, mem_allocate = coordinator_resources(0, computes, cpus_per_task, batch_mem)
         # (and they wait for their batch jobs: these go first)
         if parse_cluster:

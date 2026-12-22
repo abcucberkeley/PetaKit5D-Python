@@ -1070,7 +1070,10 @@ def test_large_zarr_jobs_ask_for_what_they_hold(tmp_path, framework_spy):
     )
     off = tmp_path / "cpu_config.json"
     off.write_text('{"masterCompute": false}', newline="\n")
-    for i, (mc, cfg) in enumerate([(True, ""), (False, ""), (True, str(off))]):
+    # (coordinatorCompute false: jobs that only wait, as MATLAB's with masterCompute off)
+    wait = tmp_path / "wait_config.json"
+    wait.write_text('{"coordinatorCompute": false}', newline="\n")
+    for i, (mc, cfg) in enumerate([(True, ""), (False, ""), (True, str(off)), (False, str(wait))]):
         crop.crop_dataset(
             str(tmp_path),
             (0, 0, 0, 512, 4096, 4096),
@@ -1085,9 +1088,10 @@ def test_large_zarr_jobs_ask_for_what_they_hold(tmp_path, framework_spy):
     c = framework_spy.calls
     assert c[0]["cpus_per_task"] == 2
     assert c[0]["mem_allocate"] == pytest.approx(crop.BLOCK_MEMORY_FACTOR, abs=1e-9)
-    for i in (1, 2):
-        assert c[i]["cpus_per_task"] == 1, i
-        assert c[i]["mem_allocate"] < crop.BLOCK_MEMORY_FACTOR, i
+    for k in ("cpus_per_task", "mem_allocate"):
+        assert c[1][k] == c[2][k] == c[0][k]
+    assert c[3]["cpus_per_task"] == 1
+    assert c[3]["mem_allocate"] < crop.BLOCK_MEMORY_FACTOR
     assert all("master_compute" not in t.kwargs for t in c[0]["tasks"])
     assert all(t.kwargs["master_compute"] is False for t in c[1]["tasks"])
 

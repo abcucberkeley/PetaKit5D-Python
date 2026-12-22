@@ -530,8 +530,12 @@ def chromatic_shift_correction_dataset(
         # merge of the MIP slabs, and if it crops batches itself cpus_per_task and a batch's
         # memory, as crop_dataset sizes them
         from petakit5d.io import get_image_dtype
-        from petakit5d.jobs.config import cluster_config_value
-        from petakit5d.jobs.coordinator import coordinator_nice, coordinator_resources
+        from petakit5d.jobs.coordinator import (
+            coordinator_computes,
+            coordinator_nice,
+            coordinator_resources,
+        )
+        from petakit5d.tools.crop import block_memory
         from petakit5d.tools.mip import merge_memory
 
         allb = np.concatenate(boxes, axis=0)
@@ -539,11 +543,13 @@ def chromatic_shift_correction_dataset(
         batch_b = [min(o, int(b)) for o, b in zip(out_size, batch, strict=True)]
         block_b = [min(o, int(b)) for o, b in zip(out_size, block, strict=True)]
         merge_mem = merge_memory(out_size, batch_b, block_b, get_image_dtype(frame_fullpaths[0]))
+        # (MATLAB's 8 bytes a voxel, and at least what crop_zarr's batches ask for)
+        crop_mem = block_memory(batch_b, get_image_dtype(frame_fullpaths[0]))
         job_cpus, mem_allocate = coordinator_resources(
             merge_mem,
-            cluster_config_value(config_file, "masterCompute", master_compute),
+            coordinator_computes(config_file),
             cpus_per_task,
-            float(np.prod(np.asarray(batch_b, dtype=np.float64))) * 4 * 2 / 1024**3,
+            max(float(np.prod(np.asarray(batch_b, dtype=np.float64))) * 8 / 1024**3, crop_mem),
         )
         # (and they wait for their batch jobs: these go first)
         if parse_cluster:

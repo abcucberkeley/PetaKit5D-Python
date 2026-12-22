@@ -1091,6 +1091,22 @@ def test_one_dataset_on_a_cluster_converts_once_in_this_process(
 
 
 @pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
+def test_one_dataset_in_a_job_of_the_framework_converts_once_there(
+    tmp_path, fake_piw, monkeypatch, cluster_here
+):
+    # a job of the framework computes its tasks itself, also with masterCompute off: once too
+    from petakit5d.jobs.tasks import job_process
+
+    monkeypatch.setattr(fake_piw, "convert_to_ims", failing(fake_piw))
+    path = dataset(tmp_path, series("tif", nt=1, tag="oj"))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    with job_process(), pytest.raises(imaris.ImarisError, match="a truncated chunk"):
+        conv_matlab(path, *AB, "masterCompute", False, "jobLogDir", str(logs))
+    assert len(fake_piw.calls) == 1 and cluster_here.call_count("sbatch") == 0
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
 def test_jobs_that_leave_no_file_make_the_wrapper_raise(tmp_path, fake_piw, cluster_here):
     # cluster mode through the framework's own loop: the fake Slurm's jobs run nothing, so the
     # two datasets' files are missing after the jobs' tries; the call raises, and leaves no

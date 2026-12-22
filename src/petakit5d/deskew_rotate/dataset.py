@@ -342,8 +342,7 @@ def deskew_rotate_dataset(
     from petakit5d.deskew_rotate.zarr import _OBJECTIVE, deskew_rotate_zarr
     from petakit5d.io import get_image_dtype, get_image_size
     from petakit5d.jobs import framework
-    from petakit5d.jobs.config import cluster_config_value
-    from petakit5d.jobs.coordinator import coordinator_nice
+    from petakit5d.jobs.coordinator import coordinator_computes, coordinator_nice
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline.filenames import parse_dataset_filenames
@@ -549,7 +548,7 @@ def deskew_rotate_dataset(
             block,
             save_mip,
             get_image_dtype(inputs[0]),
-            _logical(cluster_config_value(config_file, "masterCompute", master_compute)),
+            coordinator_computes(config_file),
             _first(cpus_per_task),
         )
     else:

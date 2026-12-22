@@ -569,15 +569,19 @@ def test_master_in_a_job_stitches_no_volume_that_does_not_fit_it(
 @pytest.mark.parametrize(
     "case",
     [
-        ((16, 16, 16), "", 1, {}),
-        ((16, 16, 16), "on", 2, {}),
+        ((16, 16, 16), "", 2, {}),
+        ((16, 16, 16), "masterCompute", 2, {}),
+        ((16, 20, 24), "", 2, {}),
+        ((16, 16, 16), "coordinatorCompute", 1, {}),
         ((512, 512, 512), "", 8, {}),
         ((16, 16, 16), "", 8, {"xcorr_shift": True}),
-        ((16, 16, 16), "", 1, {"xcorr_shift": True, "xy_max_offset": 2, "z_max_offset": 1}),
+        ((16, 16, 16), "", 2, {"xcorr_shift": True, "xy_max_offset": 2, "z_max_offset": 1}),
     ],
     ids=[
         "168_batches",
         "config_master_compute",
+        "batches_rounded_up_to_blocks",
+        "config_coordinators_wait",
         "one_batch",
         "xcorr_could_be_small",
         "xcorr_small_offsets",
@@ -585,18 +589,25 @@ def test_master_in_a_job_stitches_no_volume_that_does_not_fit_it(
 )
 def test_cluster_jobs_ask_for_what_they_hold(tmp_path, fake_slurm, pauses, frames, monkeypatch,
                                              case):  # fmt: skip
-    """(clusterJobsAskForWhatTheyHold) a volume of 30 batches or more asks for what it holds
-    (one CPU), or with the config's masterCompute a block's job (2 CPUs); a smaller one (or one
+    """(clusterJobsAskForWhatTheyHold) a volume of 30 batches or more asks for a block's job (2
+    CPUs), whatever masterCompute is, or with the config's coordinatorCompute false, as MATLAB's
+    with masterCompute off, for what it holds (one CPU); a smaller one (or one
     the registration could make so) is stitched in its job (cpus_per_task, 8); the wrapper's
     master_compute reaches the jobs, and they go first (nice)"""
     from petakit5d.jobs import coordinator
 
     monkeypatch.setattr(coordinator, "coordinator_nice", lambda slurm=None: 1000)
+    # (so that a block of this small volume decides the memory)
+    monkeypatch.setattr(coordinator, "PROCESS_MEMORY", 0.0)
     batch, config, cpus, more = case
     cfg = ""
     if config:
         cfg = str(tmp_path / "cpu_config.json")
-        Path(cfg).write_text('{"masterCompute": true}')
+        Path(cfg).write_text(
+            '{"masterCompute": true}'
+            if config == "masterCompute"
+            else '{"coordinatorCompute": false}'
+        )
     data, csv, res = two_volumes(tmp_path)
     fake_slurm.set_job_states("1000_1", ["R", "done"], res[:1])
     fake_slurm.set_job_states("1001_2", ["R", "done"], res[1:])
@@ -619,7 +630,7 @@ def test_cluster_jobs_ask_for_what_they_hold(tmp_path, fake_slurm, pauses, frame
     # the memory: a coordinator's (the process and its z MIP, uint16), else all the tiles' in
     # single times 2 (MATLAB's 8 bytes per voxel)
     from petakit5d.jobs.coordinator import coordinator_resources
-    from petakit5d.stitch.geometry import stitch_volume_size_estimate
+    from petakit5d.stitch.geometry import batch_grid, stitch_volume_size_estimate
 
     tiles = cut_tiles(random_volume(GRID_GT), GRID_STARTS, GRID_TILE)
     _, _, rng, _ = stitch_volume_size_estimate(
@@ -631,11 +642,13 @@ def test_cluster_jobs_ask_for_what_they_hold(tmp_path, fake_slurm, pauses, frame
     )  # fmt: skip
     nz, ny, nx = (float(v) for v in rng[1])
     mip = ny * nx * 2 / 2**30
-    block = math.prod(min(b, v) for b, v in zip(batch, (nz, ny, nx), strict=True)) * 2 / 2**30 * 20
+    # (the frame's batches: whole blocks)
+    whole = batch_grid((nz, ny, nx), [GRID_TILE], batch, (16, 16, 16))[0]
+    block = math.prod(float(v) for v in whole) * 2 / 2**30 * 20
     if cpus == 8:
         want = 4 * math.prod(GRID_TILE) * 4 / 2**30 * 2
     else:
-        want = coordinator_resources(mip, bool(config), 2, block)[1]
+        want = coordinator_resources(mip, config != "coordinatorCompute", 2, block)[1]
     assert mems == [pytest.approx(want, rel=1e-12)] * 2
     assert all("--nice=1000" in x for x in lines), "no nice"
     assert all(t["kwargs"]["master_compute"] is False for t in submitted), (

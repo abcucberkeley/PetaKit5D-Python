@@ -1586,16 +1586,19 @@ def test_cluster_mode_without_slurm_runs_here(tmp_path):
     "case",
     [
         (False, True, None, 4, 4),
-        (False, True, "off", 4, 1),
-        (False, False, None, 4, 1),
+        (False, True, "masterCompute", 4, 4),
+        (False, False, None, 4, 4),
+        (False, False, "coordinatorCompute", 4, 1),
         (True, True, None, 2, 1),
+        (True, False, None, 2, 1),
     ],
 )
 def test_in_place_controllers_ask_for_what_they_hold(
     tmp_path, fake_slurm, case, monkeypatch, submitted
 ):
     """(MATLAB: largeFileInPlaceControllersAskForWhatTheyHold, the sbatch line) a 34 G-voxel
-    header; the controller's CPUs, its masterCompute and its nice"""
+    header; the controller's CPUs (a block job's, whatever masterCompute is, unless the config's
+    coordinatorCompute is false or it is a GPU job), its masterCompute and its nice"""
     import shutil
 
     from petakit5d.io import create_zarr
@@ -1606,8 +1609,8 @@ def test_in_place_controllers_ask_for_what_they_hold(
     shutil.rmtree(d.raws[0])
     create_zarr(d.raws[0], data_size=(2048, 4096, 4096), block_size=(256, 256, 256), dtype="uint16")
     if cfg:
-        cfg = tmp_path / "cpu_config.json"
-        cfg.write_text('{"masterCompute": false}')
+        off, cfg = cfg, tmp_path / "cpu_config.json"
+        cfg.write_text(f'{{"{off}": false}}')
     monkeypatch.setattr(coordinator, "coordinator_nice", lambda slurm=None: 1000)
     monkeypatch.setattr(jfiles, "wait_for_files", lambda g, t: False)
     cluster(

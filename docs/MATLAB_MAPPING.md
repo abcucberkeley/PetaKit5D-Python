@@ -546,6 +546,7 @@ Runs tasks until their outputs exist; returns one done flag per task.
 | `SlurmAlternatives` | `slurm_alternatives` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| isstruct(x) \|\| iscell(x)` | other places for the jobs (see jobs.alternatives) |
 | `gpuHeadroom` | `gpu_headroom` | par |  | `[]` | `None` | `@isnumeric` | with SlurmAlternatives: CPUs and GB per idle GPU that CPU jobs leave free |
 | `nice` | `nice` | par |  | `0` | `0` | `@isnumeric` | lower the jobs' priority by this (sbatch --nice) |
+| `coordinatorCompute` | `coordinator_compute` | par |  | `true` | `True` | `@islogical` | masterCompute of the CPU calls that the framework's own jobs make, the jobs that submit jobs and wait for them (theirs is not read); set it in the config file (Python only) |
 
 ### `getImageSize` -> `petakit5d.io.get_image_size` (planned)
 
@@ -1823,7 +1824,7 @@ Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
 | `maskFullpaths` | `mask_fullpaths` | par |  | `{}` | `()` | `@iscell` | 2D masks (xy, xz, yz) of the regions to deconvolve. |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Deconvolve the files in Slurm jobs. |
 | `parseParfor` | `parse_parfor` | par |  | `false` | `False` | `@islogical` | Use a local pool (large files). |
-| `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | The in-place controllers deconvolve blocks too. |
+| `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | Passed to the in-place files' tasks. |
 | `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Folder of the job logs. |
 | `cpusPerTask` | `cpus_per_task` | par |  | `2` | `2` | `@isnumeric` | CPUs of a file's job. |
 | `taskBatchNum` | `task_batch_num` | par |  | `[]` | `None` | `@isnumeric` | Files per job (None: automatic for GPU jobs). |

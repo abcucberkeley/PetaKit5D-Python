@@ -635,14 +635,17 @@ def test_large_file_jobs_go_after_their_blocks(tmp_path, fake_slurm, framework_s
 
 def test_large_file_jobs_ask_for_what_they_hold(tmp_path, framework_spy):
     # the job of a large file asks for the process and the merge of the MIP slabs on one CPU,
-    # and if it computes batches itself (master_compute, the config's if it sets it), for a
+    # and if it computes batches itself (whatever master_compute is), for a
     # batch's estimate on the CPUs of a batch's job. The input is an 8 G-voxel header.
     create_zarr(
         str(tmp_path / f"{FSN_A0}.zarr"), data_size=(512, 8192, 2048), block_size=(256, 256, 256)
     )
     off = tmp_path / "cpu_config.json"
     off.write_text('{"masterCompute": false}', newline="\n")
-    for i, (mc, cfg) in enumerate([(True, ""), (False, ""), (True, str(off))]):
+    # (coordinatorCompute false: jobs that only wait, as MATLAB's with masterCompute off)
+    wait = tmp_path / "wait_config.json"
+    wait.write_text('{"coordinatorCompute": false}', newline="\n")
+    for i, (mc, cfg) in enumerate([(True, ""), (False, ""), (True, str(off)), (False, str(wait))]):
         run(
             str(tmp_path),
             zarr_file=True,
@@ -656,9 +659,10 @@ def test_large_file_jobs_ask_for_what_they_hold(tmp_path, framework_spy):
     # a batch of 1024 rows across x and z, less than half of the input in single (32 GB)
     assert c[0]["cpus_per_task"] == 8
     assert 2 < c[0]["mem_allocate"] < 16
-    for i in (1, 2):
-        assert c[i]["cpus_per_task"] == 1, i
-        assert c[i]["mem_allocate"] < 4, i
+    for k in ("cpus_per_task", "mem_allocate"):
+        assert c[1][k] == c[2][k] == c[0][k]
+    assert c[3]["cpus_per_task"] == 1
+    assert c[3]["mem_allocate"] < 4
     # (the large-file tasks get MATLAB's task-string values)
     t = c[0]["tasks"][0]
     assert t.kwargs["cpus_per_task"] == 8 and list(t.kwargs["mask_fullpaths"]) == [""]

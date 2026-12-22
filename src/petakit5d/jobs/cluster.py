@@ -375,6 +375,7 @@ class _ClusterLoop:
         self.shape = job_shape(s, n)
         # (the places shape their jobs from the CPUs asked for, as MATLAB's do)
         requested_cpus = s.get("cpus_per_task", 1)
+        self.task_mem = self._task_memory(requested_cpus)
         s["cpus_per_task"] = self.shape.cpus_per_task
         s["task_batch_num"] = self.shape.task_batch_num
         s["para_job_num"] = self.shape.para_job_num
@@ -907,6 +908,41 @@ class _ClusterLoop:
 
     # -- the master's batch ------------------------------------------------------------------
 
+    def _task_memory(self, requested_cpus: float) -> float:
+        """GB of one task of a job (master_fit's; with GNUparallel alone the call's memory is
+        that of a job's paraJobNum tasks); NaN (unknown, as for the local pool's size) outside
+        a Slurm job without mem_allocate"""
+        from petakit5d.jobs.coordinator import master_fit
+
+        s = self.s
+        if s.get("mem_allocate") is None and not os.environ.get("SLURM_JOB_ID"):
+            return math.nan
+        mem = master_fit(
+            s.get("mem_allocate"),
+            requested_cpus,
+            s.get("mem_per_cpu", 20.9),
+            s.get("max_cpu_num", 24),
+            s.get("min_cpu_num", 1),
+            math.inf,
+        ).task_mem
+        return mem if s.get("whole_node_job", False) else mem / self.shape.para_job_num
+
+    def _slots_that_fit(self, n_slots: int) -> int:
+        """n_slots, at most the CPU tasks that this process's share of its memory holds"""
+        from petakit5d.jobs.coordinator import memory_slots
+        from petakit5d.jobs.slots import job_share
+
+        sharing = job_share()
+        fit = memory_slots(self.task_mem, sharing)
+        if fit >= n_slots:
+            return n_slots
+        among = f", shared by {sharing} processes," if sharing > 1 else ""
+        print(
+            f"The memory here{among} holds {fit:.0f} of the tasks ({self.task_mem:.1f} GB each) at "
+            f"once: {fit:.0f} slots instead of {n_slots}."
+        )
+        return int(fit)
+
     def _master_run(self, b: int, fs: range, names: list[str]) -> None:
         # (with task runners, the tasks of the batch that no job's runner has)
         indices = self.runners.master_tasks(list(fs))
@@ -931,6 +967,7 @@ class _ClusterLoop:
             else:
                 trial = self.trials[fs[-1]]
                 n_slots = max(1, min(para - 1, _round(para * factor / (trial + 1))))
+                n_slots = self._slots_that_fit(n_slots)
                 tries = 2
             t0 = time.perf_counter()
             slots.run_batch(self.folder, b, n_slots, tries=tries, gpu=bool(gpus))

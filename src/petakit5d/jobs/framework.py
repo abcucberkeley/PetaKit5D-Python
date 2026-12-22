@@ -26,7 +26,7 @@ from typing import Any, NamedTuple
 
 from petakit5d.jobs.coordinator import settings_master_fit as _master_task_fits
 from petakit5d.jobs.files import batch_file_exist, exist, fileparts, slash_path
-from petakit5d.jobs.tasks import Call, Task, describe, run_record, task_record
+from petakit5d.jobs.tasks import Call, Task, describe, in_job_process, run_record, task_record
 from petakit5d.params import Param as _Param
 from petakit5d.params import register
 
@@ -234,6 +234,14 @@ RUN_TASKS_PARAMS: tuple[Param, ...] = (
         "with SlurmAlternatives: CPUs and GB per idle GPU that CPU jobs leave free",
     ),
     Param("nice", "nice", 0, "num", "lower the jobs' priority by this (sbatch --nice)"),
+    Param(
+        "coordinatorCompute",
+        "coordinator_compute",
+        True,
+        "bool",
+        "masterCompute of the CPU calls that the framework's own jobs make, the jobs that submit "
+        "jobs and wait for them (theirs is not read); set it in the config file",
+    ),
 )
 
 # MATLAB-only parameters and config keys: accepted and ignored
@@ -326,6 +334,7 @@ def _p(matlab: str, validator: str, **kw: Any) -> _Param:
     _p("SlurmAlternatives", "@(x) isempty(x) || isstruct(x) || iscell(x)"),
     _p("gpuHeadroom", "@isnumeric"),
     _p("nice", "@isnumeric"),
+    _p("coordinatorCompute", "@islogical", python_only=True),
     task="J02",
 )
 def run_tasks(
@@ -378,6 +387,7 @@ def run_tasks(
     slurm_alternatives: Any = None,
     gpu_headroom: float | None = None,
     nice: float = 0,
+    coordinator_compute: bool = True,
 ) -> list[bool]:
     """Runs tasks until their outputs exist; returns one done flag per task.
 
@@ -410,6 +420,11 @@ def run_tasks(
     if settings["config_file"]:
         settings = apply_config(settings, settings["config_file"])
         _check_types(settings)
+    # in a job of the framework (a coordinating job) its own switch, but for GPU tasks (it goes
+    # into master_compute: the call's files keep their settings)
+    computes = settings.pop("coordinator_compute")
+    if in_job_process() and not settings["gpu_job"]:
+        settings["master_compute"] = computes
     settings = _derived_settings(settings)
     language = settings["language"]
 
@@ -423,9 +438,13 @@ def run_tasks(
     if settings["parse_cluster"] and settings["master_compute"]:
         fits, task_mem, master_mem = _master_task_fits(settings)
         if not fits:
+            from petakit5d.jobs.slots import job_share
+
+            n = job_share()
+            shared = f", shared by {n} processes" if n > 1 else ""
             print(
-                f"The tasks ({_f1(task_mem)} GB) do not fit this job ({_f1(master_mem)} GB), "
-                "so the master computes none of them."
+                f"The tasks ({_f1(task_mem)} GB) do not fit this job ({_f1(master_mem)} GB"
+                f"{shared}), so the master computes none of them."
             )
             settings["master_compute"] = False
     # one task with master compute runs here

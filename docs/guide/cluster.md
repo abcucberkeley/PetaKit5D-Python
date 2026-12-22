@@ -8,7 +8,7 @@ of MATLAB's `generic_computing_frameworks_wrapper`), and takes its parameters:
 |---|---|---|---|
 | `parse_cluster` | `parseCluster` | `True` | submit Slurm jobs; without Slurm (no `sinfo`) the tasks run in this process |
 | `config_file` | `configFile` | `""` | a cluster configuration file (below) |
-| `master_compute` | `masterCompute` | `True` | the calling process runs tasks too |
+| `master_compute` | `masterCompute` | `True` | the calling process runs tasks too (the jobs of large volumes compute blocks either way: `coordinatorCompute`, below) |
 | `cpus_per_task`, `mem_allocate` | `cpusPerTask`, `memAllocate` | per function | what a task needs |
 | `job_log_dir` | `jobLogDir` | `"../job_logs"` | the job logs, and the call folders of the jobs |
 | `gpu_job` | `GPUJob` | `False` | GPU jobs (decon with `gpu_job=True`) |
@@ -64,8 +64,9 @@ right; only the work doubles).
 
 The cluster configuration is the JSON file MATLAB PetaKit5D uses (a `.mat` file also works). Its
 keys are the framework's parameters in MATLAB's names, matched without regard to case, and
-override the caller's. Only one key is new: **`PythonLaunchStr`**, what a job runs to start
-Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master.
+override the caller's. Two keys are new: **`PythonLaunchStr`**, what a job runs to start
+Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the optional
+**`coordinatorCompute`** (below).
 
 ```json
 {
@@ -95,13 +96,25 @@ Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master.
 - **`memPerCPU`, `maxCPUNum`, `minCPUNum`**: the memory per core in GB and the CPUs per job,
   which shape the jobs as in MATLAB.
 - **`wholeNodeJob`, `GNUparallel`, `paraJobNum`**: several tasks per job, one process per task
-  (the port's slot manager replaces GNU parallel; `BashLaunchStr` still runs first).
+  (the port's slot manager replaces GNU parallel; `BashLaunchStr` still runs first). A process
+  that computes tasks itself runs at most as many at once as its memory holds, where that is
+  known.
 - **`jobTimeLimit`** (hours), **`maxJobNum`**, **`SlurmConstraint`**, **`nice`**: as in MATLAB.
+- **`coordinatorCompute`** (optional, default `true`): the job of a large volume submits jobs for
+  its blocks and waits for them, and computes blocks itself meanwhile, also when `masterCompute`
+  is `false` (which then only keeps the calling process from computing). Such a job asks for a
+  block job's CPUs and memory. In MATLAB, with `masterCompute` off, it only waits, with one CPU;
+  many such jobs can take every CPU you may use, so that no block job starts and the run stalls.
+  The port's jobs go on without their block jobs if the blocks fit their memory; a block tried
+  again with doubled memory, a volume larger than the dataset's first, a large tile's distance
+  map, or a job whose memory can't be read may not, and then the job only waits. GPU blocks are
+  left to their jobs unless the GPU config file sets `masterCompute` to true. `false` gives jobs
+  that only wait, also with `masterCompute` on ([jobs.md](../jobs.md), "Jobs that wait for jobs").
 - **`SlurmAlternatives`**: other partitions to place jobs on, in order of preference
   ([jobs.md](../jobs.md), "Jobs on more than one place").
 - **Ignored keys:** `MatlabLaunchStr`, `MCRParam`, `MCCMasterStr`, `MCRCacheRoot` and `mccMode`
   are accepted and have no effect, so one file can serve MATLAB and Python. MATLAB, in turn,
-  keeps `PythonLaunchStr` as an unused field.
+  keeps `PythonLaunchStr` and `coordinatorCompute` as unused fields.
 
 Pass the file to any dataset function:
 

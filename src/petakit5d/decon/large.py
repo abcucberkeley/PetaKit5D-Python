@@ -844,15 +844,13 @@ def in_place_controller_resources(
     """(cpus_per_task, mem_allocate) of the job that runs an in-place large-file decon (the
     controller of its block jobs), XR_decon_data_wrapper's rule: the process and the merge of
     the MIP slabs (``tools.mip.merge_memory`` of the result) with one CPU, and the CPUs of a
-    block's job if it deconvolves CPU blocks itself (``master_compute``, or the config file's
-    ``masterCompute``; never for GPU jobs). Sizes are (z, y, x)."""
-    from petakit5d.jobs.config import cluster_config_value
-    from petakit5d.jobs.coordinator import coordinator_resources
+    block's job if it deconvolves CPU blocks itself (``coordinator_computes``; never for GPU
+    jobs). ``master_compute``, MATLAB's switch, is not used. Sizes are (z, y, x)."""
+    from petakit5d.jobs.coordinator import coordinator_computes, coordinator_resources
     from petakit5d.tools.mip import merge_memory
 
-    computes = (not gpu_job) and bool(
-        cluster_config_value(config_file, "masterCompute", master_compute)
-    )
+    del master_compute
+    computes = (not gpu_job) and coordinator_computes(config_file)
     dtype = "uint16" if save_16bit else "single"
     merge = merge_memory(
         _size3(data_size, "data_size"),

@@ -864,8 +864,11 @@ def crop_dataset(
     from petakit5d.io import get_image_dtype
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
-    from petakit5d.jobs.config import cluster_config_value
-    from petakit5d.jobs.coordinator import coordinator_nice, coordinator_resources
+    from petakit5d.jobs.coordinator import (
+        coordinator_computes,
+        coordinator_nice,
+        coordinator_resources,
+    )
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline.filenames import matches_channel_pattern
     from petakit5d.tools.mip import merge_memory
@@ -996,8 +999,8 @@ def crop_dataset(
         if err is not None:
             raise err
         # each file's job (crop_zarr) runs its blocks as jobs: it holds the process and the
-        # merge of the MIP slabs, and if it crops blocks itself (master_compute, the config's
-        # if it sets it), cpus_per_task and a block's estimate
+        # merge of the MIP slabs, and if it crops blocks itself (coordinator_computes),
+        # cpus_per_task and a block's estimate
         out_size = [int(e) for e in ext]
         batch_b = [
             min(o, b) for o, b in zip(out_size, _size3(batch_size, "batch_size"), strict=True)
@@ -1007,7 +1010,7 @@ def crop_dataset(
         ]
         dtype = get_image_dtype(frame_fullpaths[0])
         merge_mem = merge_memory(out_size, batch_b, block_b, dtype)
-        computes = cluster_config_value(config_file, "masterCompute", master_compute)
+        computes = coordinator_computes(config_file)
         cpus_per_task, mem_allocate = coordinator_resources(
             merge_mem, computes, cpus_per_task, block_memory(batch_b, dtype)
         )

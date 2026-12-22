@@ -1230,16 +1230,20 @@ def test_large_file_in_place_blocks_log_to_the_callers_job_log_dir(tmp_path, fra
     "gpu_job, master_compute, config, cpus, want",
     [
         (False, True, "", 4, 4),
-        (False, True, "off", 4, 1),
-        (False, False, "", 4, 1),
+        (False, True, "off", 4, 4),
+        (False, False, "", 4, 4),
         (True, True, "", 2, 1),
+        (False, False, "wait", 4, 1),
+        (False, True, "wait", 4, 1),
+        (True, False, "", 2, 1),
     ],
 )
 def test_large_file_in_place_controllers_ask_for_what_they_hold(
     tmp_path, gpu_job, master_compute, config, cpus, want
 ):
     # the job of a volume runs its block jobs: it asks for the process and its MIP merge with
-    # one CPU, and for the CPUs of a block's job if it deconvolves blocks itself (a 34 G-voxel
+    # one CPU, and for the CPUs of a block's job if it deconvolves blocks itself (CPU blocks,
+    # whatever masterCompute is, unless coordinatorCompute is false; a 34 G-voxel
     # volume; MATLAB's [4096 4096 2048] with 1024^3 batches and 256^3 chunks)
     from petakit5d.jobs.coordinator import MERGE_MEMORY_FACTOR, PROCESS_MEMORY
     from petakit5d.tools.mip import merge_memory
@@ -1247,7 +1251,8 @@ def test_large_file_in_place_controllers_ask_for_what_they_hold(
     cfg = ""
     if config:
         cfg = str(tmp_path / "cpu_config.json")
-        Path(cfg).write_text('{"masterCompute": false}')
+        key = "masterCompute" if config == "off" else "coordinatorCompute"
+        Path(cfg).write_text(f'{{"{key}": false}}')
     size, batch, block = (2048, 4096, 4096), (1024,) * 3, (256,) * 3
     c, mem = L.in_place_controller_resources(
         size,
