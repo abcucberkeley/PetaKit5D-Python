@@ -740,6 +740,12 @@ def test_gpu_has_room_is_twice_the_decon(monkeypatch):
     assert not FR.gpu_has_room((10, 10, 11), "simplified")
     monkeypatch.setattr(FR, "gpu_free_bytes", lambda: 2 * 38 * 1000)
     assert FR.gpu_has_room((10, 10, 10), "omw")
+    # (half spectra need less: 26 and 34 bytes per voxel)
+    for method, k in (("omw", 26), ("simplified", 34)):
+        monkeypatch.setattr(FR, "gpu_free_bytes", lambda k=k: 2 * k * 1000)
+        assert FR.gpu_has_room((10, 10, 10), method, None, "half")
+        assert not FR.gpu_has_room((10, 10, 11), method, None, "half")
+        assert not FR.gpu_has_room((10, 10, 10), method, None, "full")
     monkeypatch.setattr(FR, "gpu_free_bytes", lambda: None)
     assert not FR.gpu_has_room((1, 1, 1), "omw")
 

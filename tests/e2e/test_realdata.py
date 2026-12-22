@@ -311,8 +311,9 @@ def select(steps: Sequence[Step], names: Iterable[str] | None) -> list[Step]:
 
 
 # the port's own options of the steps (not in the MATLAB driver's spec): MATLAB's FFT domain for
-# the decon (parity row DC2), so that the workflow compares with MATLAB's
-PYTHON_ONLY = {"XR_decon_data_wrapper": ["fftPadding", "none"]}
+# the decon (parity row DC2) and, on a GPU, its full spectra (DC4), so that the workflow compares
+# with MATLAB's
+PYTHON_ONLY = {"XR_decon_data_wrapper": ["fftPadding", "none", "gpuSpectra", "full"]}
 
 
 def run_python(data: str, steps: Sequence[Step], *, function_files_too: bool = True) -> dict:

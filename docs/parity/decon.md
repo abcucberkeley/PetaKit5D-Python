@@ -479,6 +479,123 @@ an end:
 Not measured: the real timepoint again (no longer at hand when this implementation
 was measured), a B200, other GPU models' timings (the tests ran on a Titan V, a V100 and an A100).
 
+## The GPU decon on half spectra (DC4; an option, off by default; proposed)
+
+**What MATLAB does.** On the GPU MATLAB's loop runs full complex FFTs. The data are real, so half
+of each spectrum repeats the other half.
+
+**The port.** `gpu_spectra` (Python-only; `'gpuSpectra'`, `--gpu-spectra`; `decon.spectra`) of the
+decon functions of files (`rl_decon_file`, `decon_file`, `decon_large_in_memory`,
+`decon_large_in_place`, `decon_zarr_block`, `decon_dataset`): `'full'` or None (**the default for
+every method**) is MATLAB's loop, bit for bit as before; `'half'` runs the same iterations on half
+spectra (`decon_lucy(use_mex=True)`'s kernels) for 'omw' and 'simplified', with about half the FFT
+work and two thirds of the GPU memory (26 against 38 bytes per voxel for OMW on uint16 data without
+a mask). Data those kernels don't take (double data, a background per voxel, `debug`, an axis of one
+voxel) run on full spectra. No effect on the CPU, whose kernels work on half spectra already.
+The in-place controller resolves the option and passes it to its block tasks, so a task's record
+says what it runs.
+
+**The difference** is rounding: both ways are single precision, and against the same iterations in
+double precision each is off by about as much. uint16 results, half against full, on an A100
+(synthetic beads of the brightness given, and blocks of a real light-sheet timepoint; 256 x 512 x
+512):
+
+| Data | OMW 2 iterations | OMW 20 | RL 15 |
+|---|---|---|---|
+| real, two channels | 9 and 10 voxels in a million, by 1 | 17 in a million, by 1 (one channel) | 28 in a million, by 1 (one channel) |
+| beads of 300 counts | 5 in a million, by 1 | 0.03%, at most 11 | 9 in a million, by 1 |
+| beads of 3,000 | 0.011%, by 1 | 0.19%, at most 38 | 0.005%, by 1 |
+| beads of 40,000 | 0.74%, at most 9 | 1.7%, at most 1,193 | 0.05%, at most 10 |
+
+A whole timepoint (7.9e9 voxels a channel, OMW, 2 iterations, in place): 2.0 and 4.5 voxels in a
+million, all by 1; with `'full'` none differs from the build without the option.
+
+## Empty voxels at the data's x edges (DC5; an option, off by default; proposed)
+
+**What MATLAB does.** A stitched volume has empty voxels (0, no tile there) beside its data. The
+iterations take them for darkness and move light to the data's border, which comes out too bright
+and, farther in, too dark. The FFT's circular convolution also joins the ends of x (of a
+batch or of the volume), which have nothing to do with each other. MATLAB's decon and the port's
+default do both. In a real volume the first voxels kept after an edge erosion of 12 were 1.6-3.4 times
+too bright relative to the interior, and it took about 48 voxels to settle.
+
+**The port.** `edge_fill` (Python-only; `'edgeFill'`, `--edge-fill`; `decon.edges`) of every decon
+function, for 'omw' and 'simplified'. `'none'` or None (**the default**) is MATLAB's, bit for bit as
+before. `'mean'`, before the iterations:
+
+- **Fill.** In each row (one z, one y) the empty voxels outside its first and last nonzero voxel
+  get the mean of the row's last 16 data voxels on that side, background subtracted, up to the reach:
+  the large-file decon's border along x (`border_size`: the PSF's support and the erosion). Rows
+  without data and zeros inside a row stay. uint16 data get whole counts whose mean over any 16
+  neighbours is the row's mean (an ordered dither: exactly for rows with 16 data voxels or more, or
+  8, 4, 2 or 1; within 1/16 count for the other narrow rows), so dim data are not biased. The CPU
+  and the GPU fill the same values.
+- **Padding.** x is padded to the next 7-smooth size at least the reach larger, half at each end, with
+  the mirror image of that end. y and z keep `fft_padding`'s rule.
+- **Data without empty x edges** (a single camera tile) are deconvolved as without the option, bit for
+  bit: no padding, the usual batches.
+- **Mask.** What is data is still what the raw data say: the edge erosion starts at their border, and
+  filled voxels are 0 in the result.
+- **The guard.** Where a background was subtracted and clipped earlier, zeros are data, and filling
+  them is worse than leaving them. When zeros in runs shorter than 16 voxels between the rows' first and
+  last nonzero voxels are more than 0.1% of the voxels there, the data are
+  padded, not filled, with the warning `petakit5d:decon:edgeFillRealZeros`. Longer runs are gaps
+  between tiles and don't count. **A solid band of real zeros at the edge of data without
+  scattered zeros can't be told from an empty edge**: it is filled.
+- **One decision per file.** Whether a large file has empty edges, and whether its zeros are real, is
+  decided once, before its batches, and passed to all of them (`edge_zeros`); no batch decides by
+  itself. In memory the whole file is looked at; in place the controller reads 16 places of the
+  zarr, evenly spread over its chunks along z and y, all of x (up to 256 x 256 rows and 256 MiB
+  each: 2.8 of the 15 GiB of a stitched volume, 2 s with 4 threads and 6.5 s with one), and the
+  rows of all of them count together. So empty edges that none of the 16 places has are not seen
+  (the file is then deconvolved as without the option). **The check can err the other way too**: real
+  zeros that lie outside the 16 places, or are at most 0.1% over all of them, are filled in every
+  batch without a warning. The filled voxels are 0 in the result all the same; only values near the
+  edge change. Each channel and time point is a file of its own.
+- **One x batch.** The large-file functions take all of x as one batch, where it is cut otherwise, if
+  that batch has at most 1.5 times the voxels of the volume's largest usual batch (both as the FFTs
+  take them, borders and padding included) and at most 2^31 - 1; else the usual batches, each filled
+  and padded. Without the fill the batches are never merged.
+- **Memory.** Such a batch needs up to 1.5 times the memory of a usual batch without the option; on a GPU
+  with `gpu_spectra='half'` (26 against 38 bytes per voxel) about the same. The cluster jobs ask for
+  the host memory that their largest batch needs: 1 GB and, per voxel of its FFTs, 40 bytes on the
+  CPU (120 for double data) or 16 beside a GPU. A batch that does not fit on the GPU is an error, as
+  without the option: use `gpu_spectra='half'` or a smaller `batch_size`.
+- **The result does not depend on the machine.** The batches, and what is filled, follow from the data and
+  the call: neither the memory nor the GPU, nor whether the CPU or a GPU deconvolves, changes them.
+
+**Cost.** The fill itself takes about a second per 8e9 voxels on an A100. With full spectra the padded batches
+make the GPU's part somewhat longer and leave less room for GPU reads beside it, so the decon step can
+take longer than without the option; with `gpu_spectra='half'` it was faster than the default there.
+
+Not for 'original' and 'cudagen', nor with a background per voxel (`petakit5d:decon:edgeFill`).
+Only x: empty voxels along y and z have the same effect and are not filled.
+
+**Checked** (OMW, 2 iterations, uint16; four stitched light-sheet volumes of two channels each, two
+of them not used to choose the rule):
+
+- **Without the option** the results are those of the build before it bit for bit: every method,
+  class and post-processing option on the CPU, the same on an A100 but for 'original', and a whole
+  volume.
+- **Whole volumes, decon / raw by the distance from the border** (12 to 100 voxels, relative to the
+  interior): 0.69-3.35 without the fill, 0.97-1.03 with it, at both ends of all eight channels.
+- **Known truth** (the volumes' own edge columns put on a cut inside the data; the truth is the decon of
+  the uncut data; mean absolute error over the signal, 12-24 voxels inside): mean 0.27-1.07 without
+  the fill, 0.05-0.09 with it, at most 0.18; lower than without the fill in each of the 88 cuts.
+- **Dim single tiles cut the same way** (96 cuts; tested when the option still padded such tiles, which it
+  now leaves alone): padding x gave 0.14-0.26 against 0.23-0.42, but was worse in 12 cuts.
+- **Real zeros** (a background clipped so that 30-98% of the voxels are 0): recognized, padded only,
+  error 0.07-0.29 against 0.32-1.31 without the option. A band of 60 columns of real zeros is
+  not recognized: 0.57-0.65 against 0.01-0.02 without the option.
+- **One x batch against two, both filled**: 0.07% and 0.55% of the voxels of two channels differ, by
+  1.5e-4 and 6.6e-4 of the light. In a separate check without erosion (one channel, two batches along
+  y) it was 0.63% and 0.94% of the voxels, 0.1% by more than 1, at most 833 on a voxel of 48,828, all
+  at the data's x ends and at the batches' cut.
+
+**Resuming.** Like the method (DC3): files finished before keep their setting, the others get the new
+one, and `parameters.json` does not hold the option. No file mixes the two: a new call works in a
+temporary result and a flag folder of its own, and a retry of the same call makes the same batches.
+
 ## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
 
 **What MATLAB does.** XR_decon_data_wrapper, XR_RLdeconFrame3D, RLdecon_large_in_memory,

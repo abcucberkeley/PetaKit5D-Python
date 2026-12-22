@@ -80,7 +80,9 @@ import numpy as np
 
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
+from petakit5d.decon.edges import EDGE_FILL_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
+from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -403,11 +405,13 @@ def _read_single(fn: str) -> np.ndarray:
     return np.ascontiguousarray(dtypes.single(read_tiff(fn)))
 
 
-def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
+def _in_place_resources(
+    size, kw: dict[str, Any], block_mem: float | None = None
+) -> tuple[float, float]:
     from petakit5d import decon
 
     return decon.in_place_controller_resources(
-        size, kw["batch_size"], kw["block_size"], **kw["opts"]
+        size, kw["batch_size"], kw["block_size"], block_mem=block_mem, **kw["opts"]
     )
 
 
@@ -489,6 +493,8 @@ def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
     keep_unmatched=True,
     task="R06",
 )
@@ -544,15 +550,21 @@ def decon_dataset(
     gpu_config_file="",
     matlab_quirks: bool = False,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
 ) -> None:
     """Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
     (z, y, x)."""
     # (the method's default and its iterations, DC3: resolved before the parameters are recorded)
     rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     values = dict(locals())
+    from petakit5d.decon.edges import check_edge_fill
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
+    gpu_spectra = check_gpu_spectra(gpu_spectra)
+    edge_fill = check_edge_fill(edge_fill, rl_method)
     from petakit5d.core.ids import get_uuid
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs.publish import remove_path
@@ -704,6 +716,8 @@ def decon_dataset(
         "block_size": block_size,
         "matlab_quirks": bool(matlab_quirks),
         "fft_padding": fft_padding,
+        "gpu_spectra": gpu_spectra,
+        "edge_fill": edge_fill,
     }
     loop.run(settings)
 
@@ -821,6 +835,7 @@ class _Loop:
         self.active = [False] * n_files
         self.other_writer = [False] * n_files
         self.refused = [False] * n_files  # given up, since Slurm refuses their jobs
+        self.psf_shapes: dict[str, tuple[int, ...]] = {}  # (edge_fill: the borders' PSFs)
 
     def settled(self) -> bool:
         return all(
@@ -1065,6 +1080,10 @@ class _Loop:
         if s["fft_padding"] is not None:
             # (the port's parameter, given, after MATLAB's string)
             func_str = func_str[:-1] + f",'fftPadding','{s['fft_padding']}')"
+        if s["gpu_spectra"] is not None:
+            func_str = func_str[:-1] + f",'gpuSpectra','{s['gpu_spectra']}')"
+        if s["edge_fill"] is not None:
+            func_str = func_str[:-1] + f",'edgeFill','{s['edge_fill']}')"
         return func_str
 
     def _candidate(self, s, f, frame, func_str, task_id, rname, controller) -> dict[str, Any]:
@@ -1081,8 +1100,12 @@ class _Loop:
             # so that every GPU of a node can work
             if not s["large_file"] and s["gpu_config_file"]:
                 cpus = min(cpus, GPU_JOB_CPUS)
+        batch_mem = self._filled_batch_memory(s, frame, size)
         if controller is not None:
-            cpus, mem = _in_place_resources(size, controller)
+            cpus, mem = _in_place_resources(size, controller, batch_mem)
+        elif batch_mem is not None:
+            # (the volume, its result and its mask beside the batch)
+            mem = max(mem, batch_mem + float(np.prod(size, dtype=np.float64)) * 13 / 2**30)
         fd = s["fd_inds"][f]
         return {
             "f": f,
@@ -1109,6 +1132,28 @@ class _Loop:
         self.refused[f] = True
         self.trials[f] = max(self.trials[f], math.ceil(self.max_trial))
         self.active[f] = False
+
+    def _filled_batch_memory(self, s, frame, size) -> float | None:
+        """GB the largest batch of a large file needs with ``edge_fill`` (whose batches can be
+        larger than the usual ones, parity row DC5); None without it, or not on the cluster"""
+        from petakit5d.decon import edges
+        from petakit5d.decon.large import border_psf, border_size, filled_batches
+        from petakit5d.io import get_image_dtype
+
+        if not (self.cluster and s["large_file"]) or edges.resolve(s["edge_fill"]) == "none":
+            return None
+        psf = s["psfs"][_channel_hits(frame, s["channels"]).index(True)]
+        if psf not in self.psf_shapes:
+            v = s["static"]
+            self.psf_shapes[psf] = border_psf(
+                psf, None, psf_gen=bool(v["psf_gen"]), dz_psf=v["dz_psf"], dz=v["dz"]
+            ).shape
+        border = border_size(self.psf_shapes[psf], s["edge_erosion"])
+        rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
+        block = s["block_size"] if s["in_place"] else None
+        boxes, _ = filled_batches(size, s["batch_size"], block, border, **rule)
+        dtype = get_image_dtype(frame)
+        return edges.batch_memory(boxes, dtype=dtype, reach=border[2], gpu=s["gpu_job"], **rule)
 
     # -- cluster jobs ------------------------------------------------------------------------
     def _job_params(self, s: dict[str, Any], c: dict[str, Any]) -> dict[str, Any]:

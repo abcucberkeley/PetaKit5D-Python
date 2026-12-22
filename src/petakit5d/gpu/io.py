@@ -374,6 +374,11 @@ class DeviceTile:
     def taken(self) -> bool:
         return self._a is None
 
+    @property
+    def array(self) -> Any:
+        """the CuPy array, to look at: the tile keeps it (None once it was taken)"""
+        return self._a
+
     def take(self) -> Any:
         """the CuPy array; the tile no longer holds it"""
         a = self._a

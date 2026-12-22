@@ -483,12 +483,12 @@ def _block_parts(tmp_path, name):
     return res, str(out / "flags" / f"blocks_1_{ib.shape[0]}.mat"), ib, ob
 
 
-def _task(tmp_path, res, flag, ib, ob, use_gpu=True):
+def _task(tmp_path, res, flag, ib, ob, use_gpu=True, **kw):
     return B.decon_zarr_block(
         list(range(ib.shape[0])), str(tmp_path / "data" / "big.zarr"),
         str(tmp_path / "psf" / "psf.tif"), res, flag, ib.tolist(), ob.tolist(), H.XY, H.DZ,
         background=H.BG, dz_psf=H.DZ, decon_iter=2, rl_method="omw", edge_erosion=0,
-        use_gpu=use_gpu, mip_batch_size=(32, 32, 32),
+        use_gpu=use_gpu, mip_batch_size=(32, 32, 32), **kw,
     )  # fmt: skip
 
 
@@ -531,6 +531,12 @@ def test_batch_that_still_doesnt_fit_fails_the_task(tmp_path, monkeypatch, capsy
     assert not os.path.exists(flag)
     assert [t.name for t in threading.enumerate() if t.name.startswith("pk5d-decon")] == []
     # the rerun, with the GPU's memory free again: the CPU task's result
+    # half spectra are named first as a remedy where the task ran on full ones (as here)
+    assert "use gpu_spectra='half'" in str(err)
+    calls.clear()
+    with pytest.raises(GPUOutOfMemoryError, match="fft_padding='none'") as info:
+        _task(tmp_path, res, flag, ib, ob, gpu_spectra="half")
+    assert "gpu_spectra" not in str(info.value)
     monkeypatch.setattr(L, "_rl_batch", stand_in)
     done = _task(tmp_path, res, flag, ib, ob)
     assert done and all(done) and os.path.exists(flag)

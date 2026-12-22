@@ -76,6 +76,8 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
   block batch near the GPU's limit can fail; results differ near the
   ends (more with many iterations). `fft_padding='none'` gives MATLAB's (parity row DC2); tests that
   compare with MATLAB pass it.
+- Off by default (Python-only): `edge_fill='mean'`, for stitched data with empty voxels at the x edges (DC5),
+  and `gpu_spectra='half'`, faster GPU FFTs with other last bits (DC4): `docs/guide/index.md`, "Results".
 - Worked examples with real imaging parameters: the demo scripts `examples/phase1/*.py`; their data downloads,
   and how to deconvolve deskewed and rotated data: `docs/guide/examples.md`, "The datasets".
 

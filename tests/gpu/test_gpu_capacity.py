@@ -445,7 +445,7 @@ _BLOCK = textwrap.dedent(
                 ib.tolist(), ob.tolist(), 0.108, 0.3, save_16bit=True, background=100, dz_psf=0.3,
                 decon_iter=2, rl_method="omw", wiener_alpha=0.005, otf_cum_thresh=0.87,
                 skewed=True, edge_erosion=0, use_gpu=True, psf_gen=True,
-                mip_batch_size=(128, 256, 256))
+                mip_batch_size=(128, 256, 256), gpu_spectra=sys.argv[4])
         log["done"] = list(map(bool, done))
         log["hash"] = hashlib.sha256(io.read_zarr(res).tobytes()).hexdigest()[:16]
     except Exception as e:
@@ -459,9 +459,9 @@ _BLOCK = textwrap.dedent(
 )
 
 
-def _block_trial(work, mode, F):
+def _block_trial(work, mode, F, spectra="full"):
     p = subprocess.run(
-        [sys.executable, "-c", _BLOCK, str(work), mode, str(int(F))],
+        [sys.executable, "-c", _BLOCK, str(work), mode, str(int(F)), spectra],
         capture_output=True, text=True, timeout=1800, env=dict(os.environ),
     )  # fmt: skip
     lines = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT ")]
@@ -493,7 +493,8 @@ def _big_block_data(work):
 
 @pytest.mark.gpu
 @pytest.mark.slow
-def test_block_task_near_capacity_completes_with_offs_voxels(gpu, tmp_path):
+@pytest.mark.parametrize("spectra", ["half", "full"])
+def test_block_task_near_capacity_completes_with_offs_voxels(gpu, tmp_path, spectra):
     """Z8-B2: a block task (called as a task process calls it, batches 256 x 512 x 512) on a GPU
     whose free memory is a little above the first batch's memory need (the review's points):
     every point completes, with the voxels of the switch off at that point"""
@@ -503,14 +504,14 @@ def test_block_task_near_capacity_completes_with_offs_voxels(gpu, tmp_path):
     if cp.cuda.Device().mem_info[1] < (24 << 30):
         pytest.skip("needs a GPU of 24 GB or more (the review's points: an A100)")
     _big_block_data(str(tmp_path))
-    cal = _block_trial(tmp_path, "on", 0)
-    off0 = _block_trial(tmp_path, "off", 0)
+    cal = _block_trial(tmp_path, "on", 0, spectra)
+    off0 = _block_trial(tmp_path, "off", 0, spectra)
     assert "error" not in cal and cal["hash"] == off0["hash"], (cal, off0)
     base = cal["need"] + rl_gpu._SLACK
     for x in (2, 4, 6, 8, 10, 12, 14, 16, 24, 32, 48):
         F = base + x * cal["nvox0"]
-        off = _block_trial(tmp_path, "off", F)
-        auto = _block_trial(tmp_path, "on", F)
+        off = _block_trial(tmp_path, "off", F, spectra)
+        auto = _block_trial(tmp_path, "on", F, spectra)
         assert "error" not in off, (x, off)
         assert "error" not in auto, (x, auto)
         assert all(auto["done"]) and auto["hash"] == off["hash"], (x, auto, off)

@@ -60,7 +60,9 @@ import numpy as np
 
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
+from petakit5d.decon.edges import EDGE_FILL_PARAM, EDGE_REACH_PARAM, EDGE_ZEROS_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
+from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.gpu.io import releases_after
 from petakit5d.params import Param, register
 
@@ -104,7 +106,7 @@ def _overlap_threads(use_gpu: bool) -> tuple[int, int] | None:
     return n - n // 2, n // 2
 
 
-def _no_fit(bi: int, ob, err: BaseException, beside: bool) -> BaseException:
+def _no_fit(bi: int, ob, err: BaseException, beside: bool, half: bool, fill: bool) -> BaseException:
     """the error of a GPU task's batch that ran out of GPU memory again after the retry: the task
     fails, as MATLAB's RLdecon_for_zarr_block (a GPU task's batch is never deconvolved on the
     CPU); a ``GPUOutOfMemoryError`` with the original's identifier, so that it is still a GPU
@@ -119,8 +121,17 @@ def _no_fit(bi: int, ob, err: BaseException, beside: bool) -> BaseException:
     return GPUOutOfMemoryError(
         ident,
         f"Batch {bi + 1} ({size} voxels, z, y, x) does not fit on the GPU even with {freed} "
-        f"freed: use a smaller batch_size or a GPU with more memory, or fft_padding='none' "
-        f"(MATLAB's FFT domain; the padded one can need more memory, parity row DC2) ({err})",
+        "freed: use "
+        + ("" if half else "gpu_spectra='half' (about two thirds of the memory, DC4), ")
+        + "a smaller batch_size or a GPU with more memory, or "
+        + (
+            # (fft_padding='none' leaves x padded then)
+            "edge_fill='none' (it pads x, and can take it as one batch, DC5)"
+            if fill
+            else "fft_padding='none' (MATLAB's FFT domain; the padded one can need more memory, "
+            "parity row DC2)"
+        )
+        + f" ({err})",
     )
 
 
@@ -383,6 +394,10 @@ class _GPUIO:
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
     task="R07",
 )
 @releases_after  # (the libraries' GPU buffers given back once, at the end of an outermost task)
@@ -424,6 +439,10 @@ def decon_zarr_block(
     wrapper_method: str | None = None,
     file_shapes: Sequence[Sequence[int]] | None = None,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
+    edge_reach: int | None = None,
+    edge_zeros: str | None = None,
 ) -> list[bool] | None:
     """``RLdecon_for_zarr_block``: deconvolve the batches of a large zarr file into the result
     zarr and write the task's flag (see the module). Returns the batches' done flags (None if
@@ -449,9 +468,13 @@ def decon_zarr_block(
 
     del flip_zstack, fix_iter, uuid, debug
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon import edges
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
+    gpu_spectra = check_gpu_spectra(gpu_spectra)
+    edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     t0 = time.perf_counter()
     zarr_fullpath = os.fspath(zarr_fullpath)
     decon_fullpath = os.fspath(decon_fullpath)
@@ -484,6 +507,11 @@ def decon_zarr_block(
     ndtype = numpy_dtype(dtype)
     in_boxes = _boxes(batch_bboxes)
     out_boxes = _boxes(region_bboxes)
+    half = gpu_spectra == "half" and str(rl_method) in ("omw", "simplified")
+    fill = edges.resolve(edge_fill) != "none"
+    if use_gpu and half:
+        # (the job log's record: parameters.json holds MATLAB's parameters only)
+        print("The GPU decon's FFTs run on half spectra (gpu_spectra 'half').", flush=True)
     mbs = None if mip_batch_size is None or len(mip_batch_size) == 0 else _ints(mip_batch_size)
     masks = _use_masks(mask_fullpaths)
     kw = {
@@ -507,6 +535,10 @@ def decon_zarr_block(
         "psf_gen": bool(psf_gen),
         "task_psf": False if matlab_quirks else str(wrapper_method or rl_method),
         "fft_padding": fft_padding,
+        "gpu_spectra": gpu_spectra,
+        "edge_fill": edge_fill,
+        "edge_reach": edge_reach,
+        "edge_zeros": edge_zeros,
     }
     if not matlab_quirks:
         # (the shapes of the file's batches, the controller's or these; DC1)
@@ -634,7 +666,7 @@ def decon_zarr_block(
                     except Exception as e2:
                         if not is_gpu_capacity_error(e2):
                             raise
-                        raise _no_fit(bi, ob, e2, beside=False) from e2
+                        raise _no_fit(bi, ob, e2, beside=False, half=half, fill=fill) from e2
                 elif fell is not None:
                     # the batch doesn't fit beside the GPU I/O's memory: the write behind ends,
                     # the read ahead is dropped, the libraries' buffers and the pool's blocks
@@ -668,7 +700,7 @@ def decon_zarr_block(
                     except Exception as e2:
                         if not is_gpu_capacity_error(e2):
                             raise
-                        raise _no_fit(bi, ob, e2, beside=True) from e2
+                        raise _no_fit(bi, ob, e2, beside=True, half=half, fill=fill) from e2
                     if ahead is None and reader is not None and i + 1 < n_b:
                         ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
                 if not is_result(out):

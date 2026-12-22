@@ -147,27 +147,40 @@ def padded_shape(shape: Sequence[int], pads: Pads | None) -> tuple[int, ...]:
     return tuple(int(n) + lo + hi for n, (lo, hi) in zip(shape, pads, strict=True))
 
 
-def pad(a: Any, pads: Pads, threads: int | None = None) -> Any:
+def pad(a: Any, pads: Pads, threads: int | None = None, fill: Any = None) -> Any:
     """``a`` padded with its mirror image (NumPy's or CuPy's ``'symmetric'``), C-contiguous: the
     data copied into place, then each axis's mirror copied from the planes before it (the edge
     voxel first); on the host in threads (pieces along the first axis), on the GPU as a few
-    copies (``cupy.pad`` took 0.1 s for a 500 x 1100 x 1100 single volume in MATLAB's layout)"""
+    copies (``cupy.pad`` took 0.1 s for a 500 x 1100 x 1100 single volume in MATLAB's layout).
+    ``fill(out, z0, z1, x0)`` changes the data in ``out`` (they begin at x0; ``decon.edges``) in
+    the planes z0 .. z1 before they are mirrored."""
     host = isinstance(a, np.ndarray)
     xp = np if host else _array_module(a)
-    if any(lo for lo, _ in pads) or any(hi > n for n, (_, hi) in zip(a.shape, pads, strict=True)):
+    if any(lo for lo, _ in pads[:-1]) or any(
+        max(p) > n for n, p in zip(a.shape, pads, strict=True)
+    ):
+        if fill is not None:
+            a = xp.array(a, order="C")
+            v = a.reshape((-1, *a.shape[-2:]))
+            fill(v, 0, v.shape[0], 0)
         return xp.ascontiguousarray(xp.pad(a, pads, mode="symmetric"))
     v = a.reshape((1, *a.shape)) if a.ndim == 2 else a
     p = ((0, 0), *pads) if a.ndim == 2 else tuple(pads)
     nz, ny, nx = v.shape
-    (_, pz), (_, py), (_, px) = p
-    out = xp.empty((nz + pz, ny + py, nx + px), dtype=a.dtype)
+    (_, pz), (_, py), (lx, px) = p
+    hx = lx + nx
+    out = xp.empty((nz + pz, ny + py, hx + px), dtype=a.dtype)
 
     def planes(z0: int, z1: int) -> None:
         # the data, then x's mirror, then y's over the padded rows
         o = out[z0:z1]
-        o[:, :ny, :nx] = v[z0:z1]
+        o[:, :ny, lx:hx] = v[z0:z1]
+        if fill is not None:
+            fill(out, z0, z1, lx)
+        if lx:
+            o[:, :ny, :lx] = o[:, :ny, lx : 2 * lx][:, :, ::-1]
         if px:
-            o[:, :ny, nx:] = _mirror(o[:, :ny, :nx], px, 2)
+            o[:, :ny, hx:] = _mirror(o[:, :ny, lx:hx], px, 2)
         if py:
             o[:, ny:, :] = _mirror(o[:, :ny, :], py, 1)
 

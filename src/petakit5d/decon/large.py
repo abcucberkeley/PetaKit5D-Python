@@ -75,7 +75,9 @@ import numpy as np
 
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
+from petakit5d.decon.edges import EDGE_FILL_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
+from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -184,7 +186,7 @@ def _local_box(region: Sequence[int], batch: Sequence[int]) -> tuple[int, ...]:
 
 def border_psf(
     psf_fullpath: str,
-    decon_path: str,
+    decon_path: str | None,
     *,
     psf_gen: bool = True,
     deskew: bool = False,
@@ -195,7 +197,8 @@ def border_psf(
 ) -> np.ndarray:
     """The PSF the large-file decon takes its border from: the PSF file, with ``psf_gen``
     cleaned and resampled to ``dz`` (``dz sind(skew_angle)`` with ``deskew``) and cropped to its
-    support, written as ``<decon_path>/psfgen/<psf name>.tif`` if that is missing."""
+    support, written as ``<decon_path>/psfgen/<psf name>.tif`` if that is missing
+    (``decon_path`` None: not written)."""
     from petakit5d import io
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
@@ -209,6 +212,8 @@ def border_psf(
     ratio = float(sind(float(skew_angle))) if deskew else 1.0
     psf = P.generate_psf(pp, float(dz_psf), float(dz) * ratio, 1.5, "masked", threads=threads)
     psf = P.crop_psf_support(psf)
+    if decon_path is None:
+        return psf
     folder = f"{decon_path}/psfgen/"
     os.makedirs(folder, exist_ok=True)
     _, psf_fsn, _ = fileparts(psf_fullpath)
@@ -278,6 +283,32 @@ def in_place_batches(
         keys.append((vol, y0, x0, z0, y1, x1, z1, k))
     order = [k[-1] for k in sorted(keys)]
     return b[order], r[order]
+
+
+def filled_batches(
+    im_size: Sequence[int],
+    batch_size: Sequence[int],
+    block_size: Sequence[int] | None,
+    border: Sequence[int],
+    *,
+    method: str,
+    fft_padding: str | None = None,
+) -> tuple[np.ndarray, np.ndarray]:
+    """The batches of a file with ``edge_fill`` on (parity row DC5), as ``in_place_batches`` gives
+    them, or ``in_memory_batches`` (``block_size`` None): of ``batch_size``, or with all of x where
+    that is not much larger (``edges.one_x_batch``)."""
+    from petakit5d.decon.edges import one_x_batch
+
+    def cut(size):
+        if block_size is None:
+            return in_memory_batches(im_size, size, border)
+        return in_place_batches(im_size, size, block_size, border)
+
+    z, y, _ = _size3(batch_size, "batch_size")
+    boxes = cut(batch_size)
+    if one_x_batch(boxes[0], im_size, method=method, reach=border[2], fft_padding=fft_padding):
+        boxes = cut((z, y, im_size[2]))
+    return boxes
 
 
 def in_place_task_size(num_batch: int, gpu_job: bool, parse_cluster: bool, rl_method: str) -> int:
@@ -541,6 +572,8 @@ def _rl_batch(
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
     task="R07",
 )
 def decon_large_in_memory(
@@ -590,6 +623,8 @@ def decon_large_in_memory(
     matlab_quirks: bool = False,
     wrapper_method: str | None = None,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
 ) -> None:
     """Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): see the
     module. Sizes are (z, y, x)."""
@@ -608,9 +643,13 @@ def decon_large_in_memory(
     del edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj, err_thresh, overlap
     del cpu_max_mem, parse_cluster, debug, rotate
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon import edges
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
+    gpu_spectra = check_gpu_spectra(gpu_spectra)
+    edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     t = _threads()
     frame = os.fspath(frame_fullpaths)
     psf_fn = os.fspath(psf_fullpath)
@@ -671,6 +710,22 @@ def decon_large_in_memory(
     dtype = _dtype(bool(save_16bit))
     border = border_size(np.shape(psf), erosion)
     in_boxes, out_boxes = in_memory_batches(im_size, batch_size, border)
+    fill, zeros = edges.resolve(edge_fill), None
+    if fill != "none":
+        # (decided once for all batches, from the whole file)
+        zeros = edges.file_zeros(im, t).zeros
+        if zeros == "none":
+            fill, zeros = "none", None
+        else:
+            in_boxes, out_boxes = filled_batches(
+                im_size,
+                batch_size,
+                None,
+                border,
+                method=str(rl_method).lower(),
+                fft_padding=fft_padding,
+            )
+            edges.say_batches(in_boxes)
 
     print("Deconvolving chunks...", flush=True)
     masks = _use_masks(mask_fullpaths)
@@ -696,6 +751,10 @@ def decon_large_in_memory(
         "edge_erosion": _num(erosion),
         "task_psf": False if matlab_quirks else str(wrapper_method or rl_method),
         "fft_padding": fft_padding,
+        "gpu_spectra": gpu_spectra,
+        "edge_fill": fill,
+        "edge_reach": border[2],
+        "edge_zeros": zeros,
     }
     if not matlab_quirks:
         # (the shapes of the batches, for the check of a back projector in psfgen/; DC1)
@@ -840,12 +899,14 @@ def in_place_controller_resources(
     master_compute: bool = True,
     config_file: str = "",
     cpus_per_task: float = 4,
+    block_mem: float | None = None,
 ) -> tuple[float, float]:
     """(cpus_per_task, mem_allocate) of the job that runs an in-place large-file decon (the
     controller of its block jobs), XR_decon_data_wrapper's rule: the process and the merge of
     the MIP slabs (``tools.mip.merge_memory`` of the result) with one CPU, and the CPUs of a
     block's job if it deconvolves CPU blocks itself (``coordinator_computes``; never for GPU
-    jobs). ``master_compute``, MATLAB's switch, is not used. Sizes are (z, y, x)."""
+    jobs), then also a block's memory ``block_mem`` in GB (None: that of its CPUs).
+    ``master_compute``, MATLAB's switch, is not used. Sizes are (z, y, x)."""
     from petakit5d.jobs.coordinator import coordinator_computes, coordinator_resources
     from petakit5d.tools.mip import merge_memory
 
@@ -858,7 +919,7 @@ def in_place_controller_resources(
         _size3(block_size, "block_size"),
         dtype,
     )
-    return coordinator_resources(merge, computes, cpus_per_task, None)
+    return coordinator_resources(merge, computes, cpus_per_task, block_mem)
 
 
 @register(
@@ -932,6 +993,8 @@ def in_place_controller_resources(
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
     task="R07",
 )
 def decon_large_in_place(
@@ -976,6 +1039,8 @@ def decon_large_in_place(
     matlab_quirks: bool = False,
     wrapper_method: str | None = None,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
 ) -> None:
     """Deconvolve a large zarr file in blocks, each written into the result (RLdecon_large_in_
     place): see the module. Sizes are (z, y, x)."""
@@ -993,9 +1058,12 @@ def decon_large_in_place(
     from petakit5d.tools import mip
 
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon import edges
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import resolve_in_place
 
     fft_padding = check_fft_padding(fft_padding)
+    fill = edges.resolve(edges.check_edge_fill(edge_fill, rl_method))
     t = _threads()
     frame = os.fspath(frame_fullpaths)
     psf_fn = os.fspath(psf) if psf else ""
@@ -1004,6 +1072,7 @@ def decon_large_in_place(
     if not uuid:
         uuid = get_uuid()
     gpu_job = bool(gpu_job)
+    spectra = resolve_in_place(gpu_spectra, rl_method)
     caller_master = bool(master_compute)
     t0 = time.perf_counter()
 
@@ -1045,6 +1114,20 @@ def decon_large_in_place(
         border = border_size(np.shape(p), _scalar(edge_erosion))
         block = _size3(block_size, "block_size")
         in_boxes, out_boxes = in_place_batches(im_size, batch_size, block, border)
+        zeros = block_mem = None
+        if fill != "none":
+            # (what the zeros at the x edges are, decided once for the file)
+            zeros = edges.file_zeros(frame, t).zeros
+            if zeros == "none":
+                fill = "none"
+            else:
+                rule = {"method": str(rl_method).lower(), "fft_padding": fft_padding}
+                in_boxes, out_boxes = filled_batches(im_size, batch_size, block, border, **rule)
+                edges.say_batches(in_boxes)
+                # (what the blocks' jobs ask for: a filled batch can be larger than a usual one)
+                block_mem = edges.batch_memory(
+                    in_boxes, dtype=get_zarr_info(frame).dtype, reach=border[2], gpu=gpu_job, **rule
+                )
         file_shapes = batch_shapes(in_boxes)
 
         if not os.path.isdir(tmp_path):
@@ -1127,6 +1210,14 @@ def decon_large_in_place(
                     # (the shapes of all batches, for the check of a back projector; DC1)
                     **({} if matlab_quirks else {"file_shapes": file_shapes}),
                     fft_padding=fft_padding,
+                    # (what a GPU block runs, so its record says it; DC4)
+                    **({"gpu_spectra": spectra} if gpu_job else {}),
+                    # (in the record only where it is on; DC5)
+                    **(
+                        {"edge_fill": fill, "edge_reach": border[2], "edge_zeros": zeros}
+                        if fill != "none"
+                        else {}
+                    ),
                 )
             )
         inputs = [frame] * num_tasks
@@ -1140,6 +1231,7 @@ def decon_large_in_place(
                     outputs,
                     tasks,
                     cpus_per_task=cpus,
+                    mem_allocate=block_mem,
                     max_job_num=math.inf,
                     task_batch_num=1,
                     master_compute=master,

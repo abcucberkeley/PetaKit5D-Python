@@ -52,7 +52,9 @@ import numpy as np
 
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
+from petakit5d.decon.edges import EDGE_FILL_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
+from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.gpu.io import is_tile, releases_after
 from petakit5d.params import Param, register
 
@@ -134,17 +136,35 @@ def gpu_free_bytes() -> int | None:
         return None
 
 
-def gpu_has_room(im_size, method: str, fft_padding: str | None = None) -> bool:
+_ROOM_REACH = 128  # (voxels: edge_fill's padding of x in the read-ahead's memory rule)
+
+
+def gpu_has_room(
+    im_size,
+    method: str,
+    fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
+) -> bool:
     """whether the GPU has the memory of a decon of im_size free twice over (MATLAB's loops on the
     GPU take about 38 (OMW) or 42 bytes per voxel; R04's peaks for uint16 data are the same), at
-    the size of its FFT domain (``fft_padding``: the data's, or padded, ``decon.padding``)"""
+    the size of its FFT domain (``fft_padding``: the data's, or padded, ``decon.padding``); on half
+    spectra (``gpu_spectra`` 'half') 26 and 34 (``rl_gpu.memory_need`` for uint16 data);
+    ``edge_fill`` 'mean' pads x by about the PSF's size, not known here (``_ROOM_REACH``)"""
+    from petakit5d.decon import edges
     from petakit5d.decon.padding import fft_pads, padded_shape, resolve
 
-    per_voxel = 38 if method == "omw" else 42
+    if gpu_spectra == "half":
+        per_voxel = 26 if method == "omw" else 34
+    else:
+        per_voxel = 38 if method == "omw" else 42
     free = gpu_free_bytes()
     if free is None:
         return False
-    size = padded_shape(im_size, fft_pads(im_size, resolve(fft_padding, method)))
+    pads = fft_pads(im_size, resolve(fft_padding, method))
+    if edges.resolve(edge_fill) != "none":
+        pads = edges.x_pads(im_size, pads, _ROOM_REACH)
+    size = padded_shape(im_size, pads)
     return free >= 2 * per_voxel * float(np.prod(np.asarray(size, dtype=np.float64)))
 
 
@@ -323,6 +343,8 @@ _UNDEFINED = "MATLAB:UndefinedFunction"
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
     task="R05",
 )
 @releases_after  # (cpp-tiff's GPU read buffers given back at the end of the call)
@@ -385,6 +407,8 @@ def decon_file(
     gpu_config_file="",
     matlab_quirks: bool = False,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
 ) -> None:
     """Deconvolve each file of a job (XR_RLdeconFrame3D): see the module. Sizes and MIP axes in
     (z, y, x)."""
@@ -404,9 +428,13 @@ def decon_file(
     if not psf_file:
         raise DeconFileError("", "You should provide a PSF file for the frame...\\n")
     method = str(rl_method).lower()
+    from petakit5d.decon.edges import check_edge_fill
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
+    gpu_spectra = check_gpu_spectra(gpu_spectra)
+    edge_fill = check_edge_fill(edge_fill, method)
     # the wrapper's generated PSF, named with the method as given, made by the decon if missing
     # (DC1); MATLAB's (quirks) looks for the lower-case name and makes its own without it
     task_psf: bool | str = False if matlab_quirks else str(rl_method)
@@ -492,7 +520,11 @@ def decon_file(
                 # has room for the decon twice over
                 overlap_fcn = None
                 next_fn = None
-                if gpu_job and f < n - 1 and gpu_has_room(im_size, method, fft_padding):
+                if (
+                    gpu_job
+                    and f < n - 1
+                    and gpu_has_room(im_size, method, fft_padding, gpu_spectra, edge_fill)
+                ):
                     next_fn = files[f + 1]
                     if next_frame_needs_decon(
                         next_fn, decon_path, save_zarr, overwrite, cpu_max_mem
@@ -531,6 +563,8 @@ def decon_file(
                     "flip_zstack": flip_zstack,
                     "task_psf": task_psf,
                     "fft_padding": fft_padding,
+                    "gpu_spectra": gpu_spectra,
+                    "edge_fill": edge_fill,
                 }
                 del rawdata
                 next_data = None
@@ -599,6 +633,8 @@ def decon_file(
                 "psf_gen": psf_gen,
                 "matlab_quirks": bool(matlab_quirks),
                 "fft_padding": fft_padding,
+                "gpu_spectra": gpu_spectra,
+                "edge_fill": edge_fill,
             }
             if not matlab_quirks and str(rl_method) != method:
                 common["wrapper_method"] = str(rl_method)

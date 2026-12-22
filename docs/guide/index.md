@@ -128,6 +128,34 @@ parameters keep MATLAB's defaults. With the padding above, a call that names nei
 method is 'omw') `decon_iter=15` and `fft_padding='none'` (parity row DC3,
 [parity/decon.md](../parity/decon.md)).
 
+**Two options of the deconvolution, both off by default** (Python-only; `decon_dataset`,
+`decon_file`, the large-file functions, `rl_decon_file`):
+
+- `edge_fill='mean'` (`'edgeFill'`; also `decon_lucy`, `decon_lucy_omw`; methods 'omw' and
+  'simplified'): for stitched volumes with empty voxels (0) beside their data in x. The decon takes
+  them for darkness, and the first tens of voxels inside the data come out too bright (up to about
+  three times in a volume looked at), then too dark. With the option the empty voxels are filled
+  with the row's mean near its edge before the iterations, x is padded, and the filled voxels
+  are 0 in the result. The large-file functions take x as one batch where that has at most 1.5 times
+  the voxels of a usual batch; it then needs up to 1.5 times the memory of the decon without the
+  option, and with `gpu_spectra='half'` about the same on a GPU. For a volume of 767 x 7147 x 1441
+  voxels with batches of 1024, about 35 GiB of GPU memory are estimated without the two options, 48
+  with the fill alone and 33 with both (estimates, not measurements): use them together on GPUs of
+  40 and 48 GB. The batches, and what is filled, follow from the data and the call: neither the
+  memory nor the GPU, nor whether the CPU or a GPU deconvolves, changes them. Leave it off where
+  zeros are data at the edge of the field of view (a background subtracted and clipped earlier):
+  scattered zeros are recognized, and the data are then padded only, with a warning, but a solid
+  band of real zeros is not. Files without empty voxels at their x edges, like single tiles, are
+  deconvolved as without it
+  (parity row DC5).
+- `gpu_spectra='half'` (`'gpuSpectra'`): the GPU decon's FFTs on half spectra, with half the FFT
+  work and about two thirds of the GPU memory; the results' last bits differ from the
+  default's (parity row DC4).
+
+Neither is in `parameters.json`, which holds MATLAB's parameters; the job logs say what ran. A
+dataset resumed with another setting keeps the files it finished and makes the others with the
+new one, so name the setting a run started with.
+
 Process pools (`multiprocessing`, `concurrent.futures.ProcessPoolExecutor`) can use the `fork`
 start method (Linux's default before Python 3.14) on Linux: the workers' kernels, reads and writes
 run as in the parent ([decisions/0012](../decisions/0012-fork.md); macOS and the limits:
