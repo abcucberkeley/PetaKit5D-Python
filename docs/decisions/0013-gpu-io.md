@@ -219,8 +219,11 @@ cell measured on the A100 (4, 8 and 16 threads; zarr and tiff in and out; the bl
 Titan V with 8 threads or more (1.00-1.18 times `off`), a call that writes one result at 16
 threads (+0.16 to +0.41 s: the libraries' set-up at a call's first GPU write and the release at
 its end), and in principle any GPU whose compression is slow against the host's cores. GPU reads
-alone (`read`) were never slower than `off` (0.79-1.00), except in a block task of one batch at
-16 threads, timed later on a Titan V (1.02-1.06 times `off`).
+alone (`read`) were never slower than `off` in these runs (0.79-1.00). Timed later, two cases at 16
+threads were: a block task of one batch on a Titan V (1.02-1.06 times `off`), and calls of one file
+on an A100 server shared with other jobs (the second call of a process, 8 rounds on one GPU: 1.16
+for zarr, 1.08 for LZW tiff). `auto`, which leaves such a result to the CPU writer, took 1.26 and
+1.17 times `off`'s time there, as 1.0.0rc2's did (1.23 and 1.17).
 
 **The write rule** (`gpu.io_rule.WriteRule`, one per library and process; asked by
 `gpu.io.plan_write` before each decon, so that a result stays in GPU memory only when it is to be
@@ -272,11 +275,13 @@ would otherwise have written from GPU memory, and a cost that is truly high is t
 4 such calls (before, one 3.9 s release, or one slow first write, kept a process on the CPU writer
 to its end). The trial costs at most the set-up of the call's first GPU write plus one result's
 difference, and is made only where the results left could earn the one-time cost back; without a
-timing and without a prior the rule is `read`, which was never slower than `off` except in a
-block task of one batch at 16 threads (2-6% slower). In block tasks
+timing and without a prior the rule is `read`, which was slower than `off` only in calls with a
+single read at 16 threads (a block task of one batch by 2-6%; a call of one file on a shared A100
+server, above). In block tasks
 of 3 batches or more on compute capability 7.0 and 8.0, `auto` is `on`: its bound there is `on`'s
 measured behaviour (A100 and Titan V, 4 and 16 CPUs, tasks of 4 and 16 batches: 0.65-0.89 x
-`off`); tasks of 1 or 2 batches are left to the rule, as `on` would pay the one-time cost there
+`off` on machines without other work; 0.71-1.06 on an A100 server shared with other jobs, where
+1.06 was within the noise); tasks of 1 or 2 batches are left to the rule, as `on` would pay the one-time cost there
 (up to +0.25 s, as for one-result file calls at 16 threads). A trial of the
 rule (A100 and Titan V, 8 files) followed the better way in all 8 steady cells and was never
 slower than `off` (0.42-1.00 of its time; one-file calls at most +0.04 s). The campaign that

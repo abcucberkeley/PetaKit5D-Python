@@ -132,9 +132,13 @@ export PETAKIT5D_GPU_IO=off    # or read: GPU reads, CPU writers; on: every resu
 
 ## How `auto` decides
 
-**Reads** go to the GPU wherever the rules above hold: in every measurement a GPU read was as fast
-as the CPU read or faster, except in a block task of one batch at 16 threads (2-6% slower), and
-the read of the next file runs beside the decon either way.
+**Reads** go to the GPU wherever the rules above hold: in nearly every measurement a GPU read was as
+fast as the CPU read or faster, and the read of the next file runs beside the decon either way. The
+exceptions are calls with a single read at 16 threads, where nothing hides the GPU read's set-up: a
+block task of one batch on a Titan V (2-6% slower), and a call of one file on an A100 server shared
+with other jobs (1.1 to 1.3 times `off`'s time for zarr, 0.2 to 0.5 s; up to 1.2 times for LZW
+tiff). On two Titan V machines and an A100 machine without other jobs, a call of one file took
+about as long as with `off`, which avoids the cost where it matters.
 
 **Writes** are decided per result. Writing from GPU memory saves the copy of the result to the
 host and the CPU writer's compression, but the libraries set up their GPU write buffers at a
