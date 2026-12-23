@@ -1308,6 +1308,25 @@ def test_moving_crop_of_a_single_time_point_uses_the_box(tmp_path):
     same_bits(read_tiff(f"{path}Cropped/scan_CamA_ch0_t0000.tif"), cut(im, box))
 
 
+def test_a_folder_that_does_not_exist_is_an_error_and_nothing_is_made(tmp_path):
+    # (MATLAB, and the port before, made the folder with parameters.mat in it and then failed on
+    # its empty file list)
+    data = tmp_path / "data"
+    write_dataset(str(data), "tif")
+    missing, a_file = tmp_path / "dta", tmp_path / "file.tif"
+    a_file.touch()
+    before = sorted(tmp_path.rglob("*"))
+    for paths, bad in (
+        (str(missing), [missing]),
+        ([str(data) + "/", str(missing), str(a_file)], [missing, a_file]),
+    ):
+        with pytest.raises(crop.CropError, match="not a folder") as e:
+            crop.crop_dataset(paths, (0, 0, 0, 2, 4, 4), parse_cluster=False)
+        assert e.value.identifier == "petakit5d:crop:folderNotFound"
+        assert all(str(b) in str(e.value) for b in bad) and f"{data}/" not in str(e.value)
+        assert sorted(tmp_path.rglob("*")) == before
+
+
 def test_existing_output_is_not_overwritten(tmp_path):
     path, ims = write_dataset(tmp_path / "d", "tif")
     os.makedirs(f"{path}Cropped")

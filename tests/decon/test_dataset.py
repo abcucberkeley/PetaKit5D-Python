@@ -1030,6 +1030,129 @@ def test_original_method_batches_are_copied_by_the_mex(tmp_path, monkeypatch):
 
 
 # ---------------------------------------------------------------------------------------------
+# a dataset resumed with other settings
+# ---------------------------------------------------------------------------------------------
+
+RL15 = {"rl_method": "simplified", "decon_iter": 15}
+
+
+def call_on_results(*ds: DS, made=True, **kw) -> list[str]:
+    """a call whose results all exist (nothing is deconvolved; ``made`` False: as they are); its
+    warnings of other settings"""
+    for d in ds:
+        for f in d.fsns if made else []:
+            os.makedirs(os.path.dirname(d.out(f)), exist_ok=True)
+            Path(d.out(f)).touch()
+    args = {
+        "channel_patterns": ds[0].channels, "psf_fullpaths": ds[0].psfs, "xy_pixel_size": XY,
+        "dz": DZ, "dz_psf": DZ, "parse_cluster": False,
+    }  # fmt: skip
+    args.update(kw)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        D.decon_dataset([d.data for d in ds], **args)
+    other = "petakit5d:decon:resumedWithOtherSettings"
+    return [str(x.message) for x in w if getattr(x.message, "identifier", "") == other]
+
+
+def test_a_dataset_resumed_with_another_method_warns_once(tmp_path):
+    # a dataset an earlier version started with its default (RL, 15 iterations), resumed without
+    # naming the method: OMW with 2
+    d = DS(tmp_path, n_t=3)
+    assert call_on_results(d, **RL15) == []
+    assert call_on_results(d, **RL15) == []
+    (text,) = call_on_results(d)
+    assert "RLMethod 'simplified' (now 'omw')" in text and "deconIter 15 (now 2)" in text
+    assert text.count("(now ") == 2, text
+    assert "matlab_decon" in text and "3 of 3" in text
+    # (parameters.json holds the last call's settings, as before)
+    params = json.loads(Path(d.data + "matlab_decon/parameters.json").read_text())
+    assert (params["RLMethod"], params["deconIter"]) == ("omw", 2)
+    assert call_on_results(d) == []
+
+
+@pytest.mark.parametrize(
+    ("first", "then", "names"),
+    [
+        ({"background": 100}, {"background": 90}, ["background 100 (now 90)"]),
+        ({"dz_psf": 0.1}, {}, ["dzPSF 0.1 (now 0.2)"]),
+        ({"edge_erosion": 4}, {"edge_erosion": 8}, ["edgeErosion 4 (now 8)"]),
+        ({"save_16bit": True}, {"save_16bit": False}, ["save16bit true (now false)"]),
+        ({"wiener_alpha": 0.01}, {}, ["wienerAlpha 0.01 (now 0.005)"]),
+        # the same settings in another form, and settings that don't change the results
+        ({"background": None}, {"background": 100}, []),
+        ({"rl_method": "OMW"}, {"rl_method": "omw"}, []),
+        ({**RL15, "wiener_alpha": 0.01}, RL15, []),
+        ({"batch_size": (64, 64, 64)}, {}, []),
+        ({"xy_pixel_size": XY}, {"xy_pixel_size": (XY, XY)}, []),
+        ({"mask_fullpaths": ()}, {"mask_fullpaths": [""]}, []),
+        ({"xy_pixel_size": (XY, 0.1)}, {}, ["xyPixelSize [0.108, 0.1] (now 0.108)"]),
+        ({"cpus_per_task": 4, "uuid": "abcd", "max_trial_num": 1}, {"master_compute": False}, []),
+    ],
+)
+def test_a_resumed_dataset_names_the_settings_that_differ(tmp_path, first, then, names):
+    d = DS(tmp_path)
+    call_on_results(d, **first)
+    got = call_on_results(d, **then)
+    assert len(got) == (1 if names else 0), got
+    if names:
+        assert all(n in got[0] for n in names) and got[0].count("(now ") == len(names)
+
+
+def test_channels_are_compared_with_their_own_settings(tmp_path):
+    d = DS(tmp_path, cams=("A", "B"))
+    call_on_results(d, background=[100, 110])
+    b = {"channel_patterns": ["CamB_ch0"], "psf_fullpaths": d.psfs[1:]}
+    assert call_on_results(d, **b, background=110) == []
+    call_on_results(d, background=[100, 110])
+    (text,) = call_on_results(d, **b, background=100)
+    assert "background 110 (now 100)" in text and "CamB_ch0" in text and "1 of 1" in text
+
+
+def test_the_same_files_by_another_path_are_the_same(tmp_path, monkeypatch):
+    a, b = DS(tmp_path / "a"), DS(tmp_path / "b")
+    call_on_results(a, b, decon_iter=[2, 5])
+    # (relative paths, and with a detour)
+    monkeypatch.chdir(tmp_path)
+    a.data, b.data = "a/data/", "b/../b/data/"
+    psfs = ["a/psf/../psf/" + os.path.basename(a.psfs[0])]
+    assert call_on_results(a, b, decon_iter=[2, 5], psf_fullpaths=psfs) == []
+    (text,) = call_on_results(b, decon_iter=2, psf_fullpaths=psfs)
+    assert "deconIter 5 (now 2)" in text
+    (text,) = call_on_results(b, decon_iter=2, psf_fullpaths=b.psfs)
+    assert "psfFullpaths" in text and text.count("(now ") == 1
+
+
+def test_iterations_are_compared_per_dataset(tmp_path):
+    a, b = DS(tmp_path / "a"), DS(tmp_path / "b")
+    call_on_results(a, b, decon_iter=[2, 5])
+    assert call_on_results(b, decon_iter=5, psf_fullpaths=a.psfs) == []
+    call_on_results(a, b, decon_iter=[2, 5])
+    (text,) = call_on_results(a, b, decon_iter=[2, 7])
+    assert "deconIter 5 (now 7)" in text and b.data in text and a.data not in text
+
+
+def test_no_warning_where_nothing_is_kept(tmp_path):
+    a, b = DS(tmp_path / "a"), DS(tmp_path / "b")
+    call_on_results(a, b, **RL15)
+    params = Path(a.data + "matlab_decon/parameters.json")
+    # (one warning for the call, with both folders)
+    (text,) = call_on_results(a, b)
+    assert a.data in text and b.data in text
+    # no result of this call's files, a folder overwritten, a file that is no JSON or not there
+    call_on_results(a, **RL15)
+    os.remove(a.out(a.fsns[0]))
+    assert call_on_results(a, made=False, decon_iter=1) == []
+    assert "omw" in params.read_text() and os.path.getsize(a.out(a.fsns[0])) > 0
+    call_on_results(a, **RL15)
+    assert call_on_results(a, made=False, decon_iter=1, overwrite=True) == []
+    params.write_text("{")
+    assert call_on_results(a, **RL15) == []
+    params.unlink()
+    assert call_on_results(a) == []
+
+
+# ---------------------------------------------------------------------------------------------
 # DeconWrapperTest in intent: cluster mode against the fake Slurm
 # ---------------------------------------------------------------------------------------------
 
@@ -1245,6 +1368,27 @@ def test_cluster_mode_waits_for_the_last_try(tmp_path, fake_slurm, monkeypatch):
     # (status checks; the call's end looks at the jobs of its task folders once more)
     assert sum(c.startswith("-j ") for c in fake_slurm.calls("squeue")) == 4
     assert len(waits) == 4
+
+
+@POSIX
+def test_cluster_mode_counts_a_last_try_that_ends_within_a_round(
+    tmp_path, fake_slurm, monkeypatch, capsys
+):
+    # the job writes its result and ends between the round's listing and its squeue: the file is
+    # done, not reported as not made
+    d = DS(tmp_path)
+    real = single.job_states
+
+    def states(job_ids, task_ids):
+        Path(d.out(d.fsns[0])).touch()
+        return real(job_ids, task_ids)
+
+    monkeypatch.setattr(single, "job_states", states)
+    monkeypatch.setattr(jfiles, "wait_for_files", lambda g, t: False)
+    cluster(d, max_trial_num=1)
+    text = capsys.readouterr().out
+    assert fake_slurm.call_count("sbatch") == 1
+    assert "All output files (1 / 1) are finished!" in text and "not made" not in text
 
 
 @POSIX

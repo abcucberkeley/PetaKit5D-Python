@@ -591,6 +591,82 @@ def test_a_cpu_task_does_not_look_for_its_flag_after_a_masked_batch(tmp_path, mo
 
 
 # ---------------------------------------------------------------------------------------------
+# the I/O threads' GPU set-up, and the memory for a batch's second run
+# ---------------------------------------------------------------------------------------------
+
+
+class _Result:
+    """a batch's result left in GPU memory"""
+
+    def __init__(self, shape):
+        self.shape, self.dropped = shape, False
+
+    def drop(self):
+        self.dropped = True
+
+
+@pytest.mark.parametrize("thread", ["read", "write"])
+def test_a_failed_gpu_set_up_of_an_io_thread_is_the_tasks_error(tmp_path, monkeypatch, thread):
+    # (as a pool's initializer it failed the task with "A thread initializer failed" alone)
+    from petakit5d.gpu import io as gio
+
+    s = _setup(str(tmp_path / "ovl"))
+
+    def use_device(self):
+        if threading.current_thread().name.startswith(f"pk5d-decon-{thread}"):
+            raise Boom("no context on the GPU")
+
+    monkeypatch.setattr(B._GPUIO, "use_device", use_device)
+    results = []
+    if thread == "write":
+        real = L._rl_batch
+
+        def on_gpu(*a, **k):
+            results.append(_Result(real(*a, **k).shape))
+            return results[-1]
+
+        monkeypatch.setattr(L, "_rl_batch", on_gpu)
+        monkeypatch.setattr(gio, "is_result", lambda a: isinstance(a, _Result))
+    with pytest.raises(Boom, match="no context on the GPU"):
+        _run(s, "zyx", overlap=(1, 1), monkeypatch=monkeypatch)
+    assert not os.path.isfile(s["flag"])
+    assert thread == "read" or results[0].dropped
+    _no_io_threads()
+
+
+@pytest.mark.parametrize("fits", [True, False])
+def test_a_batch_run_again_gets_the_memory_of_kept_otfs_and_plans(tmp_path, monkeypatch, fits):
+    # a GPU task's batch that ran out of memory: the OTFs and FFT plans kept from batches of other
+    # sizes go before its second run
+    from types import SimpleNamespace
+
+    from petakit5d.decon import rl_gpu
+    from petakit5d.gpu import fft
+    from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
+
+    s = _setup(str(tmp_path / "s"))
+    monkeypatch.setattr(fft, "_plans", type(fft._plans)())
+    monkeypatch.setattr(rl_gpu, "_CACHE", {})
+    real, seen = L._rl_batch, []
+
+    def decon(rawdata, out_fn, psf_fn, xy, dz, dz_psf, box, kw):
+        seen.append((len(fft._plans), len(rl_gpu._CACHE)))
+        if len(seen) == 3 or (len(seen) == 4 and not fits):
+            raise GPUOutOfMemoryError("parallel:gpu:array:OOM", "Out of memory on device")
+        fft._plans[(0, "complex", len(seen))] = SimpleNamespace(work_bytes=1, closed=False)
+        rl_gpu._CACHE["simplified"] = SimpleNamespace(otfs=())
+        return real(rawdata, out_fn, psf_fn, xy, dz, dz_psf, box, {**kw, "use_gpu": False})
+
+    monkeypatch.setattr(L, "_rl_batch", decon)
+    if fits:
+        assert all(_run(s, "zyx", overlap=(1, 1), monkeypatch=monkeypatch, use_gpu=True))
+    else:
+        with pytest.raises(GPUOutOfMemoryError, match="does not fit on the GPU"):
+            _run(s, "zyx", overlap=(1, 1), monkeypatch=monkeypatch, use_gpu=True)
+    assert seen[:4] == [(0, 0), (1, 1), (2, 1), (0, 0)]
+
+
+# ---------------------------------------------------------------------------------------------
 # a GPU task
 # ---------------------------------------------------------------------------------------------
 

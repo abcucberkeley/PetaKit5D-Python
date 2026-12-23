@@ -231,7 +231,9 @@ default method is 'omw', `'deconIter', 15, 'fftPadding', 'none'`. The other OMW 
 MATLAB's defaults.
 The dataset wrapper keeps the results that exist: resuming a dataset started with the old default
 without naming the method would deconvolve the files left with OMW while the files done stay RL,
-so name the method and iterations the run started with.
+so name the method and iterations the run started with. The
+wrapper warns once when it keeps results of a call with other settings, and names what differs
+(parity row DC6), as far as `parameters.json` records them (not `matlab_quirks`).
 
 **Runs started with 1.0.0rc2.** The tasks such a run left (its `call.json` files and function
 strings) hold no `fft_padding`, so under this version they run with the new default: an OMW run

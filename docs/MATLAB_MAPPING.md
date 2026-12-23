@@ -1727,7 +1727,7 @@ The shifts (rows ``(z, y, x)``, the first channel's 0) of the channels' PSFs aga
 
 ### `XR_crop_dataset` -> `petakit5d.tools.crop.crop_dataset`
 
-Crop every file of the datasets that matches a channel pattern (``XR_crop_dataset``) into ``<data path>/<result_dir_name>/<name>.tif`` (or ``.zarr`` with ``save_zarr``; large zarr files always give zarr), one ``crop_file`` task per file through the job framework. ``crop_type``: ``'fixed'`` crops ``input_bbox``; ``'moving'`` moves it linearly from its start at the first time point to ``last_start_coords`` at the last (per dataset and channel, rounded as MATLAB rounds; a single time point is cropped with the box); ``'center'`` crops a box of its size at each image's center. parameters.mat of the call goes into each result folder.
+Crop every file of the datasets that matches a channel pattern (``XR_crop_dataset``) into ``<data path>/<result_dir_name>/<name>.tif`` (or ``.zarr`` with ``save_zarr``; large zarr files always give zarr), one ``crop_file`` task per file through the job framework. ``crop_type``: ``'fixed'`` crops ``input_bbox``; ``'moving'`` moves it linearly from its start at the first time point to ``last_start_coords`` at the last (per dataset and channel, rounded as MATLAB rounds; a single time point is cropped with the box); ``'center'`` crops a box of its size at each image's center. parameters.mat of the call goes into each result folder. A data path that is not a folder is an error before anything is made (parity row CR1).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|

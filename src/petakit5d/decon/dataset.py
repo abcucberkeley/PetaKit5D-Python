@@ -34,6 +34,10 @@ in Slurm jobs.
   first file of each dataset saves its eroded mask (``Masks/<name>_eroded.zarr``; a finished
   file without its mask is deconvolved again), and the others wait for it and use it (their own
   erosion if its size differs, with MATLAB's warning).
+- **Resumed datasets**: existing results are kept whatever made them. If the last call in a result
+  folder (its ``parameters.json``) had other settings for results that this call keeps, one
+  warning names the folder and the settings that differ
+  (``petakit5d:decon:resumedWithOtherSettings``; parity row DC6); MATLAB says nothing.
 - **Local mode** (no Slurm, or ``parse_cluster`` False): each file in turn, with MATLAB's
   ``.tmp`` markers (a marker younger than ``unit_wait_time`` minutes is another process's file),
   up to ``max_trial_num`` tries per file.
@@ -66,6 +70,7 @@ where it formats a scalar, a file of two channels), the port raises ``DeconDatas
 
 from __future__ import annotations
 
+import json
 import math
 import os
 import re
@@ -383,6 +388,146 @@ def _save_parameters(decon_path: str, pr: dict[str, Any]) -> None:
     write_json_file(pr, decon_path + "/parameters.json")
 
 
+# ---------------------------------------------------------------------------------------------
+# a dataset resumed with other settings (parity row DC6)
+# ---------------------------------------------------------------------------------------------
+
+# the parameters.json settings that a file's result depends on (MATLAB's names): of the call, one
+# per channel (with its value where none is given), and those of one method or mode only
+_CALL_SETTINGS = (
+    "dz", "dzPSF", "xyPixelSize", "skewAngle", "save16bit", "edgeErosion", "dampFactor",
+    "deconOffset", "flipZstack", "parseSettingFile", "psfGen", "maskFullpaths", "deconRotate",
+    "largeFile",
+)  # fmt: skip
+_CHANNEL_SETTINGS = {"psfFullpaths": None, "background": 100, "scaleFactor": 1}
+_OMW_SETTINGS = ("hannWinBounds", "skewed")
+_OMW_CHANNEL_SETTINGS = {"wienerAlpha": None, "OTFCumThresh": None}
+_LARGE_SETTINGS = ("largeMethod", "batchSize")
+
+
+def _read_parameters(decon_path: str) -> dict[str, Any] | None:
+    """the settings that the last call left in a result folder (None: none that can be read)"""
+    try:
+        with open(decon_path + "/parameters.json", encoding="utf-8") as f:
+            pr = json.load(f)
+    except (OSError, ValueError, RecursionError):
+        return None
+    return pr if isinstance(pr, dict) else None
+
+
+def _items(v: Any) -> list[Any]:
+    return v if isinstance(v, list) else [] if v is None else [v]
+
+
+def _one_form(name: str, v: Any) -> Any:
+    """a setting's value in one form: files by their real path without empty names, a list of one
+    value (the pixel size as (0.1, 0.1)) as that value"""
+    v = _items(v)
+    if name in ("psfFullpaths", "maskFullpaths"):
+        v = [os.path.realpath(x) for x in v if isinstance(x, str) and x]
+    return v[0] if v and all(x == v[0] for x in v) else v
+
+
+def _file_settings(pr: dict[str, Any], path: str, channel: str) -> dict[tuple[str, str], Any]:
+    """{(setting, channel or ''): value} for the files of a dataset folder and a channel in a call
+    with parameters ``pr``; a setting that isn't recorded, or not for this folder or channel, is
+    left out"""
+    out: dict[tuple[str, str], Any] = {}
+    channels = _items(pr.get("channelPatterns"))
+    if channel not in channels:
+        return out
+    k = channels.index(channel)
+    method = str(pr.get("RLMethod")).lower()
+    names = list(_CALL_SETTINGS)
+    per_channel = dict(_CHANNEL_SETTINGS)
+    if method == "omw":
+        names += _OMW_SETTINGS
+        per_channel.update(_OMW_CHANNEL_SETTINGS)
+    if pr.get("largeFile"):
+        names += _LARGE_SETTINGS
+    if pr.get("edgeErosion"):
+        names.append("erodeByFTP")
+    out["RLMethod", ""] = method
+    iters = _items(pr.get("deconIter"))
+    folders = [os.path.realpath(str(p)) for p in _items(pr.get("dataPaths"))]
+    path = os.path.realpath(path)
+    if len(iters) == 1:
+        out["deconIter", ""] = iters[0]
+    elif len(iters) == len(folders) and path in folders:
+        out["deconIter", ""] = iters[folders.index(path)]
+    for name in names:
+        if name in pr:
+            out[name, ""] = _one_form(name, pr[name])
+    for name, default in per_channel.items():
+        if name in pr:
+            v = _items(pr[name]) or [default]
+            if len(v) == 1 and name != "psfFullpaths":
+                v = v * len(channels)
+            if k < len(v) and v[k] is not None:
+                out[name, channel] = _one_form(name, v[k])
+    return out
+
+
+def _setting_text(v: Any) -> str:
+    if isinstance(v, str):
+        return f"'{v}'"
+    if isinstance(v, list):
+        return "[" + ", ".join(_setting_text(x) for x in v) + "]"
+    return json.dumps(v)
+
+
+def _other_settings(
+    before: Sequence[dict[str, Any] | None],
+    paths: Sequence[str],
+    decon_paths: Sequence[str],
+    channels: Sequence[str],
+    fnames: Sequence[str],
+    fd_inds: Sequence[int],
+    ext: str,
+) -> str:
+    """the text of the warning that results of this call's files exist already, in folders whose
+    last call (parameters ``before``) had other settings for them; '' if there are none"""
+    folders = []
+    for d, old in enumerate(before):
+        new = _read_parameters(decon_paths[d])
+        files = [fnames[i] for i in range(len(fnames)) if fd_inds[i] == d]
+        if old is None or new is None or not files:
+            continue
+        listing = _listing(decon_paths[d])
+        kept = [f for f in files if os.path.splitext(f)[0] + ext in listing]
+        # (each file's channel: the first pattern that it matches)
+        of = [([*_channel_hits(paths[d] + f, channels), True]).index(True) for f in kept]
+        found: dict[tuple[str, str], list[str]] = {}  # (setting, its values) -> channels
+        n_other = 0
+        for k, c in enumerate(channels):
+            n = of.count(k)
+            was, now = (_file_settings(p, paths[d], c) for p in (old, new))
+            other = [key for key in now if key in was and was[key] != now[key]]
+            if not n or not other:
+                continue
+            n_other += n
+            for name, ch in other:
+                text = f"{_setting_text(was[name, ch])} (now {_setting_text(now[name, ch])})"
+                found.setdefault((name, text), []).extend([ch] if ch else [])
+        if found:
+            names = [
+                f"{name} {text}" + (f" for {', '.join(chs)}" if chs else "")
+                for (name, text), chs in found.items()
+            ]
+            folders.append(
+                f"{decon_paths[d]} ({n_other} of {len(files)} results exist): {', '.join(names)}"
+            )
+    if not folders:
+        return ""
+    return (
+        "Existing results are kept, and only the missing ones are made with this call's settings. "
+        "The last call there had others, so the kept results may differ from the new ones: "
+        + "; ".join(folders)
+        + ". To have one set of results, use the settings the kept ones were made with, or make "
+        "all again (overwrite, or another result_dir_name)."
+    )
+
+
 def _write_psfgen(psf: np.ndarray, final: str, uuid_name: str) -> None:
     """writetiff to the temporary name, then movefile onto the final name"""
     from petakit5d.io import write_tiff
@@ -607,6 +752,7 @@ def decon_dataset(
 
     decon_name = result_dir_name or "matlab_decon"
     decon_paths = []
+    before = []  # (the settings of the last call in each folder)
     for d in range(nd):
         decon_path = f"{paths[d]}{decon_name}/"
         if ow[0] and os.path.isdir(decon_path):
@@ -615,6 +761,7 @@ def decon_dataset(
             os.makedirs(decon_path, exist_ok=True)
             group_writable(decon_path)
         decon_paths.append(decon_path)
+        before.append(_read_parameters(decon_path))
         _save_parameters(decon_path, pr)
 
     _generate_psfs(
@@ -633,6 +780,11 @@ def decon_dataset(
     ftp_inds = [int(v) for v in parsed.ftp_inds]
     mask_paths = list(parsed.mask_fullpaths)
     n_files = len(fnames)
+    other = _other_settings(
+        before, paths, decon_paths, channels, fnames, fd_inds, ".zarr" if save_zarr else ".tif"
+    )
+    if other:
+        _warn(other, "petakit5d:decon:resumedWithOtherSettings")
 
     if parse_cluster and method == "omw" and not large_file:
         _premake_backprojectors(
@@ -1220,6 +1372,13 @@ class _Loop:
                     job_status = single.check_single_job_status(
                         job_id, c["task_id"], known_status=known
                     )
+                    # (it may have ended since the listing at the start of the round)
+                    if (
+                        job_status < 0
+                        and self.active[f]
+                        and c["out_name"] in _listing(c["decon_path"])
+                    ):
+                        self.done[f] = True
                 self.job_ids[f] = job_id
                 self.job_task_ids[f] = c["task_id"]
                 self.trials[f] += submit_status

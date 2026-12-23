@@ -46,7 +46,7 @@ default and meaning of each):
 | unitWaitTime | unit_wait_time | 3 (minutes) |
 | maxJobNum | max_job_num | `inf` |
 | minTaskJobNum, taskBatchNum, minBatchNum, paraBatchNum | min_task_job_num, task_batch_num, min_batch_num, para_batch_num | 1, 1, 1, 1 |
-| runExtraTasks | run_extra_tasks | `False` |
+| runExtraTasks | run_extra_tasks | `False` (can wait for ever, see "Slot mode" below) |
 | PythonLaunchStr (new; was MatlabLaunchStr) | python_launch_str | `""` (this interpreter) |
 | BashLaunchStr | bash_launch_str | `""` |
 | SlurmParam | slurm_param | `""` (MATLAB's default named its site: it comes from the config) |
@@ -175,6 +175,11 @@ call folder in `tmp_dir` or the job log folder, and then goes round by round, in
   row J4). Single jobs (`jobs.single`) do the same, but a file whose job is given up doesn't end
   the call: its tries are used up, with a warning, and the other files go on. Only a call from
   which Slurm took no job at all ends with the error;
+- a batch's last try (with `max_trial_num=1` its only one; parity row J5): the call waits for it as
+  long as a task runner of another job has its task, and the master takes its pending job too,
+  once `squeue` says it is pending, since a pending job hasn't used its try. MATLAB ends the call in
+  the first case, which cancels that runner's job, and waits for ever in the second if the job
+  can't start;
 - a job that Slurm takes and may never start (some clusters take what no node or limit allows:
   `EnforcePartLimits=NO`) is waited for, as in MATLAB. A job pending for 10 minutes with the same
   reason that doesn't pass by itself (`PartitionConfig`, `BadConstraints`, a limit per job,
@@ -185,7 +190,9 @@ call folder in `tmp_dir` or the job log folder, and then goes round by round, in
 - a pause of `query_interval` minus the round's time (doubled when all jobs pend and the
   master doesn't compute); progress; the final output.
 
-After the loop: a last look at the outputs, `scancel` of all the call's jobs (also after an
+After the loop: a last look at the outputs; those that a last try's job left missing are looked for
+by folder listing until 45 s (30 s with master compute) after the job was found gone from the
+queue, the grace of the other tries (J5; MATLAB gives them up at once); then `scancel` of all the call's jobs (also after an
 exception and on SIGTERM, which MATLAB leaves to orphans), and the call folder removed when all
 tasks are done.
 
@@ -205,6 +212,13 @@ jobs keep P slots and get CPUs x (try + 1). The master runs its batch with P - 1
 `CUDA_VISIBLE_DEVICES` (without a list, GPUs 0 to n - 1 for the n GPUs it can use, as MATLAB's
 slot_gpus: by number, so a GPU the count leaves out, such as GPU 0, can still be given), and no
 more slots than GPUs.
+
+With `run_extra_tasks` in slot mode the master never takes batch 1 from its job (MATLAB's rule: that
+job runs other batches' tasks too), unless Slurm refuses the job. **If batch 1's job can't start,
+such a run waits for ever.** It goes on when the job starts, or when it is cancelled (`scancel`): the
+batch is then submitted again, and once it was cancelled `max_trial_num` times the call ends without
+its outputs. Stopping the call itself cancels its jobs; a new call without `run_extra_tasks` makes
+the missing outputs.
 
 The master runs no more CPU tasks at once than its memory holds (parity row J2): its Slurm job's
 memory, or outside Slurm the machine's (a container's own limit when lower), divided among the

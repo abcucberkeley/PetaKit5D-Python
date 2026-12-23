@@ -670,12 +670,15 @@ class VirtualClock:
     def __init__(self):
         self.now = 1000.0
         self.hooks = []
+        self.pauses = 0
 
     def clock(self):
         return self.now
 
     def sleep(self, s):
         self.now += s + 0.001
+        self.pauses += 1
+        assert self.pauses < 5000, "The loop doesn't end."
         while self.hooks and self.hooks[0][0] <= self.now:
             self.hooks.pop(0)[1]()
 
@@ -694,6 +697,10 @@ def loop_with_runners(monkeypatch, no_job):
     monkeypatch.setattr(loop, "_sleep", vc.sleep)
     monkeypatch.setitem(sys.modules, "petakit5d.jobs.runners", runner)
     return vc
+
+
+def make_file(path):
+    Path(path).write_text("here")
 
 
 def fake_tasks(tmp_path, n):
@@ -781,3 +788,72 @@ def test_master_leaves_a_task_to_a_running_runner_until_its_job_is_gone(
     running = [k for k, x in enumerate(hist) if x.startswith("squeue") and "1000_1" in x]
     assert len(running) >= 6
     assert submit3[0] > running[5], "batch 3 was submitted while the job that took it ran"
+
+
+@pytest.mark.parametrize(
+    ("rounds", "shown", "outage"),
+    [(90, 80, None), (60, None, None), (60, 80, None), (170, 150, (20, 40))],
+    ids=["made by the runner", "not made", "shown after its job", "while squeue is down"],
+)
+def test_a_last_try_waits_for_the_runner_that_took_its_task(
+    tmp_path, loop_with_runners, rounds, shown, outage
+):
+    # one try: job 1000's runner takes task 2 and batch 2's pending job is cancelled. The call
+    # waits for the runner (it ended at once and cancelled it), also while Slurm doesn't answer,
+    # and gives the task up after the grace of a runner that ended without its output
+    fake = FakeSlurm(tmp_path / "fake").install()
+    ins, outs, tasks = fake_tasks(tmp_path, 2)
+    fake.set_job_states("1000_1", ["R"] * rounds + ["done"], [outs[0]])
+    fake.set_job_states("1001_2", ["PD", "done"], None)
+
+    def claim_task_2():
+        for d in (tmp_path / "logs").glob("pk5d_call_*"):
+            Claims(d).claim(1, "1000_1:n1:5:1")
+
+    start = loop_with_runners.now
+    hooks = [(0.5, claim_task_2)]
+    if outage:
+        hooks += [
+            (outage[0], lambda: fake.fail("squeue")),
+            (outage[1], lambda: fake.recover("squeue")),
+        ]
+    if shown:
+        hooks.append((shown, Path(outs[1]).touch))
+    loop_with_runners.hooks += [(start + t, f) for t, f in hooks]
+    flags = run_cluster_call(
+        fake, ins, outs, tasks, tmp_path, master_compute=False, max_trial_num=1, query_interval=1
+    )
+    assert flags == [True, bool(shown)]
+    assert fake.call_count("sbatch") == 2
+    assert loop_with_runners.now - start < (shown + 5 if shown else 125)
+
+
+def test_the_masters_last_try_leaves_the_task_of_a_runner_to_it(tmp_path, loop_with_runners):
+    # one try, two tasks a batch: job 1000's runner has made its batch and has task 4 when the
+    # master takes batch 2 (its job is pending). The master runs task 3 only, and the call, which
+    # has nothing else left, waits for the runner
+    fake = FakeSlurm(tmp_path / "fake").install()
+    ins, outs, _ = fake_tasks(tmp_path, 6)
+    tasks = [Task(f"{__name__}:make_file", [o]) for o in outs]
+    fake.set_job_states("1000_1", ["R"] * 120 + ["done"], None)
+    fake.set_job_states("1001_2", ["PD", "PD", "done"], None)
+
+    def make(*ks):
+        for k in ks:
+            Path(outs[k]).write_text("by the runner")
+
+    def claim_task_4():
+        make(0, 1)
+        for d in (tmp_path / "logs").glob("pk5d_call_*"):
+            Claims(d).claim(3, "1000_1:n1:5:1")
+
+    start = loop_with_runners.now
+    loop_with_runners.hooks += [(start + 0.5, claim_task_4), (start + 60, lambda: make(3))]
+    flags = run_cluster_call(
+        fake, ins, outs, tasks, tmp_path, task_batch_num=2, max_trial_num=1, query_interval=1
+    )
+    assert flags == [True] * 6
+    by = [Path(o).read_text() for o in outs]
+    assert by == ["by the runner"] * 2 + ["here", "by the runner", "here", "here"]
+    assert fake.calls("scancel")[0] == "1001_2"
+    assert loop_with_runners.now - start >= 60

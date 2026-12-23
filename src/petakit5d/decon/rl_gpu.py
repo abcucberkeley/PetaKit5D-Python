@@ -1507,14 +1507,15 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     # order of the allocations is the one with the lowest device peak (measured, R04 report): the
     # OTFs first, then the data; for the GPU mex's OMW the data first, so that it doesn't split the
     # OTFs' freed scratch, a block CuPy's pool then can't give to the iterations' larger arrays
-    plan_bytes = None
-    if keep:
+    def own_plan() -> int:
+        """the work area of this call's FFT plan (made here, or kept from an earlier call)"""
         if use:
             from petakit5d.kernels.decon_gpu import geometry
 
-            plan_bytes = fft.get_plan(geometry(g.shape, layout).fft_shape).work_bytes
-        else:
-            plan_bytes = _complex_plan(g, True).work_bytes
+            return fft.get_plan(geometry(g.shape, layout).fft_shape).work_bytes
+        return _complex_plan(g, True).work_bytes
+
+    plan_bytes = own_plan() if keep else None
     need = memory_need(
         method, g.shape, data.dtype, use_mex=use, mask=need_mask, plan_bytes=plan_bytes
     )
@@ -1524,10 +1525,18 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     # measured with the GPU's free memory cut to the check's figure, docs/parity/decon.md)
     tile = rl._is_tile(data)
     held = data.nbytes if tile else 0
+    # (of the kept FFT plans only this call's is held for it: one of another size is in its way,
+    # and is given up when the call doesn't fit beside it)
+    own = plan_bytes or 0
     try:
-        _check_memory(
-            need, _cached_otf_bytes(method) + (fft.cached_plan_bytes() if keep else 0) + held
-        )
+        try:
+            _check_memory(need, _cached_otf_bytes(method) + own + held)
+        except MemoryError:
+            if not keep or fft.cached_plan_bytes() <= own:
+                raise
+            fft.clear_plan_cache()
+            own = own_plan()
+            _check_memory(need, _cached_otf_bytes(method) + own + held)
     except MemoryError as e:
         if pads is not None:
             _padded_need_note(e, method, g0, g, data.dtype, use, layout, need_mask, need, reach)

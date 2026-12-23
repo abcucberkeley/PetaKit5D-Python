@@ -379,16 +379,17 @@ fit otherwise.
   line.
 
 **The decon's memory check counts the read tile as held.** Before a decon the port checks that
-the GPU has room for the call's peak, less what it holds already: the cached OTFs and FFT plans,
-and a tile read into GPU memory (also when the FFT domain is padded: the padded copy is counted
-as new, and the tile is given back right after the pad). The read leaves blocks cached in CuPy's
+the GPU has room for the call's peak, less what it holds already: the cached OTFs, its own cached
+FFT plan (plans of other sizes are given up when the call doesn't fit beside them), and a tile
+read into GPU memory (also when the FFT domain is padded: the padded copy is counted as new, and
+the tile is given back right after the pad). The read leaves blocks cached in CuPy's
 pool beyond that (the tile's, in the read stream's part of the pool), so on the GPU loop the
 GPU's own peak is about one tile higher, two when padded; on the half-spectrum path at most one.
 CuPy gives such blocks back and tries again when an allocation fails. Measured on two A100s with
 the GPU's free memory cut to just the check's figure, for a first call (nothing of another size
 cached) with uint16 data: GPU-read batches with OMW and RL, on the loop and half-spectrum paths,
 padded and not, all completed with their usual results. After a call of another size (a block
-task's unequal batches), with an FFT plan of another size cached, and for double data or single
+task's unequal batches), and for double data or single
 data with a background per voxel, a call that passed the check can still run out of memory; a
 block task then runs the batch again on the GPU without the GPU reads and writes, and the
 one-piece decon runs on the CPU ([parity/decon.md](../parity/decon.md), DC2, "GPU memory").

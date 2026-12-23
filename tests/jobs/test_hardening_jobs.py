@@ -94,6 +94,7 @@ def test_a_lost_submission_does_not_take_the_batchs_previous_job(monkeypatch):
     loop.job_ids = [1000]
     loop.cur = [cluster.GONE]
     loop.trials = [1]
+    loop.t_start, loop.job_seen = 0.0, [0.0]
     loop._batch = lambda b: range(b - 1, b)
     loop.places = SimpleNamespace(submitted=lambda *a: None)
     loop._lookup = lambda: [("mk_b1", 1000, cluster.PENDING), ("other", 5, cluster.RUNNING)]
@@ -114,6 +115,18 @@ def test_a_lost_submission_does_not_take_the_batchs_previous_job(monkeypatch):
     loop._lookup = lambda: [("mk_b1", 1002, cluster.PENDING), ("mk_b1", 3, cluster.PENDING)]
     loop._find_unknown()
     assert loop.unknown == {} and loop.job_ids == [3]
+
+
+def test_a_last_trys_pending_job_is_the_masters_only_on_an_answer():
+    # (without one it may have started, and must not keep the master from a batch that waits)
+    loop = cluster._ClusterLoop.__new__(cluster._ClusterLoop)
+    loop.n, loop.bs, loop.max_trial, loop.unknown = 2, 1, 2, {}
+    loop.done, loop.trials = [False, False], [1, 2]
+    loop.cur = [cluster.GONE, cluster.PENDING]
+    loop.answered = True
+    assert loop._last_waiting_batch() == 2
+    loop.answered = False
+    assert loop._last_waiting_batch() == 1
 
 
 def main_task():

@@ -856,7 +856,8 @@ def crop_dataset(
     start at the first time point to ``last_start_coords`` at the last (per dataset and
     channel, rounded as MATLAB rounds; a single time point is cropped with the box);
     ``'center'`` crops a box of its size at each image's center.
-    parameters.mat of the call goes into each result folder."""
+    parameters.mat of the call goes into each result folder. A data path that is not a folder is
+    an error before anything is made (parity row CR1)."""
     values = {k: v for k, v in locals().items() if k in _DATASET_ARGS}
     from petakit5d.core.dtypes import mround
     from petakit5d.core.ids import get_uuid
@@ -877,6 +878,15 @@ def crop_dataset(
         uuid = get_uuid()
     paths = [data_paths] if isinstance(data_paths, (str, os.PathLike)) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
+    # (before anything is made: MATLAB makes the missing folder with the result folder in it, and
+    # then fails on its empty file list; parity row CR1)
+    missing = [p for p in paths if not os.path.isdir(p)]
+    if missing:
+        raise CropError(
+            "Nothing is cropped: not a folder (it doesn't exist, or it is a file): "
+            + ", ".join(missing),
+            "petakit5d:crop:folderNotFound",
+        )
     if large_file:
         save_zarr = True
     box = _box_open(input_bbox)

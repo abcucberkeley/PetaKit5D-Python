@@ -563,6 +563,9 @@ class NoRunners:
     def master_tasks(self, indices: Sequence[int]) -> list[int]:
         return list(indices)
 
+    def held(self, indices: Sequence[int]) -> list[int]:
+        return []
+
     def close(self) -> None:
         pass
 
@@ -680,6 +683,14 @@ class ClusterRunners:
             if self.store.claim(i, self.me):
                 out.append(i)
         return out
+
+    def held(self, indices: Sequence[int]) -> list[int]:
+        """those of ``indices`` (tasks not done) that live runners of other jobs have (also while
+        Slurm doesn't answer)"""
+        if self.store is None:
+            return []
+        claimed, live = self.store.states(list(indices), self.names(), self._listed)
+        return [i for i, c, lv in zip(indices, claimed, live, strict=True) if c and lv is not False]
 
     def close(self) -> None:
         pass

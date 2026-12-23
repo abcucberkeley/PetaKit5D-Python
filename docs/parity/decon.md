@@ -404,15 +404,17 @@ the whole call (reads and writes included):
       pool can stay split, and a call at the check's figure can still run out of memory: up to
       between 1 and 1.5 tiles short. The same size again (its OTFs, plan and pool cached)
       completed, padded and not.
-    - With an FFT plan of another size cached, the check counts that plan's work area as held,
-      so it asks for too little by that work area (`'none'`, 48 then 60 planes of the batch
-      above: 204 MB short).
+    - With an FFT plan of another size cached, the check counted that plan's work area as held,
+      so it asked for too little by that work area (`'none'`, 48 then 60 planes of the batch
+      above: 204 MB short). Since the fix of 2026-12-22 it counts the call's own plan only, and
+      gives the others up when the call doesn't fit beside them (tested with stand-ins for the
+      GPU, `tests/decon/test_gpu_memory_check.py`; not yet measured on one).
     - double data, and single data with a background per voxel: the check asks for too little,
       padded or not (OMW: the live peak 28 bytes per voxel above the check's figure for double
       data, 12-13 for single data with such a background). uint16 data (measured here) and
       single data with a scalar background were enough.
-    - Then a block task runs the batch again on the GPU, without the GPU reads and writes (or,
-      with them already off, after giving back the pool's cached blocks), and fails if it still
+    - Then a block task gives back the kept OTFs, the FFT plans and the pool's cached blocks and
+      runs the batch again on the GPU, without the GPU reads and writes, and fails if it still
       doesn't fit; the one-piece decon deconvolves the file on the CPU. The check before, which
       asked for the tile's bytes more on the padded paths, refused some of these calls instead;
       in a block task either outcome leads to the same rerun.
@@ -643,7 +645,15 @@ method under MATLAB or a port before this change ran RL with 15 iterations; call
 again on it without naming the method deconvolves the files left with OMW and 2 iterations (and a
 new generated PSF, `psfgen/<psf>_omw.tif`), so the result folder mixes the two methods, and its
 `parameters.json` then names OMW. Name the method (and the iterations) the run started with to
-resume it. The task records a cluster run left behind name their method and iterations, so jobs
+resume it. A call that keeps results in a folder whose last call had other settings warns once
+(DC6, proposed; `petakit5d:decon:resumedWithOtherSettings`): it names the folder, how many results
+it keeps, and each setting that differs with its old and new value. It compares the settings that
+the results depend on in the folder's `parameters.json` (the method, the iterations, the PSFs, the
+background, the steps and pixel size, the erosion and masks, the output class, scale, offset and
+damping, the flips, OMW's parameters, the large-file mode), per dataset and channel, before the
+file is overwritten; not paths of logs, cluster settings or a method's unused parameters. So it
+sees the last call only, not which call made each result, and nothing that `parameters.json`
+doesn't record (such as `matlab_quirks`). The task records a cluster run left behind name their method and iterations, so jobs
 of such a run that are still queued run what they were submitted with.
 
 **Checked.** A call without the method or the iterations equals an explicit `'omw'` call with 2

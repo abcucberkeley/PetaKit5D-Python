@@ -106,6 +106,18 @@ def _overlap_threads(use_gpu: bool) -> tuple[int, int] | None:
     return n - n // 2, n // 2
 
 
+def _free_gpu() -> None:
+    """give back the GPU memory a decon keeps for the next one: the OTFs, the FFT plans (batches of
+    other sizes may have left theirs) and the pool's cached blocks"""
+    from petakit5d.decon.rl_gpu import clear_otf_cache
+    from petakit5d.gpu import fft
+    from petakit5d.gpu import io as gpu_io
+
+    clear_otf_cache()
+    fft.clear_plan_cache()
+    gpu_io._free_pool()
+
+
 def _no_fit(bi: int, ob, err: BaseException, beside: bool, half: bool, fill: bool) -> BaseException:
     """the error of a GPU task's batch that ran out of GPU memory again after the retry: the task
     fails, as MATLAB's RLdecon_for_zarr_block (a GPU task's batch is never deconvolved on the
@@ -114,7 +126,7 @@ def _no_fit(bi: int, ob, err: BaseException, beside: bool, half: bool, fill: boo
     from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
 
     size = " x ".join(str(int(ob[q + 3]) - int(ob[q])) for q in range(3))
-    freed = "the GPU memory pool's cached blocks" + (
+    freed = "the memory kept from earlier batches" + (
         " and the GPU reads' and writes' buffers" if beside else ""
     )
     ident = getattr(err, "identifier", None) or "parallel:gpu:array:OOM"
@@ -177,7 +189,7 @@ class _GPUIO:
             gpu_io._say_write(why)
 
     def use_device(self) -> None:
-        """make the task's GPU current in this thread (the reader's and the writer's)"""
+        """make the task's GPU current in this thread (the reader's and the writer's jobs)"""
         if self.dev is not None:
             from petakit5d.gpu import io as gpu_io
 
@@ -568,7 +580,10 @@ def decon_zarr_block(
             return tile
         return read_zarr(zarr_fullpath, input_bbox=ib, out=bufs[i % len(bufs)], num_threads=nt)
 
+    # (the reader's and the writer's jobs make the task's GPU current themselves: an error in a
+    # pool's initializer would fail the task without its cause)
     def read_ahead(i: int, nt: int) -> tuple[bool, np.ndarray | None]:
+        gpu.use_device()
         if is_empty(i, nt):
             return True, None
         return False, read(i, nt, True)
@@ -579,6 +594,7 @@ def decon_zarr_block(
             # a result in GPU memory: written from there (its MIPs taken there), else from a
             # host copy by the CPU writer
             try:
+                gpu.use_device()
                 if gpu.write(out, decon_fullpath, ob, nt):
                     if mbs is not None:
                         mips[i] = gpu.mips(out, ob, mbs)
@@ -605,13 +621,8 @@ def decon_zarr_block(
     if io_threads is not None:
         from concurrent.futures import ThreadPoolExecutor
 
-        # (the reader and the writer work on the task's GPU, when they use one)
-        reader = ThreadPoolExecutor(
-            1, thread_name_prefix="pk5d-decon-read", initializer=gpu.use_device
-        )
-        writer = ThreadPoolExecutor(
-            1, thread_name_prefix="pk5d-decon-write", initializer=gpu.use_device
-        )
+        reader = ThreadPoolExecutor(1, thread_name_prefix="pk5d-decon-read")
+        writer = ThreadPoolExecutor(1, thread_name_prefix="pk5d-decon-write")
     rt, wt = io_threads if io_threads is not None else (None, None)
     ahead = None  # (batch, future) of the read ahead
     behind = None  # future of the write behind
@@ -652,15 +663,14 @@ def decon_zarr_block(
                     fell = e
                 if fell is not None and not io_on:
                     # no GPU I/O beside it (off for the task, or the switch off), the switch off's
-                    # path: the batch, on the host already, runs again on the GPU once the
-                    # pool's cached blocks are given back; if it still doesn't fit, the task
-                    # fails (as MATLAB's): a GPU task's batch never runs on the CPU
+                    # path: the batch, on the host already, runs again on the GPU once the kept
+                    # OTFs and FFT plans and the pool's cached blocks are given back; if it still
+                    # doesn't fit, the task fails (as MATLAB's): a GPU task's batch never runs
+                    # on the CPU
                     if is_tile(in_batch):
                         in_batch.drop()
                         in_batch = read(i, nt)
-                    from petakit5d.gpu import io as gpu_io
-
-                    gpu_io._free_pool()
+                    _free_gpu()
                     try:
                         out = _rl_batch(in_batch, *args, kw)
                     except Exception as e2:
@@ -669,9 +679,10 @@ def decon_zarr_block(
                         raise _no_fit(bi, ob, e2, beside=False, half=half, fill=fill) from e2
                 elif fell is not None:
                     # the batch doesn't fit beside the GPU I/O's memory: the write behind ends,
-                    # the read ahead is dropped, the libraries' buffers and the pool's blocks
-                    # are given back, and the batch runs again on the GPU with the GPU I/O off
-                    # for the rest of the task; if it still doesn't fit, the task fails
+                    # the read ahead is dropped, the libraries' buffers, the kept OTFs and FFT
+                    # plans and the pool's blocks are given back, and the batch runs again on the
+                    # GPU with the GPU I/O off for the rest of the task; if it still doesn't
+                    # fit, the task fails
                     print(
                         f"Batch {bi + 1} does not fit on the GPU beside the GPU reads and writes "
                         f"({fell}); run it again without them...",
@@ -693,7 +704,7 @@ def decon_zarr_block(
                     from petakit5d.gpu import io as gpu_io
 
                     gpu_io.release()
-                    gpu_io._free_pool()
+                    _free_gpu()
                     in_batch = read(i, nt)
                     try:
                         out = _rl_batch(in_batch, *args, kw)

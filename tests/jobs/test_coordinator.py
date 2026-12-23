@@ -118,13 +118,15 @@ class VirtualClock:
     """time of the cluster loop that passes only in its pauses (as J03's tests use it)"""
 
     def __init__(self) -> None:
-        self.now = 1000.0
+        self.now, self.pauses = 1000.0, 0
 
     def clock(self) -> float:
         return self.now
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds + 0.01
+        self.pauses += 1
+        assert self.pauses < 5000, "The loop doesn't end."
 
 
 @pytest.fixture
@@ -442,15 +444,16 @@ def write_in_job(out: str) -> None:
     Path(out).write_text(str(in_job_process()))
 
 
-def coordinating_task(folder: str, config: str) -> None:
+def coordinating_task(folder: str, config: str, tries: int) -> None:
     """the task of a coordinating job: three tasks of its own, as jobs"""
-    run_framework(Path(folder), 3, master_compute=False, max_trial_num=3, config_file=config)
+    run_framework(Path(folder), 3, master_compute=False, max_trial_num=tries, config_file=config)
 
 
 @posix_only
+@pytest.mark.parametrize("tries", [1, 3])
 @pytest.mark.parametrize("keys", [{}, {"coordinatorCompute": False}])
 def test_coordinator_finishes_when_no_job_can_start(
-    keys, tmp_path, slurm_job, cluster_loop, monkeypatch
+    keys, tries, tmp_path, slurm_job, cluster_loop, monkeypatch
 ):
     """coordinating jobs that hold every CPU: the jobs they wait for stay pending. With
     masterCompute off a coordinator does the work; one that only waits (coordinatorCompute
@@ -471,7 +474,7 @@ def test_coordinator_finishes_when_no_job_can_start(
 
     monkeypatch.setattr(cluster, "_sleep", sleep)
     cfg = _config(tmp_path, masterCompute=False, **keys)
-    rec = task_record(Task.of(coordinating_task, str(tmp_path / "w"), cfg), "python")
+    rec = task_record(Task.of(coordinating_task, str(tmp_path / "w"), cfg, tries), "python")
     folder = write_call(Call(["a"], ["b"], [rec], {}), tmp_path / "call")
     status = exec.main([folder, "1"])
     outs = sorted(x.name for x in (tmp_path / "w" / "out").iterdir())

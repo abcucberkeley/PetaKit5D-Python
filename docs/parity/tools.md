@@ -103,6 +103,15 @@ makes them, and the port with it: the correction refuses modes other than `'vali
 the others cropped against the offsets), and a nonzero `padValue` for large zarr
 files, which are cropped in batches and padded with 0.
 
+## Cropping a folder that doesn't exist (`tools.crop`, CR1; proposed)
+
+`XR_crop_dataset` makes each result folder first, which makes a data folder that isn't there (a
+mistyped path, say) too, saves `parameters.mat` in it and then fails on the empty file list with
+"Index exceeds the number of array elements". The next call finds a folder, and fails the same
+way. `crop_dataset` looks at all the data paths before it makes anything and raises a `CropError`
+(`petakit5d:crop:folderNotFound`) that names those that are not folders. A folder without TIFF
+(or zarr) files ends with MATLAB's error, as before.
+
 ## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 
 The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.4.0 or newer since

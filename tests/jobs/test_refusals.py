@@ -378,7 +378,8 @@ def test_a_short_refusal_is_no_reason_to_give_up(fake_slurm, tmp_path, clock):
     assert call(tmp_path, lists) == [True]
 
 
-def test_running_jobs_end_before_the_error(fake_slurm, tmp_path, clock):
+@pytest.mark.parametrize("tries", [1, 3])
+def test_running_jobs_end_before_the_error(fake_slurm, tmp_path, clock, tries):
     # batch 1 runs when Slurm begins to refuse; its job ends, with its output, much later
     lists = files(tmp_path, 3)
     fake_slurm.set_job_states("1000_1", ["R"] * 40 + ["done"], None)
@@ -395,7 +396,7 @@ def test_running_jobs_end_before_the_error(fake_slurm, tmp_path, clock):
         mp.setattr(cluster._ClusterLoop, "_submitted", submitted)
         clock.at.append((150, lambda: Path(lists[1][0]).write_text("by the job")))
         with pytest.raises(SlurmSubmitError, match=r"2 of 3 batches \(2 tasks\)"):
-            call(tmp_path, lists)
+            call(tmp_path, lists, max_trial_num=tries)
     assert Path(lists[1][0]).read_text() == "by the job"
     assert clock.now - 1000 >= 150, "the call didn't wait for its running job"
     assert fake_slurm.call_count("sbatch") == 4

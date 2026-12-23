@@ -46,6 +46,12 @@ What differs from MATLAB, on purpose:
 - Timing only: a pause ends once the outputs of all tasks not done exist (MATLAB saw them at
   its next query, up to two query intervals later); and while only jobs of last tries are left,
   the loop pauses until its next query (MATLAB looped without a pause).
+- A last try (maxTrialNum 1: the only one) is waited for as the others are (parity row J5): for 45 s
+  (30 s with master compute) for outputs that show late, looked for by folder listing after the
+  last round, and for a task runner of another job that took its task; and the master takes its
+  pending job too. MATLAB gives such tasks up, or waits for ever for a job that can't start. In
+  slot mode with runExtraTasks the master leaves batch 1 to its job, as in MATLAB: if that job
+  can't start, the call waits until it is cancelled as often as the batch has tries.
 - The last waiting batch is left out of the submissions only when the master takes it (MATLAB
   left out batch 1 with runExtraTasks too, which then never ran again).
 """
@@ -266,6 +272,7 @@ class _NoRunners:
     keep(indices, retry) -> bool      before a batch is submitted again: True while runners
                                       of other jobs hold its tasks
     master_tasks(indices) -> list     the tasks of its batch the master runs itself
+    held(indices) -> list             those that runners of other jobs may still run
     close()                           at the end
     """
 
@@ -280,6 +287,9 @@ class _NoRunners:
 
     def master_tasks(self, indices: Sequence[int]) -> list[int]:
         return list(indices)
+
+    def held(self, indices: Sequence[int]) -> list[int]:
+        return []
 
     def close(self) -> None:
         pass
@@ -455,6 +465,13 @@ class _ClusterLoop:
         self.cur = [GONE] * n
         self.prev = [GONE] * n
         self.job_ts = [0.0] * n
+        # when the job of a task's last submission was last in the queue or found gone (or the
+        # runner of another job that had the task); -inf after a run by the master
+        self.job_seen = [-math.inf] * n
+        # whether squeue answered in this round (a job counts as pending from its submission on)
+        self.answered = False
+        # the tasks without tries left that a runner of another job has
+        self.taken: set[int] = set()
         self.task_ids = [((i // self.bs) + 1) % ARRAY_ID_MODULUS for i in range(n)]
         if self.shape.slot_mode:
             print(
@@ -515,6 +532,7 @@ class _ClusterLoop:
         n_done = 0
         while self._more():
             query = self.loop_counter == 0 or _clock() - self.qts > self.query_interval
+            self.answered = False
             if query:
                 self._query()
             if self.loop_counter > 0 and query:
@@ -584,11 +602,15 @@ class _ClusterLoop:
         return True
 
     def _more(self) -> bool:
-        # a task is not done and has tries left, or its job of the last try is in the queue
-        return not all(
-            self.done[i] or (self.trials[i] >= self.max_trial and self.cur[i] < 0)
-            for i in range(self.n)
-        )
+        # a task is not done and has tries left, or its job of the last try is in the queue, or
+        # that of the runner that has it
+        return not all(self.done[i] or self._tried(i) for i in range(self.n))
+
+    def _tried(self, i: int) -> bool:
+        return self.trials[i] >= self.max_trial and self.cur[i] < 0 and i not in self.taken
+
+    def _grace(self) -> float:
+        return GRACE_AFTER_JOB - self.master_compute * GRACE_MASTER_COMPUTE
 
     def _query(self, indices: Sequence[int] | None = None) -> None:
         """squeue -j of the jobs of the tasks (default: those not done); an unknown answer
@@ -612,6 +634,7 @@ class _ClusterLoop:
                 "Warning: squeue did not answer; the jobs keep their last known states.",
                 file=sys.stderr,
             )
+        self.answered = not lost
         asked = [f"{self.job_ids[i]}_{self.task_ids[i]}" for i in undone if self.job_ids[i] > 0]
         warning = "" if lost else self.pending.look(asked, self.slurm.reasons, _clock())
         if warning:
@@ -619,6 +642,10 @@ class _ClusterLoop:
         if self.unknown:
             self._find_unknown()
         self.timestamp = _clock() - self.t_start
+        for i in undone:
+            # (also when it left the queue since the last look: the grace counts from here)
+            if self.cur[i] >= 0 or self.prev[i] >= 0:
+                self.job_seen[i] = self.timestamp
         if indices is None:
             for i in range(n):
                 if self.cur[i] >= 0:
@@ -648,6 +675,11 @@ class _ClusterLoop:
                 ],
                 self.timestamp,
             )
+            # (a last try whose task a runner of another job has: that job is its job)
+            last = [i for i in undone_now if self.trials[i] >= self.max_trial and self.cur[i] < 0]
+            for i in self.taken:  # (some may just have lost their runner)
+                self.job_seen[i] = self.timestamp
+            self.taken = set(self.runners.held(last)) if last else set()
 
     def _look_at_outputs(self, indices: Sequence[int]) -> None:
         if not indices:
@@ -664,11 +696,13 @@ class _ClusterLoop:
         return all(self.done[f] for f in self._batch(b))
 
     def _last_waiting_batch(self) -> int:
-        # the batch of the last task not done, with tries left, whose job doesn't run
+        # the batch of the last task not done, with tries left, whose job doesn't run. A pending
+        # job hasn't used its try, but the master takes a last try's only if squeue said in this
+        # round that it is pending: a job that started would be cancelled in its only try
         for i in range(self.n - 1, -1, -1):
             if (
                 not self.done[i]
-                and self.trials[i] < self.max_trial
+                and (self.trials[i] < self.max_trial or (self.answered and self.cur[i] == PENDING))
                 and self.cur[i] < RUNNING
                 and (i // self.bs) + 1 not in self.unknown
             ):
@@ -700,7 +734,16 @@ class _ClusterLoop:
                 if active is not None:
                     active = self._active_counter()
 
-            if all(self.done[f] or self.trials[f] >= self.max_trial for f in fs):
+            # (a last try's pending job, which the master takes: it gives its try back)
+            last_pending = (
+                self.master_compute
+                and b == lastp
+                and self.trials[fs[-1]] >= self.max_trial
+                and self.cur[fs[-1]] == PENDING
+            )
+            if not last_pending and all(
+                self.done[f] or self.trials[f] >= self.max_trial for f in fs
+            ):
                 continue
 
             for f in fs:
@@ -724,7 +767,9 @@ class _ClusterLoop:
             if active is not None:
                 active.refresh(b)
 
-            if all(self.done[f] or self.trials[f] >= self.max_trial for f in fs):
+            if all(
+                self.done[f] or (self.trials[f] >= self.max_trial and not last_pending) for f in fs
+            ):
                 continue
             f = fs[-1]
             names = [fsnames[x] for x in fs]
@@ -738,26 +783,31 @@ class _ClusterLoop:
             )
 
             skip_submission = active is not None and active.count >= self.max_job
+            # the master takes the last waiting batch: its pending job is cancelled (at maxJobNum
+            # only a last try's, which else would have the master run its batch in every round)
+            if (
+                self.cur[f] == PENDING
+                and master_batch
+                and self.job_ids[f] > 0
+                and (last_pending or not skip_submission)
+            ):
+                self._scancel([f"{self.job_ids[f]}_{task_id}"])
+                self.pending_flag = True
+                for x in fs:
+                    self.trials[x] -= 1
+                    self.cur[x] = GONE
+                    self.prev[x] = GONE
+                if active is not None:
+                    active.refresh(b)
             if not skip_submission:
-                # the master takes the last waiting batch: its pending job is cancelled
-                if self.cur[f] == PENDING and master_batch and self.job_ids[f] > 0:
-                    self._scancel([f"{self.job_ids[f]}_{task_id}"])
-                    self.pending_flag = True
-                    for x in fs:
-                        self.trials[x] -= 1
-                        self.cur[x] = GONE
-                        self.prev[x] = GONE
-                    if active is not None:
-                        active.refresh(b)
                 if self.cur[f] == RUNNING:
                     continue
                 # a job that just left the queue: its outputs may show late
-                grace = GRACE_AFTER_JOB - self.master_compute * GRACE_MASTER_COMPUTE
                 if (
                     self.loop_counter > 0
                     and self.trials[f] > 0
                     and self.cur[f] == GONE
-                    and self.timestamp - self.job_ts[f] < grace
+                    and self.timestamp - self.job_ts[f] < self._grace()
                 ):
                     continue
                 # (MATLAB leaves out the last waiting batch also when the master doesn't take
@@ -962,9 +1012,7 @@ class _ClusterLoop:
             left = [f for f in self._batch(b) if not self.done[f]]
             if not left or b in self.refused:
                 continue
-            if b in self.unknown or any(
-                self.cur[f] >= 0 or self.trials[f] < self.max_trial for f in left
-            ):
+            if b in self.unknown or any(not self._tried(f) for f in left):
                 return
         ids = [i for i in range(self.n) if self.job_ids[i] > 0]
         states = self.slurm.batch_status(
@@ -1112,6 +1160,9 @@ class _ClusterLoop:
             )
         for x in fs:
             self.trials[x] += 1
+            self.job_seen[x] = -math.inf
+        # (the tasks left out are done, or runners of other jobs have them: the next query tells)
+        self.taken.update(x for x in fs if x not in indices)
         print(f"Done! Elapsed time is {self.t1:f} seconds.")
 
     # -- the end -----------------------------------------------------------------------------
@@ -1121,6 +1172,7 @@ class _ClusterLoop:
         # a batch the master ran in its last try ran after the round looked at its outputs
         if not all(self.done):
             self._look_at_outputs([i for i in range(n) if not self.done[i]])
+            self._await_late_outputs()
         self._cancel_all()
         pairs = zip(self.job_ids, self.task_ids, strict=True)
         keys = sorted({f"{j}_{a}" for j, a in pairs if j > 0})
@@ -1136,6 +1188,28 @@ class _ClusterLoop:
                 warnings.warn(
                     f"The task files in {self.folder} could not be removed: {err}", stacklevel=3
                 )
+
+    def _await_late_outputs(self) -> None:
+        """the grace of a last try: the outputs of tasks whose job left the queue without them are
+        looked for (NFS shows a file made on another node late), without asking Slurm"""
+        late = [i for i in range(self.n) if not self.done[i] and self.job_seen[i] >= 0]
+        if not late:
+            return
+        end = self.t_start + max(self.job_seen[i] for i in late) + self._grace()
+        left = end - _clock()
+        if left > 0:
+            print(
+                f"{len(late)} outputs are missing after their jobs' last try; they are looked for "
+                f"for {left:.0f} s more."
+            )
+        while late and (left := end - _clock()) > 0:
+            _sleep(min(left, self.look_every))
+            t0 = time.perf_counter()
+            # (every missing output: a runner's may still come for a task the master ran after it)
+            self._look_at_outputs([i for i in range(self.n) if not self.done[i]])
+            cost = time.perf_counter() - t0
+            self.look_every = max(OUTPUT_LOOK_INTERVAL, OUTPUT_LOOK_COST_FACTOR * cost)
+            late = [i for i in late if not self.done[i]]
 
     def _cancel_all(self) -> None:
         """scancel of every job of the call (MATLAB: at a normal end only), with the jobs that
