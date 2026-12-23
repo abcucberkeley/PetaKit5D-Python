@@ -112,12 +112,16 @@ def _files(root, *folders):
     return out
 
 
-def _same_as_with_copies(tmp_path, sc, *, least=1, **kw):
+def _same_as_with_copies(tmp_path, sc, *, least=1, kept=0, **kw):
+    """the same files with the same contents both ways (kept: the distance maps that stay without
+    copies only)"""
     a = _run(tmp_path / "a", sc, True, **kw)
     b = _run(tmp_path / "b", sc, None, **kw)
     assert os.path.isdir(f"{a}/zarr_processed") and not os.path.exists(f"{b}/zarr_processed")
     fa, fb = _files(a), _files(b)
-    assert sorted(fa) == sorted(fb) and len(fa) > least
+    more = [n for n in sorted(fb) if n not in fa]
+    assert [n for n in sorted(fa) if n not in fb] == [] and len(fa) > least
+    assert len(more) == kept and all(n.startswith("imdist/") for n in more), more
     assert [n for n in fa if fa[n] != fb[n]] == []
     # (not a volume of zeros)
     assert np.frombuffer(fa[f"./{NAME}.zarr"][2], np.uint8).any()
@@ -182,12 +186,20 @@ def test_uint16_results_that_wrap(tmp_path):
     assert np.mean(read_zarr(f"{a}/zarr_processed/{n}") < raw - 200) > 0.05
 
 
-def test_a_secondary_with_its_own_block_information(tmp_path):
+@pytest.mark.parametrize("pc", [False, True], ids=["posix", "windows"])
+def test_a_secondary_with_its_own_block_information(tmp_path, monkeypatch, pc):
+    """(Windows' shared folder: with copies the secondary's maps replace the primary's, as MATLAB's
+    do)"""
+    from petakit5d.stitch import distance
+
+    monkeypatch.setattr(distance, "_is_pc", lambda: pc)
     sc = _zarr(_grid())
     sc.secondary, sc.short_tile = {}, 1
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", V.StitchVolumeWarning)
-        _same_as_with_copies(tmp_path, sc, blend_method="feather", secondary=True, **SMALL)
+        _same_as_with_copies(
+            tmp_path, sc, kept=int(pc), blend_method="feather", secondary=True, **SMALL
+        )
 
 
 def test_distance_maps_per_tile_and_local_workers(tmp_path):
