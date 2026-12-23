@@ -630,15 +630,29 @@ def test_job_limit_counts_jobs_that_run_other_batches_tasks(tmp_path, no_job):
     base = folder.name
     rc._slurm = StubSlurm({f"100{k}_{k}": ("R", f"{base}:{k}") for k in (1, 2, 3)})
     rc.waiting([], 0.0)
-    # without a job that takes other batches' tasks the loop's count stands
-    assert not rc.keep([4], retry=False) and not rc.keep([5], retry=False)
+    # (also before a job has marked that it takes other batches' tasks: its own may be done, and the
+    # loop counts it no more)
+    assert not rc.keep([4], retry=False)
+    assert rc.keep([5], retry=False), "a fifth job of the call in the queue"
     Claims(folder).mark_stealer("1001_1", "1001_1:n1:5:1")
     rc.waiting([], 1.0)
     assert not rc.keep([6], retry=False)
     assert rc.keep([7], retry=False), "a fifth job of the call in the queue"
-    rc._slurm.fail = True
+    # a job that is ending gives its place at once
+    rc._slurm.jobs["1001_1"] = ("CG", f"{base}:1")
     rc.waiting([], 2.0)
+    assert not rc.keep([6], retry=False) and not rc.keep([7], retry=False)
+    assert rc.keep([5], retry=False)
+    rc._slurm.fail = True
+    rc.waiting([], 3.0)
     assert rc.keep([7], retry=False)
+
+
+def test_a_limit_that_every_batch_fits_asks_nothing(tmp_path, no_job):
+    call = master_call(tmp_path, 4, settings={"master_compute": False, "max_job_num": 4})
+    slurm = StubSlurm()
+    rc = started(call, tmp_path, slurm)
+    assert not rc.keep([1], retry=False) and not slurm.calls
 
 
 def test_pending_jobs_of_batches_that_runners_did_are_cancelled(tmp_path, no_job):

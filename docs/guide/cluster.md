@@ -116,7 +116,12 @@ Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the 
 - **If a job may never start:** some clusters accept a job that no node can hold and leave it
   pending. After 10 minutes with such a reason (`squeue` shows e.g. `PartitionConfig`) there is one
   warning; the run waits for the job.
-- **`jobTimeLimit`** (hours), **`maxJobNum`**, **`SlurmConstraint`**, **`nice`**: as in MATLAB.
+- **`jobTimeLimit`** (hours), **`SlurmConstraint`**, **`nice`**: as in MATLAB.
+- **`maxJobNum`**: the most jobs of a call in the queue at once. The deconvolution with a job per
+  file, the stitching and the live pipeline keep to it too (in MATLAB they don't): each counts the
+  jobs that it submitted itself, those of its GPU config file apart. The jobs of a large volume's
+  blocks are not among them: the volume's job counts those, up to `maxJobNum` of its own. So a
+  small number never stops a run, but the queue can hold more jobs than `maxJobNum` in all.
 - **`coordinatorCompute`** (optional, default `true`): the job of a large volume submits jobs for
   its blocks and waits for them, and computes blocks itself meanwhile, also when `masterCompute`
   is `false` (which then only keeps the calling process from computing). Such a job asks for a
@@ -154,6 +159,25 @@ decon_dataset(
 or from the command line, `pk5d decon_dataset ... --config-file /mnt/projects/configs/cluster_cpu.json`,
 or as MATLAB's string arguments through `pk5d-master` (the GUI's form).
 
+Or name the files once, for every call that gets none:
+
+```
+export PETAKIT5D_CONFIG_FILE=/mnt/projects/configs/cluster_cpu.json
+export PETAKIT5D_GPU_CONFIG_FILE=/mnt/projects/configs/cluster_gpu.json
+```
+
+A file given in the call goes first (and `slurm_param`, in calls that take it). A name of a file that
+isn't there is an error.
+
+Without a configuration file the jobs go to Slurm's default partition without a memory request; one
+warning per process says so (not where `SBATCH_MEM_PER_CPU` or the like is set). A call that ends
+without all of its results prints which are missing and where the job logs are, and gives the same
+line as a warning.
+
+A process outside Slurm's jobs that submits tasks with `masterCompute` on (the default) computes
+tasks too, on all the CPUs it may use, and a single task without a job: one line says so. On a shared
+login node pass `master_compute=False`.
+
 ## How the jobs run
 
 As in MATLAB: tasks are grouped into batches, each batch is one array job (`sbatch --array`),
@@ -177,7 +201,9 @@ start yourself on a node doesn't.
 GPU work (decon with `gpu_job=True`, and the blocks of the large-file deskew and rotation with
 `gpu_job=True`) runs as GPU jobs with a configuration file of its own, as
 in MATLAB: its `SlurmParam` names the GPU partition and the GPUs (`--gres=gpu:1`), and `GPUNum`
-the GPUs per job. A job without GPUs of its own uses none. In jobs with several slots each task
+the GPUs per job. A job without GPUs of its own uses none. Without a `gpu_config_file` (or
+`PETAKIT5D_GPU_CONFIG_FILE`) the GPU jobs get `config_file`'s options if these ask for a GPU; a
+warning says when the jobs ask Slurm for none. In jobs with several slots each task
 gets its own GPU (`CUDA_VISIBLE_DEVICES`). CPU jobs may also use GPU nodes through
 `SlurmAlternatives` entries with `"cpuJobs": true`, which leave each idle GPU its share of the
 node.

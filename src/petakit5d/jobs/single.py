@@ -124,7 +124,8 @@ _LINUX = sys.platform.startswith("linux")
 
 
 class SingleJobWarning(UserWarning):
-    """A single job runs without what it would have had (its pool, its task file)."""
+    """A single job runs without what it would have had (its pool, its task file), or a call
+    ends without all of its results (``warn_not_made``)."""
 
     def __init__(self, message: str, identifier: str) -> None:
         super().__init__(message)
@@ -187,7 +188,7 @@ SINGLE_JOB_PARAMS: tuple[Param, ...] = (
     Param("uuid", "uuid", "", "str", "accepted (unused, as in MATLAB)"),
     Param("maxTrialNum", "max_trial_num", 3, "num", "sbatch tries in this call"),
     Param("unitWaitTime", "unit_wait_time", 30, "num", "accepted (unused, as in MATLAB)"),
-    Param("maxJobNum", "max_job_num", math.inf, "num", "accepted (unused, as in MATLAB)"),
+    Param("maxJobNum", "max_job_num", math.inf, "num", "accepted; the callers keep to the file's"),
     Param("taskBatchNum", "task_batch_num", 1, "num", "accepted (unused, as in MATLAB)"),
     Param(
         "PythonLaunchStr",
@@ -312,7 +313,10 @@ _EXIT_REGISTERED = [False]
 def reset() -> None:
     """forget this process's single jobs: the Slurm check, the kinds, the folders and pools
     (MATLAB: clear generic_single_job_submit_wrapper task_runner_run single_job_pools)"""
+    from petakit5d.jobs.config import forget_said
+
     _SESSION.reset()
+    forget_said()
     forget_accepted()
     pools = sys.modules.get("petakit5d.jobs.pools")
     if pools is not None:
@@ -770,6 +774,9 @@ def submit_single_job(
     caller_computes : the caller runs the tasks left itself, one after another (it calls with
                    last_file for them)
 
+    config_file '' means none here: the functions that call this look up the environment's
+    (``jobs.config.default_config_file``).
+
     A job that Slurm refuses for a reason that can't pass by itself (``jobs.refusals``) is tried
     three times over a minute (calls in between submit nothing), then at the other places of
     SlurmAlternatives. Then, with caller_computes or if Slurm took such jobs before, it is asked
@@ -792,6 +799,8 @@ def submit_single_job(
         raise ValueError(f"language must be 'python' or 'bash', not {s['language']!r}")
     rec = task_record(task, lang)
     key = _task_key(rec)
+
+    from petakit5d.jobs.config import warn_no_config
 
     mc_last = bool(s["master_compute"]) and bool(s["last_file"])
     log_dir = s["job_log_dir"] or DEFAULT_JOB_LOG_DIR
@@ -975,6 +984,7 @@ def submit_single_job(
             *split_options(time_option),
             f"--wrap={wrap}",
         ]
+        warn_no_config(s)
         print(shlex.join(argv))
         r = _slurm().sbatch(argv)
         if r.result.output:
@@ -1069,7 +1079,8 @@ def report_not_made(
     ends: str, results: Sequence[str], job_error_fname: str | None, *, jobs: bool = True
 ) -> None:
     """at the end of a call: the results that are not there (those of files given up), and, for a
-    call with jobs, where the errors of failed jobs are"""
+    call with jobs, where the errors of failed jobs are; printed, and as a warning
+    (``warn_not_made``)"""
     from petakit5d.core.paths import fileparts
     from petakit5d.jobs.files import batch_file_exist
 
@@ -1078,14 +1089,23 @@ def report_not_made(
     if not names:
         return
     more = f" and {len(names) - 20} more" if len(names) > 20 else ""
-    print(
+    line = (
         f"{ends}: {len(names)} result{'s' if len(names) > 1 else ''} not made: "
         f"{', '.join(names[:20])}{more}"
     )
-    if not jobs:
-        return
-    logs = fileparts(job_error_fname or DEFAULT_JOB_ERROR_FNAME)[0]
-    print(f"    The errors of failed jobs are in the job logs (.err): {logs}", flush=True)
+    print(line, flush=True)
+    logs = ""
+    if jobs:
+        logs = fileparts(job_error_fname or DEFAULT_JOB_ERROR_FNAME)[0]
+        print(f"    The errors of failed jobs are in the job logs (.err): {logs}", flush=True)
+    warn_not_made(line, logs)
+
+
+def warn_not_made(line: str, logs: str = "") -> None:
+    """a call that returns without all of its results (MATLAB's only prints, or says nothing):
+    the line it printed as a warning, with the folder of the job logs"""
+    where = f" (the errors of failed jobs are in {logs})" if logs else ""
+    warnings.warn(SingleJobWarning(line + where, "petakit5d:jobs:resultsNotMade"), stacklevel=3)
 
 
 def give_up(error: SlurmSubmitError, what: str) -> None:

@@ -174,11 +174,9 @@ on a cluster, `taskPerVolume` in the result folder's `parameters.json` say which
   96 CPUs are pending or running at once, and never more than the configuration file's `maxJobNum`;
   a call with many datasets may have as many jobs and CPUs as one job per dataset takes. A job goes
   on with the volumes that no job has yet, so 400 volumes take 12 to 14 submissions (a failed job
-  is submitted again). When the first volumes finish, up to one more job for each running one can be
-  submitted before the call sees that those jobs go on; such a job is cancelled while it waits, or
-  converts volumes with the others. In jobs of whole nodes (`wholeNodeJob`) each job converts
-  several volumes at once and gets them in batches: with 24 CPUs, 400 volumes are 15 jobs, 4 at
-  once. With `master_compute` the calling process converts volumes too, if its memory allows.
+  is submitted again). In jobs of whole nodes (`wholeNodeJob`) each job converts several volumes at
+  once and gets them in batches: with 24 CPUs, 400 volumes are 15 jobs, 4 at once. With
+  `master_compute` the calling process converts volumes too, if its memory allows.
 - **More or larger jobs:** `task_per_volume=True` takes `cpus_per_task` and the configuration file as
   they are: one job per volume of `cpus_per_task` CPUs (24 by default: 40 volumes ask for 960
   CPUs), as many at once as `maxJobNum` allows.

@@ -272,6 +272,8 @@ class _NoRunners:
     keep(indices, retry) -> bool      before a batch is submitted again: True while runners
                                       of other jobs hold its tasks
     master_tasks(indices) -> list     the tasks of its batch the master runs itself
+    take(indices) -> bool | None      the master takes all of them, if no runner has one, without
+                                      a look at Slurm; None: there are no claims to take them by
     held(indices) -> list             those that runners of other jobs may still run
     close()                           at the end
     """
@@ -287,6 +289,9 @@ class _NoRunners:
 
     def master_tasks(self, indices: Sequence[int]) -> list[int]:
         return list(indices)
+
+    def take(self, indices: Sequence[int]) -> bool | None:
+        return None
 
     def held(self, indices: Sequence[int]) -> list[int]:
         return []
@@ -416,6 +421,7 @@ class _ClusterLoop:
         if not check.parse_cluster:
             s["parse_cluster"] = False
             return framework.run_local(call)
+        self._warn_options()
 
         self.shape = job_shape(s, n)
         # (the places shape their jobs from the CPUs asked for, as MATLAB's do)
@@ -470,6 +476,8 @@ class _ClusterLoop:
         self.job_seen = [-math.inf] * n
         # whether squeue answered in this round (a job counts as pending from its submission on)
         self.answered = False
+        # the batches whose jobs the last query found pending
+        self.seen_pending: set[int] = set()
         # the tasks without tries left that a runner of another job has
         self.taken: set[int] = set()
         self.task_ids = [((i // self.bs) + 1) % ARRAY_ID_MODULUS for i in range(n)]
@@ -490,6 +498,20 @@ class _ClusterLoop:
                     self._cancel_all()
                 self.runners.close()
         return self.done
+
+    def _warn_options(self) -> None:
+        # jobs that go out without the options they need
+        from petakit5d.jobs.config import warn_no_config, warn_no_gpu
+
+        s = self.s
+        if s.get("gpu_job", False):
+            options = {
+                "SlurmParam": s.get("slurm_param", ""),
+                "SlurmConstraint": s.get("slurm_constraint", ""),
+                "SlurmAlternatives": s.get("slurm_alternatives"),
+            }
+            warn_no_gpu(s.get("config_file", ""), options)
+        warn_no_config(s)
 
     def _runners(self) -> Any:
         s = self.s
@@ -538,6 +560,7 @@ class _ClusterLoop:
             if self.loop_counter > 0 and query:
                 self._look_at_outputs([i for i in range(n) if not self.done[i]])
             self._round()
+            self._go_on()
             if self.refused and not self.master_compute:
                 self._stop_if_only_refused()
 
@@ -656,6 +679,9 @@ class _ClusterLoop:
                 self.job_ts[i] = self.timestamp
             undone_now = [i for i in range(n) if not self.done[i]]
         self.pending_flag = any(self.cur[i] == PENDING for i in undone_now)
+        self.seen_pending = {
+            i // self.bs + 1 for i in undone_now if self.answered and self.cur[i] == PENDING
+        }
         self.qts = _clock()
         if indices is None:
             if self.pending_flag:
@@ -711,6 +737,7 @@ class _ClusterLoop:
 
     def _round(self) -> None:
         n, call = self.n, self.call
+        self.master_ran = False
         lastp = self._last_waiting_batch()
         fsnames = [""] * n
         active = None
@@ -836,6 +863,48 @@ class _ClusterLoop:
                     if all(self.done[x] for x in fs):
                         continue
                 self._master_run(b, fs, names)
+
+    def _go_on(self) -> None:
+        """after the master's batch of a round, until the next query is due: the master goes on
+        with the next waiting batches (MATLAB's pauses first: one batch a round, however short its
+        tasks). Only those that the round could give it as well: from the last one backwards, a
+        batch without a job yet (held back by maxJobNum), or whose job the last query found
+        pending, which is cancelled if it still is. That query is up to queryInterval old: a job
+        that started since keeps running, and the claims of the task runners say who has the tasks
+        (without them, as in slot mode, the master waits for the next round)."""
+        if not self.master_ran or self.shape.slot_mode:
+            return
+        for b in range(self.nb, 0, -1):
+            if _clock() - self.qts > self.query_interval:
+                return
+            fs = self._batch(b)
+            f = fs[-1]
+            new = self.job_ids[f] < 0 and self.trials[f] == 0
+            if (
+                b in self.unknown
+                or not (new or b in self.seen_pending)
+                or self.cur[f] >= RUNNING
+                or self.trials[f] >= self.max_trial
+                or any(self.done[x] or not self.in_exist[x] for x in fs)
+                or any(os.path.exists(self.call.outputs[x]) for x in fs)
+            ):
+                continue
+            took = self.runners.take(list(fs))
+            if took is None:
+                return
+            if not took:
+                continue
+            if self.cur[f] == PENDING:
+                key = f"{self.job_ids[f]}_{self.task_ids[f]}"
+                self.slurm.run(["scancel", "--state=PENDING", key])
+                for x in fs:
+                    self.trials[x] -= 1
+                    self.cur[x] = self.prev[x] = GONE
+            names = [fileparts(self.call.outputs[x])[1] for x in fs]
+            self._run_batch(list(fs), fs, names)
+            for x in fs:
+                # (this process made it: no look at the folder)
+                self.done[x] = self.out_exist[x] = os.path.exists(self.call.outputs[x])
 
     def _active_counter(self) -> _ActiveJobs:
         return _ActiveJobs(self)
@@ -1170,10 +1239,18 @@ class _ClusterLoop:
             t0 = time.perf_counter()
             slots.run_batch(self.folder, b, n_slots, tries=tries, gpu=bool(gpus))
             self.t1 = time.perf_counter() - t0
+            self._master_did(fs, indices)
         else:
-            self.t1 = framework.run_batch_in_process(
-                self.call, indices, [names[x - fs[0]] for x in indices], mode="master"
-            )
+            self._run_batch(indices, fs, names)
+
+    def _run_batch(self, indices: list[int], fs: range, names: list[str]) -> None:
+        self.t1 = framework.run_batch_in_process(
+            self.call, indices, [names[x - fs[0]] for x in indices], mode="master"
+        )
+        self._master_did(fs, indices)
+
+    def _master_did(self, fs: range, indices: list[int]) -> None:
+        self.master_ran = True
         for x in fs:
             self.trials[x] += 1
             self.job_seen[x] = -math.inf

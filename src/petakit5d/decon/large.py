@@ -1096,6 +1096,7 @@ def decon_large_in_place(
     from petakit5d.decon.rl_file import _mkdir_group
     from petakit5d.io import create_zarr, get_image_size, get_zarr_info
     from petakit5d.jobs import framework, writers
+    from petakit5d.jobs.config import gpu_config
     from petakit5d.jobs.publish import keep_other_result, publish_result
     from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
@@ -1179,13 +1180,13 @@ def decon_large_in_place(
         block = _size3(block_size, "block_size")
         in_boxes, out_boxes = in_place_batches(im_size, batch_size, block, border)
         zeros = block_mem = None
+        rule = {"method": str(rl_method).lower(), "fft_padding": fft_padding}
         if fill != "none":
             # (what the zeros are, decided once for the file)
             zeros = edges.file_zeros(frame, t, fill, bg).zeros
             if zeros == "none":
                 fill = "none"
             else:
-                rule = {"method": str(rl_method).lower(), "fft_padding": fft_padding}
                 in_boxes, out_boxes = filled_batches(
                     im_size, batch_size, block, border, edge_fill=fill, **rule
                 )
@@ -1195,6 +1196,11 @@ def decon_large_in_place(
                 block_mem = edges.batch_memory(
                     in_boxes, dtype=get_zarr_info(frame).dtype, reach=reach, gpu=gpu_job, **rule
                 )
+        if block_mem is None and not gpu_job:
+            # (MATLAB's CPU jobs ask for the memory of their CPUs, whatever a batch needs; DC10)
+            block_mem = edges.batch_memory(
+                in_boxes, dtype=get_zarr_info(frame).dtype, reach=None, gpu=False, **rule
+            )
         file_shapes = batch_shapes(in_boxes)
 
         n_chunks = math.prod(math.ceil(s / b) for s, b in zip(im_size, block, strict=True))
@@ -1290,7 +1296,9 @@ def decon_large_in_place(
         inputs = [frame] * num_tasks
         done: list[bool] = []
         if not parse_parfor:
-            cfg = gpu_config_file if gpu_job else config_file
+            cfg = config_file
+            if gpu_job:
+                cfg = gpu_config(gpu_config_file, config_file) if parse_cluster else gpu_config_file
             # (a marker of this volume's job before, which has ended, isn't waited for; without
             # such a job it is of one that Slurm started at the same moment)
             marker = {"unit_wait_time": 0} if again is False else {}
@@ -1328,7 +1336,6 @@ def decon_large_in_place(
         if not all(done):
             message = "The decon of some chunks are missing!"
             if parse_cluster and not parse_parfor:
-                cfg = gpu_config_file if gpu_job else config_file
                 message += " " + job_logs_text(data_path, job_log_dir, cfg, gpu_job)
             raise DeconLargeError(message)
         call.refuse_missing(inputs, outputs, decon_fullpath)

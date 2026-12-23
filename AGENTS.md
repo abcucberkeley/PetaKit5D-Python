@@ -101,7 +101,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
   `use_gpu=True` (the default) runs on the CPU, with no warning, when no GPU is usable.
 - Large-file deskew/rotation: `gpu_job=True` (default False), uint16, linear; otherwise, or with no usable
   GPU, on the CPU, same voxels (`docs/guide/gpu_io.md`).
-- The GPU deconvolution reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which
+- The GPU deconvolution reads and writes via GPU memory, zarr only with nvCOMP, which
   the extra installs on Linux x86-64 (`docs/guide/gpu_io.md`, "Getting nvCOMP").
 - Under `auto`, which zarr chunks hold GPU-compressed bytes can vary run to run (`read`, `off`: never); voxels never do.
 - The extra pins cuFFT, which can conflict with PyTorch's CUDA wheels (`docs/release.md`, "The GPU extra").
@@ -123,7 +123,8 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
   tile preparation may still start a pool of local processes; `local_worker_num=1` keeps them in this one.
 - **`automatic_processing` waits for new files by default** (`streaming=True`): it ends once none has come for 10
   minutes (`max_modify_time`; more for a slower acquisition). For data that are complete pass `streaming=False`.
-- A cluster's settings: a configuration file (`config_file`; GPU jobs `gpu_config_file`): `docs/guide/cluster.md`.
+- A cluster's settings: configuration files (`config_file`, `gpu_config_file`; else those of `PETAKIT5D_CONFIG_FILE`
+  and `PETAKIT5D_GPU_CONFIG_FILE`): `docs/guide/cluster.md`.
 
 ### Limits and pitfalls
 

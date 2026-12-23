@@ -351,6 +351,23 @@ def test_show_nodes_and_update(fake_slurm):  # noqa: F811
 
 
 @posix_only
+def test_accounting_takes_this_runs_record_of_a_job_number(tmp_path, monkeypatch):
+    """the cluster's job numbers have started over: sacct has an older job with the number too"""
+    log = tmp_path / "sacct.log"
+    sacct = tmp_path / "sacct"
+    sacct.write_text(
+        f"#!/bin/sh\necho \"$*\" >> '{log}'\n"
+        "echo 'RUNNING|55|2026-12-23T10:00:00'\necho 'COMPLETED|55|2022-03-01T08:00:00'\n"
+    )
+    sacct.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{tmp_path}{os.pathsep}{os.environ['PATH']}")
+    since = time.mktime(time.strptime("2026-12-23T09:59:30", "%Y-%m-%dT%H:%M:%S"))
+    assert Slurm().accounting([55], ["State"], since=since) == [{"State": "RUNNING"}]
+    assert Slurm().accounting_state(55, since=since) == "RUNNING"
+    assert all("-S 2026-12-22T09:59:30 " in x for x in log.read_text().splitlines())
+
+
+@posix_only
 def test_queries_that_fail_are_unknown(fake_slurm, tmp_path, monkeypatch):  # noqa: F811
     # (the fake has no sacct, and its scontrol runs the next one on the PATH for other
     # subcommands: here failing ones, so that no real Slurm answers)
@@ -366,8 +383,8 @@ def test_queries_that_fail_are_unknown(fake_slurm, tmp_path, monkeypatch):  # no
         "PATH", f"{fake_slurm.folder}{os.pathsep}{failing}{os.pathsep}{os.environ['PATH']}"
     )
     s = Slurm()
-    assert s.accounting([1, 2]) is None
-    assert s.accounting_state(1) is None
+    assert s.accounting([1, 2], since=time.time()) is None
+    assert s.accounting_state(1, since=time.time()) is None
     assert s.show_config() is None
     assert s.show_job("1_1") is None
 
@@ -451,7 +468,7 @@ def test_real_slurm_answers_queries():
     nodes = s.show_nodes()
     assert nodes and all("NodeName=" in x for x in nodes)
     assert "SLURM_VERSION" in (s.show_config() or "")
-    assert s.accounting(["1"]) is not None
+    assert s.accounting(["1"], since=time.time()) is not None
 
 
 @pytest.mark.cluster

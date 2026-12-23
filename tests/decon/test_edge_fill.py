@@ -467,8 +467,11 @@ def test_the_memory_asked_covers_the_largest_batch(tmp_path, monkeypatch, dtype,
                 p = E.x_pads(v, FP.fft_pads(v, FP.resolve(None, "omw")), border[2])
                 voxels = max(voxels, int(np.prod(FP.padded_shape(v, p))))
             need = E.PROCESS_GB + voxels * bytes_ / 2**30
-            # (without the option nothing changes)
-            assert asked == [pytest.approx(need)] * 2 + [None] * 2
+            # (without the option: a CPU block's memory of the usual batches, parity row DC10)
+            boxes, _ = L.in_place_batches(LONG, (64, 64, 128), (16, 32, 32), border)
+            kw = {"dtype": {"uint16": dtype}.get(dtype, "double"), "method": "omw", "gpu": False}
+            plain = None if gpu else pytest.approx(E.batch_memory(boxes, reach=None, **kw))
+            assert asked == [pytest.approx(need)] * 2 + [plain] * 2
 
             for method in ("inplace", "inmemory"):
                 s = {
@@ -489,6 +492,18 @@ def test_the_memory_asked_covers_the_largest_batch(tmp_path, monkeypatch, dtype,
                     assert c == usual
                 else:
                     assert c["mem"] >= max(need, usual["mem"]) and c["cpus"] == usual["cpus"]
+
+
+def test_the_memory_of_a_usual_default_batch():
+    """parity row DC10: of the measured peaks (docs/parity/decon.md) none is above it, and a default
+    OMW batch fits 2 CPUs of 20.9 GB"""
+    for method, shape, peak in (
+        ("omw", (1054, 1054, 1068), 32.9), ("omw", (1108, 1108, 1108), 31.5),
+        ("simplified", (1054, 1054, 1068), 35.5),
+    ):  # fmt: skip
+        kw = {"dtype": "uint16", "method": method, "reach": None, "gpu": False}
+        got = E.batch_memory([[0, 0, 0, *shape]], **kw)
+        assert peak < got < 1.25 * peak and got < 2 * 20.9
 
 
 @pytest.mark.parametrize("dtype", ["logical", "uint8", "uint16", "single", "double"])

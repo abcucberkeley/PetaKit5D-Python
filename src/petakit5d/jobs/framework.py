@@ -422,6 +422,11 @@ def run_tasks(
     settings = {p.python: given[p.python] for p in RUN_TASKS_PARAMS}
     inputs, outputs, task_list = _as_lists(input_paths, output_paths, tasks)
     _check_types(settings)
+    if parse_cluster and cluster_type == "slurm" and not (config_file or slurm_param):
+        # (neither a config file nor Slurm options: the environment's file)
+        from petakit5d.jobs.config import default_config_file, gpu_config
+
+        settings["config_file"] = gpu_config("", "") if gpu_job else default_config_file()
     if settings["config_file"]:
         settings = apply_config(settings, settings["config_file"])
         _check_types(settings)
@@ -452,6 +457,22 @@ def run_tasks(
                 f"{shared}), so the master computes none of them."
             )
             settings["master_compute"] = False
+    # (a caller outside Slurm's jobs, say on a login node: MATLAB's default computes there too)
+    if (
+        settings["parse_cluster"]
+        and settings["master_compute"]
+        and settings["cluster_type"] == "slurm"
+        and not os.environ.get("SLURM_JOB_ID")
+    ):
+        from petakit5d.core.threads import available_cpus
+
+        n_cpus = f"{available_cpus()} CPU{'s' * (available_cpus() > 1)}"
+        print(
+            f"This process computes the one task itself, on {n_cpus}, and submits no job "
+            "(master_compute=False submits it)."
+            if call.n == 1
+            else f"This process computes tasks too, on {n_cpus} (master_compute=False: only jobs)."
+        )
     # one task with master compute runs here
     if call.n == 1 and settings["master_compute"]:
         settings["parse_cluster"] = False

@@ -586,6 +586,9 @@ class NoRunners:
     def master_tasks(self, indices: Sequence[int]) -> list[int]:
         return list(indices)
 
+    def take(self, indices: Sequence[int]) -> bool | None:
+        return None
+
     def held(self, indices: Sequence[int]) -> list[int]:
         return []
 
@@ -707,6 +710,20 @@ class ClusterRunners:
                 out.append(i)
         return out
 
+    def take(self, indices: Sequence[int]) -> bool | None:
+        """whether the master claims all of these tasks (none if another process has one of them);
+        only by the claims themselves, without a look at Slurm or the folders (None: no claims)"""
+        if self.store is None:
+            return None
+        mine: list[int] = []
+        for i in indices:
+            if not self.store.claim(i, self.me):
+                for x in mine:
+                    self.store.give_back(x, self.me)
+                return False
+            mine.append(i)
+        return True
+
     def held(self, indices: Sequence[int]) -> list[int]:
         """those of ``indices`` (tasks not done) that live runners of other jobs have (also while
         Slurm doesn't answer)"""
@@ -811,10 +828,16 @@ class ClusterRunners:
         return out
 
     def _at_job_limit(self) -> bool:
-        """while jobs' runners take other batches' tasks, the loop doesn't count those jobs
-        (their batches are done): the call's jobs in the queue (and those submitted this round)
-        must stay below maxJobNum"""
-        if not math.isfinite(self.max_job) or not any(n.startswith("s") for n in self.names()):
+        """whether the call has maxJobNum jobs in the queue (with those submitted this round), each
+        as long as Slurm has it. The loop counts a job until its batch is done, but the job may go
+        on with other batches' tasks then, and its mark that it does can come after this round's
+        look at the marks. Asked only when a batch is to be submitted: one ``squeue --me`` a round
+        (none where every batch may have a job, until a runner takes other batches' tasks)"""
+        if not math.isfinite(self.max_job):
+            return False
+        if self.max_job >= -(-self.call.n // self.bs) and not any(
+            n.startswith("s") for n in self.names()
+        ):
             return False
         jobs = self._call_jobs()
         if jobs is None:

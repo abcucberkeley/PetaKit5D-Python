@@ -153,6 +153,11 @@ class Cluster(threading.Thread):
         self.most_jobs = 0  # the most jobs in the queue, ending ones too
         self.twice = False  # whether an array index had two jobs in the queue
         self.over = threading.Event()
+        # (as Slurm: a job is in the queue when sbatch returns, not at this thread's next look)
+        stub, last = fake.folder / "sbatch", 'echo "Submitted batch job $n"'
+        text = stub.read_text()
+        assert text.count(last) == 1
+        stub.write_text(text.replace(last, f'echo PD > "$D/state/${{n}}_${{arr}}"\n{last}'))
 
     def key(self, k: int) -> str:
         return f"{1000 + k}_{re.search(r'--array=([0-9]+)', self.lines[k]).group(1)}"

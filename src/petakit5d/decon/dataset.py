@@ -990,6 +990,14 @@ def decon_dataset(
         check = check_slurm_cluster(last_path, job_log_dir)
         parse_cluster = bool(check.parse_cluster)
         job_log_fname, job_error_fname = check.job_log_fname, check.job_log_error_fname
+    if parse_cluster:
+        from petakit5d.jobs.config import default_config_file, gpu_config, warn_no_gpu
+
+        # (without config files the environment's; before the parameters' record they are as given)
+        if gpu_job:
+            gpu_config_file = gpu_config(gpu_config_file, config_file)
+            warn_no_gpu(gpu_config_file)
+        config_file = config_file or default_config_file()
 
     decon_name = result_dir_name or "matlab_decon"
     decon_paths = []
@@ -1228,6 +1236,42 @@ def _size3(size: Sequence[int]) -> tuple[int, ...]:
     return s[:3]
 
 
+class _NextFiles:
+    """The files that go on in one ``decon_file`` call of a local GPU run (``file.NEXT_FILES``), so
+    that each is read during the decon of the one before (a call per file never does): those of
+    ``waiting`` with the first one's settings and size, up to AUTO_BATCH_MAX in all. Each is taken
+    (``take``: its ``.tmp`` marker) only when the one before it starts, so that another process
+    that does the same dataset still gets its share."""
+
+    def __init__(self, first: dict[str, Any], waiting: list[dict[str, Any]], take: Any) -> None:
+        self.waiting, self.take = waiting, take
+        self.key = first["key"]
+        self.taken = [first]
+        self.started = 0
+
+    def _coming(self) -> list[dict[str, Any]]:
+        return [c for c in self.waiting if c["key"] == self.key]
+
+    def starts(self, fn: str) -> None:
+        # (its marker's age counts from here, as a file's that has a call of its own)
+        self.started += 1
+        if self.started > 1:
+            _touch(self.taken[self.started - 1]["tmp_marker"])
+
+    def next(self) -> str | None:
+        if len(self.taken) >= AUTO_BATCH_MAX:
+            return None
+        for c in self._coming():
+            self.waiting.remove(c)
+            if self.take(c):
+                self.taken.append(c)
+                return c["frame"]
+        return None
+
+    def left(self) -> int:
+        return min(AUTO_BATCH_MAX - len(self.taken), len(self._coming()))
+
+
 class _Loop:
     """XR_decon_data_wrapper's rounds over the files"""
 
@@ -1254,7 +1298,7 @@ class _Loop:
         self.psf_shapes: dict[str, tuple[int, ...]] = {}  # (the borders' PSFs)
         self.gpu: dict[str, Any] | None = None  # the GPU jobs' settings, if volumes may be direct
         self.direct: dict[int, bool] = {}
-        self.held = False  # volumes wait for a place under the GPU config file's maxJobNum
+        self.held = False  # files wait for a place under their config file's maxJobNum
 
     def tries(self, f: int) -> float:
         """the most jobs of a file; for a volume with direct GPU jobs as many as its controllers
@@ -1325,8 +1369,11 @@ class _Loop:
             and ((auto_batch and s["gpu_job"]) or (not auto_batch and batch_num > 1))
         )
         out_ext = ".zarr" if s["save_zarr"] else ".tif"
+        # (locally on the GPU: files in one piece one after another in one call)
+        in_runs = not self.cluster and s["gpu_job"] and not s["large_file"]
 
         while not self.settled():
+            runs: list[dict[str, Any]] = []
             cands: list[dict[str, Any]] = []
             listings = [_listing(p) for p in s["decon_paths"]] if self.cluster else []
             awaited: list[str] = []
@@ -1430,6 +1477,10 @@ class _Loop:
 
                 direct = self._is_direct(s, f, frame)
                 func_str = self._func_str(s, f, frame, decon_path, erode_mask, save_mask, direct)
+                if in_runs and not save_mask:
+                    # (a file whose mask others wait for runs alone, before them)
+                    runs.append(self._run_of(f, frame, func_str, result, tmp_marker))
+                    continue
                 if os.path.exists(tmp_marker) or self.cluster:
                     if self.cluster:
                         if in_place:
@@ -1473,6 +1524,8 @@ class _Loop:
                     if not self._lacks_mask(s, f):
                         self.mask_only.discard(f)
 
+            self._run_files(s, runs)
+
             for fd, files in lost.items():
                 mask_fn = s["mask_paths"][fd]
                 if not F.overdue(self.mask_lost, fd) or F.batch_file_exist([mask_fn])[0]:
@@ -1505,7 +1558,7 @@ class _Loop:
                 ]
                 groups = [results] + [[m] for m in sorted(set(awaited))]
                 if self.held:
-                    # (on as soon as one of the running volumes is done)
+                    # (on as soon as one of the running files is done)
                     groups += [[r] for i, r in zip(coming, results, strict=True) if self.active[i]]
                 F.wait_for_files(groups, wait)
             if n_done < sum(self.done):
@@ -1517,7 +1570,7 @@ class _Loop:
                 )
         if all(self.done):
             print(f"All output files ({self.n} / {self.n}) are finished!\n", flush=True)
-        elif self.cluster:
+        else:
             from petakit5d.jobs.single import report_not_made
 
             left = [i for i in range(self.n) if not self.done[i]]
@@ -1525,7 +1578,65 @@ class _Loop:
                 f"{s['decon_paths'][s['fd_inds'][i]]}/{fileparts(s['fnames'][i])[1]}{out_ext}"
                 for i in left
             ]
-            report_not_made("The deconvolution ends", results, s["job_error_fname"])
+            report_not_made(
+                "The deconvolution ends", results, s["job_error_fname"], jobs=self.cluster
+            )
+
+    # -- local GPU runs ----------------------------------------------------------------------
+    @staticmethod
+    def _run_of(f: int, frame: str, func_str: str, result: str, tmp_marker: str) -> dict[str, Any]:
+        from petakit5d.io import get_image_size
+
+        try:
+            size: Any = tuple(int(v) for v in get_image_size(frame))
+        except Exception:  # noqa: BLE001 (a file that can't be read: alone, and its decon says why)
+            size = f
+        # (the same settings: the function string after the file, as for the jobs' batches)
+        key = (func_str[len(f"{FRAME_NAME}('{frame}'") :], size)
+        return {"f": f, "frame": frame, "func_str": func_str, "result": result,
+                "tmp_marker": tmp_marker, "key": key}  # fmt: skip
+
+    def _run_files(self, s: dict[str, Any], waiting: list[dict[str, Any]]) -> None:
+        """the files of a local GPU round (``_run_of``), as many in one ``decon_file`` call as go
+        together (``_NextFiles``)"""
+        from petakit5d.decon.file import NEXT_FILES
+        from petakit5d.jobs import files as F
+        from petakit5d.jobs.tasks import run_record, task_record
+
+        def take(c: dict[str, Any]) -> bool:
+            # (as the round: another process may have made it, or started it, since)
+            if _exist(c["result"]) or not _exist(c["frame"]):
+                return False
+            marker = c["tmp_marker"]
+            if os.path.exists(marker):
+                if F.marker_age_minutes(marker, s["unit_wait_time"]) < s["unit_wait_time"]:
+                    return False
+            _touch(marker)
+            return True
+
+        while waiting:
+            first = waiting.pop(0)
+            if not take(first):
+                continue
+            run = _NextFiles(first, waiting, take)
+            token = NEXT_FILES.set(run)
+            t0 = time.perf_counter()
+            try:
+                run_record(task_record(frame_task(first["func_str"]), "python"))
+            finally:
+                NEXT_FILES.reset(token)
+                n = max(1, run.started)
+                for c in run.taken[:n]:
+                    self.trials[c["f"]] += 1
+                    if _exist(c["result"]):
+                        self.done[c["f"]] = True
+                        if os.path.isfile(c["tmp_marker"]):
+                            _delete(c["tmp_marker"])
+                # (taken for a decon that didn't start: a file too large for one piece, or an error)
+                for c in reversed(run.taken[n:]):
+                    _delete(c["tmp_marker"])
+                    waiting.insert(0, c)
+            print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.\n", flush=True)
 
     def _is_direct(self, s, f, frame) -> bool:
         """whether an in-place volume is one GPU task, which its own job then computes as a GPU job
@@ -1735,19 +1846,27 @@ class _Loop:
 
     def _filled_batch_memory(self, s, frame, size) -> float | None:
         """GB the largest batch of a large file needs with ``edge_fill`` (whose batches can be
-        larger than the usual ones, parity row DC5); None without it, or not on the cluster"""
+        larger than the usual ones, parity row DC5) and of an in-place CPU decon's jobs in any case
+        (as their coordinator asks, ``decon.large``); None otherwise, or not on the cluster"""
         from petakit5d.decon import edges
-        from petakit5d.decon.large import border_size, filled_batches
+        from petakit5d.decon.large import border_size, filled_batches, in_place_batches
         from petakit5d.io import get_image_dtype
 
         fill = edges.resolve(s["edge_fill"])
-        if not (self.cluster and s["large_file"]) or fill == "none":
+        usual = fill == "none"
+        if not (self.cluster and s["large_file"]):
+            return None
+        if usual and (s["gpu_job"] or not s["in_place"]):
             return None
         border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
         rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
         block = s["block_size"] if s["in_place"] else None
+        dtype = get_image_dtype(frame)
+        if usual:
+            boxes, _ = in_place_batches(size, s["batch_size"], block, border)
+            return edges.batch_memory(boxes, dtype=dtype, reach=None, gpu=False, **rule)
         boxes, _ = filled_batches(size, s["batch_size"], block, border, edge_fill=fill, **rule)
-        dtype, reach = get_image_dtype(frame), edges.border_reach(fill, border)
+        reach = edges.border_reach(fill, border)
         return edges.batch_memory(boxes, dtype=dtype, reach=reach, gpu=s["gpu_job"], **rule)
 
     def _filled_file_memory(self, s, frame, size) -> float:
@@ -1823,17 +1942,21 @@ class _Loop:
             else {}
         )
 
+        # at most a config file's maxJobNum of the files' jobs with it at once, those that have a
+        # job first (the block jobs of a volume's job are counted in its own process: they never
+        # wait for a place that volumes have)
+        from petakit5d.jobs.config import job_limit
+
+        most = {cfg: job_limit(cfg) for cfg in {c["config_file"] for c in cands}}
+        n_jobs = dict.fromkeys(most, 0)
+        self.held = False
+        if min(most.values()) < math.inf:
+            cands = sorted(cands, key=lambda c: self.job_ids[c["f"]] <= 0)
+
         if not batch_files:
-            # (direct GPU jobs: at most the GPU config file's maxJobNum at once, those that have a
-            # job first)
-            most = self.gpu["max_job_num"] if self.gpu else math.inf
-            if most < math.inf:
-                cands = sorted(cands, key=lambda c: self.job_ids[c["f"]] <= 0)
-            n_direct = 0
-            self.held = False
             for c in cands:
-                f = c["f"]
-                if c["direct"] and self.job_ids[f] <= 0 and n_direct >= max(1, most):
+                f, cfg = c["f"], c["config_file"]
+                if self.job_ids[f] <= 0 and n_jobs[cfg] >= most[cfg]:
                     self.held = True
                     continue
                 known = states.get((self.job_ids[f], self.job_task_ids[f]))
@@ -1871,7 +1994,7 @@ class _Loop:
                 self.job_task_ids[f] = c["task_id"]
                 self.trials[f] += submit_status
                 self.active[f] = submit_status > 0 or job_status >= 0
-                n_direct += c["direct"] and self.active[f]
+                n_jobs[cfg] += self.active[f] and not self.done[f]
             return
 
         # files of several per job: those whose job is pending or running wait for it
@@ -1882,6 +2005,8 @@ class _Loop:
                 j[0] > 0
                 and single.check_single_job_status(j[0], j[1], known_status=states.get(j)) >= 0
             )
+        cfg = cands[0]["config_file"]  # (one for all: files of several per job have no blocks)
+        n_jobs[cfg] = sum(live.values())
         subs = []
         for c in cands:
             f = c["f"]
@@ -1922,6 +2047,9 @@ class _Loop:
         for p in range(n_groups):
             pos = [i for i, q in enumerate(param_inds) if q == p]
             for b in range(math.ceil(len(pos) / batch_num)):
+                if n_jobs[cfg] >= most[cfg]:
+                    self.held = True
+                    break
                 bpos = pos[b * batch_num : (b + 1) * batch_num]
                 bfs = [subs[i] for i in bpos]
                 func_str = bfs[0]["func_str"]
@@ -1943,6 +2071,7 @@ class _Loop:
                     for c in bfs:
                         self._give_up(c["f"], f"{c['out_path']}/{c['out_name']}", err)
                     continue
+                n_jobs[cfg] += submit_status
                 for c in bfs:
                     self.job_ids[c["f"]] = job_id
                     self.job_task_ids[c["f"]] = first["task_id"]

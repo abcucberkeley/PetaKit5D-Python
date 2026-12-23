@@ -10,7 +10,9 @@ as Slurm jobs), into ``<data>/DS/`` and ``<data>/DSR/``:
   first channel pattern the path contains) and ``crop``;
 - large zarr files (``large_file``): ``deskew_rotate_zarr`` tasks, each running its blocks as
   tasks of their own (the combined path only, zarr results, sample scan only), with the file's
-  z flip, on a GPU with ``gpu_job`` (Python only, off by default; the same results).
+  z flip, on a GPU with ``gpu_job`` (Python only, off by default; the same results). Zarr files
+  with ``save_zarr`` that need more memory in one piece than the largest job, or without jobs
+  than this process has, are done so too (``_too_large``; parity row DR1).
 
 The files are listed as the pipeline lists them (``pipeline.filenames``: by listing each folder,
 not one file at a time). Existing results are skipped by the tasks; ``overwrite`` removes the
@@ -63,6 +65,49 @@ class DeskewRotateDatasetError(RuntimeError):
     def __init__(self, message: str, identifier: str = ""):
         super().__init__(message)
         self.identifier = identifier
+
+
+class DeskewRotateDatasetWarning(UserWarning):
+    """A warning of the port here; ``identifier`` names it."""
+
+    def __init__(self, message: str, identifier: str):
+        super().__init__(message)
+        self.identifier = identifier
+
+
+def _too_large(fn: str, mem: float, cluster: bool, config_file: str, as_large: bool) -> bool:
+    """Whether the files are done in blocks, as with ``large_file``, since the largest one, ``fn``,
+    needs more memory in one piece (``mem`` GB) than its job can get (maxCPUNum x memPerCPU of the
+    config file), or without jobs than this process has. ``as_large``: whether the call's files and
+    options allow it. One line says so, or a warning that the file doesn't fit."""
+    if cluster:
+        from petakit5d.jobs.config import cluster_config_value
+
+        cpus = float(cluster_config_value(config_file, "maxCPUNum", 24))
+        most = cpus * float(cluster_config_value(config_file, "memPerCPU", 20.9))
+        where = f"the largest job gets {most:.4g} GB (maxCPUNum x memPerCPU of the config file)"
+    else:
+        from petakit5d.jobs.local import _system_memory
+
+        most = _system_memory()
+        where = f"this process has {most:.4g} GB"
+    if not mem > most:  # (NaN: unknown)
+        return False
+    text = f"{fn} needs about {mem:.4g} GB to be deskewed and rotated in one piece, and {where}"
+    if as_large:
+        print(f"{text}: the files are done in blocks, as with large_file=True.", flush=True)
+        return True
+    import warnings
+
+    warnings.warn(
+        DeskewRotateDatasetWarning(
+            f"{text}: it may run out of memory. Zarr files are done in blocks with large_file=True "
+            "and save_zarr=True (tiff files: tiff_to_zarr_dataset converts them).",
+            "petakit5d:deskew_rotate:needsMoreMemory",
+        ),
+        stacklevel=3,
+    )
+    return False
 
 
 def _logical(x: Any) -> bool:
@@ -376,7 +421,12 @@ def deskew_rotate_dataset(
     from petakit5d.core.ids import get_uuid
     from petakit5d.deskew_rotate.file import deskew_rotate_file
     from petakit5d.deskew_rotate.memory import estimate_deskew_rotate_memory
-    from petakit5d.deskew_rotate.zarr import _OBJECTIVE, _in_parts, deskew_rotate_zarr
+    from petakit5d.deskew_rotate.zarr import (
+        _OBJECTIVE,
+        NOT_ZARR,
+        _in_parts,
+        deskew_rotate_zarr,
+    )
     from petakit5d.io import get_image_dtype, get_image_size, get_zarr_info
     from petakit5d.jobs import framework
     from petakit5d.jobs.coordinator import coordinator_computes, coordinator_nice
@@ -394,12 +444,15 @@ def deskew_rotate_dataset(
     save_16bit, save_mip = _logical(save_16bit), _logical(save_mip)
     gpu_job = _logical(gpu_job)
     zero_kw = {"save_zero_chunks": True} if _logical(save_zero_chunks) else {}
-    if gpu_job and not large_file:
-        print("gpu_job is for large files (large_file): the CPU deskews and rotates.", flush=True)
     if not uuid:
         uuid = get_uuid()
     if parse_cluster:
         parse_cluster = bool(check_slurm_cluster(paths[-1], job_log_dir).parse_cluster)
+    if parse_cluster:
+        from petakit5d.jobs.config import default_config_file, gpu_config
+
+        gpu_config_file = gpu_config(gpu_config_file, config_file) if gpu_job else gpu_config_file
+        config_file = config_file or default_config_file()
 
     if objective_scan:
         deskew = False
@@ -458,6 +511,11 @@ def deskew_rotate_dataset(
         zarr_file,
     )
     n_files = len(names.fnames)
+    if large_file:
+        # (before any job is sent for them)
+        for fname, fd in zip(names.fnames, names.fd_inds, strict=True):
+            if not fname.endswith(".zarr"):
+                raise DeskewRotateDatasetError(NOT_ZARR.format(f"{paths[int(fd)]}{fname}"))
     if not objective_scan and not _logical(z_stage_scan):
         for d, first in enumerate(names.ftp_inds):
             if first >= 0:
@@ -473,6 +531,62 @@ def deskew_rotate_dataset(
     box = None if _empty(input_bbox) else tuple(_ints(input_bbox))
     rs_task = _through_mat2str(resample_factor)
     block = tuple(_ints(block_size))
+    one_piece = 0.0
+    if n_files and not large_file:
+        # the arrays of the largest input (with all its partial files), plus the process
+        fmax = int(np.argmax(np.asarray(names.data_sizes, dtype=np.float64)))
+        folder = paths[int(names.fd_inds[fmax])]
+        fns = [f"{folder}{names.fnames[fmax]}"]
+        if bool(names.partialvols[fmax]):
+            fns = [f"{folder}{x}" for x in names.gfnames[fmax]]
+        sizes = [tuple(int(v) for v in get_image_size(p)) for p in fns]
+        read_size = (sum(s[0] for s in sizes), sizes[0][1], sizes[0][2])
+        preprocess = (
+            _logical(ff_correction)
+            or _logical(bk_removal)
+            or bool(np.any(names.flip_zstack))
+            or input_axis_order != "zyx"
+        )
+        one_piece = estimate_deskew_rotate_memory(
+            read_size if box is None else _box_size(box),
+            px,
+            dz,
+            skew_angle=skew_angle,
+            objective_scan=objective_scan,
+            z_stage_scan=_logical(z_stage_scan),
+            dsr_combined=dsr_combined,
+            rotate=rotate,
+            save_16bit=save_16bit,
+            interp_method=interp_method,
+            resample_factor=resample_factor,
+            read_size=read_size,
+            partial_file=len(fns) > 1,
+            preprocess=preprocess,
+            output_axis_order=output_axis_order,
+            save_zarr=save_zarr,
+            block_size=block,
+            data_type=get_image_dtype(fns[0]),
+        )[0]
+        # (what the way of large files does: the rest stays in one piece)
+        as_large = (
+            save_zarr
+            and dsr_combined
+            and rotate
+            and not (objective_scan or _logical(z_stage_scan))
+            and not (_logical(ff_correction) or _logical(bk_removal))
+            and input_axis_order == output_axis_order == "zyx"
+            and _logical(save_3d_stack)
+            and not any(os.fspath(m) for m in mask_fullpaths)
+            and all(x.endswith(".zarr") for x in names.fnames)
+            and not any(names.partialvols)
+        )
+        large_file = _too_large(fns[0], one_piece, bool(parse_cluster), config_file, as_large)
+    if gpu_job and not large_file:
+        print("gpu_job is for large files (large_file): the CPU deskews and rotates.", flush=True)
+    if gpu_job and large_file and parse_cluster:
+        from petakit5d.jobs.config import warn_no_gpu
+
+        warn_no_gpu(gpu_config_file)
     inputs: list[str] = []
     outputs: list[str] = []
     tasks: list[Any] = []
@@ -607,40 +721,7 @@ def deskew_rotate_dataset(
             read_block_size=get_zarr_info(inputs[0]).block_size,
         )
     else:
-        # the arrays of the largest input (with all its partial files), plus the process
-        fmax = int(np.argmax(np.asarray(names.data_sizes, dtype=np.float64)))
-        fns = [inputs[fmax]]
-        if bool(names.partialvols[fmax]):
-            fns = [f"{paths[int(names.fd_inds[fmax])]}{x}" for x in names.gfnames[fmax]]
-        sizes = [tuple(int(v) for v in get_image_size(p)) for p in fns]
-        read_size = (sum(s[0] for s in sizes), sizes[0][1], sizes[0][2])
-        dsz = read_size if box is None else _box_size(box)
-        preprocess = (
-            _logical(ff_correction)
-            or _logical(bk_removal)
-            or bool(np.any(names.flip_zstack))
-            or input_axis_order != "zyx"
-        )
-        mem_allocate = estimate_deskew_rotate_memory(
-            dsz,
-            px,
-            dz,
-            skew_angle=skew_angle,
-            objective_scan=objective_scan,
-            z_stage_scan=_logical(z_stage_scan),
-            dsr_combined=dsr_combined,
-            rotate=rotate,
-            save_16bit=save_16bit,
-            interp_method=interp_method,
-            resample_factor=resample_factor,
-            read_size=read_size,
-            partial_file=len(fns) > 1,
-            preprocess=preprocess,
-            output_axis_order=output_axis_order,
-            save_zarr=save_zarr,
-            block_size=block,
-            data_type=get_image_dtype(fns[0]),
-        )[0]
+        mem_allocate = one_piece
         cpus = _first(cpus_per_task)
 
     # three rounds of tries, each with twice the resources; the files that run in this process

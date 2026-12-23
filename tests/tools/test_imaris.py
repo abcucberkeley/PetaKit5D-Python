@@ -2871,11 +2871,11 @@ def test_a_script_of_one_large_job_becomes_few_jobs_and_the_same_file(
         jobs.end()
     print("\n".join(p.read_text() for p in sorted(tmp_path.glob("job_*.txt"))))
     assert all("--cpus-per-task=8 " in x for x in jobs.lines[:3])
-    # 3 at once, and once one more for each of the 2 that run: when a job's own volume is done and
-    # it has not marked yet that it goes on with others, the call counts its place as free
-    assert jobs.most <= 3 + 2
-    # (and a killed job is replaced, and its volume converted again)
-    assert len(jobs.lines) <= 3 + 2 + (0 if kill is None else 2)
+    # never more than 3 at once: a job counts until it leaves the queue, also while it goes on with
+    # other jobs' volumes
+    assert jobs.most <= 3
+    # (a killed job is replaced, and its volume converted again)
+    assert len(jobs.lines) <= 3 + (0 if kill is None else 2)
     assert way_taken(path) is True
     got = Path(path) / "imaris" / f"{first_name()}.ims"
     assert ims_bytes(got) == ims_bytes(convert(path, "zarr", result_dir_name="one"))

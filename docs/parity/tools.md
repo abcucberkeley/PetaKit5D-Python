@@ -211,6 +211,21 @@ detection without `parseCluster` (whose default is true) and its analysis withou
 2026-12-23 by this function have wrong lateral axes, widths and OTFs; `psf_analysis_dataset` called
 by itself was right.
 
+## Deskew and rotation of files too large for one job (`deskew_rotate.dataset`, DR1)
+
+A file in one piece asks for the memory of `estimate_deskew_rotate_memory`. A stitched volume can need
+more than a job may have; the framework then cuts the request to `maxCPUNum` x `memPerCPU`, as
+MATLAB does, and every try is killed. `large_file=True` does such zarr files in blocks. With
+`save_zarr=True` the port does it by itself where the largest file doesn't fit, or without jobs where
+it doesn't fit the machine (or the container, or the Slurm job, that it runs in), and prints the
+estimate, the limit and the choice in one line. The decision is made once for the call, from the
+largest file, so that the files of one call are done in one way.
+
+Everything else stays in one piece, with a warning before the first job goes out: `large_file`
+gives zarr results only, and takes no tiff file, separate deskew and rotation, rotation left out,
+objective or z-stage scan, flat field, background or mask, other axis order or partial file. An option
+given in the call is never changed: `large_file=True` is as before.
+
 ## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 
 The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.4.0 or newer since

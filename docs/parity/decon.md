@@ -872,6 +872,24 @@ warn again.
 Tests, in `tests/decon/test_dataset.py`: the restart in cluster and in local mode, which masks are
 kept, and two processes that start together.
 
+## The memory of the in-place decon's CPU jobs (DC10)
+
+MATLAB's block jobs ask for `cpusPerTask` CPUs and their memory. On a cluster with 20.9 GB a CPU the
+default 2 CPUs hold a default batch; with 4 GB a CPU they don't, and each job is killed. The port
+asks for what the largest batch of the file needs (`edges.batch_memory`; with `edge_fill` it did
+already, DC5). Peaks of a block task (24-core CPU node, 5 CPUs, one batch, 2 iterations, `uint16`
+result), beyond the process's 1 GB:
+
+| method, data | batch (z, y, x) | peak (GB) | bytes per voxel of the FFTs |
+|---|---|---|---|
+| omw, uint16 | 1054 x 1054 x 1068 | 28.3 | 23.2 |
+| omw, uint16 | 1108 x 1108 x 1108 | 31.5 | 23.3 |
+| omw, single | 1054 x 1054 x 1068 | 32.9 | 27.2 |
+| simplified, uint16 | 1054 x 1054 x 1068 | 33.3 | 29.2 |
+| simplified, single | 1054 x 1054 x 1068 | 35.5 | 31.2 |
+
+GPU blocks ask as before.
+
 ## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
 
 **What MATLAB does.** XR_decon_data_wrapper, XR_RLdeconFrame3D, RLdecon_large_in_memory,
