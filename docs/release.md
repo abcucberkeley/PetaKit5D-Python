@@ -33,6 +33,15 @@ package moved into this repository. What waits for a decision of the user is mar
   extra", below). The lock file has cpp-tiff 1.9.1 since 2026-12-10, beside cpp-zarr 1.9.0: a
   release of fixes with 1.9.0's libgomp and Python API, none of which the port needs, so the
   floor stays 1.9.0 (checklist item 1).
+- **SciPy 2.0:** `scipy>=1.13` has no upper bound, so on Python 3.12 and newer pip takes 2.0 once
+  it is out (2.0 does not support 3.11). On 2.0.0rc1 with NumPy 2.6.0rc1 (2026-12-22, Linux,
+  Python 3.12, no GPU) the suite passed but for 25 tests: 24 that turn the `DeprecationWarning` of
+  `read_mat` into an error, and the one that asks for a release in `lsq.SCIPY_CHECKED`; until 2.0
+  is added there, small shift assignments run on SciPy's own objects, with the same results,
+  slower. SciPy 2.0 deprecates its sparse matrix classes (`csr_matrix` and its kin; removed in 2.2
+  at the earliest). The package uses the sparse arrays, but for `read_mat`, whose documented type
+  for a sparse variable is `csc_matrix`: reading one gives a `DeprecationWarning` there, which
+  Python hides by default.
 
 ## Wheels
 

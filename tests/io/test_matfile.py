@@ -1621,3 +1621,23 @@ if __name__ == "__main__":
     if ns.forbid_file:
         pats = [x for x in Path(ns.forbid_file).read_text().splitlines() if x.strip()]
     refresh_committed(re.compile("|".join(pats), re.I) if pats else None)
+
+
+@pytest.mark.parametrize("fmt", ["bsr", "coo", "csc", "csr", "dia", "dok", "lil"])
+@pytest.mark.parametrize("shape", [(3, 4), (0, 4)])
+def test_every_sparse_format_is_written_as_the_same_sparse_variable(tmp_path, fmt, shape):
+    """a DOK array is a dict too, which would make it a struct"""
+    import scipy.sparse as sp
+
+    from petakit5d.io.matfile import read_mat, write_mat
+
+    a = np.zeros(shape)
+    if a.size:
+        a[0, 1], a[2, 3] = 2.5, -1
+    write_mat(tmp_path / "a.mat", {"x": sp.csc_array(a).asformat(fmt)})
+    write_mat(tmp_path / "b.mat", {"x": sp.csc_array(a)})
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore", DeprecationWarning)  # (read_mat's class, on SciPy 2.0)
+        x, y = (read_mat(tmp_path / f)["x"] for f in ("a.mat", "b.mat"))
+    assert type(x) is type(y) and x.shape == shape
+    np.testing.assert_array_equal(x.toarray(), a)

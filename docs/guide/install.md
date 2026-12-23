@@ -35,7 +35,7 @@ While only the release candidates of 1.0.0 are out, `pip install petakit5d` take
 candidate in a fresh environment (over an older one, add `-U`); `pip install "petakit5d>=1.0.0rc3"`
 asks for this one or a newer version, also where an older one is installed. Leave out `--pre`: it
 lets pip take pre-releases of every package it installs, the dependencies too, such as NumPy's and
-SciPy's candidates, which the package is not tested with.
+SciPy's candidates, which the package's releases are not tested with.
 
 The [optional extras](#optional-extras) go in brackets after the name, quoted so that the shell
 does not expand them: `pip install "petakit5d[figures,n5]"`.

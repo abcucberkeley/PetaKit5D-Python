@@ -279,7 +279,7 @@ class _System:
             if mats[i] is None or mats[i].shape[1] != n:
                 if mats[i] is not None and mats[i].shape[0]:
                     raise LsqlinError(f"{name} must have {n} columns")
-                mats[i] = _Lean.empty("csr", (0, n)) if lean else sp.csr_matrix((0, n))
+                mats[i] = _Lean.empty("csr", (0, n)) if lean else sp.csr_array((0, n))
         if lean:
             mats = [M if isinstance(M, _Lean) else _as_lean(M) for M in mats]
         else:
@@ -486,8 +486,6 @@ def free_group_offsets(placed, gid, d_shift, d_shift_pre, overlap) -> np.ndarray
     ``d_shift``), without bounds. Of each set of free groups linked by pairs and without a pair to
     a placed group, the first keeps offset 0. ``gid``: the 0-based group of each tile;
     ``overlap``: the tiles' overlap matrix."""
-    import scipy.sparse as sp
-
     placed = np.asarray(placed, bool).reshape(-1)
     gid = np.asarray(gid, np.int64).reshape(-1)
     d_shift = np.asarray(d_shift, np.float64)
@@ -510,9 +508,11 @@ def free_group_offsets(placed, gid, d_shift, d_shift_pre, overlap) -> np.ndarray
     known[pl] = d_shift[pl]
     r0 = known[q] - known[p]
     rq, rp = np.nonzero(cq >= 0)[0], np.nonzero(cp >= 0)[0]
-    G = sp.csr_matrix(
-        (np.r_[np.ones(rq.size), -np.ones(rp.size)], (np.r_[rq, rp], np.r_[cq[rq], cp[rp]])),
-        shape=(p.size, k),
+    G = _csr_of(
+        np.r_[np.ones(rq.size), -np.ones(rp.size)],
+        np.r_[rq, rp],
+        np.r_[cq[rq], cp[rp]],
+        (p.size, k),
     )
     # sets of free groups linked by pairs; those with a pair to a placed group are held by it, the
     # others keep their first group at offset 0
@@ -583,12 +583,11 @@ class _Problem:
         self.L = _null(M)  # lineality basis, orthonormal
         self.N = _null(np.vstack([self.C.toarray(), self.Aeq.toarray()]))
         # groups: variables that some lineality vector moves (connected through L's support)
-        import scipy.sparse as sp
         from scipy.sparse.csgraph import connected_components
 
         vi, ci = np.nonzero(np.abs(self.L) > 1e-12)
         nn = self.n + self.L.shape[1]
-        G = sp.csr_matrix((np.ones(vi.size), (vi, self.n + ci)), shape=(nn, nn))
+        G = _csr_of(np.ones(vi.size), vi, self.n + ci, (nn, nn))
         _, lab = connected_components(G, directed=False)
         lab = lab[: self.n]
         # the variables no lineality direction moves form one group
@@ -622,22 +621,22 @@ def _csr(M, n, name):
     import scipy.sparse as sp
 
     if M is None:
-        return sp.csr_matrix((0, 0 if n is None else n))
+        return sp.csr_array((0, 0 if n is None else n))
     if not sp.issparse(M) and np.size(M) == 0:
         # an empty matrix keeps its columns; MATLAB's [] (0 x 0) takes n
         shape = np.shape(M)
         cols = shape[1] if len(shape) == 2 and shape[1] else (0 if n is None else n)
         rows = shape[0] if len(shape) == 2 else 0
-        return sp.csr_matrix((rows, cols))
+        return sp.csr_array((rows, cols))
     if sp.issparse(M):
-        M = sp.csr_matrix(M, dtype=np.float64)
+        M = sp.csr_array(M, dtype=np.float64)
     else:
         M = np.asarray(M, dtype=np.float64)
         if M.ndim == 1:
             M = M[None, :]
         if M.ndim != 2:
             raise LsqlinError(f"{name} must be a matrix")
-        M = sp.csr_matrix(M)
+        M = sp.csr_array(M)
     if n is not None and M.shape[1] != n:
         ident = {
             "A": "optimlib:lsqlin:CAndA",
@@ -647,6 +646,15 @@ def _csr(M, n, name):
     M.sum_duplicates()
     M.eliminate_zeros()
     return M
+
+
+def _csr_of(vals, rows, cols, shape):
+    """a CSR array of the entries (rows, cols, vals), with 32-bit indices where they fit (SciPy's
+    arrays keep the indices' type; its matrix classes, deprecated in 2.0, took the smallest)"""
+    import scipy.sparse as sp
+
+    t = np.int32 if max(*shape, len(vals)) < 2**31 else np.int64
+    return sp.csr_array((vals, (rows.astype(t), cols.astype(t))), shape=shape)
 
 
 def _ready(M):
@@ -713,10 +721,9 @@ def _labels(n, ends):
     e = ends[ends[:, 0] >= 0]
     if n <= SMALL:
         return _components(n, e)
-    import scipy.sparse as sp
     from scipy.sparse.csgraph import connected_components
 
-    G = sp.csr_matrix((np.ones(len(e)), (e[:, 0], e[:, 1])), shape=(n, n))
+    G = _csr_of(np.ones(len(e)), e[:, 0], e[:, 1], (n, n))
     _, lab = connected_components(G, directed=False)
     # renumber by first occurrence
     first = np.full(lab.max() + 1, n)
@@ -924,9 +931,9 @@ def _gate_matrices():
         C[i, i], C[i, i + 1] = -0.9 - 0.02 * i, 0.9 + 0.03 * i
     D = 0.3 + np.arange(m) * 0.173
     reg = 1e-12 * 3.7
-    Gs, Cs = sp.csr_matrix(G), sp.csr_matrix(C)
+    Gs, Cs = sp.csr_array(G), sp.csr_array(C)
     H, Gt = (Cs.T @ Cs).tocsr(), Gs.T.tocsr()
-    want = (H + Gt @ sp.diags(D) @ Gs + reg * sp.identity(r, format="csr")).tocsr()
+    want = (H + Gt @ sp.diags_array(D) @ Gs + reg * sp.eye_array(r, format="csr")).tocsr()
     LG, LC = _as_lean(Gs), _as_lean(Cs)
     got = _IpmMatrix((LC.T @ LC).tocsr(), LG.T.tocsr(), LG)(D, reg)
     if got is None:
@@ -971,7 +978,7 @@ def _kernels():
 
 class _Lean:
     """A CSR or CSC matrix (``fmt``) that runs SciPy's own sparse kernels on its arrays as SciPy's
-    csr_matrix and csc_matrix run them (the same kernels, operands, formats and order of entries,
+    csr_array and csc_array run them (the same kernels, operands, formats and order of entries,
     and the same in-place sorts), without their objects' construction and checks: every value is
     the same bits as with SciPy's objects. Only the operations this module uses: ``@`` (a vector
     or a matrix), ``.T``, ``tocsr``/``tocsc``, ``+`` of CSR matrices, a scalar times it, ``abs``
@@ -1017,7 +1024,7 @@ class _Lean:
         return self if self.fmt == "csc" else self._converted()
 
     def _converted(self):
-        """csr_matrix.tocsc / csc_matrix.tocsr: csr_tocsc, sorted entries"""
+        """csr_array.tocsc / csc_array.tocsr: csr_tocsc, sorted entries"""
         st = _kernels()
         major, minor = self._major(), self.shape[1] if self.fmt == "csr" else self.shape[0]
         nnz = self.nnz
@@ -1175,29 +1182,29 @@ def _as_lean(M):
 
 
 def _empty(like, shape):
-    """``sp.csr_matrix(shape)`` of ``like``'s kind"""
+    """``sp.csr_array(shape)`` of ``like``'s kind"""
     import scipy.sparse as sp
 
-    return _Lean.empty("csr", shape) if isinstance(like, _Lean) else sp.csr_matrix(shape)
+    return _Lean.empty("csr", shape) if isinstance(like, _Lean) else sp.csr_array(shape)
 
 
 def _identity(n, like, fmt=None):
-    """``sp.identity(n, format=fmt)`` (DIA without ``fmt``); for _Lean the CSR identity, which
+    """``sp.eye_array(n, format=fmt)`` (DIA without ``fmt``); for _Lean the CSR identity, which
     gives the same entries where SciPy converts the DIA one"""
     import scipy.sparse as sp
 
     if isinstance(like, _Lean):
         ip = np.arange(n + 1, dtype=np.int32)
         return _Lean("csr", ip, ip[:-1].copy(), np.ones(n), (n, n))
-    return sp.identity(n, format=fmt)
+    return sp.eye_array(n, format=fmt)
 
 
 def _diags(D, like):
-    """``sp.diags(D)``; for _Lean the CSR matrix SciPy converts it to (zeros left out)"""
+    """``sp.diags_array(D)``; for _Lean the CSR matrix SciPy converts it to (zeros left out)"""
     import scipy.sparse as sp
 
     if not isinstance(like, _Lean):
-        return sp.diags(D)
+        return sp.diags_array(D)
     nz = D != 0
     ip = np.zeros(D.size + 1, np.int32)
     np.add.accumulate(nz, dtype=np.int32, out=ip[1:])
@@ -1205,14 +1212,12 @@ def _diags(D, like):
 
 
 def _group_matrix(n, grp, kg, like):
-    """``sp.csr_matrix((ones, (arange(n), grp)), shape=(n, kg))``: each variable's group"""
-    import scipy.sparse as sp
-
+    """``sp.csr_array((ones, (arange(n), grp)), shape=(n, kg))``: each variable's group"""
     if isinstance(like, _Lean):
         return _Lean(
             "csr", np.arange(n + 1, dtype=np.int32), grp.astype(np.int32), np.ones(n), (n, kg)
         )
-    return sp.csr_matrix((np.ones(n), (np.arange(n), grp)), shape=(n, kg))
+    return _csr_of(np.ones(n), np.arange(n), grp, (n, kg))
 
 
 def _vstack(top, bottom):
@@ -1231,14 +1236,14 @@ def _vstack(top, bottom):
 
 
 def _bmat(blocks):
-    """``sp.bmat(blocks, format="csc")`` of a 2 x 2 list; for _Lean blocks the canonical CSC
+    """``sp.block_array(blocks, format="csc")`` of a 2 x 2 list; for _Lean blocks the canonical CSC
     matrix of their entries, as SciPy's (its entries are copied, sorted, none summed or dropped):
     the rows of each block row side by side (csr_hstack), the block rows one after the other,
     then csr_tocsc, which sorts each column's rows"""
     import scipy.sparse as sp
 
     if not isinstance(blocks[0][0], _Lean):
-        return sp.bmat(blocks, format="csc")
+        return sp.block_array(blocks, format="csc")
     st = _kernels()
     rows = []
     for left, right in blocks:
@@ -1318,7 +1323,7 @@ def _reduction(P):
 
     L = P.L
     Q = _null(L.T) if L.shape[1] else np.eye(P.n)
-    T = sp.csr_matrix(Q)
+    T = sp.csr_array(Q)
     return T, lambda u: Q @ u
 
 
@@ -1370,7 +1375,7 @@ def _lean_splu(K, symmetric):
 
 def _gstrf(n, nnz, data, ind, ptr, symmetric):
     """_splu of the canonical CSC arrays of an n x n matrix: SuperLU's gstrf with what splu passes
-    it, without its checks (or splu itself on a csc_matrix of the arrays, where SciPy has no such
+    it, without its checks (or splu itself on a csc_array of the arrays, where SciPy has no such
     module)"""
     import scipy.sparse as sp
 
@@ -1387,7 +1392,7 @@ def _gstrf(n, nnz, data, ind, ptr, symmetric):
             if _SLU[0] is None:  # pragma: no cover
                 import scipy.sparse.linalg as sla
 
-                return sla.splu(sp.csc_matrix((data, ind, ptr), shape=(n, n)), options=dict(o))
+                return sla.splu(sp.csc_array((data, ind, ptr), shape=(n, n)), options=dict(o))
             return _SLU[0].gstrf(
                 n, nnz, data, ind, ptr, csc_construct_func=sp.csc_array, ilu=False, options=dict(o)
             )
@@ -1523,11 +1528,11 @@ def _amax(v):
 
 
 class _IpmMatrix:
-    """``(H + Gt @ sp.diags(D) @ G + reg * I).tocsr()`` of _Lean matrices for the iterations of one
-    interior-point solve, as SciPy computes it: ``Gt @ sp.diags(D)`` has Gt's entries times D, each
-    row's in reverse order (csr_matmat lists a row's columns last touched first), then SciPy's
-    kernels (csr_matmat, csr_plus_csr twice). None where an entry of ``Gt @ sp.diags(D)`` would
-    be 0 (SciPy leaves it out: the caller's operations then)."""
+    """``(H + Gt @ diags(D) @ G + reg * I).tocsr()`` of _Lean matrices (diags: sp.diags_array) for
+    the iterations of one interior-point solve, as SciPy computes it: ``Gt @ diags(D)`` has Gt's
+    entries times D, each row's in reverse order (csr_matmat lists a row's columns last touched
+    first), then SciPy's kernels (csr_matmat, csr_plus_csr twice). None where an entry of
+    ``Gt @ diags(D)`` would be 0 (SciPy leaves it out: the caller's operations then)."""
 
     def __init__(self, H, Gt, G):
         ip = Gt.indptr

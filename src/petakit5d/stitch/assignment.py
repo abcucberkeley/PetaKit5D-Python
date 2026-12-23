@@ -178,7 +178,7 @@ def _differences(ci, cj, n: int, values=None):
         np.cumsum(np.where(keep, 2, 0), out=indptr[1:])
         indices = np.column_stack([lo, hi])[keep].ravel().astype(idx)
         data = np.column_stack([at_lo, -at_lo])[keep].ravel()
-    return sp.csr_matrix((data, indices, indptr), shape=(m, n))
+    return sp.csr_array((data, indices, indptr), shape=(m, n))
 
 
 def _bounds_matrix(ni, nj, n: int):

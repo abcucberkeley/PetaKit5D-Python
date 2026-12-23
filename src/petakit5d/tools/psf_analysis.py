@@ -692,7 +692,7 @@ def _hot256():
 def _direct_index(x: np.ndarray) -> np.ndarray:
     """the colormap rows (0-based) of ``image(256 .* x)``"""
     with np.errstate(invalid="ignore"):
-        k = np.fix(256 * np.asarray(x, dtype=np.float64))
+        k = np.trunc(256 * np.asarray(x, dtype=np.float64))
     return np.clip(np.nan_to_num(k, nan=1), 1, 256) - 1
 
 

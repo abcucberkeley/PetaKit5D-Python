@@ -815,3 +815,19 @@ def test_a_time_window_alone_names_the_windows():
         del d[path[-1]]
         with pytest.raises(TrackSettingsNotPortedError, match="lack"):
             track_detections(movie_pdt(), s)
+
+
+def test_the_solver_gets_32_bit_indices(monkeypatch):
+    """SciPy 1.13's matching takes 32-bit indices only, and a sparse array keeps the type it is
+    given (CI has no job on the oldest SciPy)"""
+    import scipy.sparse.csgraph as cg
+
+    from petakit5d.detection.tracking.lap import solve_assignment
+
+    real, seen = cg.min_weight_full_bipartite_matching, []
+    monkeypatch.setattr(
+        cg, "min_weight_full_bipartite_matching", lambda m: seen.append(m.indices.dtype) or real(m)
+    )
+    i, j = np.array([0, 0, 1], np.int64), np.array([0, 1, 0], np.int64)
+    assert solve_assignment(i, j, np.ones(3), 2).tolist() == [1, 0]
+    assert seen == [np.int32]

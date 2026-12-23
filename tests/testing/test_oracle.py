@@ -150,7 +150,7 @@ def py_make_values():
         {"b": 1, "a": [2, 3]},
         None,
         {"alpha": 5, "name": "x"},
-        sps.csc_matrix((np.array([1.5, -2.0]), (np.array([0, 2]), np.array([1, 1]))), shape=(3, 4)),
+        sps.csc_array((np.array([1.5, -2.0]), (np.array([0, 2]), np.array([1, 1]))), shape=(3, 4)),
         [{"a": 1, "b": None}, {"a": "two", "b": [3]}],
         np.array([np.iinfo(np.int64).min, np.iinfo(np.int64).max, -1], np.int64),
         np.array([MATLAB_NAN, -0.0, np.inf, -np.inf, 1e-310, MATLAB_NAN]),

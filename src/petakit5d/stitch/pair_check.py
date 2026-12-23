@@ -72,7 +72,8 @@ def _components(i: np.ndarray, j: np.ndarray, n: int) -> np.ndarray:
     import scipy.sparse as sp
     from scipy.sparse.csgraph import connected_components
 
-    g = sp.coo_matrix((np.ones(i.size), (i, j)), shape=(n, n))
+    ij = np.asarray(i).astype(np.int32), np.asarray(j).astype(np.int32)  # (tiles: they fit)
+    g = sp.coo_array((np.ones(i.size), ij), shape=(n, n))
     return connected_components(g, directed=False)[1]
 
 
