@@ -11,7 +11,8 @@ The steps, in MATLAB's order:
    ``stitch.tiles.process_zarr_tile`` tasks (without the cluster on a local pool: the frame's
    ``local_worker_num`` when given, 1 one tile at a time, else, and for the stitching
    wrapper's own number (``local_worker_num_tiles`` false), ``io.convert.local_workers``'s
-   default);
+   default); zarr tiles whose processing works voxel by voxel are read where they are instead
+   and processed on the way (``stitch.tile_source``; ``save_processed_tiles``, parity row ST9);
 3. **geometry** (S03's ``geometry.prepare_layout``): coordinates in stitching space, overlaps;
 4. **registration and assignment** of a primary channel (S05's ``assignment.shift_assignment``,
    whose registration tasks are S04's) into ``xcorr/<name>.mat``, or that file if it exists; a
@@ -304,6 +305,8 @@ _INCOMPLETE = "petakit5d:stitch:blockInfoIncomplete"
 _PBI_MISSING = "petakit5d:stitch:perBlockInfoMissing"
 _OTHER_COPY = "petakit5d:stitch:otherCopyFailed"
 _MAPS_MISSING = "petakit5d:stitch:distanceMapsMissing"
+_COPIES_NEEDED = "petakit5d:stitch:copiesNeeded"
+_TILE_CHANGED = "petakit5d:stitch:tileChanged"
 
 
 def _batch_text(batch_size: Sequence[int], bsz: Sequence[int]) -> str:
@@ -656,19 +659,26 @@ def _write_pixel_info(result_root: str, name: str) -> None:
         group_writable(path)
 
 
+# batches of 512^3 per cluster job where the blending also processes the tiles
+PROCESSING_BATCHES = 10
+
+
 def blend_task_size(
     num_batches: float,
     batch_size: Sequence[float],
     parse_cluster: bool,
     local_worker_num: float = 1,
+    processes_tiles: bool = False,
 ) -> int:
     """The number of batches per blending task: 20 of 512^3 per cluster job (inversely
     proportional to the batch volume, at least 1, and enough for at most 5,000 jobs, within
-    ``round(50 * ratio)``); locally all batches, at most 500 of 512^3, and about 4 tasks per
-    local worker."""
+    ``round(50 * ratio)``), and ``PROCESSING_BATCHES`` where the tasks also process the tiles
+    (``processes_tiles``: no copies, parity row ST9), so that the processing, a job a tile with
+    copies, is spread over more jobs; locally all batches, at most 500 of 512^3, and about 4
+    tasks per local worker."""
     ratio = max(0.1, 512.0**3 / math.prod(float(v) for v in batch_size))
     if parse_cluster:
-        ts = max(1.0, _mround(20 * ratio))
+        ts = max(1.0, _mround((PROCESSING_BATCHES if processes_tiles else 20) * ratio))
         ts = max(ts, min(_mround(50 * ratio), math.ceil(num_batches / 5000)))
     else:
         ts = min(num_batches, _mround(500 * ratio))
@@ -713,6 +723,192 @@ def _process_tiles(input_fullpaths: Sequence[str], **kw: Any) -> None:
 # ---------------------------------------------------------------------------------------------
 # the frame
 # ---------------------------------------------------------------------------------------------
+
+
+def _tile_sources(
+    save_processed_tiles: bool | None,
+    paths: Sequence[str],
+    copies: Sequence[str],
+    why_copies: str,
+    **settings: Any,
+) -> list[Any] | None:
+    """the tiles ``paths`` as they are read without a processed copy (``stitch.tile_source``;
+    ``settings``: the tile preparation's), or None for the ``copies``: those asked for, those
+    all there already, and those that the stitching or the processing needs (``why_copies``: what
+    is known of that, '' for nothing). One line says which"""
+    from petakit5d.stitch import tile_source as TS
+    from petakit5d.stitch.tiles import tile_settings
+
+    if _empty(save_processed_tiles):
+        save_processed_tiles = None
+    elif save_processed_tiles:
+        return None
+    folder = os.path.basename(os.path.dirname(copies[0]))
+    if save_processed_tiles is None and not why_copies and all(_isdir(c) for c in copies):
+        _print(
+            f"The processed tiles in {folder}/ are used: every tile has one "
+            f"(saveProcessedTiles=false reads the raw tiles instead)."
+        )
+        return None
+    try:
+        if why_copies:
+            raise TS.CopiesNeeded(why_copies)
+        each = tile_settings(paths, **settings)
+        if each is None:
+            raise TS.CopiesNeeded("there is no box and no tile function")
+        sources = TS.tile_sources(paths, each)
+        if save_processed_tiles is None:
+            slow = TS.faster_with_copies(paths[0])
+            if slow:
+                raise TS.CopiesNeeded(slow)
+    except TS.CopiesNeeded as why:
+        if save_processed_tiles is not None:
+            raise StitchVolumeError(
+                f"saveProcessedTiles is false, but this stitching needs processed copies of its "
+                f"tiles: {why}. Leave the option out (or give true) to have them written.",
+                _COPIES_NEEDED,
+            ) from None
+        _print(f"The processed tiles are written to {folder}/ first: {why}.")
+        return None
+    _print(
+        f"The tiles are processed as they are read, without copies in {folder}/ "
+        f"(saveProcessedTiles=true writes them)."
+    )
+    return sources
+
+
+# in the folder of a volume's registration results: the tiles they were made of, where those were
+# read without a processed copy
+_REGISTERED = "tile_sources.txt"
+
+
+def _keep_registration(
+    xcorr_dir: str, xcorr_final: str, sources: list[Any] | None, copies: Sequence[str]
+) -> None:
+    """Before the tiles are registered: results in ``xcorr/`` that an earlier stitching made of raw
+    tiles that were changed since (``_REGISTERED``) are removed. (A processed copy stays as it was
+    when it was registered, a raw tile may not.) A registration that is not finished also goes when
+    the processing was changed, so that its pairs are of one kind; a finished one is kept then, as
+    with copies. Without that record (copies, MATLAB, an earlier version) everything is kept."""
+    from petakit5d.jobs.publish import remove_at_once
+    from petakit5d.stitch import tile_source as TS
+
+    try:
+        with open(f"{xcorr_dir}/{_REGISTERED}", encoding="utf-8") as f:
+            text = f.read()
+        made = TS.sources_from_text(copies, text)
+    except (OSError, ValueError, KeyError, TypeError):
+        return
+
+    def tile(s: Any) -> tuple:
+        return (s.size, s.start, s.flip, [t[1:] for t in s.stamps[:2]])
+
+    if os.path.exists(xcorr_final):
+        same = sources is None or [tile(s) for s in made] == [tile(s) for s in sources]
+    elif sources is None:
+        same = not TS.changed(made)
+    else:
+        same = text == TS.sources_to_text(sources)
+    if not same:
+        _print(
+            f"The registration results in {xcorr_dir} were made of tiles (or a processing) that "
+            f"were changed since: they are removed, and the tiles are registered again."
+        )
+        # (the finished one first: without the folder's record it would be kept)
+        if os.path.exists(xcorr_final):
+            os.remove(xcorr_final)
+        remove_at_once(xcorr_dir)
+
+
+def _register_raw(xcorr_dir: str, sources: list[Any], register: Callable[[], Any]) -> Any:
+    """``register()`` of tiles read without a processed copy: its results are kept only if no tile
+    was changed or removed meanwhile (the next stitching would take them over)"""
+    from petakit5d.jobs.publish import remove_at_once
+    from petakit5d.stitch import tile_source as TS
+
+    def record() -> None:
+        _mkdir_shared(xcorr_dir)
+        path = f"{xcorr_dir}/{_REGISTERED}"
+        tmp = f"{path}_{secrets.token_hex(4)}"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+            f.write(TS.sources_to_text(sources))
+        os.replace(tmp, path)
+
+    record()
+    shifts = failed = None
+    try:
+        shifts = register()
+    except Exception as err:
+        failed = err
+    what = TS.changed(sources)
+    if what:
+        remove_at_once(xcorr_dir)
+        # (a job that still runs can leave a result there: the record is for the next stitching,
+        # which then removes it)
+        record()
+        raise StitchVolumeError(
+            f"{what} while the tiles were registered: they have to stay as they are until the "
+            f"stitching is done. The registration is not kept; stitch this volume again.",
+            _TILE_CHANGED,
+        ) from failed
+    if failed is not None:
+        raise failed
+    return shifts
+
+
+def _task_reads(
+    canvas_boxes: Any, tile_boxes: Any, valid: Any, nv_size: Sequence[int],
+    batch_size: Sequence[int], border_size: Sequence[int], task_size: int,
+) -> list[list[list[tuple[int, list[int]]]]]:  # fmt: skip
+    """per blending task and batch the ``(tile, box)`` it reads (the per-block information's
+    ``tile_box``), from the tiles' boxes in the volume and in themselves
+    (``geometry.tile_canvas_boxes``)"""
+    sub = [-(-a // b) for a, b in zip(nv_size, batch_size, strict=True)]
+    n = math.prod(sub)
+    out: list[list[list[tuple[int, list[int]]]]] = [
+        [[] for _ in range(min(task_size, n - t))] for t in range(0, n, task_size)
+    ]
+    for tile, (cb, tb, ok) in enumerate(zip(canvas_boxes, tile_boxes, valid, strict=True)):
+        if not ok:
+            continue
+        parts = []
+        for q in range(3):
+            lo, hi, size, edge = int(cb[q]), int(cb[q + 3]), batch_size[q], border_size[q]
+            rows = []
+            for k in range(lo // size, min((hi - 1) // size + 1, sub[q])):
+                a = max(lo, k * size - edge * (k != 0))
+                b = min(hi, (k + 1) * size + edge * (k != sub[q] - 1))
+                rows.append((k, a - lo + int(tb[q]), b - lo + int(tb[q])))
+            parts.append(rows)
+        for z, z0, z1 in parts[0]:
+            for y, y0, y1 in parts[1]:
+                for x, x0, x1 in parts[2]:
+                    b = z * sub[1] * sub[2] + x * sub[1] + y
+                    out[b // task_size][b % task_size].append((tile, [z0, y0, x0, z1, y1, x1]))
+    return out
+
+
+def _tile_memory_ask(
+    need: float, mem: float, cpus: int, parse_cluster: bool, config_file: str, workers: float
+) -> float:
+    """the GB a blending task asks for beside ``mem`` to keep parts of its tiles in memory:
+    ``need``, or half of it and so on, so that the task gets no more CPUs, the master computes the
+    same tasks and the local pool has as many workers as without"""
+    from petakit5d.jobs.config import cluster_config_value
+    from petakit5d.jobs.coordinator import master_task_fits
+    from petakit5d.jobs.local import pool_worker_num
+
+    per_cpu = float(cluster_config_value(config_file, "memPerCPU", 20.9))
+    most = float(cluster_config_value(config_file, "maxCPUNum", 24))
+
+    def shape(m: float) -> tuple:
+        if not parse_cluster:
+            return (pool_worker_num(workers, m),)
+        return max(cpus, math.ceil(m / per_cpu)), master_task_fits(m, cpus, per_cpu, most, 1)
+
+    while shape(mem + need) != shape(mem):
+        need = need / 2 if need > 0.01 else 0.0
+    return need
 
 
 def _bbox_rows_in(v: Any) -> Any:
@@ -1072,6 +1268,14 @@ def _process_fun_rows(process_fun_path: Any) -> list[list[str]] | None:
         "default; the stitching wrapper's own number).",
         python_only=True,
     ),
+    Param(
+        "saveProcessedTiles",
+        "@(x) isempty(x) || islogical(x)",
+        "Zarr tiles that need processing: true writes a processed copy of each (MATLAB's "
+        "zarr_processed), false processes them as they are read, empty chooses the second where "
+        "it can and is as fast; the same result.",
+        python_only=True,
+    ),
     task="S08",
 )
 @_one_job
@@ -1157,6 +1361,7 @@ def stitch_volume(
     local_worker_num: float | None = None,
     debug: bool = False,
     local_worker_num_tiles: bool = True,
+    save_processed_tiles: bool | None = None,
 ) -> None:
     """Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps and files
     are in the module's docstring): the tiles (``tile_fullpaths``, at stage ``coordinates``)
@@ -1165,7 +1370,9 @@ def stitch_volume(
     ``blend_method`` in batches and published as ``result_path`` (by default
     ``<data>/matlab_stitch/<name>.zarr``, the first tile's name without its last 21
     characters), with its z MIP in ``MIPs/`` (``mip_axis``, Python-only: also its y and x MIPs,
-    see ``_blend``). An existing result is kept."""
+    see ``_blend``). An existing result is kept. ``save_processed_tiles`` (Python-only): whether
+    zarr tiles that need processing get a processed copy each first, as in MATLAB, or are processed
+    as they are read (None: that where it can be; ``_tile_sources``); the result is the same."""
     given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
@@ -1353,33 +1560,55 @@ def stitch_volume(
         node_factor = 1
 
     loc_ids = [float(v) for v in tidx_sorted[:, 3]]
-    _process_tiles(
-        input_fullpaths,
-        result_dir_name=zarr_pathstr,
-        zarr_file=zarr_file,
-        loc_ids=loc_ids,
-        block_size=_half(block_size) or [],
-        shard_size=_half(shard_size),
-        flipped_tile=zarr_flipped,
-        resample=stitch_resample,
-        partial_file=partial_file,
-        input_bbox=input_bbox,
-        tile_out_bbox=tile_out_bbox,
-        process_fun_path=fun_rows,
-        parse_cluster=parse_cluster,
-        master_compute=master_compute,
-        big_data=big_stitch_data,
-        mcc_mode=mcc_mode,
-        config_file=config_file,
-        # (the frame's local workers when given, else the preparation's own number)
-        local_worker_num=tile_workers,
-    )
+    prepare = {
+        "loc_ids": loc_ids,
+        "flipped_tile": zarr_flipped,
+        "resample": stitch_resample,
+        "input_bbox": input_bbox,
+        "tile_out_bbox": tile_out_bbox,
+        "process_fun_path": fun_rows,
+    }
+    # the tiles read where they are, processed on the way, instead of from a copy each
+    sources = None
+    if process_tiles:
+        sources = _tile_sources(
+            save_processed_tiles,
+            input_fullpaths,
+            zarr_fullpaths,
+            "tiff tiles are converted to zarr" if not zarr_file
+            else "large files are read by path" if large_file
+            else "separate tiles are written from them" if blend_method.lower() == "separate"
+            else "MIPs of tiles are read by path" if mip_flags is not None
+            else "",
+            **prepare,
+        )  # fmt: skip
+    if sources is None:
+        _process_tiles(
+            input_fullpaths,
+            result_dir_name=zarr_pathstr,
+            zarr_file=zarr_file,
+            block_size=_half(block_size) or [],
+            shard_size=_half(shard_size),
+            partial_file=partial_file,
+            parse_cluster=parse_cluster,
+            master_compute=master_compute,
+            big_data=big_stitch_data,
+            mcc_mode=mcc_mode,
+            config_file=config_file,
+            # (the frame's local workers when given, else the preparation's own number)
+            local_worker_num=tile_workers,
+            **prepare,
+        )
 
     # the processed tiles' sizes (z, y, x)
-    im_sizes = np.asarray(get_image_size_batch(zarr_fullpaths), dtype=np.float64)
+    if sources is None:
+        im_sizes = np.asarray(get_image_size_batch(zarr_fullpaths), dtype=np.float64)
+        dtype = get_image_dtype(zarr_fullpaths[0])
+    else:
+        im_sizes = np.asarray([s.size for s in sources], dtype=np.float64)
+        dtype = sources[0].dtype
     if mip_flags is not None and im_sizes.shape[1] == 2:
         im_sizes = np.column_stack([np.ones(n_f), im_sizes])
-    dtype = get_image_dtype(zarr_fullpaths[0])
     if save_16bit:
         dtype = "uint16"
 
@@ -1467,12 +1696,14 @@ def stitch_volume(
     if xcorr_shift and is_primary_ch:
         xcorr_dir = f"{result_root}/xcorr/{nv_fsname}/"
         xcorr_final = f"{result_root}/xcorr/{nv_fsname}.mat"
+        _keep_registration(xcorr_dir, xcorr_final, sources, zarr_fullpaths)
         if not os.path.exists(xcorr_final):
             from petakit5d.stitch.assignment import shift_assignment
 
             # (a name of this process's own: two jobs of one volume have the same uuid)
             xcorr_tmp = f"{result_root}/xcorr/{nv_fsname}_{uuid}_{secrets.token_hex(4)}.mat"
-            xyz_shift, dxyz_shift = shift_assignment(
+            register = functools.partial(
+                shift_assignment,
                 zarr_fullpaths,
                 xcorr_dir,
                 lay.im_sizes,
@@ -1497,6 +1728,10 @@ def stitch_volume(
                 config_file,
                 int(local_worker_num),
                 pair_check,
+                **({} if sources is None else {"tile_sources": sources}),
+            )
+            xyz_shift, dxyz_shift = (
+                register() if sources is None else _register_raw(xcorr_dir, sources, register)
             )
             write_xcorr_result(xcorr_tmp, xyz_shift, dxyz_shift)
             os.replace(xcorr_tmp, xcorr_final)
@@ -1554,11 +1789,14 @@ def stitch_volume(
 
     from petakit5d.stitch import block as SB
     from petakit5d.stitch import blockinfo as SBI
+    from petakit5d.stitch import tile_source as TS
 
     # a small volume is stitched in this process, if its blocks and distance maps fit it
     if SB.in_process(num_batches, bsz, dtype, blend_method, im_sizes, parse_cluster, config_file):
         parse_cluster = False
-    task_size = blend_task_size(num_batches, bsz, parse_cluster, local_worker_num)
+    task_size = blend_task_size(
+        num_batches, bsz, parse_cluster, local_worker_num, processes_tiles=sources is not None
+    )
     # secondary channels use the per-task block info of the primary channel, so they take its
     # task size, which depends on the mode and the local workers
     if not is_primary_ch and _mat_has(stitch_info_fullpath, "PerBlockInfoFullpaths"):
@@ -1614,6 +1852,7 @@ def stitch_volume(
         parse_cluster=parse_cluster,
         mcc_mode=mcc_mode,
         config_file=config_file,
+        **({} if sources is None else {"tile_sources": TS.sources_to_text(sources)}),
     )
 
     # the temporary stitched zarr next to the final one, named after it: it is published by a
@@ -1624,12 +1863,17 @@ def stitch_volume(
     call = Resumable(
         uuid, "stitch_volume", given,
         ignore=("local_worker_num", "local_worker_num_tiles", "max_file_num_per_folder",
-                "max_trial_num", "mip_axis", "save_mip", "unit_wait_time"),
-        inputs=[(p, s, dtype) for p, s in zip(zarr_fullpaths, im_sizes, strict=True)],
+                "max_trial_num", "mip_axis", "save_mip", "save_processed_tiles", "unit_wait_time"),
+        inputs=[
+            (str(p), s, dtype)
+            for p, s in zip(zarr_fullpaths if sources is None else sources, im_sizes, strict=True)
+        ],
         extra={
             "shifts": pl.int_xyz_shift, "overlaps": pl.overlap_matrix, "pairs": pl.pairs,
             "half_regions": pl.half_regions, "full_regions": pl.full_regions,
             "size": nv_size, "batch_size": bsz, "block_size": blk,
+            # (with the change times of the tiles and of their functions' images)
+            **({} if sources is None else {"tile_sources": TS.sources_to_text(sources)}),
         },
     )  # fmt: skip
     if os.name == "nt" and len(uuid) > 4:
@@ -1698,8 +1942,9 @@ def stitch_volume(
         if is_primary_ch or not use_primary:
             _mkdir_shared(f"{data_path}/{result_dir}/imdist/")
             imdist_fullpaths, imdist_file_idx = compute_tile_distance_transform(
-                block_info_fullname, stitch_path, zarr_fullpaths, **dist_kw
-            )
+                block_info_fullname, stitch_path, zarr_fullpaths, **dist_kw,
+                **({} if sources is None else {"tile_sources": sources}),
+            )  # fmt: skip
     else:
         imdist_fullpaths, imdist_file_idx = [], []
 
@@ -1784,7 +2029,14 @@ def stitch_volume(
         local_worker_num=local_worker_num,
         mip_flags=mip_flags,
         debug=debug,
+        tiles=zarr_fullpaths if sources is None else sources,
+        tile_boxes=G.tile_canvas_boxes(pl.int_xyz_shift, im_sizes, nv_size, data_order, stitch_2d),
     )
+
+
+def _first(paths: Any) -> str:
+    """a task's input, or the first of its inputs"""
+    return paths if isinstance(paths, str) else paths[0]
 
 
 def _blend(**k: Any) -> None:
@@ -1807,6 +2059,7 @@ def _blend_volume(**k: Any) -> None:
     from petakit5d.jobs.publish import publish_result, remove_at_once, remove_path
     from petakit5d.jobs.tasks import Task
     from petakit5d.stitch import block as SB
+    from petakit5d.stitch.tile_source import TileSource, changed
 
     _print("Process blocks for stitched result...")
     nv_fullname, nv_tmp = k["nv_fullname"], k["nv_tmp_fullname"]
@@ -1874,6 +2127,17 @@ def _blend_volume(**k: Any) -> None:
     pool = None if _empty(k["pool_size"]) else _ints(k["pool_size"])
     # the weight degree as MATLAB's task text has it (%d)
     wd = float(through_text(float(k["blend_weight_degree"]), "%d"))
+    # the memory for the parts of the tiles that several batches of a task need, beside the task's
+    byte_num = data_type_to_byte_number(dtype)
+    cpus = 1 * k["node_factor"]
+    mem = math.prod(k["batch_size"]) * byte_num / 1024**3 * 20
+    tiles = k["tiles"]
+    reads = _task_reads(*k["tile_boxes"], nv_size, k["batch_size"], k["border_size"], task_size)
+    kept = max((SB.tile_regions(r, tiles, dtype, math.inf)[1] for r in reads), default=0)
+    ask = _tile_memory_ask(
+        kept / 1024**3, mem, cpus, k["parse_cluster"], k["config_file"], k["local_worker_num"]
+    )
+    mem += ask
     flags, tasks = [], []
     for t in range(num_tasks):
         b0, b1 = t * task_size, min((t + 1) * task_size, num_batches)
@@ -1900,9 +2164,16 @@ def _blend_volume(**k: Any) -> None:
                 weight_degree=wd,
                 save_mip=fuse_mip,
                 **({} if slab_mbs is None else {"mip_batch_size": slab_mbs}),
+                **({"tile_memory": math.ceil(ask * 1024**3)} if ask else {}),
             )
         )
-    inputs = list(k["per_block_info_fullpaths"])
+    inputs: list[Any] = list(k["per_block_info_fullpaths"])
+    if any(isinstance(s, TileSource) for s in tiles):
+        # (the raw tiles a task reads are its inputs too)
+        inputs = [
+            [p, *sorted({str(tiles[i]) for batch in r for i, _ in batch})]
+            for p, r in zip(inputs, reads, strict=True)
+        ]
     outputs = list(flags)
     if k["parse_cluster"]:
         # the tasks with the most block information first
@@ -1911,9 +2182,6 @@ def _blend_volume(**k: Any) -> None:
         outputs = [outputs[i] for i in order]
         tasks = [tasks[i] for i in order]
 
-    byte_num = data_type_to_byte_number(dtype)
-    cpus = 1 * k["node_factor"]
-    mem = math.prod(k["batch_size"]) * byte_num / 1024**3 * 20
     jtl = task_size * (3 / 60)
     common = {
         "final_out_fullpath": nv_fullname,
@@ -1947,11 +2215,23 @@ def _blend_volume(**k: Any) -> None:
                 )
             _print(f"Stitched result {nv_fullname} is finished by another job, skip it!")
             return True
+        what = changed(tiles)
+        if what:
+            if not debug:
+                remove_at_once(nv_tmp)
+                _rmtree(flag_path)
+            raise StitchVolumeError(
+                f"{what} while {nv_fullname} was stitched from the raw tiles: they have to stay "
+                f"as they are until it is done. Nothing is published; stitch this volume again "
+                f"(with saveProcessedTiles=true the stitching needs the raw tiles only until each "
+                f"has a processed copy).",
+                _TILE_CHANGED,
+            )
         have = batch_file_exist(outputs, None, True)
         bad = [i for i, h in enumerate(have) if not h]
         if not after and bad:
             # (the framework's listing: files other nodes just made)
-            there = batch_file_exist([inputs[i] for i in bad], None, True)
+            there = batch_file_exist([_first(inputs[i]) for i in bad], None, True)
             bad = [i for i, t in zip(bad, there, strict=True) if not t]
         if not bad:
             return False
@@ -1960,7 +2240,7 @@ def _blend_volume(**k: Any) -> None:
             _rmtree(flag_path)
         raise StitchVolumeError(
             f"{len(bad)} of the {len(inputs)} blending tasks of {nv_fullname} have no per-block "
-            f"information file, e.g. {inputs[bad[0]]}"
+            f"information file, e.g. {_first(inputs[bad[0]])}"
             f"{' (it was missing while the tasks ran)' if after else ''}: the per-block "
             f"information was probably made again while this volume was stitched (its primary "
             f"channel, or this volume, stitched again at the same time); blended without it, "

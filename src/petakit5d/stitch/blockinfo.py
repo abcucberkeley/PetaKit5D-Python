@@ -342,9 +342,12 @@ def write_block_info(
     block_size: Sequence[int],
     border_size: Sequence[int] | None,
     data_order: str = "z,y,x",
+    tile_sources: str = "",
 ) -> None:
     """the block information file (``save('-v7.3', ...)``) with MATLAB's values; see the
-    module (``int_xyz_shift`` in x, y, z columns, permuted to the tiles' axis order)."""
+    module (``int_xyz_shift`` in x, y, z columns, permuted to the tiles' axis order).
+    ``tile_sources``: the text of the tiles that are read without a copy
+    (``tile_source.sources_to_text``), a variable that MATLAB's file does not have ('': none)."""
     from petakit5d.core.axes import to_yxz
     from petakit5d.io import write_mat
     from petakit5d.stitch.geometry import overlap_map_to_matlab, tile_canvas_boxes_to_matlab
@@ -372,6 +375,10 @@ def write_block_info(
         "bSubSz": np.asarray(to_yxz(tuple(b_sub)), dtype=np.float64),
         "BorderSize": np.zeros((0, 0)) if border_size is None else _yxz_row(border_size),
     }
+    if tile_sources:
+        from petakit5d.stitch.tile_source import VARIABLE
+
+        data[VARIABLE] = tile_sources
     write_mat(path, data, version="7.3")
 
 
@@ -893,6 +900,7 @@ def process_block_info(
     parse_cluster: bool = True,
     mcc_mode: bool = False,
     config_file: str = "",
+    tile_sources: str = "",
 ) -> tuple[str, list[str], list[int] | None]:
     """``stitch_process_block_info``: the block information of a stitched volume (batches of
     ``block_size`` over ``nv_size``, ``(z, y, x)``), from the tiles' voxel offsets
@@ -940,6 +948,7 @@ def process_block_info(
         block_size=bsz,
         border_size=border_size,
         data_order=data_order,
+        tile_sources=tile_sources,
     )
     if is_primary_ch:
         pbi_path = f"{stitch_info_path}/{nv_fsname}_task_size_{ts}/"

@@ -415,7 +415,7 @@ def b_stitch_large(folder):
            pool_size=(2, 2, 2), **STITCH)  # fmt: skip
 
 
-def b_stitch_zarr_box(folder):
+def b_stitch_zarr_box(folder, save=True):
     from petakit5d.stitch.dataset import stitch_dataset
     from petakit5d.testing.synth import cut_tiles, write_stitch_tiles
 
@@ -426,8 +426,13 @@ def b_stitch_zarr_box(folder):
     starts = [(0, 0, 0), (0, 28, 0), (0, 0, 36), (0, 28, 36)]
     csv = write_stitch_tiles(str(data), cut_tiles(gt, starts, (16, 32, 36)), save_format="zarr")[1]
     _quiet(stitch_dataset, str(data) + "/", str(csv), xcorr_shift=False, zarr_file=True,
-           input_bbox=(0, 1, 1, 16, 31, 35), block_size=(16, 16, 16), batch_size=(16, 32, 32),
-           **STITCH)  # fmt: skip
+           save_processed_tiles=save, input_bbox=(0, 1, 1, 16, 31, 35), block_size=(16, 16, 16),
+           batch_size=(16, 32, 32), **STITCH)  # fmt: skip
+
+
+def b_stitch_zarr_raw(folder):
+    """(the tiles processed as they are read, without copies)"""
+    b_stitch_zarr_box(folder, None)
 
 
 def r_stitch_wrapper(folder):
@@ -610,6 +615,7 @@ SCENARIOS: list[tuple[str, Callable[[Path], None], int, str]] = [
     ("stitch_frames", b_stitch_frames, 0, _S + "volume:stitch_volume"),
     ("stitch_tiles", b_stitch, 1, "io.convert:tiff_to_zarr"),
     ("stitch_zarr_tiles", b_stitch_zarr_box, 1, _S + "tiles:process_zarr_tile"),
+    ("stitch_zarr_raw", b_stitch_zarr_raw, 3, _S + "block:process_stitch_block"),
     ("stitch_xcorr", b_stitch, 2, _S + "registration:cross_correlation_registration"),
     ("stitch_blockinfo", b_stitch, 3, _S + "blockinfo:organize_block_info"),
     ("stitch_bwdist", b_stitch, 4, _S + "distance:compute_tile_bwdist"),

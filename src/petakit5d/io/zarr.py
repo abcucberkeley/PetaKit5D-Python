@@ -39,8 +39,11 @@ import contextlib
 import inspect
 import json
 import os
+import platform
 import re
 import shutil
+import sys
+import tempfile
 import threading
 import uuid as _uuid
 import warnings
@@ -159,6 +162,43 @@ def _decode_mended() -> bool:
     found = [re.fullmatch(r"cpp_zarr-(\d+)\.(\d+).*\.dist-info", n) for n in names]
     versions = [(int(m[1]), int(m[2])) for m in found if m]
     return bool(versions) and min(versions) >= _DECODE_MENDED
+
+
+# The blosc2 in cpp-zarr below 1.10.0 chooses its unshuffle function at a process's first use of it,
+# and on Apple silicon another thread can see that it is chosen before the function is there: a
+# process whose first decode runs in several threads can crash (39 of 29,976 first reads with 8
+# threads). So the first decode is a small one in one thread (then none of 30,177), of an array
+# made for it. (A write alone doesn't choose the function; one that covers chunks in part decodes.)
+_first_done = not (sys.platform == "darwin" and platform.machine() == "arm64")
+# (an RLock, as _STATE's: a signal handler or a finalizer that reads a zarr in the middle of it does
+# its own)
+_FIRST = threading.RLock()
+renew_in_child(globals(), _FIRST=threading.RLock)
+
+
+def _first_decode(kw: dict) -> dict:
+    """before the process's first read or write (``_first_done``): the call's keywords ``kw``. Where
+    the small array can't be made or read (no room in the temporary folder), the call itself takes
+    one thread, and the next one tries again."""
+    global _first_done
+    with _FIRST:
+        if _first_done:
+            return kw
+        if not _decode_mended():
+            import cppzarr
+
+            # (never an error of the call's own)
+            failed: object = True
+            with contextlib.suppress(Exception), tempfile.TemporaryDirectory() as folder:
+                path = os.path.join(folder, "first.zarr")
+                a = np.arange(4096, dtype=np.uint16).reshape(1, 64, 64)
+                cppzarr.write_zarr(path, a, chunks=a.shape, order="C", num_threads=1)
+                # (_call: an error of it doesn't leave the decoders damaged)
+                failed = _call(cppzarr.read_zarr, (path,), {"num_threads": 1})[1]
+            if failed is not None:
+                return {**kw, "num_threads": 1}
+        _first_done = True
+    return kw
 
 
 def _spoils(err: RuntimeError) -> bool:
@@ -295,6 +335,8 @@ def _czarr_read(*args, **kw):
     """``cppzarr.read_zarr`` into host memory, whose errors don't make other reads wrong"""
     import cppzarr
 
+    if not _first_done:
+        kw = _first_decode(kw)
     res, failed, beside, ended = _call(cppzarr.read_zarr, args, kw)
     try:
         if ended:
@@ -972,7 +1014,10 @@ def _region_write(path: str, data: np.ndarray, box, sparse_data: bool, uuid: boo
         kw["sparse"] = bool(sparse_data)
     if "uuid" in opts and not uuid:
         kw["uuid"] = False
-    cppzarr.write_zarr(path, data, start, stop, num_threads=n, **kw)
+    kw["num_threads"] = n
+    if not _first_done:
+        kw = _first_decode(kw)
+    cppzarr.write_zarr(path, data, start, stop, **kw)
 
 
 def _write_zarr_region_gpu(

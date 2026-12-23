@@ -773,6 +773,14 @@ def _sprintf(fmt: str, *args: Any) -> str:
         "(None: by the dataset's size for the tasks, the preparation's own default for the "
         "tiles).",
     ),
+    Param(
+        "saveProcessedTiles",
+        "@(x) isempty(x) || islogical(x)",
+        "Zarr tiles that need processing: true writes a processed copy of each (MATLAB's "
+        "zarr_processed), false processes them as they are read, empty chooses the second where "
+        "it can and is as fast; the same result.",
+        python_only=True,
+    ),
     task="S09",
 )
 def stitch_dataset(
@@ -841,6 +849,7 @@ def stitch_dataset(
     mcc_mode=False,
     config_file="",
     local_worker_num=None,
+    save_processed_tiles=None,
 ) -> None:
     """Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the module.
     Sizes and per-axis values in (z, y, x), boxes 0-based and end-exclusive."""
@@ -989,6 +998,7 @@ def stitch_dataset(
         "stitch_mip": mip_flags,
         "mip_axis": mip_axis,
         "pair_check": pair_check,
+        "save_processed_tiles": None if _empty(save_processed_tiles) else save_processed_tiles,
         "pr": pr,
         "axis_order": axis_order,
         # (the size estimate's Python values)
@@ -2084,6 +2094,10 @@ class _Loop:
         # (the Python-only pairCheck, only when it is not the frame's default)
         if s["pair_check"] != "warn":
             func_str = _sprintf("%s,'pairCheck','%s')", func_str[:-1], s["pair_check"])
+        # (and the Python-only saveProcessedTiles, when given)
+        if s["save_processed_tiles"] is not None:
+            flag = "true" if s["save_processed_tiles"] else "false"
+            func_str = f"{func_str[:-1]},'saveProcessedTiles',{flag})"
         # (only then, so that the jobs of before the option still run)
         if not self.cluster and (s["local_worker_num"] > 1 or s["local_worker_num_given"]):
             func_str = _sprintf("%s,'localWorkerNum',%d)", func_str[:-1], s["local_worker_num"])

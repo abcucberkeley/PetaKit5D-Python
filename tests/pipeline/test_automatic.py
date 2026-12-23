@@ -1136,6 +1136,21 @@ def test_the_stitching_gets_flip_zstack_with_the_setting_files_only(tmp_path, st
             assert flip and parse or not any("flipZstack" in x for x in s)
 
 
+@pytest.mark.parametrize("save", [None, True, False])
+def test_save_processed_tiles_reaches_the_stitching(tmp_path, strings, save):
+    """(Python-only, parity row ST9: MATLAB's string where it isn't given)"""
+    data, csv = two_tiles(tmp_path)
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", edge_artifacts=0,
+        save_zarr=True, save_processed_tiles=save)  # fmt: skip
+    st = [s for s in strings if s.startswith("XR_matlab_stitching_wrapper(")]
+    assert st
+    for s in st:
+        assert ("saveProcessedTiles" in s) == (save is not None)
+        got = A.task_of(s).record()["kwargs"].get("save_processed_tiles")
+        assert got is save or got == save is not None
+    assert os.path.isdir(stitched(data))
+
+
 def test_a_streaming_run_names_a_tile_whose_direction_became_known_too_late(tmp_path, monkeypatch):
     """(parity row PL8) the first tile has no setting file and is deskewed as flip_zstack says; the
     second one comes later, and says otherwise"""

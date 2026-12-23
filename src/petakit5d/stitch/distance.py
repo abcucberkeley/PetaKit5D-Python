@@ -677,6 +677,7 @@ def _read_block_info(path: str) -> dict[str, Any]:
         return cached[3]
     a = read_mat(path, ["tileFns", "overlap_matrix", "ol_region_cell", "overlap_map_mat"])
     from petakit5d.core.paths import slash_path
+    from petakit5d.stitch.tile_source import sources_from_text, sources_in
 
     # (with '/', also from a file MATLAB wrote on Windows: F10)
     tiles = [slash_path(str(t)) for t in _cells(a["tileFns"])]
@@ -685,6 +686,8 @@ def _read_block_info(path: str) -> dict[str, Any]:
                for c in _cells(a["ol_region_cell"])]  # fmt: skip
     omap = np.asarray(a["overlap_map_mat"], dtype=np.float64).reshape(-1, 2, order="F") \
         if np.size(a["overlap_map_mat"]) else np.zeros((0, 2))  # fmt: skip
+    # (tiles without a processed copy: read from the raw ones)
+    tiles = sources_from_text(tiles, sources_in(path))
     info = {"tileFns": tiles, "overlap_matrix": om, "ol_region_cell": regions,
             "overlap_map_mat": omap}  # fmt: skip
     _BLOCK_INFO[:] = [path, key, None, info]
@@ -839,7 +842,7 @@ def compute_tile_bwdist(
     ``block_size``, zstd; the separator ``/`` above 10,000 chunks) under a temporary name and
     renamed to ``bwdist_fullpath``. Nothing is done if that exists."""
     del shard_size, compressor  # (MATLAB's createzarr call takes neither)
-    from petakit5d.io import read_zarr
+    from petakit5d.stitch.tile_source import read_whole
 
     final = os.fspath(bwdist_fullpath)
     if os.path.isdir(final):
@@ -847,7 +850,7 @@ def compute_tile_bwdist(
     info = _read_block_info(os.fspath(block_info_fullname))
     i = int(tile_ind)
     nt = _threads(num_threads)
-    tile = read_zarr(info["tileFns"][i], num_threads=nt)
+    tile = read_whole(info["tileFns"][i], nt)
     # the rows (x, y, z) of the overlap regions in the order of the turned array's axes: x, y, z
     # once turned (to put z last), else the tile's own order
     dom = _dom(data_order_axes)
@@ -1013,6 +1016,7 @@ def compute_tile_distance_transform(
     mcc_mode: bool = False,
     config_file: str = "",
     uuid: str = "",
+    tile_sources: Sequence[Any] | None = None,
 ) -> tuple[list[str], list[int]]:
     """``[outputFullpaths, imdistFileIdx] = compute_tile_distance_transform(blockInfoFullname,
     stitchPath, tileFullpaths, ...)``: the distance maps of the tiles, one ``compute_tile_bwdist``
@@ -1022,13 +1026,23 @@ def compute_tile_distance_transform(
     location (``loc_ids``), and locations whose first tiles have the same size share one; else
     one per tile. Returns the maps (MATLAB's paths) and the map of each tile (0-based; one value
     when all tiles share a map). An existing folder made with other overlap regions (without
-    ``single_dist_map``) is removed first."""
+    ``single_dist_map``) is removed first. ``tile_sources``: the tiles read without a processed
+    copy (``tile_source``; the block information file has them too): the tasks' inputs are the raw
+    tiles then, the maps have the copies' names, and existing maps of tiles or a processing that
+    were changed since are removed too."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, mkdir_recursive
     from petakit5d.core.text import sprintf, through_text
     from petakit5d.io import get_image_size, read_mat, write_mat
     from petakit5d.jobs.framework import run_tasks
     from petakit5d.jobs.tasks import Task
+    from petakit5d.stitch.tile_source import VARIABLE, sources_in, sources_to_text
+
+    raw = {} if tile_sources is None else dict(zip(tile_fullpaths, tile_sources, strict=True))
+    source_text = "" if tile_sources is None else sources_to_text(tile_sources)
+
+    def size_of(path: str) -> tuple[int, ...]:
+        return raw[path].size if path in raw else get_image_size(path)
 
     if not uuid:
         uuid = get_uuid()
@@ -1045,7 +1059,12 @@ def compute_tile_distance_transform(
     om, regions, omap = a["overlap_matrix"], a["ol_region_cell"], a["overlap_map_mat"]
     param_fullname = dist_path + "parameters.mat"
     if os.path.isfile(param_fullname):
-        if not _same_setting(param_fullname, om, regions, bool(single_dist_map)):
+        # (the maps of tiles read without a processed copy also when a tile or its processing was
+        # changed since: the copies of before stay as they are, so theirs are kept)
+        made_of = "" if tile_sources is None else sources_in(param_fullname)
+        if (made_of and made_of != source_text) or not _same_setting(
+            param_fullname, om, regions, bool(single_dist_map)
+        ):
             print(
                 "The existing distance transforms are not in the same setting as current "
                 "running, delete them!",
@@ -1060,7 +1079,8 @@ def compute_tile_distance_transform(
     tmp = sprintf("%s/parameters_%s.mat", dist_path, uuid)
     # (MATLAB saves the inputParser itself, which the port can't write: its Results)
     write_mat(tmp, {"ip": {"Results": pr}, "overlap_matrix": om, "ol_region_cell": regions,
-                    "overlap_map_mat": omap}, version="7.3")  # fmt: skip
+                    "overlap_map_mat": omap,
+                    **({VARIABLE: source_text} if source_text else {})}, version="7.3")  # fmt: skip
     os.replace(tmp, param_fullname)
 
     file_idx = list(range(1, n_f + 1))
@@ -1078,7 +1098,7 @@ def compute_tile_distance_transform(
         uniq, first = _unique_first(lid)
         paths = [paths[k] for k in first]
         file_idx = [0] * n_f
-        sizes = [get_image_size(paths[k]) for k in range(uniq.size)]
+        sizes = [size_of(paths[k]) for k in range(uniq.size)]
         for k in range(uniq.size):
             for t in np.nonzero(lid == uniq[k])[0]:
                 file_idx[int(t)] = k + 1
@@ -1180,10 +1200,12 @@ def compute_tile_distance_transform(
             )  # fmt: skip
             for k in range(n_f)
         ]
-    im_size = get_image_size(paths[0])
+    im_size = size_of(paths[0])
     mem = float(np.prod([float(v) for v in im_size])) * 4 / 1024**3 * TASK_MEMORY_FACTOR
     min_task_job_num = len(tasks) if mem > 10 else 1
-    run_tasks(paths, outputs, tasks, mem_allocate=mem, min_task_job_num=min_task_job_num,
+    # (a task whose input is missing counts as done: the copies' names are none)
+    inputs = [raw[p].path if p in raw else p for p in paths]
+    run_tasks(inputs, outputs, tasks, mem_allocate=mem, min_task_job_num=min_task_job_num,
               parse_cluster=parse_cluster, mcc_mode=mcc_mode, config_file=config_file)  # fmt: skip
     return outputs, [v - 1 for v in file_idx]
 

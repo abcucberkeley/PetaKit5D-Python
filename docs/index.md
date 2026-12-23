@@ -20,7 +20,8 @@ microscopy, with MATLAB PetaKit5D's results and files.
     (flat field, dark subtraction, edge erosion) and the forms the port reads.
   - [guide/stitching.md](guide/stitching.md): the MIPs of the stitched volumes, with the
     Python-only `mip_axis` for their y and x MIPs, the warning about contradicting tile
-    matches (`pair_check`), the memory for the distance maps, moved datasets, and the
+    matches (`pair_check`), processed tiles without copies (`save_processed_tiles`), the memory
+    for the distance maps, moved datasets, and the
     stitching in the microscope pipeline, with a check of older results.
 - [migration.md](migration.md): moving from MATLAB PetaKit5D, PetaKit5D-GUI or PyPetaKit5D:
   unchanged configs plus `PythonLaunchStr`, the GUI and PyPetaKit5D switch, the files that differ.

@@ -371,6 +371,76 @@ def _text_values(v: Any) -> list[float] | None:
     return [float(x) for x in np.ravel(through_mat2str(np.asarray(v, dtype=np.float64)))]
 
 
+def tile_settings(
+    paths: Sequence[str],
+    *,
+    loc_ids: Sequence[float] | None = None,
+    flipped_tile: Sequence[bool] | None = None,
+    resample: Sequence[float] | None = None,
+    channel_patterns: Sequence[str] = (".",),
+    input_bbox: Any = None,
+    tile_out_bbox: Any = None,
+    process_fun_path: Any = "",
+) -> list[dict[str, Any]] | None:
+    """per zarr tile the ``flip_zstack``, ``resample``, ``input_bbox``, ``tile_out_bbox`` and
+    ``usr_fcn`` of its ``process_zarr_tile`` task (``process_tiles``' arguments); None where there
+    is nothing to do (no box and no function file)"""
+    from petakit5d.io import convert as C
+
+    patterns = list(channel_patterns)
+    usr, kws = _function_table(process_fun_path, len(patterns))
+    in_rows, out_rows = C._box_rows(input_bbox), C._box_rows(tile_out_bbox)
+    if not in_rows and not out_rows and not any(len(r) for r in usr):
+        return None
+
+    loc = [float(v) for v in (loc_ids if loc_ids is not None else ())]
+    uniq = sorted(set(loc))
+    n_loc = len(uniq)
+    loc_specific = n_loc > 1 and (len(in_rows) == n_loc or len(out_rows) == n_loc)
+    if loc_specific:
+        for what, r in (("InputBbox", in_rows), ("tileOutBbox", out_rows)):
+            if len(r) > 1 and len(r) != n_loc:
+                raise TileError(
+                    f"The number of {what} ({len(r)}) does not match the number of tile "
+                    f"locations ({n_loc})!"
+                )
+        in_rows = in_rows if len(in_rows) > 1 else [in_rows[0] if in_rows else None] * n_loc
+        out_rows = out_rows if len(out_rows) > 1 else [out_rows[0] if out_rows else None] * n_loc
+
+    flips = [] if flipped_tile is None else [bool(v) for v in flipped_tile]
+    rs = _text_values(resample)
+    out = []
+    for i, p in enumerate(paths):
+        cind = [pat in p for pat in patterns]
+        if not any(cind):
+            raise TileError(
+                f"The file {p} does not match any channel patterns {' '.join(patterns)}"
+            )
+        if loc_specific:
+            k = uniq.index(loc[i])
+            in_i, out_i = in_rows[k], out_rows[k]
+        else:
+            if len(in_rows) > 1 or len(out_rows) > 1:
+                # (MATLAB passes the rows on as one box, which the tile's read rejects)
+                raise TileError(
+                    "The bounding box must have 6 values (several boxes need one per tile "
+                    "location)."
+                )
+            in_i = in_rows[0] if in_rows else None
+            out_i = out_rows[0] if out_rows else None
+        fun_i = _pick_function(p, usr, kws, cind)
+        out.append(
+            {
+                "flip_zstack": flips[i] if flips else False,
+                "resample": rs,
+                "input_bbox": None if _empty(in_i) else list(in_i),
+                "tile_out_bbox": None if _empty(out_i) else list(out_i),
+                "usr_fcn": fun_i or "",
+            }
+        )
+    return out
+
+
 def process_tiles(
     input_fullpaths: Sequence[str],
     *,
@@ -444,33 +514,24 @@ def process_tiles(
 
         parse_cluster = bool(check_slurm_cluster(data_path, job_log_dir).parse_cluster)
 
-    patterns = list(channel_patterns)
-    usr, kws = _function_table(process_fun_path, len(patterns))
-    in_rows, out_rows = C._box_rows(input_bbox), C._box_rows(tile_out_bbox)
-    if not in_rows and not out_rows and not any(len(r) for r in usr):
+    settings = tile_settings(
+        paths,
+        loc_ids=loc_ids,
+        flipped_tile=flipped_tile,
+        resample=resample,
+        channel_patterns=channel_patterns,
+        input_bbox=input_bbox,
+        tile_out_bbox=tile_out_bbox,
+        process_fun_path=process_fun_path,
+    )
+    if settings is None:
         return
-
-    loc = [float(v) for v in (loc_ids if loc_ids is not None else ())]
-    uniq = sorted(set(loc))
-    n_loc = len(uniq)
-    loc_specific = n_loc > 1 and (len(in_rows) == n_loc or len(out_rows) == n_loc)
-    if loc_specific:
-        for what, r in (("InputBbox", in_rows), ("tileOutBbox", out_rows)):
-            if len(r) > 1 and len(r) != n_loc:
-                raise TileError(
-                    f"The number of {what} ({len(r)}) does not match the number of tile "
-                    f"locations ({n_loc})!"
-                )
-        in_rows = in_rows if len(in_rows) > 1 else [in_rows[0] if in_rows else None] * n_loc
-        out_rows = out_rows if len(out_rows) > 1 else [out_rows[0] if out_rows else None] * n_loc
 
     from petakit5d.jobs.tasks import Task
 
-    flips = [] if flipped_tile is None else [bool(v) for v in flipped_tile]
-    rs = _text_values(resample)
     outs: list[str] = []
     tasks = []
-    for i, p in enumerate(paths):
+    for p, k in zip(paths, settings, strict=True):
         dpath, fsn, _ = fileparts(p)
         zpath = f"{dpath}/{result_dir_name}"
         if not os.path.isdir(zpath):
@@ -479,24 +540,6 @@ def process_tiles(
             os.makedirs(zpath, exist_ok=True)
             group_writable(zpath)
         outs.append(f"{dpath}/{result_dir_name}/{fsn}.zarr/")
-        cind = [pat in p for pat in patterns]
-        if not any(cind):
-            raise TileError(
-                f"The file {p} does not match any channel patterns {' '.join(patterns)}"
-            )
-        if loc_specific:
-            k = uniq.index(loc[i])
-            in_i, out_i = in_rows[k], out_rows[k]
-        else:
-            if len(in_rows) > 1 or len(out_rows) > 1:
-                # (MATLAB passes the rows on as one box, which the tile's read rejects)
-                raise TileError(
-                    "The bounding box must have 6 values (several boxes need one per tile "
-                    "location)."
-                )
-            in_i = in_rows[0] if in_rows else None
-            out_i = out_rows[0] if out_rows else None
-        fun_i = _pick_function(p, usr, kws, cind)
         tasks.append(
             Task.of(
                 process_zarr_tile,
@@ -505,12 +548,8 @@ def process_tiles(
                 None,
                 block_size=[int(v) for v in block_size],
                 shard_size=None if _empty(shard_size) else [int(v) for v in shard_size],
-                flip_zstack=flips[i] if flips else False,
-                resample=rs,
-                input_bbox=None if _empty(in_i) else list(in_i),
-                tile_out_bbox=None if _empty(out_i) else list(out_i),
                 compressor="zstd",
-                usr_fcn=fun_i or "",
+                **k,
             )
         )
 

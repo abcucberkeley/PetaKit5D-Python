@@ -485,3 +485,54 @@ there, so that the rest is still compared.
 Tests: `test_tiles_of_the_other_format_are_all_stitched` and
 `test_streaming_finds_raw_tiles_of_the_other_format` in `tests/pipeline/test_automatic.py`,
 `test_processed_tiles_of_a_folder_without_its_last_separator` in `tests/stitch/test_dataset.py`.
+
+## Zarr tiles processed without copies (ST9; a faster way, same volume)
+
+**What MATLAB does.** `stitch_process_tiles.m` writes a processed copy of every tile to
+`zarr_processed/` when there is a tile function or a box. The registration, the distance maps
+and the blending then read the copies.
+
+**What the port does.** For zarr tiles and a processing that works voxel by voxel, these steps read the
+raw tiles and process each part in memory (`stitch.tile_source`, `stitch.tile_functions.BlockFunction`).
+Nothing is written to `zarr_processed/`. The part equals the same part of the copy, bit for bit:
+
+- the fixed images are cut to the part, and the flat field is prepared once for the whole plane (its
+  largest value and its lower bound are the plane's);
+- the order is the copy's: the input box, the flip, the output box, the function (its images are for the
+  planes that are left);
+- the result is cast to the tile's class as `process_zarr_tile` casts it (values over the class's end wrap);
+- MATLAB's class functions round a single number otherwise than an array, so a part of one voxel is
+  read with a neighbour.
+
+**When copies are written.** With `save_processed_tiles=True` always, as in MATLAB. By default where the
+processing needs whole tiles (an edge erosion of 1 or more, a resampling, a Python function) or where the
+tiles are read by path (`large_file`, `'separate'`, `stitch_mip`), and where the function fails on a trial
+array, so that MATLAB's error comes from the tile preparation as before. Also for tiles compressed with
+gzip in chunks of several planes, because the stitching was measured slower without the copies there
+([guide/stitching.md](../guide/stitching.md)). Copies that every tile already has are used.
+
+**The files.** The block information file `stitchInfo/<name>_block_info_task_size_<n>.mat` has the copies'
+names in `tileFns`, as MATLAB's, and one more variable, `tileSources`, with the raw tiles, their boxes and
+function. `imdist/<name>/parameters.mat` has it too, and `xcorr/<name>/tile_sources.txt` the same text:
+distance maps and registration results of raw tiles that were changed since are made again. A finished
+registration is kept when only the function or its images were changed, as it is with copies.
+
+**The size of the blending tasks.** In cluster mode a blending task that also processes the tiles has 10
+batches of 512 x 512 x 512 instead of MATLAB's 20 (at most 5,000 jobs, as before), so that the processing
+is spread over more jobs. The names of the block information files (`_task_size_<n>`) follow. A secondary
+channel takes the size of its primary, also one that was stitched with copies or by an earlier version.
+Without jobs the size is MATLAB's.
+
+**In the pipeline** (`automatic_processing`, `save_processed_tiles`) the option is passed on to the
+stitching, whose only processing there is the edge erosion: it needs whole tiles, so copies are written.
+
+**A tile that goes away.** The job framework counts a task whose input is missing as done, as MATLAB's
+does. The raw tiles, and the function's images, are therefore looked at after the registration, in each
+blending task and before the volume is published: the times of the images, of each tile's folder and of its
+metadata must be those of the start. Otherwise the stitching ends with `petakit5d:stitch:tileChanged`. A tile
+that is replaced or removed changes its folder, and so does a chunk file that comes or goes beside the
+metadata. Chunks rewritten in their files, or in folders inside the tile's folder (`/` between the chunk
+numbers), don't, and are not noticed.
+
+Tests: `tests/stitch/test_tile_source.py` (parts against `process_zarr_tile`'s copy) and
+`tests/stitch/test_no_copies.py` (volumes, restarts, removed tiles, cluster mode, memory).

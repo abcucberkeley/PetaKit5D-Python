@@ -384,13 +384,16 @@ def test_the_files_of_a_call_share_the_otf(tmp_path, otfs):
                               read_tiff(str(d / "sim_recon/b_CamB_recon.tif")))  # fmt: skip
 
 
-def test_the_automatic_processing_shares_the_otf(tmp_path, otfs):
+def test_the_automatic_processing_shares_the_otf(tmp_path, otfs, capsys):
     psfs = files(tmp_path / "data")
     automatic.sim_recon_automatic_processing(
         str(tmp_path / "data"), psfs=psfs, channel_patterns=["CamA"], parse_cluster=False,
         use_gpu=False, dz=0.3,
     )  # fmt: skip
-    assert (tmp_path / "data/DS/sim_recon/b_CamA_recon.tif").is_file() and otfs == ["psf.tif"]
+    assert (tmp_path / "data/DS/sim_recon/b_CamA_recon.tif").is_file()
+    # (one a round: a file that was deskewed before the other can be reconstructed in its own)
+    rounds = capsys.readouterr().out.count("Attempting Recon on ")
+    assert rounds in (1, 2) and otfs == ["psf.tif"] * rounds
 
 
 def test_a_job_s_process_keeps_the_otf_for_its_next_file(tmp_path, otfs, monkeypatch):

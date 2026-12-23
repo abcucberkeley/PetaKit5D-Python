@@ -53,6 +53,7 @@ import os
 import time
 import warnings
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
@@ -813,6 +814,7 @@ def shift_assignment(
     config_file: str = "",
     local_worker_num: int = 1,
     pair_check: str = "warn",
+    tile_sources: Sequence[Any] | None = None,
 ) -> tuple[np.ndarray, np.ndarray]:
     """``[xyz_shift, dxyz_shift] = stitch_shift_assignment(...)``: registers the overlapping
     tiles and assigns their shifts by ``assign_method`` (``METHODS``).
@@ -826,15 +828,16 @@ def shift_assignment(
     1 (less 3 for 'grid'; z 0 in 2D for 'grid' and 'group') within ``max_offset``, turned around
     where the second tile is not ahead, twice ``max_offset`` between groups. With ``pair_check``
     'warn' one warning names the pairs that contradict the others (``check_pairs``; 'none': not
-    checked), and the shifts are the same with both. Returns the shifted
+    checked), and the shifts are the same with both. ``tile_sources``: the tiles read without a
+    processed copy (``tile_source``; not with ``large_file``). Returns the shifted
     positions ``xyz + dxyz_shift`` and ``dxyz_shift = d_shift * xyz_voxel_sizes`` (x, y, z um)."""
     from petakit5d.core.paths import mkdir_recursive
     from petakit5d.core.text import sprintf, through_mat2str
-    from petakit5d.io import get_image_size
     from petakit5d.jobs import framework
     from petakit5d.matlabcompat.stats import prctile
     from petakit5d.stitch.geometry import pair_index, parse_data_order
     from petakit5d.stitch.pair_check import check_mode
+    from petakit5d.stitch.tile_source import size_of
 
     check_mode(pair_check)
     print("Compute cross-correlation based registration between overlap tiles...")
@@ -847,6 +850,7 @@ def shift_assignment(
     mo_xyz = np.asarray(max_offset, dtype=np.float64).reshape(3)[::-1].copy()
     ds = np.asarray(xcorr_downsample, dtype=np.float64).ravel()
     n = len(tile_paths)
+    tiles = list(tile_paths if tile_sources is None else tile_sources)
     xyz = _table(xyz, 3, "xyz")
     sizes = _table(im_sizes, 3, "im_sizes")
     tidx = _table(tile_idx, 4, "tile_idx")
@@ -907,15 +911,16 @@ def shift_assignment(
             tj_f = tj[ti == f]
             if tj_f.size == 0:
                 continue
-            inputs.append(tile_paths[f])
+            # (a task whose input is missing counts as done: the raw tile where it has no copy)
+            inputs.append(str(tiles[f]))
             outputs.append(out_paths[f])
             tasks.append(_registration_task(tile_paths, f, list(tj_f), out_paths[f], cub15,
-                                            reg15, n, common))  # fmt: skip
+                                            reg15, n, common, tile_sources))  # fmt: skip
         min_task_job_num = 1
 
     print("Compute pairwise cross correlation between overlap tiles...")
     # the overlaps plus the max offset, at most the tile's size, along x, y, z
-    shape = get_image_size(tile_paths[0])
+    shape = size_of(tiles[0])
     if len(shape) < 3:
         raise AssignmentError(
             "Index exceeds the number of array elements. Index must not exceed 2.",
@@ -1239,16 +1244,22 @@ def _registration_options(vs, data_order, stitch_2d, ds, max_offset, large_file,
     }
 
 
-def _registration_task(tile_paths, f, js, out_path, cub15, reg15, n, common):
+def _registration_task(
+    tile_paths, f, js, out_path, cub15, reg15, n, common, tile_sources=None
+):  # fmt: skip
     """the registration of tile f with tiles js (``cross_correlation_registration_wrapper``):
     0-based pairs, the cuboids (``cub15``, per tile) and overlap cuboids (``reg15``, per pair
-    index) as MATLAB's ``mat2str`` gives them"""
+    index) as MATLAB's ``mat2str`` gives them; ``tile_sources`` of the tiles without a copy"""
     from petakit5d.jobs.tasks import Task
     from petakit5d.stitch.geometry import pair_index, parse_data_order
 
     js = [int(j) for j in js]
     kw = dict(common)
     vs, dorder = kw.pop("xyz_voxel_sizes"), kw.pop("data_order")
+    if tile_sources is not None:
+        from petakit5d.stitch.tile_source import sources_to_text
+
+        kw["tile_sources"] = sources_to_text([tile_sources[j] for j in (f, *js)])
     # the registered wrapper's data_order_mat is the axes, not the text
     if isinstance(dorder, str):
         dorder = list(parse_data_order(dorder))
