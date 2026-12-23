@@ -50,6 +50,10 @@ crop_dataset(
 )
 ```
 
+On Linux, run `export NUMPY_MADVISE_HUGEPAGE=0` before you start a Python that computes in its own
+process, as here (`parse_cluster=False`): without it, making large arrays can stall for seconds to
+minutes on a busy machine ([platforms.md](../platforms.md), "Known problems").
+
 **2. MATLAB's names and values** (`petakit5d.matlab`), as a MATLAB script or PyPetaKit5D calls
 them: name-value pairs with MATLAB's parameter names in any case and unique prefixes, or keyword
 arguments, and inputParser's errors:

@@ -41,11 +41,12 @@ THREAD_VARIABLES = (
 )
 
 
-# NumPy asks for transparent huge pages (madvise) for its large arrays on Linux. On a node whose
-# free memory is fragmented, the first touch of such an array makes the kernel compact memory:
-# a fresh process stalled 5.8 to 15.5 s on 16 GB on 3 of 5 nodes measured. Without the advice
-# there is no stall, and huge pages still come where 2 MB blocks are free (THP "always"); on a
-# fragmented node the arrays get 4 KB pages, whose frees take about 0.03 s per GB.
+# NumPy asks for transparent huge pages (madvise) for its large arrays on Linux. Where no 2 MB
+# blocks are free, the first touch of such an array makes the kernel compact memory: on some busy
+# nodes seconds to minutes per GB. The request is off always, not by a look at the free blocks,
+# since one task can use up tens of GB of them in half a minute. Huge pages still come where they
+# are free with THP "always"; with "madvise" (Ubuntu's default) NumPy's arrays get none, and whole
+# tasks take up to about 1.2 times as long.
 MEMORY_VARIABLES = {"NUMPY_MADVISE_HUGEPAGE": "0"}
 
 
@@ -69,6 +70,15 @@ def _default_sigterm() -> None:
         pass
 
 
+def set_memory_variables() -> None:
+    """Sets MEMORY_VARIABLES in this process's environment, except those already set; called
+    before NumPy is imported, in processes that are the port's own only: jobs, and the commands
+    ``pk5d`` and ``pk5d-master`` (never by an import, or by a call from a user's Python)."""
+    for name, value in MEMORY_VARIABLES.items():
+        if not os.environ.get(name):
+            os.environ[name] = value
+
+
 def limit_library_threads() -> None:
     """Sets THREAD_VARIABLES to the CPUs this process may use (affinity and cgroup quota) and
     MEMORY_VARIABLES to their values, except those already set; called before any task
@@ -80,9 +90,7 @@ def limit_library_threads() -> None:
     for name in THREAD_VARIABLES:
         if not os.environ.get(name):
             os.environ[name] = cpus
-    for name, value in MEMORY_VARIABLES.items():
-        if not os.environ.get(name):
-            os.environ[name] = value
+    set_memory_variables()
 
 
 def run_batch(call_folder: str, batch: int) -> int:

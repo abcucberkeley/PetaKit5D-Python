@@ -287,6 +287,10 @@ and -0 as 0.
   `n` (None or 0: all available) into it. Nothing sets global thread state, except that
   `import petakit5d` sets `GOMP_SPINCOUNT=100000` unless the user set `GOMP_SPINCOUNT` or
   `OMP_WAIT_POLICY` (decision 0007).
+- **Huge pages:** in processes that are the port's own, `jobs.exec.set_memory_variables()` turns
+  NumPy's huge-page advice off (`NUMPY_MADVISE_HUGEPAGE=0`, unless the user set it). A new kind of
+  worker or command calls it before NumPy is imported; the import and calls from a user's Python
+  never do.
 - **`memory.get_system_memory()`** is `getSystemMemory`: GB (2^30 bytes) of the job's cgroup
   limit in a Slurm job (if the cgroup is the job's own), else `SLURM_MEM_PER_NODE` (unless
   `SLURM_MEM_PER_CPU` is also set), else `scontrol show job`'s `mem=`; `MemTotal` without

@@ -164,6 +164,10 @@ compiled master took 3 to 4 s), a job's process runs several tasks, and on Linux
 waiting tasks of other batches with the same resources (task runners; `task_runner=False` turns
 them off). Details: [jobs.md](../jobs.md).
 
+A process that shows nearly all its CPU time as system time may be stalled in the kernel's memory
+compaction: see [platforms.md](../platforms.md), "Known problems". Jobs avoid it; Python that you
+start yourself on a node doesn't.
+
 ## GPU jobs
 
 GPU work (decon with `gpu_job=True`, and the blocks of the large-file deskew and rotation with

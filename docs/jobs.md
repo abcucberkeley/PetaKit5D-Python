@@ -443,6 +443,24 @@ spends 1.4 to 2.0 CPU-s on OpenBLAS's thread pool, which task processes packed o
 from each other. A slot manager that gives a process fewer CPUs than it may use sets them
 itself.
 
+**Huge pages (Linux).** NumPy asks the kernel for 2 MB pages for its large arrays (`madvise`). On a
+machine with no free 2 MB blocks left, the first use of such an array waits while the kernel
+compacts memory. On some busy machines that took seconds to minutes per GB, and a task 2 to 100
+times as long; where only file cache filled the memory it cost little. Free blocks go fast: one
+stitching of 43 GB of tiles used up 40 GB of them in half a minute, with its own arrays and the
+file cache. So the port's own processes (jobs, slot tasks, pool workers, `pk5d` and `pk5d-master`)
+don't look at the free blocks: they set `NUMPY_MADVISE_HUGEPAGE=0`, which turns NumPy's request off.
+What that costs depends on `/sys/kernel/mm/transparent_hugepage/enabled`:
+
+- `always`: nothing where blocks are free, since huge pages come without the request too.
+- `madvise` (Ubuntu's default): NumPy's arrays get no huge pages. With this setting imitated on
+  cluster nodes, deskew/rotation and stitching of whole files took up to about 1.2 times as long,
+  deconvolution and a conversion about the same. An administrator who sets `always` gets both: huge
+  pages where they are free, and no stall.
+
+`NUMPY_MADVISE_HUGEPAGE` set by you, in your shell or in `PythonLaunchStr`, always wins: `1` keeps
+NumPy's request.
+
 ## For the backends
 
 - `tasks.Call(inputs, outputs, records, settings)`: what every backend gets; `settings` are the
