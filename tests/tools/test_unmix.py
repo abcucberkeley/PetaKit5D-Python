@@ -1049,6 +1049,44 @@ def test_other_classes_use_the_matlab_code():
     same_bits(out2, cast(unmix.unmix_channels_sum([y, y], [1, -0.1], None, 2, "single"), "int32"))
 
 
+@pytest.mark.parametrize("threads", [1, 3])
+def test_other_classes_are_converted_as_matlab_with_the_calls_threads(threads, monkeypatch):
+    from petakit5d.core import dtypes
+    from petakit5d.kernels import ops
+
+    seen, convert = [], ops.convert
+
+    def spy(*args, num_threads=None, bind=True, **kw):
+        seen.append((num_threads, bind))
+        return convert(*args, num_threads=num_threads, bind=bind, **kw)
+
+    monkeypatch.setattr(ops, "convert", spy)
+    shape = (5, 40, 33)
+    y = channel(shape, "single", "cv")
+    for cls in ("int8", "int16", "int32", "logical"):
+        x = np.resize(channel((61, 7), "int16", "cv"), shape)
+        x = np.asarray(dtypes.cast(x, cls))
+        for out in ("int8", "int16", "uint32", "int64", "uint64", "logical"):
+            f, bg = [1, 0.25], [3, 0.5]
+            ims = [dtypes.to_class(x, "single"), y]
+            part = unmix.unmix_channels_sum_ref(ims, f, bg, 0.0, "single")
+            if out == "logical" and np.isnan(part).any():
+                continue
+            seen.clear()
+            got = unmix.unmix_channels_sum([x, y], f, bg, None, out, num_threads=threads)
+            same_bits(got, dtypes.cast(part, out))
+            assert seen == [(threads, False)] * (1 if out == "logical" else 2)
+            into = np.empty(shape, got.dtype)
+            kw = {"out": into, "num_threads": threads}
+            assert unmix.unmix_channels_sum([x, y], f, bg, None, out, **kw) is into
+            same_bits(into, got)
+    # (cast's rounding, not int16()'s floor(x + 0.5) in single)
+    half = np.full((2, 3), 0.49999997, F32)
+    assert not unmix.unmix_channels_sum([half], [1], None, None, "int16").any()
+    with pytest.raises(ValueError, match="unknown class"):
+        unmix.unmix_channels_sum([y], [1], None, None, "float16")
+
+
 def two_channel_data(folder, zarr_file=False, tag=""):
     """twoChannelData: CamA and CamB of (24, 48, 40), CamB bleeding into CamA"""
     folder = Path(folder)

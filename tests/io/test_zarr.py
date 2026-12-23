@@ -10,6 +10,7 @@ import json
 import math
 import os
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -575,6 +576,25 @@ def test_the_conversion_of_a_write_is_cast_s_for_every_pair_and_layout(cls):
                 assert got.dtype == t and got.shape == x.shape, (name, want)
                 assert got.tobytes() == ref.tobytes(), (name, want, n)
         assert x.tobytes() == before, name
+
+
+def test_a_strided_view_is_converted_to_floating_point_without_a_copy_of_it():
+    import tracemalloc
+
+    a = np.zeros((64, 200, 200))
+    for x in (a[:, ::2], a[::-1, :, ::-1], np.moveaxis(a, 0, 1), a[:0, ::2]):
+        tracemalloc.start()
+        got = Z._convert(x, np.dtype(np.float32), 2)
+        peak = tracemalloc.get_traced_memory()[1]
+        tracemalloc.stop()
+        assert got.shape == x.shape and got.flags.c_contiguous
+        assert peak < 1.2 * got.nbytes + 1_000_000
+    # (values single can't hold: no warning from the threads, as cast gives none)
+    a[:, ::4] = [1e300, np.array([0x7FF0000000000001], np.uint64).view(np.float64)[0]] * 100
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        got = Z._convert(a[:, ::2], np.dtype(np.float32), 2)
+        assert got.tobytes() == cast(a[:, ::2], "single").tobytes()
 
 
 def test_the_conversion_of_a_write_keeps_cast_for_other_types():

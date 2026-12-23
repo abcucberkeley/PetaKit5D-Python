@@ -154,6 +154,24 @@ def _matlab_true(flag) -> bool:
     return bool(a.size) and bool(np.all(a))
 
 
+def _strided_to_float(data: np.ndarray, want: np.dtype, n: int) -> np.ndarray:
+    """``cast`` of a strided view to single or double, which is NumPy's conversion: parts of the
+    first axis in ``n`` threads, straight into the result (the kernel would copy the view first)"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    out = np.empty(data.shape, dtype=want)
+
+    def part(k: int) -> None:
+        with np.errstate(over="ignore", invalid="ignore"):
+            out[edges[k] : edges[k + 1]] = data[edges[k] : edges[k + 1]]
+
+    n = max(1, min(n, data.shape[0]))
+    edges = np.linspace(0, data.shape[0], n + 1).astype(int)
+    with ThreadPoolExecutor(max_workers=n) as ex:
+        list(ex.map(part, range(n)))
+    return out
+
+
 def _convert(data: np.ndarray, want: np.dtype, n: int) -> np.ndarray:
     """``data`` in the array's type, as MATLAB's mex converts (``cast``: integers rounded half
     away from zero and saturated, NaN to 0); cpp-zarr itself would use NumPy's ``astype`` (Z3).
@@ -164,6 +182,8 @@ def _convert(data: np.ndarray, want: np.dtype, n: int) -> np.ndarray:
 
     classes = list(CLASS_DTYPES.values())
     if data.dtype in classes and want in classes and want.kind != "b":
+        if want.kind == "f" and not (data.flags.c_contiguous or data.flags.f_contiguous):
+            return _strided_to_float(data, want, n)
         return convert(data, want, mode="cast", num_threads=n, bind=False)
     return np.asarray(cast(data, matlab_class(want)))
 

@@ -1202,6 +1202,37 @@ def test_done_task_is_skipped_and_redone_with_overwrite(tmp_path, monkeypatch, c
     )
 
 
+@pytest.mark.parametrize("have", ["uint8", "int16", "uint16", "single", "double"])
+def test_tiles_of_another_class_are_cast_as_matlab_with_the_tasks_threads(have, monkeypatch):
+    from petakit5d.core import dtypes
+    from petakit5d.core.arrays import numpy_dtype
+    from petakit5d.kernels import ops
+
+    v = np.arange(-60, 60) * 1000.0 + 0.5
+    v[:9] = [0.49999997, 2.5, -0.5, 65535.5, 65534.5, 1e9, np.nan, np.inf, -np.inf]
+    a = np.resize(np.asarray(dtypes.cast(v, have)), (5, 31, 17))
+    seen, convert = [], ops.convert
+
+    def spy(*args, num_threads=None, bind=True, **kw):
+        seen.append((num_threads, bind))
+        return convert(*args, num_threads=num_threads, bind=bind, **kw)
+
+    monkeypatch.setattr(ops, "convert", spy)
+    for x in (a, a[:, ::2, ::-1], np.asfortranarray(a[0])):
+        for want in ("uint8", "uint16", "single"):
+            seen.clear()
+            got = SB._as_class(x, want, 1)
+            if want == have:
+                assert got is x and seen == []
+                continue
+            ref = np.asarray(dtypes.cast(x, want))
+            assert got.dtype == numpy_dtype(want) and got.flags.c_contiguous
+            assert got.tobytes() == ref.tobytes()
+            # (a strided view into single is converted without the kernel)
+            strided = not (x.flags.c_contiguous or x.flags.f_contiguous)
+            assert seen == ([] if strided and want == "single" else [(1, False)])
+
+
 def test_a_batch_without_tiles_is_zeros_and_its_mip_too(tmp_path, monkeypatch):
     from petakit5d.io import read_mat
 

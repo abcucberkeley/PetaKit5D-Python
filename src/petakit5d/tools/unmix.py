@@ -256,7 +256,7 @@ def _single(x: np.ndarray, num_threads: int | None = None) -> np.ndarray:
         return x
     from petakit5d.kernels.ops import convert
 
-    return convert(x, "single", num_threads=num_threads)
+    return convert(x, "single", num_threads=num_threads, bind=False)
 
 
 def unmix_channels_sum(
@@ -284,6 +284,7 @@ def unmix_channels_sum(
     shape to write into (it may be ``im``: the channels are added in place).
     """
     from petakit5d.core import dtypes
+    from petakit5d.kernels.ops import convert
 
     arrs = [np.asarray(x) for x in ims]
     nc = len(arrs)
@@ -333,12 +334,14 @@ def unmix_channels_sum(
         offset = float(o[0])
     dtype = "" if dtype is None else str(dtype)
     # other channel classes: single() first, as MATLAB's code does
-    arrs = [x if _class(x) in _KERNEL else np.asarray(dtypes.to_class(x, "single")) for x in arrs]
+    arrs = [x if _class(x) in _KERNEL else _single(x, num_threads) for x in arrs]
     if not dtype or dtype in _KERNEL:
         return _sum(arrs, f[:nc], bg, offset, dtype, im, out, num_threads)
-    r = np.asarray(
-        dtypes.cast(_sum(arrs, f[:nc], bg, offset, "single", im, None, num_threads), dtype)
-    )
+    r = _sum(arrs, f[:nc], bg, offset, "single", im, None, num_threads)
+    if dtype in dtypes.INT_CLASSES:
+        r = convert(r, dtype, mode="cast", num_threads=num_threads, bind=False)
+    else:
+        r = np.asarray(dtypes.cast(r, dtype))
     if out is None:
         return r
     out[...] = r

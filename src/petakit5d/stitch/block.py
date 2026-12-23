@@ -105,13 +105,15 @@ def _ndtype(dtype: str) -> np.dtype:
     return numpy_dtype(dtype)
 
 
-def _as_class(a: np.ndarray, dtype: str) -> np.ndarray:
-    """MATLAB's ``if ~isa(a, dtype), a = cast(a, dtype); end``"""
-    if a.dtype == _ndtype(dtype):
+def _as_class(a: np.ndarray, dtype: str, nt: int | None) -> np.ndarray:
+    """MATLAB's ``if ~isa(a, dtype), a = cast(a, dtype); end`` in ``nt`` threads"""
+    want = _ndtype(dtype)
+    if a.dtype == want:
         return a
-    from petakit5d.core import dtypes
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.io.zarr import _convert
 
-    return np.ascontiguousarray(dtypes.cast(a, dtype))
+    return np.ascontiguousarray(_convert(a, want, resolve_threads(nt)))
 
 
 def _vol3(a: np.ndarray, box: Sequence[int]) -> np.ndarray:
@@ -589,7 +591,7 @@ def _minor_tiles(
             udb = _cut(u, c)
             udbsz = [udb[q + 3] - udb[q] for q in range(3)]
             if minor[j]:
-                block_j = _as_class(_read(tile_fns[tiles[j].tile], ubb, None, nt), dtype)
+                block_j = _as_class(_read(tile_fns[tiles[j].tile], ubb, None, nt), dtype, nt)
                 if not full:
                     from petakit5d.kernels.crop import indexing_3d
 
@@ -700,7 +702,7 @@ def _blend_batch(
     for j, tb in enumerate(tiles):
         if feather and n > 2 and pooled and st["minor"][j]:
             continue
-        block_j = _as_class(_read(tile_fns[tb.tile], tb.tile_box, tile_buf, nt), dtype)
+        block_j = _as_class(_read(tile_fns[tb.tile], tb.tile_box, tile_buf, nt), dtype, nt)
         b = boxes[j]
         if feather:
             if n > 1:
@@ -1055,7 +1057,7 @@ def process_stitch_block(
                 if three is not None and three[0].shape[0] == 1:
                     mips.append(np.ascontiguousarray(three[0].reshape(nbsz[1:])))
                 else:
-                    mips.append(_as_class(_range_max_z(nv, nt), dtype))
+                    mips.append(_as_class(_range_max_z(nv, nt), dtype, nt))
                 mip_boxes.append((ob0[1], ob0[2], ob1[1], ob1[2]))
             # (written in the zarr's class, as MATLAB's writezarr casts)
             writer.put(i, np.ascontiguousarray(nv), obox)

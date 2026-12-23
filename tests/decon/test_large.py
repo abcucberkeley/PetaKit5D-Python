@@ -969,6 +969,55 @@ def test_in_memory_batches_of_another_class_are_cast_to_the_result(tmp_path, mon
     same_bits(read(out_fn), np.full(SMALL, 3, np.uint16))
 
 
+def test_a_mask_file_of_one_plane_masks_every_plane(tmp_path, monkeypatch):
+    # (MATLAB's implicit expansion)
+    from petakit5d.io import write_tiff
+
+    d, fns, psf = dataset(tmp_path)
+
+    def fake(rawdata, out_fn, psf_fn, xy, dz, dz_psf, box, kw):
+        return np.full(tuple(box[q + 3] - box[q] for q in range(3)), 7, np.uint16)
+
+    monkeypatch.setattr(L, "_rl_batch", fake)
+    m = np.ones(SMALL[1:], np.uint8)
+    m[:, :5] = 0
+    write_tiff(m, d + "mask.tif")
+    out_fn = d + "x/out.tif"
+    L.decon_large_in_memory(
+        fns[0], psf, out_fn, XY, DZ, background=BG, edge_erosion=0, batch_size=(16, 24, 24),
+        erode_maskfile=d + "mask.tif",
+    )  # fmt: skip
+    same_bits(read(out_fn), np.broadcast_to(m * np.uint16(7), SMALL).copy())
+
+
+@pytest.mark.parametrize("cls", ["uint16", "single"])
+@pytest.mark.parametrize("threads", [1, 3, 16])
+def test_a_mask_files_values_multiply_the_result_as_matlab(cls, threads):
+    from petakit5d.core import dtypes
+
+    shape = (37, 11, 9)
+    rng = CounterRNG(5, "times_mask")
+    im = rng.integers(0, 65535, shape, dtype=np.uint16)
+    if cls == "single":
+        im = (im.astype(np.float32) - np.float32(30000)) / np.float32(7)
+        im[4, 3] = np.float32([np.nan, np.inf, -np.inf, -0.0, 1e-42, 3e38, -3e38, 0.5, 1])
+        im[5, 2, 2] = np.array([0x7FC12345], np.uint32).view(np.float32)[0]
+    masks = {
+        "zeros and ones": rng.integers(0, 1, shape, dtype=np.uint8),
+        "values": rng.integers(0, 255, shape, dtype=np.uint8),
+        "fractions": rng.uniform(shape, np.float32) * np.float32(3),
+        "one plane": rng.integers(0, 2, shape[1:], dtype=np.uint8),
+    }
+    masks["fractions"][4, 3, :3] = 0
+    masks["fractions"][6, 1] = np.nan
+    for name, m in masks.items():
+        want = np.asarray(dtypes.times(im, dtypes.cast(m, cls)))
+        got = L._times_mask(im.copy(), m, threads)
+        assert got.dtype == want.dtype and got.tobytes() == want.tobytes(), name
+    with pytest.raises(ValueError):
+        L._times_mask(im.copy(), masks["values"][:5], threads)
+
+
 def test_in_memory_background_defaults_to_100(tmp_path, monkeypatch):
     # largeFileInMemoryDefaultBackgroundIsThatOfTheOtherPaths: the in-memory path's default
     # background is the other paths' 100 (it was 99)

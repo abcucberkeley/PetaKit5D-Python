@@ -427,6 +427,29 @@ def _mask_in_place(im: np.ndarray, mask: np.ndarray, threads: int) -> None:
         list(ex.map(run, chunks))
 
 
+def _times_mask(im: np.ndarray, m: np.ndarray, threads: int) -> np.ndarray:
+    """``im .* cast(m, class(im))`` with a mask's values as they are, written into ``im`` a few
+    z planes at a time on threads (the temporaries stay that small); a mask of another shape
+    (MATLAB's implicit expansion, or its error) in one piece"""
+    from petakit5d.core import dtypes
+    from petakit5d.core.arrays import matlab_class
+
+    cls = matlab_class(im.dtype)
+    if m.shape != im.shape:
+        return np.asarray(dtypes.times(im, dtypes.cast(m, cls)))
+    from concurrent.futures import ThreadPoolExecutor
+
+    n = im.shape[0]
+    step = max(1, n // (8 * max(1, threads)))
+
+    def run(k: int) -> None:
+        im[k : k + step] = dtypes.times(im[k : k + step], dtypes.cast(m[k : k + step], cls))
+
+    with ThreadPoolExecutor(max(1, threads)) as ex:
+        list(ex.map(run, range(0, n, step)))
+    return im
+
+
 def _write_tiff_replace(img: np.ndarray, final: str, threads: int) -> None:
     """writetiff of a file: a temporary name, then moved over the file (MATLAB writes it)"""
     from petakit5d import io
@@ -631,12 +654,11 @@ def decon_large_in_memory(
     # (the method's default and its iterations, DC3)
     rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     from petakit5d import io
-    from petakit5d.core import dtypes
-    from petakit5d.core.arrays import matlab_class
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.decon.rl_file import _flip_z, _move
     from petakit5d.io import ReadBuffer
+    from petakit5d.io.zarr import _convert
     from petakit5d.kernels.crop import crop_3d, indexing_3d
     from petakit5d.tools.mip import axis_max
 
@@ -789,7 +811,7 @@ def decon_large_in_memory(
         out = np.asarray(out)
         # the mex takes a batch of the result's class: others are converted first
         if out.dtype != dtype:
-            out = np.asarray(dtypes.cast(out, matlab_class(dtype)))
+            out = _convert(out, dtype, t)
         indexing_3d(imout, ob, out.reshape(tuple(ob[q + 3] - ob[q] for q in range(3))))
         del out
         done[i] = True
@@ -812,7 +834,7 @@ def decon_large_in_memory(
     if use_mask_file:
         print("Erode edges of deconvolved data using a predefined mask...", flush=True)
         m = io.read_tiff(mask_file, num_threads=t)
-        im = np.asarray(dtypes.times(im, dtypes.cast(m, matlab_class(im.dtype))))
+        im = _times_mask(im, m, t)
         del m
 
     # the MIP comes first: the caller counts the file as done once the result exists

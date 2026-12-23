@@ -146,10 +146,12 @@ def process_zarr_tile(
     with chunks of ``block_size`` (cut to the result's size). An existing result is kept
     (``overwrite``: replaced first). A ``frame`` (data in memory) is processed instead of the
     tile."""
-    from petakit5d.core.dtypes import cast
+    from petakit5d.core.arrays import numpy_dtype
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import convert as C
     from petakit5d.io import create_zarr, read_zarr, write_zarr
+    from petakit5d.io.imagesize import threads
+    from petakit5d.io.zarr import _convert
 
     t0 = time.perf_counter()
     zarr_filename = os.fspath(zarr_filename).rstrip("/")
@@ -252,7 +254,9 @@ def process_zarr_tile(
             compressor=compressor,
             dim_separator="/" if nchunks > 10000 else ".",
         )
-    data = C._materialize(im if C._class(im) == dtype else np.asarray(cast(im, dtype)))
+    if C._class(im) != dtype:
+        im = _convert(im, numpy_dtype(dtype), threads(None))
+    data = C._materialize(im)
     del im
     write_zarr(data, tmp, block_size=C._pysize(bs))
     del data

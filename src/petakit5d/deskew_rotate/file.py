@@ -296,7 +296,8 @@ def _to_class(vol: np.ndarray, cls: str, n: int) -> np.ndarray:
     if vol.size < _CHUNK:
         return np.ascontiguousarray(dtypes.to_class(vol, cls))
     if ops.extension_available():
-        return ops.convert(vol, cls, mode="class", num_threads=n)
+        # (files run side by side in pools and slots: the threads are not pinned)
+        return ops.convert(vol, cls, mode="class", num_threads=n, bind=False)
     return _elementwise(vol, lambda x: dtypes.to_class(x, cls), numpy_dtype(cls), n)
 
 
@@ -1184,13 +1185,14 @@ def rotate_file(
     """
     import warnings
 
-    from petakit5d.core import dtypes
     from petakit5d.core.ids import get_uuid
+    from petakit5d.core.threads import resolve_threads
     from petakit5d.deskew_rotate.geometry import _sin
     from petakit5d.deskew_rotate.volume import rotate_volume
     from petakit5d.io import read_tiff, write_tiff
 
     _ = s_cmos_camera_flip
+    n = resolve_threads(None)
     paths = [frame_paths] if isinstance(frame_paths, str) else list(frame_paths)
     uid = uuid if uuid else get_uuid()
     if _logical(objective_scan):
@@ -1216,7 +1218,7 @@ def rotate_file(
         if os.path.exists(rt_fullname) and not _logical(overwrite):
             continue
         print(f"Rotate frame {frame_path}...", flush=True)
-        im = dtypes.double(read_tiff(frame_path))
+        im = _to_class(read_tiff(frame_path), "double", n)
         im_rt = rotate_volume(
             im,
             skew_angle,
@@ -1229,6 +1231,6 @@ def rotate_file(
         if box is not None:
             im_rt = _crop_box(im_rt, box)
         tmp = f"{rt_path}{fsname}_{uid}.tif"
-        out = dtypes.uint16(im_rt) if _logical(save_16bit) else dtypes.single(im_rt)
+        out = _to_class(im_rt, "uint16" if _logical(save_16bit) else "single", n)
         write_tiff(np.ascontiguousarray(out), tmp)
         os.replace(tmp, rt_fullname)

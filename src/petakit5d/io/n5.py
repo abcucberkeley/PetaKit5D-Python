@@ -514,7 +514,8 @@ def write_n5(
     the region touches is written whole (chunks only partly covered are read first). The data
     is cast to the dataset's type with MATLAB's rounding and saturation. ``axes``: the layout
     of a path (an ``N5Array`` has its own)."""
-    from petakit5d.core.dtypes import cast
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.io.zarr import _convert
 
     arr = path if isinstance(path, N5Array) else open_n5(path, axes)
     if data.ndim == 2 and arr.ndim == 3:
@@ -522,7 +523,7 @@ def write_n5(
     if data.ndim != arr.ndim:
         raise ValueError(f"a {arr.ndim}D region is needed, got {data.ndim}D")
     if data.dtype != arr.dtype:
-        data = cast(data, arr.dtype)
+        data = _convert(data, arr.dtype, resolve_threads(num_threads))
     s = [0] * arr.ndim if start is None else _ints(start)
     box = s + [s[d] + data.shape[d] for d in range(arr.ndim)]
     lo, hi = _view_box(box, arr.shape, arr.axes)
