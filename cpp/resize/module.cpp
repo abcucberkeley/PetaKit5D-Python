@@ -4,6 +4,7 @@
 //   double from +0 in tap order, rounded to the class as MATLAB's resize rounds (a NaN sum keeps
 //   the first NaN in tap order, MATLAB's payload rule);
 // - gather_lines: index copies along an axis (MATLAB copies where the weights are one-hot);
+// - block_mean: the single mean of each block of voxels, added in the order of MATLAB's sums;
 // - cubic: MATLAB's cubic kernel, |x|^3 from fdlibm's pow (MATLAB's power).
 // Every output value is computed by one thread in a fixed order, so the results do not depend
 // on the thread count. The NaN of an invalid operation in pow and the cubic kernel (0 / 0,
@@ -20,6 +21,7 @@
 #include <stdexcept>
 #include <string>
 #include <type_traits>
+#include <vector>
 
 namespace nb = nanobind;
 using i64 = int64_t;
@@ -46,6 +48,39 @@ inline double quiet_nan(double x) {
     double d;
     std::memcpy(&d, &b, 8);
     return d;
+}
+
+// MATLAB's addition of single values where NaNs meet, from the bits: the first NaN operand,
+// quieted, else MATLAB's NaN for Inf - Inf
+inline float add_first_nan(float a, float b) {
+    const float r = a + b;
+    if (r == r) return r;
+    uint32_t bits = 0xFFC00000u;
+    if (a != a)
+        std::memcpy(&bits, &a, 4);
+    else if (b != b)
+        std::memcpy(&bits, &b, 4);
+    bits |= 0x00400000u;
+    float f;
+    std::memcpy(&f, &bits, 4);
+    return f;
+}
+
+// a block's sum (block_mean's order) that is NaN, with MATLAB's payload; s: its first voxel
+template <typename T>
+float nan_block_sum(const T *s, i64 ny, i64 nx, i64 bz, i64 by, i64 bx) {
+    float sum = 0;
+    for (i64 z = 0; z < bz; z++) {
+        float plane = 0;
+        for (i64 x = 0; x < bx; x++) {
+            const T *p = s + z * ny * nx + x;
+            float line = static_cast<float>(p[0]);
+            for (i64 y = 1; y < by; y++) line = add_first_nan(line, static_cast<float>(p[y * nx]));
+            plane = x > 0 ? add_first_nan(plane, line) : line;
+        }
+        sum = z > 0 ? add_first_nan(sum, plane) : plane;
+    }
+    return sum;
 }
 
 }  // namespace
@@ -412,6 +447,39 @@ void bind_gather(in_array<T> src, out_array<T> dst, i64 outer, i64 n_in, i64 inn
 }
 
 template <typename T>
+void bind_block_mean(pk5d::cvolume<const T> src, pk5d::cvolume<float> dst, i64 rz, i64 ry, i64 rx,
+                     int num_threads, int isa) {
+    pk5d::check_threads(num_threads);
+    isa = pick_isa(isa);
+    const i64 n[3] = {static_cast<i64>(src.shape(0)), static_cast<i64>(src.shape(1)),
+                      static_cast<i64>(src.shape(2))};
+    const i64 r[3] = {rz, ry, rx};
+    for (int k = 0; k < 3; k++) {
+        if (n[k] < 1 || r[k] < 1) throw std::invalid_argument("empty array or block");
+        if (static_cast<i64>(dst.shape(k)) != (n[k] - 1) / r[k] + 1)
+            throw std::invalid_argument("dst has the wrong size");
+    }
+    // (a block larger than the image along an axis holds all of it; the kernel's sizes then
+    // stay within the image's, with the block still a partial one)
+    for (int k = 0; k < 3; k++)
+        if (r[k] > n[k] + 1) (k == 0 ? rz : k == 1 ? ry : rx) = n[k] + 1;
+    nb::gil_scoped_release release;
+#ifdef PK5D_RS_DISPATCH
+    if (isa == 1) {
+        isa_avx2::block_mean<T>(src.data(), dst.data(), n[0], n[1], n[2], rz, ry, rx, num_threads);
+        return;
+    }
+#endif
+    isa_baseline::block_mean<T>(src.data(), dst.data(), n[0], n[1], n[2], rz, ry, rx, num_threads);
+}
+
+template <typename T>
+void def_block_mean(nb::module_ &m, const char *name) {
+    m.def(name, &bind_block_mean<T>, nb::arg("src").noconvert(), nb::arg("dst").noconvert(),
+          nb::arg("rz"), nb::arg("ry"), nb::arg("rx"), nb::arg("num_threads"), nb::arg("isa") = -1);
+}
+
+template <typename T>
 void def_resize(nb::module_ &m, const char *name) {
     m.def(name, &bind_resize<T>, nb::arg("src").noconvert(), nb::arg("dst").noconvert(), nb::arg("outer"),
           nb::arg("n_in"), nb::arg("inner"), nb::arg("n_out"), nb::arg("w").noconvert(),
@@ -428,7 +496,7 @@ void def_gather(nb::module_ &m, const char *name) {
 }  // namespace
 
 NB_MODULE(PK5D_MODULE_NAME, m) {
-    m.doc() = "MATLAB's imresize and imresize3 passes: weighted sums along an axis, index copies, cubic";
+    m.doc() = "MATLAB's imresize and imresize3 passes: weighted sums along an axis, index copies, block means, cubic";
     m.def("best_isa", &best_isa, "the instruction set the kernels run (0 baseline, 1 AVX2)");
     m.def("cubic", &bind_cubic, nb::arg("x").noconvert(), nb::arg("out").noconvert(),
           "MATLAB's cubic kernel of x (double) into out");
@@ -442,6 +510,14 @@ NB_MODULE(PK5D_MODULE_NAME, m) {
     def_resize<int32_t>(m, "resize_int32");
     def_resize<float>(m, "resize_single");
     def_resize<double>(m, "resize_double");
+    def_block_mean<uint8_t>(m, "block_mean_uint8");
+    def_block_mean<int8_t>(m, "block_mean_int8");
+    def_block_mean<uint16_t>(m, "block_mean_uint16");
+    def_block_mean<int16_t>(m, "block_mean_int16");
+    def_block_mean<uint32_t>(m, "block_mean_uint32");
+    def_block_mean<int32_t>(m, "block_mean_int32");
+    def_block_mean<float>(m, "block_mean_single");
+    def_block_mean<double>(m, "block_mean_double");
     def_gather<uint8_t>(m, "gather_1");
     def_gather<uint16_t>(m, "gather_2");
     def_gather<uint32_t>(m, "gather_4");

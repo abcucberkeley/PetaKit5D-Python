@@ -44,6 +44,7 @@
   "ops.sum_ordered_and_slices": "363bce1944f6f5262d56",
   "optim.lsqnonlin": "0071e2c707f4d6d6a00b",
   "reduce.sums_and_orders": "48c923565ad1f15c9a50",
+  "resize.block_mean": "6b57974fa2bc7c96b9ba",
   "resize.imresize": "262b9f4b7ed70c9278d8",
   "signal.findpeaks": "3652aec4581a1154b9de",
   "signal.histcounts": "3b2e6468d734ee078b9c",

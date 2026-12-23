@@ -209,13 +209,15 @@ def convert(
     scalar_fast: bool = False,
     out: np.ndarray | None = None,
     num_threads: int | None = None,
+    bind: bool = True,
 ) -> np.ndarray:
     """MATLAB's ``cls(x)`` (mode 'class', ``uint16(x)`` in MATLAB code) or ``cast(x, cls)``
     (mode 'cast'): round half away from zero (single data to int8, uint8, int16 and uint16 in
     mode 'class': ``floor(|x| + 0.5)`` in single), saturate, NaN to 0. In mode 'class' 64-bit
     integers (arrays and scalars) become single through double (rounded twice, as MATLAB's
     ``single(x)``; its ``cast`` rounds once). ``cls`` is a MATLAB class name or a NumPy dtype;
-    logical and real numeric inputs."""
+    logical and real numeric inputs. ``bind`` False: the threads are not pinned to CPUs (for
+    callers that may run side by side in the same CPUs)."""
     a = _contig(_array(x))
     cls = _class_name(cls)
     exact = _exact_rounding(a, _mode(mode), scalar_fast, cls)
@@ -228,7 +230,7 @@ def convert(
         out[...] = r
         return out
     o = _out_array(a, CLASS_DTYPES[cls], out)
-    m.ops_convert(_flat(a), _flat(o), exact, resolve_threads(num_threads), _BIND)
+    m.ops_convert(_flat(a), _flat(o), exact, resolve_threads(num_threads), _BIND and bind)
     return o
 
 

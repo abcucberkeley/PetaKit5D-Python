@@ -1288,6 +1288,18 @@ def _():
     return out
 
 
+@case("resize.block_mean")
+def _():
+    from petakit5d.matlabcompat import resize as R
+
+    shape = (5, 11, 23)
+    vols = [single("bm4", shape), double("bm8", shape), u16("bmu2", shape)]
+    for t in (np.uint8, np.int8, np.int16, np.uint32, np.int32):
+        info = np.iinfo(t)
+        vols.append(ints(f"bm{info.dtype}", shape, info.min, info.max, t))
+    return [R.imresize3_average(v, r) for v in vols for r in ((2, 2, 2), (1, 3, 5), (5, 11, 4))]
+
+
 @case("specials.resize_pow")
 def _():
     """the resize kernels' fdlibm pow of negative bases with fractional exponents (0 / 0); the

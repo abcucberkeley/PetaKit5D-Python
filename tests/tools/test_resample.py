@@ -29,7 +29,7 @@ import pytest
 
 from petakit5d.core import dtypes
 from petakit5d.core.dtypes import NAN
-from petakit5d.io import read_tiff, read_zarr, write_tiff, write_zarr
+from petakit5d.io import create_zarr, read_tiff, read_zarr, write_tiff, write_zarr
 from petakit5d.matlabcompat import resize as R
 from petakit5d.testing import oracle, synth
 from petakit5d.testing.cases import Case, File, InPath, Tree, Work
@@ -1224,6 +1224,34 @@ def test_native_and_matlab_layout_inputs_give_the_same_result(tmp_path, layout):
         ref_in, ref, (2, 1.5, 2), batch_size=(4, 16, 16), block_size=(2, 8, 8), parse_cluster=False
     )
     same_bits(read_zarr(out), read_zarr(ref))
+
+
+@pytest.mark.parametrize("cls", ["uint8", "uint16", "single"])
+def test_block_task_s_mean_is_converted_as_write_zarr_converts(tmp_path, cls):
+    # (the result's class is the input's and another one, as a task's files may have them)
+    im = volume(IM_SIZE, cls, "py/mean")
+    if cls == "single":
+        im[1:3, 2:9, 3:7] = np.nan
+        im[5, 4:9, :] = -im[5, 4:9, :]
+    fn, flags = str(tmp_path / "im.zarr"), tmp_path / "flags"
+    write_zarr(im, fn, block_size=(4, 16, 16))
+    flags.mkdir()
+    mean = R._average_by_reductions(im, (2, 3, 2), 2)
+    for out_cls in ("uint8", "uint16", "single", "double"):
+        out = str(tmp_path / f"rs_{out_cls}.zarr")
+        create_zarr(out, data_size=mean.shape, block_size=(2, 8, 8), dtype=out_cls)
+        n = int(np.prod([-(-s // b) for s, b in zip(mean.shape, (4, 8, 8), strict=True)]))
+        rs.resample_zarr_block(
+            list(range(n)),
+            fn,
+            out,
+            str(flags / f"{out_cls}.mat"),
+            (2, 3, 2),
+            batch_size=(4, 8, 8),
+            block_size=(2, 8, 8),
+            interp_method="mean",
+        )
+        same_bits(read_zarr(out), np.asarray(dtypes.cast(mean, out_cls)))
 
 
 def test_imresize3_functions_are_matlabcompat_resize():

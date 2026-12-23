@@ -154,12 +154,17 @@ def _matlab_true(flag) -> bool:
     return bool(a.size) and bool(np.all(a))
 
 
-def _convert(data: np.ndarray, want: np.dtype) -> np.ndarray:
+def _convert(data: np.ndarray, want: np.dtype, n: int) -> np.ndarray:
     """``data`` in the array's type, as MATLAB's mex converts (``cast``: integers rounded half
-    away from zero and saturated, NaN to 0); cpp-zarr itself would use NumPy's ``astype`` (Z3)."""
-    from petakit5d.core.arrays import matlab_class
+    away from zero and saturated, NaN to 0); cpp-zarr itself would use NumPy's ``astype`` (Z3).
+    MATLAB's classes in ``n`` threads; any other type (float16, big-endian data) by ``cast``."""
+    from petakit5d.core.arrays import CLASS_DTYPES, matlab_class
     from petakit5d.core.dtypes import cast
+    from petakit5d.kernels.ops import convert
 
+    classes = list(CLASS_DTYPES.values())
+    if data.dtype in classes and want in classes and want.kind != "b":
+        return convert(data, want, mode="cast", num_threads=n, bind=False)
     return np.asarray(cast(data, matlab_class(want)))
 
 
@@ -684,7 +689,7 @@ def _region_write(path: str, data: np.ndarray, box, sparse_data: bool, uuid: boo
     data = data.reshape(region)
     want = np.dtype(meta["dtype"] if "dtype" in meta else meta["data_type"]).newbyteorder("=")
     if data.dtype.newbyteorder("=") != want:
-        data = _convert(data, want)
+        data = _convert(data, want, n)
     kw = {}
     opts = _write_options()
     if "sparse" in opts:

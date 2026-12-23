@@ -592,6 +592,7 @@ PetaKit5D's ``imresize3_average(im, resampleFactor)``: the single mean of each b
 |---|---|---|---|---|---|---|---|
 | `im` | `im` | req | volume |  |  |  | Volume (z, y, x). |
 | `resampleFactor` | `resample_factor` | req | size_yxz |  |  |  | Block size (z, y, x) to average. |
+| `num_threads` | `num_threads` | par |  | `[]` | `None` |  | Threads (None: all available). (Python only) |
 
 ### `imresize3_fast` -> `petakit5d.matlabcompat.resize.imresize3_fast`
 

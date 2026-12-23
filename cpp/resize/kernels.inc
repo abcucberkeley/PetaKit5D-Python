@@ -126,4 +126,103 @@ PK5D_RS_ISA void gather_lines(const T *src, T *dst, i64 outer, i64 n_in, i64 inn
     }
 }
 
+// The mean of each block of rz x ry x rx voxels of a (nz, ny, nx) C array in single, as
+// MATLAB's sums give it (matlabcompat.resize.imresize3_average): the values converted to
+// single, each y line of a block added in index order, then the line sums along x, then those
+// along z, every addition in single from the first term on; the sum divided in double by the
+// block's voxels inside the image and rounded to single. Every output has its own additions in
+// that one order, so neither the vector width nor the thread count changes a bit. The caller
+// keeps to the block sizes for which MATLAB adds in index order.
+
+// the sums of the R neighbours in the n groups of a line, each in index order; add: added to d
+template <int R>
+PK5D_RS_ISA inline void add_groups_of(const float *s, float *d, i64 n, bool add) {
+    if (add) {
+        for (i64 i = 0; i < n; i++) {
+            float a = s[i * R];
+            for (int k = 1; k < R; k++) a = a + s[i * R + k];
+            d[i] = d[i] + a;
+        }
+    } else {
+        for (i64 i = 0; i < n; i++) {
+            float a = s[i * R];
+            for (int k = 1; k < R; k++) a = a + s[i * R + k];
+            d[i] = a;
+        }
+    }
+}
+
+PK5D_RS_ISA inline void add_groups(const float *s, i64 rx, float *d, i64 n, bool add) {
+    switch (rx) {
+        case 1: return add_groups_of<1>(s, d, n, add);
+        case 2: return add_groups_of<2>(s, d, n, add);
+        case 3: return add_groups_of<3>(s, d, n, add);
+        case 4: return add_groups_of<4>(s, d, n, add);
+        default: break;
+    }
+    for (i64 i = 0; i < n; i++) {
+        float a = s[i * rx];
+        for (i64 k = 1; k < rx; k++) a = a + s[i * rx + k];
+        d[i] = add ? d[i] + a : a;
+    }
+}
+
+// line = the sums of ny rows (stride nx) of n values, each in index order
+template <typename T>
+PK5D_RS_ISA inline void add_rows(const T *s, i64 nx, i64 ny, i64 n, float *line) {
+    for (i64 j = 0; j < n; j++) line[j] = static_cast<float>(s[j]);
+    for (i64 y = 1; y < ny; y++) {
+        const T *r = s + y * nx;
+        for (i64 j = 0; j < n; j++) line[j] = line[j] + static_cast<float>(r[j]);
+    }
+}
+
+template <typename T>
+PK5D_RS_ISA void block_mean(const T *src, float *dst, i64 nz, i64 ny, i64 nx, i64 rz, i64 ry,
+                            i64 rx, int nt) {
+    const i64 mz = (nz + rz - 1) / rz, my = (ny + ry - 1) / ry, mx = (nx + rx - 1) / rx;
+    // the groups of a line in tiles of about 2,048 values, which stay in the first cache
+    const i64 tile = std::max<i64>(1, 2048 / rx);
+#pragma omp parallel num_threads(nt)
+    {
+        std::vector<float> buf(static_cast<size_t>(tile * rx));
+        float *line = buf.data();
+#pragma omp for schedule(static)
+        for (i64 t = 0; t < mz * my; t++) {
+            const i64 z0 = t / my * rz, y0 = t % my * ry;
+            const i64 bz = std::min(rz, nz - z0), by = std::min(ry, ny - y0);
+            float *d = dst + t * mx;
+            for (i64 i0 = 0; i0 < mx; i0 += tile) {
+                const i64 i1 = std::min(mx, i0 + tile);
+                const i64 whole = std::min(i1, nx / rx);  // the groups that lie in the image
+                const i64 x0 = i0 * rx, n = std::min(nx, i1 * rx) - x0;
+                for (i64 z = 0; z < bz; z++) {
+                    add_rows(src + ((z0 + z) * ny + y0) * nx + x0, nx, by, n, line);
+                    add_groups(line, rx, d + i0, whole - i0, z > 0);
+                    if (whole < i1) {
+                        const float *l = line + (whole - i0) * rx;
+                        float a = l[0];
+                        for (i64 k = 1; k < nx - whole * rx; k++) a = a + l[k];
+                        d[whole] = z > 0 ? d[whole] + a : a;
+                    }
+                }
+            }
+            bool nan = false;
+            for (i64 i = 0; i < mx; i++) nan |= d[i] != d[i];
+            if (nan)
+                for (i64 i = 0; i < mx; i++)
+                    if (d[i] != d[i])
+                        d[i] = nan_block_sum(src + (z0 * ny + y0) * nx + i * rx, ny, nx, bz, by,
+                                             std::min(rx, nx - i * rx));
+            for (i64 i = 0; i < mx; i++) {
+                const i64 bx = std::min(rx, nx - i * rx);
+                // (MATLAB adds a partial block's padding, which makes a sum of -0 a +0)
+                if (bz < rz || by < ry || bx < rx) d[i] = d[i] + 0.0f;
+                d[i] = static_cast<float>(static_cast<double>(d[i]) /
+                                          static_cast<double>(bz * by * bx));
+            }
+        }
+    }
+}
+
 }  // namespace PK5D_RS_NS

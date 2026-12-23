@@ -20,7 +20,7 @@ import iobind_cases as ic  # noqa: E402
 
 cppzarr = pytest.importorskip("cppzarr")
 
-from petakit5d.core.arrays import from_matlab, to_matlab  # noqa: E402
+from petakit5d.core.arrays import CLASS_DTYPES, from_matlab, to_matlab  # noqa: E402
 from petakit5d.core.bbox import box_from_matlab, box_slices  # noqa: E402
 from petakit5d.core.dtypes import cast  # noqa: E402
 from petakit5d.io import (  # noqa: E402
@@ -510,6 +510,105 @@ def test_regionWriteConvertsAsMatlab(tmp_path):
         write_zarr(v, fn, bbox=(0, 0, 0, 1, 4, 4), create=False)
     assert np.array_equal(read_zarr(fn), ic.matlab_uint16(v))
     assert np.array_equal(read_zarr(fn), cast(v, "uint16"))
+
+
+NUMERIC = ("int8", "uint8", "int16", "uint16", "int32", "uint32", "int64", "uint64") + (
+    "single",
+    "double",
+)
+
+
+def _edge_values(cls: str) -> np.ndarray:
+    """values of a class where a conversion to another may round, saturate or lose bits: every
+    class's ends, powers of two and their neighbours, halves, ties, and for floating point
+    subnormals, infinities and NaN of several payloads; repeated past a vector's and a thread's
+    share, (z, y, x)"""
+    t = CLASS_DTYPES[cls]
+    whole = {0, 1, 2, 3, 127, 255, 1000}
+    whole |= {
+        2**k + d for k in (7, 8, 15, 16, 23, 24, 25, 31, 32, 52, 53, 63, 64) for d in range(-2, 3)
+    }
+    whole |= {2**53 + 2**29 + 1, 2**24 + 2**40 + 1}
+    whole |= {-v for v in whole}
+    if t.kind in "iu":
+        info = np.iinfo(t)
+        v = np.array(sorted(w for w in whole if info.min <= w <= info.max), dtype=t)
+    else:
+        f = np.array(sorted(float(w) for w in whole), dtype=t)
+        h = np.concatenate([f + t.type(0.5), f - t.type(0.5), f * t.type(1.1), f])
+        f = np.concatenate([h, np.nextafter(h, t.type(np.inf)), np.nextafter(h, t.type(-np.inf))])
+        info = np.finfo(t)
+        odd = [0.0, -0.0, np.inf, -np.inf, info.max, -info.max, info.tiny, info.smallest_subnormal]
+        with np.errstate(over="ignore", under="ignore"):
+            odd += list(np.array([1e-46, 3.4e38, 3.5e38, 3.4028235677973366e38, 1e300], t))
+        bits = [0x7FC00001, 0xFFC12345, 0x7F800001, 0xFFFFFFFF]
+        nan = np.array(bits, np.uint32).view(np.float32)
+        if cls == "double":
+            wide = [0x7FF8000000000001, 0xFFF8123456789ABC, 0x7FF0000000000001, 0xFFFFFFFFFFFFFFFF]
+            nan = np.array(wide, np.uint64).view(np.float64)
+        v = np.concatenate([f, np.array(odd, t), nan])
+    return np.resize(v, (3, 211, 157))
+
+
+@pytest.mark.parametrize("cls", NUMERIC + ("logical",))
+def test_the_conversion_of_a_write_is_cast_s_for_every_pair_and_layout(cls):
+    a = _edge_values("uint8") > 100 if cls == "logical" else _edge_values(cls)
+    still = a.copy()
+    still.flags.writeable = False
+    arrays = {
+        "contiguous": a,
+        "read-only": still,
+        "strided": a[:, ::2, 1:],
+        "reversed": a[::-1, :, ::-1],
+        "MATLAB's order": np.asfortranarray(a[1]),
+        "big-endian": a.astype(a.dtype.newbyteorder(">")),
+        "one value": a[:1, :1, :1],
+    }
+    for name, x in arrays.items():
+        before = x.tobytes()
+        for want in NUMERIC:
+            t = CLASS_DTYPES[want]
+            with np.errstate(all="ignore"):
+                ref = np.asarray(cast(x, want))
+            for n in (1, 3):
+                got = Z._convert(x, t, n)
+                assert got.dtype == t and got.shape == x.shape, (name, want)
+                assert got.tobytes() == ref.tobytes(), (name, want, n)
+        assert x.tobytes() == before, name
+
+
+def test_the_conversion_of_a_write_keeps_cast_for_other_types():
+    h = np.array([[0.5, 1.5, -2.5, np.nan, np.inf, 60000.0]], np.float16)
+    ref = np.asarray(cast(h, "uint8"))
+    got = Z._convert(h, np.dtype(np.uint8), 2)
+    assert got.dtype == ref.dtype and np.array_equal(got, ref)
+
+
+@pytest.mark.parametrize("stored", ["uint8", "uint16", "single", "double"])
+def test_writes_into_another_class_take_the_callers_threads(tmp_path, monkeypatch, stored):
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.kernels import ops
+
+    seen, convert = [], ops.convert
+
+    def spy(*args, num_threads=None, bind=True, **kw):
+        # (writers side by side in the same CPUs: threads that are not pinned to them)
+        assert not bind
+        seen.append(num_threads)
+        return convert(*args, num_threads=num_threads, bind=bind, **kw)
+
+    monkeypatch.setattr(ops, "convert", spy)
+    for k, cls in enumerate(("int16", "uint32", "single", "double")):
+        v = _edge_values(cls)
+        with np.errstate(all="ignore"):
+            ref = np.asarray(cast(v, stored))
+        for given in (2, None):
+            fn = tmp_path / f"{k}{given}.zarr"
+            create_zarr(fn, data_size=v.shape, block_size=(2, 64, 64), dtype=stored)
+            seen.clear()
+            write_zarr(v, fn, create=False, num_threads=given)
+            assert seen == ([] if cls == stored else [resolve_threads(given)])
+            assert read_zarr(fn).tobytes() == ref.tobytes(), cls
 
 
 def test_regionWritesValidateTheBox(tmp_path):

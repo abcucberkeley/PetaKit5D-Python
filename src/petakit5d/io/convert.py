@@ -563,10 +563,12 @@ def tiff_to_zarr(
     array) to a native zarr array (``tiffToZarr``), with the flip in z, the crop boxes,
     resampling and the user function in MATLAB's order, and the result cast back to the input's
     class. An existing result is kept (``overwrite``: replaced first)."""
+    from petakit5d.core.arrays import numpy_dtype
     from petakit5d.core.axes import to_yxz
-    from petakit5d.core.dtypes import cast
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import create_zarr, get_image_dtype, get_image_size, read_tiff, write_zarr
+    from petakit5d.io.imagesize import threads
+    from petakit5d.io.zarr import _convert
 
     zarr_filename = os.fspath(zarr_filename).rstrip("/")
     if os.path.isdir(zarr_filename):
@@ -710,7 +712,9 @@ def tiff_to_zarr(
         )
 
     if region is None:
-        data = _materialize(im if _class(im) == dtype else np.asarray(cast(im, dtype)))
+        if _class(im) != dtype:
+            im = _convert(im, numpy_dtype(dtype), threads(None))
+        data = _materialize(im)
         del im
         write_zarr(data, tmp, block_size=_pysize(bs), uuid=not private_tmp)
         del data

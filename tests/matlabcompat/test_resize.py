@@ -19,6 +19,7 @@ double).
 
 from __future__ import annotations
 
+import functools
 import math
 
 import numpy as np
@@ -1240,6 +1241,128 @@ def test_imresize3_average_squeezes_as_matlab():
     r = R.imresize3_average(v, (2, 2, 2))
     assert r.shape == (5, 3)  # MATLAB's squeeze drops y = 1: a 5 x 3 image
     assert r.dtype == np.float32 and np.all(r == 1)
+
+
+# ---------------------------------------------------------------------------------------------
+# imresize3_average's kernel against reduce's sums (_average_by_reductions, the MATLAB code
+# written out, which the oracle cases have compared) and against a plain loop
+# ---------------------------------------------------------------------------------------------
+
+BLOCK_CLASSES = ("uint8", "int8", "uint16", "int16", "uint32", "int32", "single", "double")
+# sizes and factors (z, y, x): whole and partial blocks along each axis and all of them, single
+# planes and lines, blocks larger than the image
+BLOCK_MEANS = [
+    ((12, 16, 20), (2, 2, 2)),
+    ((11, 17, 23), (2, 2, 2)),
+    ((9, 14, 31), (3, 4, 2)),
+    ((8, 15, 22), (4, 5, 3)),
+    ((6, 9, 41), (1, 3, 4)),
+    ((7, 13, 29), (2, 1, 7)),
+    ((5, 6, 7), (1, 1, 1)),
+    ((10, 2, 6), (2, 2, 2)),
+    ((2, 9, 8), (2, 3, 4)),
+    ((4, 6, 5), (4, 6, 5)),
+    ((3, 8, 10), (5, 4, 12)),
+    ((1, 1, 9), (1, 1, 2)),
+    ((3, 7, 5000), (2, 3, 2)),
+    ((3, 7, 4999), (2, 3, 5)),
+    ((3, 86, 9), (2, 43, 4)),
+    ((2, 5, 130), (2, 2, 50)),
+    ((60, 5, 4), (50, 2, 2)),
+]
+# blocks that MATLAB adds in lanes or chunks, or whose voxels are not counted exactly in single:
+# reduce's sums
+BLOCK_MEANS_BY_REDUCTIONS = [
+    ((3, 90, 9), (2, 44, 4)),
+    ((2, 5, 130), (2, 5, 50)),
+    ((60, 2, 2), (50, 2, 2)),
+    ((2, 4, 2100), (1, 2, 1025)),
+    ((2060, 3, 4), (1030, 2, 2)),
+]
+
+
+def _block_data(shape, cls: str) -> np.ndarray:
+    """(z, y, x) data over the whole range of an integer class (sums far above 2^24 for 32 bits);
+    floating point: NaN of three payloads, Inf, -Inf, a zone of -0 and of values that cancel"""
+    msize = (shape[1], shape[2], shape[0])
+    if cls not in ("single", "double"):
+        return np.ascontiguousarray(np.transpose(volume(23, msize, cls), (2, 0, 1)))
+    a = np.ascontiguousarray(np.transpose(payloads(23, msize, cls, 0.01), (2, 0, 1)))
+    u = CounterRNG(24, "n01-blocks").uniform((2, *shape))
+    a = np.where(u[0] < 0.3, a * a.dtype.type(-1e5), a)
+    a[u[1] < 0.02] = -0.0
+    a[-(shape[0] // 3 + 1) :, -(shape[1] // 3 + 1) :] = -0.0
+    return a
+
+
+def _mean_by_rule(v: np.ndarray, r) -> np.ndarray:
+    """each block's single mean in a plain loop: y lines, their sums along x, those along z, the
+    first NaN kept (quieted), Inf - Inf MATLAB's NaN, a partial block's +0 of padding"""
+    quiet = np.uint32(0x00400000)
+
+    def add(a, b):
+        for t in (a, b):
+            if t != t:
+                return (np.float32(t).view(np.uint32) | quiet).view(np.float32)
+        c = np.float32(a + b)
+        return c if c == c else np.float32(dtypes.NAN)
+
+    s = np.asarray(dtypes.single(v))
+    out = np.empty([-(-n // k) for n, k in zip(s.shape, r, strict=True)], np.float32)
+    for i in np.ndindex(out.shape):
+        b = s[tuple(slice(j * k, (j + 1) * k) for j, k in zip(i, r, strict=True))]
+        planes = [
+            functools.reduce(add, [functools.reduce(add, p[:, x]) for x in range(p.shape[1])])
+            for p in b
+        ]
+        t = functools.reduce(add, planes)
+        if b.shape != tuple(r):
+            t = add(t, np.float32(0))
+        t = np.float32(np.float64(t) / b.size)
+        out[i] = t if t == t else add(t, np.float32(0))
+    return out
+
+
+@pytest.mark.parametrize("cls", BLOCK_CLASSES + ("logical", "int64", "uint64"))
+def test_block_means_are_reduce_s_bit_for_bit(cls):
+    for shape, r in BLOCK_MEANS + BLOCK_MEANS_BY_REDUCTIONS:
+        if cls == "logical":
+            v = _block_data(shape, "uint8") > 100
+        elif cls in ("int64", "uint64"):
+            v = _block_data(shape, "uint32").astype(cls) * 4000000007
+        else:
+            v = _block_data(shape, cls)
+        with np.errstate(invalid="ignore", over="ignore"):
+            want = R._average_by_reductions(v, r, 2)
+        assert R._adds_in_index_order(shape, r) == ((shape, r) in BLOCK_MEANS), (shape, r)
+        for nt in (1, 3, 8):
+            got = R.imresize3_average(v, r, num_threads=nt)
+            assert got.dtype == np.float32 and got.shape == want.shape, (shape, r)
+            assert np.array_equal(got.view(np.uint32), want.view(np.uint32)), (shape, r, nt)
+
+
+@pytest.mark.parametrize("cls", BLOCK_CLASSES)
+def test_block_means_follow_the_plain_loop_on_every_instruction_set(cls):
+    for shape, r in (((5, 9, 14), (2, 3, 4)), ((6, 7, 9), (3, 2, 2)), ((3, 5, 11), (2, 2, 5))):
+        v = _block_data(shape, cls)
+        with np.errstate(invalid="ignore", over="ignore"):
+            want = _mean_by_rule(v, r)
+        for isa in range(_ext.best_isa() + 1):
+            got = np.empty(want.shape, np.float32)
+            getattr(_ext, "block_mean_" + cls)(v, got, *r, 2, isa)
+            assert np.array_equal(got.view(np.uint32), want.view(np.uint32)), (shape, r, isa)
+
+
+def test_block_means_take_views_and_check_their_arrays():
+    v = _block_data((9, 14, 32), "uint16")
+    want = R.imresize3_average(v[::2, 1:, ::3].copy(), (2, 3, 2))
+    assert np.array_equal(R.imresize3_average(v[::2, 1:, ::3], (2, 3, 2)), want)
+    big = v.astype(v.dtype.newbyteorder())
+    assert np.array_equal(R.imresize3_average(big[::2, 1:, ::3], (2, 3, 2)), want)
+    out = np.empty((5, 7, 16), np.float32)
+    for r, nt in (((2, 2, 3), 1), ((0, 2, 2), 1), ((2, 2, 2), 0)):
+        with pytest.raises(ValueError):
+            _ext.block_mean_uint16(v, out, *r, nt)
 
 
 def _rule_sum(vals, wts) -> float:
