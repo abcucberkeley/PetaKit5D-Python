@@ -62,7 +62,7 @@ from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
 from petakit5d.decon.edges import EDGE_FILL_PARAM, EDGE_REACH_PARAM, EDGE_ZEROS_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
-from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
+from petakit5d.decon.spectra import BLOCK_GPU_SPECTRA_PARAM
 from petakit5d.gpu.io import releases_after
 from petakit5d.params import Param, register
 
@@ -408,7 +408,7 @@ class _GPUIO:
         python_only=True,
     ),
     FFT_PADDING_PARAM,
-    GPU_SPECTRA_PARAM,
+    BLOCK_GPU_SPECTRA_PARAM,
     EDGE_FILL_PARAM,
     EDGE_REACH_PARAM,
     EDGE_ZEROS_PARAM,
@@ -487,7 +487,9 @@ def decon_zarr_block(
     from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra, rl_method)
+    # (None: MATLAB's, for every method. The controller names what it runs; a record without the
+    # option is one of a file whose other batches ran, or run, on full spectra)
+    gpu_spectra = check_gpu_spectra(gpu_spectra, rl_method) or "full"
     edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     t0 = time.perf_counter()
     zarr_fullpath = os.fspath(zarr_fullpath)

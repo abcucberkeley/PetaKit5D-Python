@@ -68,16 +68,16 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
   a few other steps (`docs/guide/index.md`, "Results"). Deliberate differences: `docs/parity/index.md`.
 - Deconvolution defaults to OMW (`rl_method='omw'`; MATLAB's wrappers: 'simplified') with
   `decon_iter` by the method: 2 for OMW, 15 for the others; a value given wins (parity row DC3).
-  MATLAB's result: `rl_method='simplified'`, `decon_iter=15`, `fft_padding='none'` (`rl_decon_file`:
-  `decon_iter=15`, `fft_padding='none'`; MATLAB's RLdecon defaults to 'omw').
+  MATLAB's result: `rl_method='simplified'`, `decon_iter=15`; its OMW: `fft_padding='none'`,
+  `gpu_spectra='full'` (its RLdecon, `rl_decon_file`: OMW, `decon_iter=15`).
 - OMW deconvolution pads axes whose size has a prime factor above 13 to 7-smooth sizes (mirror) by
   default (`fft_padding`, Python-only; RL keeps MATLAB's result unless `fft_padding='mirror'`): faster
-  on an A100 and the CPU, about even on a Titan V; the GPU memory check up to 1.30x (median 1.01), so a
+  on an A100 and the CPU, about even on a Titan V; the GPU memory check up to 1.30x (full spectra), so a
   block batch near the GPU's limit can fail; results differ near the
-  ends (more with many iterations). `fft_padding='none'` gives MATLAB's (parity row DC2); tests that
-  compare with MATLAB pass it.
-- Off by default (Python-only): `edge_fill='mean'`, for stitched data with empty voxels at the x edges (DC5),
-  and `gpu_spectra='half'`, faster GPU FFTs with other last bits (DC4): `docs/guide/index.md`, "Results".
+  ends (more with many iterations) (parity row DC2).
+- OMW on a GPU runs on half spectra by default (`gpu_spectra='half'`, Python-only): faster FFTs, other last
+  bits (DC4). Off by default: `edge_fill='mean'`, for stitched data with empty voxels at the x edges (DC5):
+  `docs/guide/index.md`, "Results". Tests that compare OMW with MATLAB name MATLAB's `fft_padding` and `gpu_spectra`.
 - Worked examples with real imaging parameters: the demo scripts `examples/phase1/*.py`; their data downloads,
   and how to deconvolve deskewed and rotated data: `docs/guide/examples.md`, "The datasets".
 

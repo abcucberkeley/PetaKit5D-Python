@@ -965,6 +965,10 @@ def test_the_read_aheads_room_counts_the_padding(monkeypatch):
     im = (10, 10, 100)
     n = np.prod(FP.padded_shape(im, E.x_pads(im, None, 128)))
     monkeypatch.setattr(FR, "gpu_free_bytes", lambda: 2 * 38 * n - 1)
-    assert FR.gpu_has_room(im, "omw") and not FR.gpu_has_room(im, "omw", edge_fill="mean")
+
+    def room(edge_fill, gpu_spectra="full"):
+        return FR.gpu_has_room(im, "omw", None, gpu_spectra, edge_fill)
+
+    assert room(None) and room("none") and not room("mean")
     monkeypatch.setattr(FR, "gpu_free_bytes", lambda: 2 * 38 * n)
-    assert FR.gpu_has_room(im, "omw", edge_fill="mean")
+    assert room("mean")

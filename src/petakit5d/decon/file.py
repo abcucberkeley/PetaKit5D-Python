@@ -21,9 +21,10 @@
 - **GPU jobs** (``gpu_job``): the decon runs with ``use_gpu`` True; a file that doesn't fit on the
   GPU (``GPUOutOfMemoryError`` or another error with one of MATLAB's GPU capacity identifiers) is
   deconvolved on the CPU instead, other errors are raised. With several files and room on the
-  GPU for the decon twice over (MATLAB's 42 bytes per voxel, 38 for OMW: R04's peak for uint16
-  data), the next file is read while the GPU deconvolves (``overlap_fcn``), if it will be
-  deconvolved in one piece, and handed to its own decon.
+  GPU for the decon twice over (for uint16 data 26 bytes per voxel for OMW on half spectra, its
+  default, 38 on full ones, 34 and 42 for RL: ``gpu_has_room``), the next file is read while the
+  GPU deconvolves (``overlap_fcn``), if it will be deconvolved in one piece, and handed to its own
+  decon.
 
 With ``psf_gen``, the decon reads the decon wrapper's generated PSF
 ``<decon_path>/psfgen/<psf>_<RLMethod>.tif`` (the method name as given, in any case, as the
@@ -152,10 +153,10 @@ def gpu_has_room(
     the size of its FFT domain (``fft_padding``: the data's, or padded, ``decon.padding``); on half
     spectra (``gpu_spectra`` 'half') 26 and 34 (``rl_gpu.memory_need`` for uint16 data);
     ``edge_fill`` 'mean' pads x by about the PSF's size, not known here (``_ROOM_REACH``)"""
-    from petakit5d.decon import edges
+    from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import fft_pads, padded_shape, resolve
 
-    if gpu_spectra == "half":
+    if spectra.resolve(gpu_spectra, method) == "half":
         per_voxel = 26 if method == "omw" else 34
     else:
         per_voxel = 38 if method == "omw" else 42
@@ -417,7 +418,7 @@ def decon_file(
     from petakit5d.core.paths import fileparts
     from petakit5d.decon import rl_file as F
     from petakit5d.gpu import io as gpu_io
-    from petakit5d.io import get_image_size
+    from petakit5d.io import get_image_dtype, get_image_size
 
     _ = edge_soften, z_edge_soften, master_cpu, max_trial_num, unit_wait_time
     files = (
@@ -427,13 +428,13 @@ def decon_file(
     if not psf_file:
         raise DeconFileError("", "You should provide a PSF file for the frame...\\n")
     method = str(rl_method).lower()
-    from petakit5d.decon.edges import check_edge_fill
+    from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import check_fft_padding
-    from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra, method)
-    edge_fill = check_edge_fill(edge_fill, method)
+    # (the method's default, DC4; passed on as resolved)
+    gpu_spectra = spectra.resolve(gpu_spectra, method)
+    edge_fill = edges.check_edge_fill(edge_fill, method)
     # the wrapper's generated PSF, named with the method as given, made by the decon if missing
     # (DC1); MATLAB's (quirks) looks for the lower-case name and makes its own without it
     task_psf: bool | str = False if matlab_quirks else str(rl_method)
@@ -522,7 +523,14 @@ def decon_file(
                 if (
                     gpu_job
                     and f < n - 1
-                    and gpu_has_room(im_size, method, fft_padding, gpu_spectra, edge_fill)
+                    and gpu_has_room(
+                        im_size,
+                        method,
+                        fft_padding,
+                        # (full spectra where the half ones' kernels don't take the file)
+                        gpu_spectra if spectra.takes(get_image_dtype(fn), bg, debug) else "full",
+                        edge_fill,
+                    )
                 ):
                     next_fn = files[f + 1]
                     if next_frame_needs_decon(

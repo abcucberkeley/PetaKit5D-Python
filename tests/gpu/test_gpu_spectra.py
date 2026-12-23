@@ -58,8 +58,9 @@ def test_the_defaults_and_the_size_of_the_difference(gpu, tmp_path, paths, large
         paths.clear()
         got[mode] = _run(tmp_path, str(mode), fn, large, gpu_spectra=mode, **kw)
         ran[mode] = set(paths)
-    assert ran == {None: {None}, "half": {True}, "full": {None}}
-    assert got[None].any() and got[None].tobytes() == got["full"].tobytes()
+    default = "half" if method == "omw" else "full"
+    assert ran == {None: {True if default == "half" else None}, "half": {True}, "full": {None}}
+    assert got[None].any() and got[None].tobytes() == got[default].tobytes()
     a, b = got["half"], got["full"]
     d = np.abs(a.astype(np.float64) - b)
     if save_16bit:

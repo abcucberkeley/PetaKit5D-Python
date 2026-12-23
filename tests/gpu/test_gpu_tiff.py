@@ -1376,7 +1376,8 @@ def test_memory_check_counts_the_tile_and_releases_cpptiff(gpu, tmp_path, monkey
     rl_gpu.clear_otf_cache()
     # (the tile is the data of the call, held already; with the FFT domain padded the padded
     # copy is new and the tile, retired after the pad, is still counted as held: the second call)
-    kw = {"rl_method": "omw", "use_gpu": True}
+    # (full spectra: the figures below are the complex plan's)
+    kw = {"rl_method": "omw", "use_gpu": True, "gpu_spectra": "full"}
     _rl_decon_file(fn, str(tmp_path / "o" / "t.tif"), tmp_path, fft_padding="none", **kw)
     assert seen and seen[-1] >= 40 * 96 * 92 * 2
     from petakit5d.gpu import fft

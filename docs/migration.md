@@ -142,7 +142,7 @@ tests of the GUI's and PyPetaKit5D's calls are in [cli.md](cli.md).
 arguments, and so do the functions of `petakit5d.matlab`, so a script changes only its import, but
 for the deconvolution's defaults, which differ (parity row DC3: OMW with 2 iterations where
 PyPetaKit5D runs 'simplified' with 15): name `RLMethod` and `deconIter` to keep a script's results,
-and with `'omw'` also `fftPadding='none'` (parity row DC2):
+and with `'omw'` also `fftPadding='none'` and `gpuSpectra='full'` (parity rows DC2, DC4):
 
 ```python
 from petakit5d.matlab import XR_decon_data_wrapper
@@ -205,9 +205,9 @@ image, and crops the result back
 result unless you pass `fft_padding='mirror'`. OMW is the port's default method (below), so a call
 that names no method is padded. Axes whose sizes have no prime factor above 13 are not
 padded (their FFTs are about as fast). Padding is faster on an A100 and on the CPU, about even on a
-Titan V (parity/decon.md). On MATLAB's GPU loop (the default) its GPU memory need is 0.80-1.28
-times the unpadded call's (cuFFT's plan work
-areas decide; they vary by GPU), a few percent more on the half-spectrum path. So a block batch sized close to the GPU's memory can run out of
+Titan V (parity/decon.md). On half spectra, OMW's default on a GPU (below), its GPU memory need is a few
+percent above the unpadded call's; on MATLAB's full spectra 0.80-1.28 times it (cuFFT's plan work
+areas decide; they vary by GPU). So a block batch sized close to the GPU's memory can run out of
 it with padding on: block batches never fall back to the CPU and are not made smaller. Pass
 `fft_padding='none'` or a smaller `batch_size`; the error gives both figures. It changes the result near the data's ends: on a real
 light-sheet timepoint (OMW, 2 iterations) 0.5-0.7% of the voxels changed (0.01 grey levels on
@@ -227,7 +227,7 @@ out now runs OMW (with 2 iterations if it leaves `deconIter` out too) and, by DC
 padding; one that names `'RLMethod', 'simplified'` runs RL with 15 as before. For MATLAB's result
 pass `'RLMethod', 'simplified', 'deconIter', 15, 'fftPadding', 'none'` (`rl_method='simplified',
 decon_iter=15, fft_padding='none'`; parity row DC3); for RLdecon (`rl_decon_file`), whose MATLAB
-default method is 'omw', `'deconIter', 15, 'fftPadding', 'none'`. The other OMW parameters keep
+default method is 'omw', `'deconIter', 15, 'fftPadding', 'none', 'gpuSpectra', 'full'` (below). The other OMW parameters keep
 MATLAB's defaults.
 The dataset wrapper keeps the results that exist: resuming a dataset started with the old default
 without naming the method would deconvolve the files left with OMW while the files done stay RL,
@@ -236,12 +236,29 @@ wrapper warns once when it keeps results of a call with other settings, and name
 (parity row DC6), also in `fft_padding`, `gpu_spectra` or `edge_fill`. 1.0.0rc3 and earlier did not
 record those: an OMW dataset they left warns once about `fftPadding`, padded or not. It can't see a difference in `matlab_quirks`.
 
+**Behaviour change: on a GPU the OMW deconvolution runs on half spectra.** `gpu_spectra='half'` (parity
+row DC4) is the default of 'omw'; 'simplified', 'original' and 'cudagen' keep MATLAB's full spectra, the
+CPU's results don't change, and a value you give always wins. The FFTs take about half the work and two
+thirds of the memory; the results are no longer MATLAB's bit for bit. With 2 iterations 2.0 and 4.5 voxels
+in a million differed in a real timepoint's two channels and 34 in a generated stitched volume, all by 1 count; more
+in very bright data and with many iterations (beads of 40,000 counts: 0.74% of the voxels, at most 9
+counts, with 2 iterations; 1.7%, at most 1,193, with 20). **For MATLAB's bits pass `gpu_spectra='full'`**
+(`'gpuSpectra', 'full'`; `--gpu-spectra full` with `pk5d`), with `fft_padding='none'` (DC2).
+
+An OMW run on GPUs that an earlier version started and this one resumes keeps its finished files, makes the
+others on half spectra and warns once (`gpuSpectra 'full' or not recorded (now 'half')`): to go on as it
+began, pass `gpu_spectra='full'`. One file is never made both ways: the blocks of a large file belong to the
+value they ran with, also under the same `uuid` (parity row J7), and block tasks already queued finish as
+they were submitted. The jobs of whole files that 1.0.0rc3 or earlier queued name no `gpuSpectra`: those that
+start after the upgrade run on half spectra, without a warning, so let them end before you upgrade if the
+series must be made one way.
+
 **Runs started with 1.0.0rc2.** The tasks such a run left (its `call.json` files and function
 strings) hold no `fft_padding`, so under this version they run with the new default: an OMW run
 resumed after the upgrade would mix results made with and without padding. To continue an rc2 run
 unchanged, pass `fft_padding='none'` to the wrapper that resumes it (and the method and iterations it
 started with: the tasks name theirs, but a wrapper called again without them makes new tasks with
-OMW and 2, DC3). A padded decon says so in its
+OMW and 2, DC3), and on GPUs `gpu_spectra='full'`. A padded decon says so in its
 job log ("FFT domain padded (fft_padding 'mirror'): ..." with the sizes; a decon with no axis to pad
 prints nothing), and `parameters.json` holds `fftPadding` 'mirror'.
 

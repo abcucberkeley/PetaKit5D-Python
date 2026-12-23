@@ -1131,11 +1131,40 @@ def test_a_resumed_dataset_names_the_settings_that_differ(tmp_path, first, then,
 
 
 def test_spectra_are_compared_between_gpu_calls():
-    pr = {"channelPatterns": ["a"], "RLMethod": "omw", "gpuJob": True}
+    pr = {"channelPatterns": ["a"], "RLMethod": "omw", "GPUJob": True}
     for given, want in ((None, "full"), ("half", "half")):
         own = {} if given is None else {"gpuSpectra": given}
         assert D._file_settings({**pr, **own}, "/d/", "a")["gpuSpectra", ""] == want
-    assert ("gpuSpectra", "") not in D._file_settings({**pr, "gpuJob": False}, "/d/", "a")
+    assert ("gpuSpectra", "") not in D._file_settings({**pr, "GPUJob": False}, "/d/", "a")
+
+
+def test_a_gpu_dataset_started_on_full_spectra_and_resumed(tmp_path, monkeypatch):
+    """the default of OMW on a GPU changed to half spectra (DC4): the kept files are named, once;
+    with the old value, on the CPU, and beside another method there is nothing to say"""
+    from petakit5d.decon import spectra
+
+    d = DS(tmp_path)
+    old = "gpuSpectra 'full' or not recorded (now 'half')"
+    with monkeypatch.context() as m:
+        m.setattr(spectra, "HALF_BY_DEFAULT", ())  # (the versions before)
+        call_on_results(d, gpu_job=True)
+    # (a CPU call and its record know nothing of the spectra)
+    assert call_on_results(d) == []
+    fn = Path(d.data + "matlab_decon/parameters.json")
+    assert "gpuSpectra" not in json.loads(fn.read_text())
+    call_on_results(d, gpu_job=True, gpu_spectra="full")
+    assert call_on_results(d, gpu_job=True, gpu_spectra="full") == []
+    (text,) = call_on_results(d, gpu_job=True)
+    assert old in text and text.count("(now ") == 1
+    assert json.loads(fn.read_text())["gpuSpectra"] == "half"
+    assert call_on_results(d, gpu_job=True) == []
+    # (and back to full spectra)
+    (text,) = call_on_results(d, gpu_job=True, gpu_spectra="full")
+    assert "gpuSpectra 'half' (now 'full')" in text and text.count("(now ") == 1
+    (text,) = call_on_results(d, gpu_job=True)
+    assert old in text
+    (text,) = call_on_results(d, gpu_job=True, **RL15)
+    assert "gpuSpectra" not in text and "RLMethod 'omw' (now 'simplified')" in text
 
 
 def test_the_ports_options_follow_matlabs_fields(tmp_path):
@@ -1143,12 +1172,13 @@ def test_the_ports_options_follow_matlabs_fields(tmp_path):
     runs MATLAB's way; parameters.mat is MATLAB's"""
     d = DS(tmp_path)
     fn = Path(d.data + "matlab_decon/parameters.json")
-    call_on_results(d, fft_padding="none", gpu_spectra="full", edge_fill="none")
+    call_on_results(d, fft_padding="none", gpu_spectra="full", edge_fill="none", gpu_job=True)
     plain = fn.read_text()
     assert not set(json.loads(plain)) & set(D._OWN_SETTINGS)
     call_on_results(d)
-    assert json.loads(fn.read_text()) == {**json.loads(plain), "fftPadding": "mirror"}
-    call_on_results(d, edge_fill="Mean", gpu_spectra="half")
+    cpu = {**json.loads(plain), "GPUJob": False, "fftPadding": "mirror"}
+    assert json.loads(fn.read_text()) == cpu
+    call_on_results(d, edge_fill="Mean", gpu_job=True)
     pr = json.loads(fn.read_text())
     assert list(pr)[-3:] == list(D._OWN_SETTINGS)
     assert [pr.pop(k) for k in D._OWN_SETTINGS] == ["mirror", "half", "mean"]

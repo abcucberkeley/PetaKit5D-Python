@@ -1329,7 +1329,8 @@ def test_a_lone_task_replaces_a_stale_cropped_omw_psf(tmp_path):
         matlab.XR_RLdeconFrame3D(
             stale + "data/" + FSN + ".tif", XY, DZ_PSF, "", "PSFfile", stale + "psf/PSF_CamA.tif",
             "dzPSF", DZ_PSF, "Background", BG, "EdgeErosion", 0, "parseCluster", False,
-            "DeconIter", 2, *_OMW_UPPER, "fftPadding", "none",  # (as run_wrapper's)
+            "DeconIter", 2, *_OMW_UPPER, "fftPadding", "none",
+            "gpuSpectra", "full",  # (as run_wrapper's)
         )  # fmt: skip
     ids = [getattr(w.message, "identifier", "") for w in rec]
     assert ids.count("petakit5d:decon:stalePsf") == 1

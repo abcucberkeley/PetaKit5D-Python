@@ -667,12 +667,12 @@ def decon_large_in_memory(
     del edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj, err_thresh, overlap
     del cpu_max_mem, parse_cluster, debug, rotate
     check_wrapper_method(wrapper_method, rl_method)
-    from petakit5d.decon import edges
+    from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import check_fft_padding
-    from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra, rl_method)
+    # (the method's default, DC4; the batches get it as resolved)
+    gpu_spectra = spectra.resolve(gpu_spectra, rl_method)
     edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     t = _threads()
     frame = os.fspath(frame_fullpaths)
@@ -1085,7 +1085,7 @@ def decon_large_in_place(
     check_wrapper_method(wrapper_method, rl_method)
     from petakit5d.decon import edges
     from petakit5d.decon.padding import check_fft_padding
-    from petakit5d.decon.spectra import resolve_in_place
+    from petakit5d.decon.spectra import resolve as resolve_spectra
 
     fft_padding = check_fft_padding(fft_padding)
     fill = edges.resolve(edges.check_edge_fill(edge_fill, rl_method))
@@ -1097,7 +1097,10 @@ def decon_large_in_place(
     if not uuid:
         uuid = get_uuid()
     gpu_job = bool(gpu_job)
-    spectra = resolve_in_place(gpu_spectra, rl_method)
+    spectra = resolve_spectra(gpu_spectra, rl_method)
+    # (the id is of what the blocks run, not of a default that another version may have resolved
+    # otherwise; on the CPU the option does nothing)
+    given["gpu_spectra"] = spectra if gpu_job else None
     caller_master = bool(master_compute)
     t0 = time.perf_counter()
 

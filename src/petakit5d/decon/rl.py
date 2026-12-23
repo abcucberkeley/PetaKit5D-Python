@@ -1276,8 +1276,9 @@ def _background_out(v: Any) -> Any:
     Param(
         "useMex",
         "@(x) isempty(x) || islogical(x)",
-        "Iterations in the half-spectrum kernels: None where they can, True required, False "
-        "MATLAB's loop on full spectra.",
+        "Iterations in the half-spectrum kernels: None where they can on the CPU, on a GPU "
+        "MATLAB's loop on full spectra; True required (the decon functions of files: gpu_spectra "
+        "'half', OMW's default); False MATLAB's loop.",
     ),
     Param(
         "overlapFcn",
@@ -1375,8 +1376,9 @@ def decon_lucy(
     Param(
         "useMex",
         "@(x) isempty(x) || islogical(x)",
-        "Iterations in the half-spectrum kernels: None where they can, True required, False "
-        "MATLAB's loop on full spectra.",
+        "Iterations in the half-spectrum kernels: None where they can on the CPU, on a GPU "
+        "MATLAB's loop on full spectra; True required (the decon functions of files: gpu_spectra "
+        "'half', OMW's default); False MATLAB's loop.",
     ),
     Param(
         "overlapFcn",

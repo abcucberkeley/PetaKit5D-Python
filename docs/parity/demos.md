@@ -53,8 +53,9 @@ factor above 13 are padded by default and differ from MATLAB's (DC2: the widefie
 and confocal volumes, and the stitched volumes of demo_large_scale_processing and
 demo_useful_tools (the cell dataset's tiles, 500 x 1800 x 512, are not padded, nor the confocal
 volume's z (231 = 3 x 7 x 11); RL decons are not
-padded by default). Set `PETAKIT5D_DEMO_FFT_PADDING=none` to run the examples with MATLAB's FFT
-domain for these comparisons ([guide/examples.md](../guide/examples.md)).
+padded by default). The OMW decons also run on half spectra on a GPU by default now (DC4). Set
+`PETAKIT5D_DEMO_FFT_PADDING=none` and `PETAKIT5D_DEMO_GPU_SPECTRA=full` to run the examples MATLAB's way
+for these comparisons ([guide/examples.md](../guide/examples.md)).
 
 ## Differences
 

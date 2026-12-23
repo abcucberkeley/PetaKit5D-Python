@@ -290,7 +290,7 @@ sizes), with two slower padded cells instead of one.
 **Paths.** The padding is inside `decon_lucy` and `decon_lucy_omw` (`decon.rl.lucy`,
 `lucy_omw`, and `decon.rl_gpu`'s body), so every path that deconvolves takes it the same way:
 the CPU's half-spectrum kernels and MATLAB's loop on full spectra; the GPU's loop on full spectra
-(the default), its half spectra (`use_mex`) in MATLAB's and the native layout, data read into GPU
+and its half spectra (OMW's default from files, DC4) in MATLAB's and the native layout, data read into GPU
 memory (padded right after the read, before the OTFs, and the read's array given back); in memory
 (`rl_decon_file` with `rawdata`), per file (`rl_decon_file`, `decon_file`), the large-file batches
 in memory (`decon_large_in_memory`) and in place (`decon_large_in_place`'s block tasks,
@@ -491,15 +491,15 @@ an end:
 Not measured: the real timepoint again (no longer at hand when this implementation
 was measured), a B200, other GPU models' timings (the tests ran on a Titan V, a V100 and an A100).
 
-## The GPU decon on half spectra (DC4; an option, off by default; proposed)
+## The GPU decon on half spectra (DC4; default for OMW on a GPU, an option for 'simplified'; approved)
 
 **What MATLAB does.** On the GPU MATLAB's loop runs full complex FFTs. The data are real, so half
 of each spectrum repeats the other half.
 
 **The port.** `gpu_spectra` (Python-only; `'gpuSpectra'`, `--gpu-spectra`; `decon.spectra`) of the
 decon functions of files (`rl_decon_file`, `decon_file`, `decon_large_in_memory`,
-`decon_large_in_place`, `decon_zarr_block`, `decon_dataset`): `'full'` or None (**the default for
-every method**) is MATLAB's loop, bit for bit as before; `'half'` runs the same iterations on half
+`decon_large_in_place`, `decon_dataset`; the block task `decon_zarr_block`: below): None is the method's default, **`'half'`
+for OMW**, `'full'` for the others; a value given wins. `'full'` is MATLAB's loop, bit for bit; `'half'` runs the same iterations on half
 spectra (`decon_lucy(use_mex=True)`'s kernels) for 'omw' and 'simplified', with about half the FFT
 work and two thirds of the GPU memory (26 against 38 bytes per voxel for OMW on uint16 data without
 a mask). Data those kernels don't take (double data, a background per voxel, `debug`, an axis of one
@@ -508,10 +508,16 @@ error (`petakit5d:decon:gpuSpectra`). No effect on the CPU, whose kernels work o
 already. A block task that runs out of GPU memory advises `gpu_spectra='half'` only where its decon
 could run so and doesn't.
 The in-place controller resolves the option and passes it to its block tasks, so a task's record
-says what it runs.
+says what it runs; the block task itself takes None as `'full'`, which a record without the option ran.
+The dataset wrapper names the value in a GPU run's function strings where it is given or not
+MATLAB's, and a GPU call's `'half'` in `parameters.json`. The id of a large file's temporary result and
+flags (J7) holds the resolved value, so the blocks of one file never mix the two, also when a version with another
+default goes on with a `uuid`; on the CPU, where the option does nothing, it changes neither the id nor `parameters.json`. `decon_lucy` and `decon_lucy_omw` don't take the option: on a
+GPU they run MATLAB's loop unless `use_mex=True`. Every comparison with MATLAB runs with `'full'`.
 
 **The difference** is rounding: both ways are single precision, and against the same iterations in
-double precision each is off by about as much. uint16 results, half against full, on an A100
+double precision each is off by about as much (in 56 small generated volumes, dim to very bright, with and
+without empty voxels, odd and even sizes and large prime factors, `'half'` 1.1 times as much as `'full'`). uint16 results, half against full, on an A100
 (synthetic beads of the brightness given, and blocks of a real light-sheet timepoint; 256 x 512 x
 512):
 
@@ -524,6 +530,28 @@ double precision each is off by about as much. uint16 results, half against full
 
 A whole timepoint (7.9e9 voxels a channel, OMW, 2 iterations, in place): 2.0 and 4.5 voxels in a
 million, all by 1; with `'full'` none differs from the build without the option.
+
+**Where.** In data without very bright spots the difference follows the brightness, not the position. In a
+generated stitched volume (512 x 1600 x 1441 with gaps and steps, OMW, 2 iterations, 7.0e8 data voxels; the
+same on an A100 and a B200) 34 uint16 voxels in a million differ, all by 1: 0.1 in a million where the
+result is at most 1, 15 at 10-30 counts, 113 at 300-1,000, 458 above 3,000. Within 12 voxels of an empty
+one it is 50 in a million, 120 voxels and farther away 32; mostly because the voxels there are brighter: at the
+same brightness it is 1.0 to 2.2 times as many. Before the
+rounding to uint16 no voxel above 1 count differs by more than 4e-5 of its value there. Beside very bright
+voxels the dim ones change too, since an FFT's rounding is set by the brightest: with beads of 62,000
+counts single voxels above 1 count were up to 13% off the double-precision iterations with `'full'`, 11% with `'half'`.
+
+**Speed and memory.** A volume of 767 x 7147 x 1441 uint16 voxels, in place, time with `'half'` over time
+with `'full'`, on one shared node of each GPU model (in brackets `'full'` run twice, the noise): on an A100
+(80 GB) 0.75 (0.87) with the files in memory, 0.80 (0.98) on network storage read cold and 0.79 (1.00) warm;
+on a B200 0.82 (0.97), 0.95 (0.95: no gain shown) and 0.83 (0.97). A batch's decon needs less GPU memory, but
+a call can hold as much as before at its peak, or more: what is free is used to prepare the next batch. On the
+A100 the first call of a process held 70 GiB at its peak instead of 75 and later calls 70 instead of 60; on the
+B200 71 instead of 76, then 66 instead of 71; on a 48 GB card (batches of 1024 x 1056 x 1024) 46 instead of 42-43 of
+the 47 free. A batch that has no room beside that runs again without it, so a call that fits with `'full'` fits
+with `'half'` (checked with 47, 41 and 5 to 7 GiB free). For files in one piece the memory check of `'half'` is closer: with
+free memory less than about 3 bytes per voxel above what it asks for (where `'full'` doesn't fit at all), a later
+file of a call can be deconvolved on the CPU (its last bits can differ from the GPU's).
 
 ## Empty voxels at the data's x edges (DC5; an option, off by default; proposed)
 
@@ -572,16 +600,17 @@ before. `'mean'`, before the iterations:
   take them, borders and padding included) and at most 2^31 - 1; else the usual batches, each filled
   and padded. Without the fill the batches are never merged.
 - **Memory.** Such a batch needs up to 1.5 times the memory of a usual batch without the option; on a GPU
-  with `gpu_spectra='half'` (26 against 38 bytes per voxel) about the same. The cluster jobs ask for
+  on half spectra (OMW's default, DC4: 26 against 38 bytes per voxel) about that of a usual batch on full ones. The cluster jobs ask for
   the host memory that their largest batch needs: 1 GB and, per voxel of its FFTs, 40 bytes on the
   CPU (120 for double data) or 16 beside a GPU. A batch that does not fit on the GPU is an error, as
-  without the option: use `gpu_spectra='half'` or a smaller `batch_size`.
+  without the option: use a smaller `batch_size`, or `gpu_spectra='half'` where the call runs on full spectra.
 - **The result does not depend on the machine.** The batches, and what is filled, follow from the data and
   the call: neither the memory nor the GPU, nor whether the CPU or a GPU deconvolves, changes them.
 
 **Cost.** The fill itself takes about a second per 8e9 voxels on an A100. With full spectra the padded batches
 make the GPU's part somewhat longer and leave less room for GPU reads beside it, so the decon step can
-take longer than without the option; with `gpu_spectra='half'` it was faster than the default there.
+take longer than without the option; on half spectra (OMW's default) it was faster than full spectra
+without the option there.
 
 Not for 'original' and 'cudagen', nor with a background per voxel (`petakit5d:decon:edgeFill`).
 Only x: empty voxels along y and z have the same effect and are not filled.
@@ -673,13 +702,13 @@ controller's block tasks. So what a run records is what it ran, and a task never
 own default. The MATLAB-name layer, `pk5d` and `pk5d-master` take the port's defaults, as they do
 for DC2's `fftPadding`; the mapping table shows MATLAB's default beside the port's.
 
-**With DC2.** OMW pads axes with a prime factor above 13 by default, so the default call is OMW
-with 2 iterations on the mirror-padded FFT domain.
+**With DC2 and DC4.** OMW pads axes with a prime factor above 13 and on a GPU runs on half spectra by
+default, so the default call is OMW with 2 iterations with both.
 
 **MATLAB's result.** Pass `rl_method='simplified'`, `decon_iter=15` and `fft_padding='none'`
 (`'RLMethod', 'simplified', 'deconIter', 15, 'fftPadding', 'none'`; `--rl-method simplified
 --decon-iter 15 --fft-padding none` with `pk5d`). For RLdecon (`rl_decon_file`), whose MATLAB
-default method is already 'omw', pass `decon_iter=15` and `fft_padding='none'`. Every oracle,
+default method is already 'omw', pass `decon_iter=15`, `fft_padding='none'` and `gpu_spectra='full'`. Every oracle,
 golden and demo comparison with MATLAB that left them out passes MATLAB's values (RLdecon's cases:
 `deconIter` 15 only; `petakit5d.testing.matlab_defaults`); the comparisons are unchanged and stay
 bit for bit.
@@ -697,7 +726,7 @@ background, the steps and pixel size, the erosion and masks, the output class, s
 damping, the flips, OMW's parameters, the large-file mode), per dataset and channel, before the
 file is overwritten; not paths of logs, cluster settings or a method's unused parameters. So it
 sees the last call only. The port's own options are recorded there too where they are not MATLAB's way (`fftPadding`
-'mirror', OMW's default; `edgeFill` 'mean'; `gpuSpectra` 'half', compared between GPU calls), after
+'mirror', OMW's default; `edgeFill` 'mean'; `gpuSpectra` 'half', of GPU calls and compared between them), after
 MATLAB's fields; a call that runs MATLAB's way writes MATLAB's file byte for byte, and
 `parameters.mat` always is MATLAB's. MATLAB's code only writes the file (its tests read single fields). A record without them ran MATLAB's way or
 was made by 1.0.0rc3 or earlier, which didn't record them: the warning then says "'none' or not

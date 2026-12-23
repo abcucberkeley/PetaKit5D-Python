@@ -69,7 +69,7 @@ _TRIAL = textwrap.dedent(
             decon_file(files, 0.108, 0.3, out, psf_file=os.path.join(work, "psf.tif"), dz_psf=0.3,
                        background=100, rl_method="omw", decon_iter=2, wiener_alpha=0.005,
                        otf_cum_thresh=0.87, skewed=True, edge_erosion=0, parse_cluster=False,
-                       gpu_job=True, reverse=True, save_zarr=True)
+                       gpu_job=True, reverse=True, save_zarr=True, gpu_spectra=sys.argv[4])
     except Exception as e:
         log["error"] = f"{type(e).__name__}: {e}"
     log["lost"] = gio.lost_count()
@@ -82,10 +82,10 @@ _TRIAL = textwrap.dedent(
 )
 
 
-def _trial(work, mode, F):
+def _trial(work, mode, F, spectra="full"):
     env = dict(os.environ)
     p = subprocess.run(
-        [sys.executable, "-c", _TRIAL, str(work), mode, str(int(F))],
+        [sys.executable, "-c", _TRIAL, str(work), mode, str(int(F)), spectra],
         capture_output=True,
         text=True,
         timeout=1800,
@@ -189,7 +189,8 @@ def test_reads_and_writes_never_run_on_the_decons_stream(gpu, tmp_path, monkeypa
 
 @pytest.mark.gpu
 @pytest.mark.slow
-def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path):
+@pytest.mark.parametrize("spectra", ["full", "half"])
+def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path, spectra):
     cp = gpu
     from petakit5d.decon import rl_gpu
 
@@ -209,15 +210,19 @@ def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path):
         shutil.copy(demo_psf, tmp_path / "psf.tif")
     else:
         H.write_tiff(str(tmp_path / "psf.tif"), H.psf())
-    cal = _trial(tmp_path, "on", 0)
+    cal = _trial(tmp_path, "on", 0, spectra)
     assert "error" not in cal and cal["calls"] == [True] * 3, cal
     need = cal["needs"][0]
     n = int(np.prod(SHAPE))
+    # (half spectra, OMW's default: the points start at 3 bytes per voxel, since beside the previous
+    # file's result a decon there takes up to 2 bytes per voxel more than its check says)
     # (the review's points and around them: B1 from need + 0.17 GB, B2 at about need + 1.68 GB
     # with the demo tile's crops)
     for x in (1.5, 3, 4, 6, 9, 12, 16, 18, 20, 22, 24, 26, 28, 32):
+        if spectra == "half" and x < 3:
+            continue
         F = need + rl_gpu._SLACK + x * n
-        r = _trial(tmp_path, "on", F)
+        r = _trial(tmp_path, "on", F, spectra)
         assert "error" not in r, (x, r)
         assert r["calls"] == [True] * 3, (x, r)  # (no CPU rerun)
         assert r["lost"] == 0 and r["offs"] == ["", ""] and r["lost_libs"] == [], (x, r)

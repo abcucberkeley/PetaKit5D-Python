@@ -425,14 +425,15 @@ _OWN_SETTINGS = {"fftPadding": "none", "gpuSpectra": "full", "edgeFill": "none"}
 
 
 def _own_settings(
-    method: str, fft_padding: Any, gpu_spectra: Any, edge_fill: Any
+    method: str, gpu_job: bool, fft_padding: Any, gpu_spectra: Any, edge_fill: Any
 ) -> dict[str, str]:
-    """what the port's options do in a call (the defaults resolved), where it isn't MATLAB's way"""
+    """what the port's options do in a call (the defaults resolved), where it isn't MATLAB's way;
+    ``gpu_spectra`` does nothing on the CPU"""
     from petakit5d.decon import edges, padding, spectra
 
     did = (
         padding.resolve(fft_padding, method),
-        spectra.resolve_in_place(gpu_spectra, method),
+        spectra.resolve(gpu_spectra, method) if gpu_job else "full",
         edges.resolve(edge_fill),
     )
     pairs = zip(_OWN_SETTINGS.items(), did, strict=True)
@@ -501,7 +502,7 @@ def _file_settings(pr: dict[str, Any], path: str, channel: str) -> dict[tuple[st
                 out[name, channel] = _one_form(name, v[k])
     for name, matlabs in _OWN_SETTINGS.items():
         # (on the CPU the spectra are half ones whatever the option says)
-        if name != "gpuSpectra" or pr.get("gpuJob"):
+        if name != "gpuSpectra" or pr.get("GPUJob"):
             out[name, ""] = pr.get(name, matlabs)
     return out
 
@@ -540,13 +541,16 @@ def _other_settings(
         for k, c in enumerate(channels):
             n = of.count(k)
             was, now = (_file_settings(p, paths[d], c) for p in (old, new))
-            # (the padding's default follows the method, which is named then)
+            # (their defaults follow the method, which is named then)
             other = [
                 key
                 for key in now
                 if key in was
                 and was[key] != now[key]
-                and (key[0] != "fftPadding" or was["RLMethod", ""] == now["RLMethod", ""])
+                and (
+                    key[0] not in ("fftPadding", "gpuSpectra")
+                    or was["RLMethod", ""] == now["RLMethod", ""]
+                )
             ]
             if not n or not other:
                 continue
@@ -782,13 +786,17 @@ def decon_dataset(
     # (the method's default and its iterations, DC3: resolved before the parameters are recorded)
     rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     values = dict(locals())
-    from petakit5d.decon.edges import check_edge_fill
+    from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import check_fft_padding
-    from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra, rl_method)
-    edge_fill = check_edge_fill(edge_fill, rl_method)
+    # (a default that isn't MATLAB's is named in the tasks' function strings, DC4)
+    gpu_spectra = (
+        spectra.named(gpu_spectra, rl_method)
+        if gpu_job
+        else spectra.check_gpu_spectra(gpu_spectra, rl_method)
+    )
+    edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     from petakit5d.core.ids import get_uuid
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs.publish import remove_path
@@ -797,7 +805,7 @@ def decon_dataset(
     from petakit5d.pipeline.filenames import parse_dataset_filenames
 
     pr = {k: to_plain(v) for k, v in matlab_results(decon_dataset, values).items()}
-    own = _own_settings(str(rl_method), fft_padding, gpu_spectra, edge_fill)
+    own = _own_settings(str(rl_method), bool(gpu_job), fft_padding, gpu_spectra, edge_fill)
     if not uuid:
         uuid = get_uuid()
     paths = _as_list(data_paths)

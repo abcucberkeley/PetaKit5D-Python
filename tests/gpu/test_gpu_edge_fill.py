@@ -106,7 +106,7 @@ def test_the_decon_is_the_cpus(gpu, method, use_mex, dtype):
 
 @pytest.mark.gpu
 @pytest.mark.parametrize("large", ["inplace", "inmemory"])
-@pytest.mark.parametrize("spectra", [None, "half"])
+@pytest.mark.parametrize("spectra", ["full", "half"])
 def test_the_large_file_decon(gpu, tmp_path, monkeypatch, large, spectra):
     """one x batch and today's batches, filled: within a count or two of the CPU's"""
 
@@ -137,7 +137,7 @@ def test_the_large_file_decon(gpu, tmp_path, monkeypatch, large, spectra):
     cpu = run("cpu", False, edge_fill="mean")
     one = run("one", True, **on)
     assert seen and {s[0] for s in seen} == {200} and {s[1] for s in seen} == {"mean"}
-    assert {s[2] for s in seen} == {True if spectra else None}
+    assert {s[2] for s in seen} == {True if spectra == "half" else None}
     assert cpu.any() and np.abs(one - cpu).max() <= 1 and np.mean(one != cpu) < 1e-3
     monkeypatch.setattr(E, "ONE_X_BATCH", 0)
     cut = run("cut", True, **on)
@@ -162,7 +162,7 @@ def _large(tmp_path, name, fn):
     H.decon_file([fn], str(tmp_path / name), str(tmp_path), gpu_job=True, large_file=True,
                  large_method="inplace", save_zarr=True, batch_size=(64, 128, 160),
                  block_size=(16, 32, 32), rl_method="omw", edge_erosion=2,
-                 edge_fill="mean")  # fmt: skip
+                 edge_fill="mean", gpu_spectra="full")  # fmt: skip
     return io.read_zarr(str(tmp_path / name / os.path.basename(fn)))
 
 

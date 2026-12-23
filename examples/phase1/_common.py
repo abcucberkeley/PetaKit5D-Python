@@ -20,6 +20,9 @@ Environment:
     ``none`` or ``mirror``: the deconvolutions' ``fft_padding`` (unset: the functions' default).
     ``none`` gives MATLAB's FFT domain, to compare the results with MATLAB's demos (parity row
     DC2).
+``PETAKIT5D_DEMO_GPU_SPECTRA``
+    ``full`` or ``half``: the deconvolutions' ``gpu_spectra`` (unset: the functions' default).
+    ``full`` is MATLAB's (parity row DC4).
 """
 
 from __future__ import annotations
@@ -100,11 +103,13 @@ class Steps:
         print(f"\n[{self.demo}] {name}: skipped ({reason})", flush=True)
 
 
-def decon_kw() -> dict:
-    """the deconvolutions' ``fft_padding`` from ``PETAKIT5D_DEMO_FFT_PADDING`` (none: the
-    default)"""
-    v = os.environ.get("PETAKIT5D_DEMO_FFT_PADDING")
-    return {"fft_padding": v} if v else {}
+def decon_kw(in_memory: bool = False) -> dict:
+    """the deconvolutions' ``fft_padding`` and ``gpu_spectra`` from ``PETAKIT5D_DEMO_FFT_PADDING``
+    and ``PETAKIT5D_DEMO_GPU_SPECTRA`` (unset: the default); ``in_memory``: for ``decon_lucy`` and
+    ``decon_lucy_omw``, which have no ``gpu_spectra``"""
+    names = ("fft_padding",) + (() if in_memory else ("gpu_spectra",))
+    values = {n: os.environ.get("PETAKIT5D_DEMO_" + n.upper()) for n in names}
+    return {n: v for n, v in values.items() if v}
 
 
 def save_result(demo: str, name: str, im) -> None:

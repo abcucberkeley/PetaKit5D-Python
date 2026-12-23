@@ -10,8 +10,8 @@ Each function that takes ``rl_method`` and ``decon_iter`` resolves them once, wh
 enters it (``resolve``), and passes the resolved values on explicitly (to its tasks' function
 strings, ``call.json``, the block tasks and ``parameters.json``), so what is recorded is what ran.
 MATLAB's result needs ``rl_method='simplified'``, ``decon_iter=15`` and ``fft_padding='none'``
-(RLdecon, ``rl_decon_file``, whose MATLAB default method is 'omw': ``decon_iter=15`` and
-``fft_padding='none'``).
+(RLdecon, ``rl_decon_file``, whose MATLAB default method is 'omw': ``decon_iter=15``,
+``fft_padding='none'`` and, on a GPU, ``gpu_spectra='full'``).
 """
 
 from __future__ import annotations
