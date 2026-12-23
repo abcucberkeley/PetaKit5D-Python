@@ -176,7 +176,7 @@ filled (Python-only options of `decon_dataset`, `decon_file`, the large-file fun
   dataset with results goes on where they were made (a warning says where it can't). Give `gpu_job` where
   a run must repeat bit for bit: the choice depends on the machine and on who else uses its GPU.
 - `gpu_spectra='half'` (OMW's default, off for 'simplified'; `'gpuSpectra'`): the GPU decon's FFTs on half spectra, with half the FFT
-  work and about two thirds of the GPU memory; the results' last bits differ from those with
+  work and at most sizes 13 to 32% less GPU memory; the results' last bits differ from those with
   `'full'`, which gives MATLAB's bits (2 to 34 uint16 voxels in a million by 1 count with 2 iterations, more in
   very bright data and with many iterations; parity row DC4). `decon_lucy` and `decon_lucy_omw` don't take it:
   called directly they run on MATLAB's full spectra on a GPU, OMW too, unless `use_mex=True`.

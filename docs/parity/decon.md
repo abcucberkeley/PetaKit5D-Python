@@ -501,8 +501,11 @@ decon functions of files (`rl_decon_file`, `decon_file`, `decon_large_in_memory`
 `decon_large_in_place`, `decon_dataset`; the block task `decon_zarr_block`: below): None is the method's default, **`'half'`
 for OMW**, `'full'` for the others; a value given wins. `'full'` is MATLAB's loop, bit for bit; `'half'` runs the same iterations on half
 spectra (`decon_lucy(use_mex=True)`'s kernels) for 'omw' and 'simplified', with about half the FFT
-work and two thirds of the GPU memory (26 against 38 bytes per voxel for OMW on uint16 data without
-a mask). Data those kernels don't take (double data, a background per voxel, `debug`, an axis of one
+work and at most sizes 13 to 32% less GPU memory: 26 bytes per voxel of the FFTs against 30 to 38 for
+OMW on uint16 data without a mask, where 38 are the sizes at which cuFFT's complex plan needs a work
+area (256 x 1792 x 512) and 30 those at which it needs none (500 x 1800 x 512: measured peaks 11.9
+against 14.4 GiB). With an odd length of the halved axis cuFFT's real plans can need more, 38 bytes
+against 30 at 210 x 1800 x 525; the memory check before a decon counts the plan's real size. Data those kernels don't take (double data, a background per voxel, `debug`, an axis of one
 voxel) run on full spectra. With 'original' and 'cudagen', which have no such FFTs, `'half'` is an
 error (`petakit5d:decon:gpuSpectra`). No effect on the CPU, whose kernels work on half spectra
 already. A block task that runs out of GPU memory advises `gpu_spectra='half'` only where its decon
@@ -727,7 +730,7 @@ Before the iterations:
   take them, borders and padding included) and at most 2^31 - 1; else the usual batches, each filled
   and padded. Without the fill the batches are never merged.
 - **Memory.** Such a batch needs up to 1.5 times the memory of a usual batch without the option; on a GPU
-  on half spectra (OMW's default, DC4: 26 against 38 bytes per voxel) about that of a usual batch on full ones. The cluster jobs ask for
+  on half spectra (OMW's default, DC4: 26 against 30 to 38 bytes per voxel) about that of a usual batch on full ones. The cluster jobs ask for
   the host memory that their largest batch needs: 1 GB and, per voxel of its FFTs, 40 bytes on the
   CPU (120 for double data) or 16 beside a GPU. For a file in one piece MATLAB's request, 40 bytes per
   voxel of the data, doesn't count the pads: where it is less, the job asks for 32 (OMW) or 38

@@ -253,8 +253,8 @@ record those: an OMW dataset they left warns once about `fftPadding`, padded or 
 
 **Behaviour change: on a GPU the OMW deconvolution runs on half spectra.** `gpu_spectra='half'` (parity
 row DC4) is the default of 'omw'; 'simplified', 'original' and 'cudagen' keep MATLAB's full spectra, the
-CPU's results don't change, and a value you give always wins. The FFTs take about half the work and two
-thirds of the memory; the results are no longer MATLAB's bit for bit. With 2 iterations 2.0 and 4.5 voxels
+CPU's results don't change, and a value you give always wins. The FFTs take about half the work, and
+at most sizes the GPU memory is 13 to 32% less; the results are no longer MATLAB's bit for bit. With 2 iterations 2.0 and 4.5 voxels
 in a million differed in a real timepoint's two channels and 34 in a generated stitched volume, all by 1 count; more
 in very bright data and with many iterations (beads of 40,000 counts: 0.74% of the voxels, at most 9
 counts, with 2 iterations; 1.7%, at most 1,193, with 20). **For MATLAB's bits pass `gpu_spectra='full'`**
