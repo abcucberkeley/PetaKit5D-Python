@@ -1054,7 +1054,7 @@ def decon_large_in_place(
     from petakit5d.jobs import framework, writers
     from petakit5d.jobs.publish import keep_other_result, publish_result
     from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
-    from petakit5d.jobs.tasks import Task
+    from petakit5d.jobs.tasks import Task, in_job_process
     from petakit5d.tools import mip
 
     check_wrapper_method(wrapper_method, rl_method)
@@ -1224,6 +1224,9 @@ def decon_large_in_place(
         done: list[bool] = []
         if not parse_parfor:
             cfg = gpu_config_file if gpu_job else config_file
+            # (a job of the framework that computes a block itself: a marker is that of this
+            # volume's job before, which was killed; it isn't waited for)
+            marker = {"unit_wait_time": 0} if in_job_process() else {}
             # (the blocks stop once the result exists: another writer made it)
             for _ in range(2):
                 done = framework.run_tasks(
@@ -1241,6 +1244,7 @@ def decon_large_in_place(
                     mcc_mode=mcc_mode,
                     config_file=cfg,
                     final_out_fullpath=decon_fullpath,
+                    **marker,
                 )
                 if all(done):
                     break

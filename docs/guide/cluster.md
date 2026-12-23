@@ -122,7 +122,8 @@ Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the 
   again with doubled memory, a volume larger than the dataset's first, a large tile's distance
   map, or a job whose memory can't be read may not, and then the job only waits. GPU blocks are
   left to their jobs unless the GPU config file sets `masterCompute` to true (for the large-file
-  deskew/rotation the job also needs a usable GPU). `false` gives jobs that only wait, also with
+  deskew/rotation the job also needs a usable GPU); in the GPU file of a decon the key has a meaning
+  of its own ("GPU jobs", below). `false` gives jobs that only wait, also with
   `masterCompute` on ([jobs.md](../jobs.md), "Jobs that wait for jobs").
 - **`SlurmAlternatives`**: other partitions to place jobs on, in order of preference
   ([jobs.md](../jobs.md), "Jobs on more than one place").
@@ -172,6 +173,19 @@ the GPUs per job. A job without GPUs of its own uses none. In jobs with several 
 gets its own GPU (`CUDA_VISIBLE_DEVICES`). CPU jobs may also use GPU nodes through
 `SlurmAlternatives` entries with `"cpuJobs": true`, which leave each idle GPU its share of the
 node.
+
+In the in-place decon of large files (`large_method='inplace'`) the job of a volume that needs one
+GPU job, that is of at most 20 batches, is that GPU job: it has the options of the GPU file, and
+makes the volume's MIPs too. On Linux such a job goes on with the volumes whose jobs are still
+pending, in the same process, so they don't wait in the queue or start the GPU again. (MATLAB has a
+job for each volume that submits the GPU job and waits for it; the results are the same.)
+
+- Every volume then has a job in the GPU queue from the start. `maxJobNum` in the GPU file limits
+  how many are pending or running at once. Set it above the number of GPUs you get, so that running
+  jobs find pending ones to go on with.
+- `"coordinatorCompute": false` in the GPU file gives each volume MATLAB's waiting job, submitted with
+  `config_file`. Volumes of more than 20 batches, GPU files with `wholeNodeJob` and calls without a
+  GPU file always have one.
 
 On Linux a GPU job's decon reads its files into GPU memory and writes its results from it
 ([gpu_io.md](gpu_io.md)). cpp-tiff and cpp-zarr then keep GiB of GPU memory outside CuPy's pool

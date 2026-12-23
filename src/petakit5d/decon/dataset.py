@@ -58,7 +58,10 @@ in Slurm jobs.
   ``decon_large_in_place``), with ``in_place_controller_resources`` for its CPUs and memory,
   ``coordinator_nice`` for its priority, the caller's ``master_compute`` (when False; a job
   computes CPU blocks whatever it is, see ``coordinator_computes``) and ``job_log_dir``; a
-  volume another call's controller still makes is waited for, without a try.
+  volume another call's controller still makes is waited for, without a try. A GPU decon's volume
+  of one GPU task (up to 20 batches) has a direct job instead: the GPU job itself, with the GPU
+  config file's options, at most its ``maxJobNum`` at once (``_direct_gpu_settings``; its
+  ``coordinatorCompute`` false: a controller; parity row J6).
 
 The MATLAB function's quirks are kept (each has a test): the background defaults to 100;
 ``skew_angle`` reaches the files through ``%d``; ``mask_fullpaths`` empty reaches them as
@@ -108,6 +111,9 @@ AUTO_BATCH_MAX = 8
 AUTO_BATCH_JOBS = 16
 # CPUs of a GPU job (with a GPU config file)
 GPU_JOB_CPUS = 4
+# the job of an in-place volume that is one GPU task is its GPU job, where the GPU config file has
+# no coordinatorCompute (parity row J6)
+DIRECT_GPU_JOBS = True
 
 # XR_decon_data_wrapper's function string of a file (lines 547-555), MATLAB's quotes undone
 FRAME_FORMAT = (
@@ -560,6 +566,38 @@ def _in_place_resources(
     )
 
 
+def _direct_gpu_settings(s: dict[str, Any]) -> dict[str, Any] | None:
+    """The GPU jobs' settings (the framework's parameters with the GPU config file's values) if the
+    job of an in-place volume of one GPU task is that GPU job (J6); None if every volume has a job
+    that submits its GPU jobs: ``coordinatorCompute`` false in the GPU config file, whole-node GPU
+    jobs, a local pool in the volume's job, no GPU config file (nothing says how to get a GPU)."""
+    from petakit5d.jobs import framework
+
+    if not (s["gpu_job"] and s["gpu_config_file"]) or s["static"]["parse_parfor"]:
+        return None
+    base = {p.python: p.default for p in framework.RUN_TASKS_PARAMS}
+    base.update(cpus_per_task=GPU_JOB_CPUS, coordinator_compute=DIRECT_GPU_JOBS)
+    gpu = framework.apply_config(base, s["gpu_config_file"])
+    return gpu if gpu["coordinator_compute"] and not gpu["whole_node_job"] else None
+
+
+def _direct_resources(size, kw, block_mem, gpu: dict[str, Any]) -> tuple[float, float]:
+    """the CPUs and GB of a volume's direct GPU job: those of its GPU task's job, and at least the
+    memory that the merge of the MIPs takes"""
+    from petakit5d.jobs.shapes import job_cpus
+
+    # (as the job of a volume that computes a block itself)
+    opts = {
+        **kw["opts"],
+        "gpu_job": False,
+        "config_file": "",
+        "cpus_per_task": gpu["cpus_per_task"],
+    }
+    cpus, mem = _in_place_resources(size, {**kw, "opts": opts}, block_mem)
+    limits = (gpu["mem_per_cpu"], gpu["min_cpu_num"], gpu["max_cpu_num"])
+    return job_cpus(cpus, mem, *limits, True), mem
+
+
 # ---------------------------------------------------------------------------------------------
 # the wrapper
 # ---------------------------------------------------------------------------------------------
@@ -987,7 +1025,9 @@ class _Loop:
         self.active = [False] * n_files
         self.other_writer = [False] * n_files
         self.refused = [False] * n_files  # given up, since Slurm refuses their jobs
-        self.psf_shapes: dict[str, tuple[int, ...]] = {}  # (edge_fill: the borders' PSFs)
+        self.psf_shapes: dict[str, tuple[int, ...]] = {}  # (the borders' PSFs)
+        self.gpu: dict[str, Any] | None = None  # the GPU jobs' settings, if volumes may be direct
+        self.direct: dict[int, bool] = {}
 
     def settled(self) -> bool:
         return all(
@@ -1031,6 +1071,7 @@ class _Loop:
                     "cpus_per_task": s["cpus_per_task"],
                 },
             }
+            self.gpu = _direct_gpu_settings(s)
         auto_batch = s["task_batch_num"] is None or np.size(s["task_batch_num"]) == 0
         batch_num = 1
         if not auto_batch:
@@ -1104,7 +1145,8 @@ class _Loop:
                 if self.done[f]:
                     continue
 
-                func_str = self._func_str(s, f, frame, decon_path, erode_mask, save_mask)
+                direct = self._is_direct(s, f, frame)
+                func_str = self._func_str(s, f, frame, decon_path, erode_mask, save_mask, direct)
                 if os.path.exists(tmp_marker) or self.cluster:
                     if self.cluster:
                         if in_place:
@@ -1185,7 +1227,27 @@ class _Loop:
             ]
             report_not_made("The deconvolution ends", results, s["job_error_fname"])
 
-    def _func_str(self, s, f, frame, decon_path, erode_mask, save_mask) -> str:
+    def _is_direct(self, s, f, frame) -> bool:
+        """whether an in-place volume is one GPU task, which its own job then computes as a GPU job
+        (J6), instead of submitting a GPU job and waiting for it"""
+        if self.gpu is None:
+            return False
+        if f not in self.direct:
+            from petakit5d.decon.large import border_size, in_place_batches, in_place_task_size
+            from petakit5d.io import get_image_size
+
+            try:
+                border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
+            except Exception:  # (a PSF that can't be used: the volume's job fails and says why)
+                self.direct[f] = False
+                return False
+            size = get_image_size(frame)[:3]
+            # (edge_fill can only make fewer batches of them)
+            n = len(in_place_batches(size, s["batch_size"], s["block_size"], border)[0])
+            self.direct[f] = n <= in_place_task_size(n, True, True, s["method"])
+        return self.direct[f]
+
+    def _func_str(self, s, f, frame, decon_path, erode_mask, save_mask, direct=False) -> str:
         fd = s["fd_inds"][f]
         hits = _channel_hits(frame, s["channels"])
         psf_idx = [i for i, h in enumerate(hits) if h]
@@ -1218,6 +1280,9 @@ class _Loop:
         v["flip_zstack"] = s["flips"][f]
         v["erode_mask"] = erode_mask
         v["save_maskfile"] = save_mask
+        if direct:
+            # (the job computes the volume in its own process: it submits no jobs)
+            v.update(parse_cluster=False, gpu_config_file="")
         func_str = frame_task_string(v)
         if s["in_place"] and not s["master_compute"]:
             # (only then, as the controller's default is true)
@@ -1253,7 +1318,11 @@ class _Loop:
             if not s["large_file"] and s["gpu_config_file"]:
                 cpus = min(cpus, GPU_JOB_CPUS)
         batch_mem = self._filled_batch_memory(s, frame, size)
-        if controller is not None:
+        direct = self.direct.get(f, False)
+        if direct:
+            cfg = s["gpu_config_file"]
+            cpus, mem = _direct_resources(size, controller, batch_mem, self.gpu)
+        elif controller is not None:
             cpus, mem = _in_place_resources(size, controller, batch_mem)
         elif batch_mem is not None:
             # (the volume, its result and its mask beside the batch)
@@ -1271,6 +1340,7 @@ class _Loop:
             "mem": mem,
             "cpus": cpus,
             "config_file": cfg,
+            "direct": direct,
         }
 
     def _give_up(self, f: int, output: str, err: Exception | None = None) -> None:
@@ -1289,23 +1359,29 @@ class _Loop:
         """GB the largest batch of a large file needs with ``edge_fill`` (whose batches can be
         larger than the usual ones, parity row DC5); None without it, or not on the cluster"""
         from petakit5d.decon import edges
-        from petakit5d.decon.large import border_psf, border_size, filled_batches
+        from petakit5d.decon.large import border_size, filled_batches
         from petakit5d.io import get_image_dtype
 
         if not (self.cluster and s["large_file"]) or edges.resolve(s["edge_fill"]) == "none":
             return None
+        border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
+        rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
+        block = s["block_size"] if s["in_place"] else None
+        boxes, _ = filled_batches(size, s["batch_size"], block, border, **rule)
+        dtype = get_image_dtype(frame)
+        return edges.batch_memory(boxes, dtype=dtype, reach=border[2], gpu=s["gpu_job"], **rule)
+
+    def _psf_shape(self, s, frame) -> tuple[int, ...]:
+        """the size of the PSF a large file's border comes from"""
+        from petakit5d.decon.large import border_psf
+
         psf = s["psfs"][_channel_hits(frame, s["channels"]).index(True)]
         if psf not in self.psf_shapes:
             v = s["static"]
             self.psf_shapes[psf] = border_psf(
                 psf, None, psf_gen=bool(v["psf_gen"]), dz_psf=v["dz_psf"], dz=v["dz"]
             ).shape
-        border = border_size(self.psf_shapes[psf], s["edge_erosion"])
-        rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
-        block = s["block_size"] if s["in_place"] else None
-        boxes, _ = filled_batches(size, s["batch_size"], block, border, **rule)
-        dtype = get_image_dtype(frame)
-        return edges.batch_memory(boxes, dtype=dtype, reach=border[2], gpu=s["gpu_job"], **rule)
+        return self.psf_shapes[psf]
 
     # -- cluster jobs ------------------------------------------------------------------------
     def _job_params(self, s: dict[str, Any], c: dict[str, Any]) -> dict[str, Any]:
@@ -1346,8 +1422,16 @@ class _Loop:
         )
 
         if not batch_files:
+            # (direct GPU jobs: at most the GPU config file's maxJobNum at once, those that have a
+            # job first)
+            most = self.gpu["max_job_num"] if self.gpu else math.inf
+            if most < math.inf:
+                cands = sorted(cands, key=lambda c: self.job_ids[c["f"]] <= 0)
+            n_direct = 0
             for c in cands:
                 f = c["f"]
+                if c["direct"] and self.job_ids[f] <= 0 and n_direct >= max(1, most):
+                    continue
                 known = states.get((self.job_ids[f], self.job_task_ids[f]))
                 submit_status = 0
                 if self.trials[f] < self.max_trial:
@@ -1357,7 +1441,7 @@ class _Loop:
                             frame_task(c["func_str"]),
                             self.job_ids[f],
                             c["task_id"],
-                            nice=nice,
+                            nice=0 if c["direct"] else nice,
                             known_status=known,
                             output=output,
                             **self._job_params(s, c),
@@ -1383,6 +1467,7 @@ class _Loop:
                 self.job_task_ids[f] = c["task_id"]
                 self.trials[f] += submit_status
                 self.active[f] = submit_status > 0 or job_status >= 0
+                n_direct += c["direct"] and self.active[f]
             return
 
         # files of several per job: those whose job is pending or running wait for it
