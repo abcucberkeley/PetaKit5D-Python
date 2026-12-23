@@ -5,7 +5,7 @@
 > version, a build, test or release step) updates this file in the same commit, and
 > `python tools/check_agents_md.py` must pass. If something here is wrong, fix it; do not work around it.
 >
-> Checked against release `1.0.0rc3`.
+> Checked against release `1.0.0rc4`.
 
 ## What this is
 
@@ -25,8 +25,8 @@ through the packages `cpp-tiff`, `cpp-zarr` and `parallel-imaris-writer`.
 
 ```sh
 # in a new virtual environment (python -m venv), activated:
-pip install "petakit5d>=1.0.0rc3"        # takes petakit5d's candidates; --pre would take NumPy's too
-pip install "petakit5d[gpu]>=1.0.0rc3"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
+pip install "petakit5d>=1.0.0rc4"        # takes petakit5d's candidates; --pre would take NumPy's too
+pip install "petakit5d[gpu]>=1.0.0rc4"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
 pip install .                            # from a clone: needs a C++17 compiler with OpenMP
 pk5d list                                # check: prints the ported functions, by Python and MATLAB name
 python -c "import petakit5d; print(petakit5d.__version__)"
@@ -60,10 +60,10 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 - Python API and `pk5d`: volumes `(z, y, x)`; boxes `(z0, y0, x0, z1, y1, x1)`, 0-based and end-exclusive;
   sizes `(z, y, x)`. `petakit5d.matlab`, `pk5d-master`, config and parameter files: MATLAB's values, boxes
   `[ymin xmin zmin ymax xmax zmax]`, 1-based and inclusive; sizes `[y x z]`. Both have the same defaults:
-  MATLAB's, but for the decon's below and all-zero chunks of zarr DSR results (parity row F11).
+  MATLAB's, but for the decon's below and other parity rows (all-zero zarr chunks F11, input format PL5).
 - For example `matlab.XR_crop_dataset(folder, [1, 1, 1, 100, 100, 50], resultDirName="Cropped", parseCluster=False)`
-  (`from petakit5d import matlab`); `decon_dataset([folder], psf_fullpaths=[...], channel_patterns=[...], dz_psf=...,
-  background=100)` takes one PSF per channel pattern.
+  (`from petakit5d import matlab`); `decon_dataset([folder], psf_fullpaths=[...], channel_patterns=[...], dz=...,
+  dz_psf=..., background=100)` takes one PSF per channel pattern.
 - Results are MATLAB's bit for bit on Linux with the exact FFT backend; else last bits differ in FFT-based and
   a few other steps (`docs/guide/index.md`, "Results"). Deliberate differences: `docs/parity/index.md`.
 - Deconvolution defaults to OMW (`rl_method='omw'`; MATLAB's wrappers: 'simplified') with
@@ -175,7 +175,7 @@ ruff check . && ruff format --check .                                   # lint a
 python tools/gen_mapping.py --check                                     # the generated mapping is current
 ```
 
-- Cost: the suite took 28 minutes on 8 CPUs (Linux, Python 3.12), with about 10 GB of memory, plus 5 GB of
+- Cost: the suite took an hour on 8 CPUs (Linux, Python 3.12), with about 10 GB of memory, plus 22 GB of
   temporary files; it uses every CPU it may use. Before a commit: the suite, ruff and the generator's check pass
   (`ruff format` also checks the `python` blocks of Markdown files, this one's included). CI's ruff is the one
   in `requirements/linux-x86_64-py312.txt`; the `dev` extra's may be newer and find other things.
@@ -197,7 +197,7 @@ python tools/gen_mapping.py --check                                     # the ge
 - `.github/workflows/python.yml`: pushes to `main` and `dev`, pull requests, by hand. The suite on ubuntu-24.04,
   macos-15 and windows-2025 with Python 3.12 and 3.14 (Windows: MinGW-w64 and MSVC), ruff, this file's check and
   `tools/check_extras.py` (each extra resolves, on PyPI as of its date; needs `uv`), the cluster tests
-  on a one-node Slurm; every job gates. Limits: 45 min Linux, 120 macOS, 90 Windows, 60 cluster.
+  on a one-node Slurm; every job gates. Limits: 75 min Linux, 120 macOS, 100 Windows, 60 cluster.
 - `.github/workflows/wheels.yml`: tags `v*`, the branch `wheels-trial`, by hand. Builds, audits and tests the
   wheels with cibuildwheel, checks them with `tools/check_wheel.py`, and checks that the source distribution
   builds (it is not released). It publishes nothing. CI has no GPU.

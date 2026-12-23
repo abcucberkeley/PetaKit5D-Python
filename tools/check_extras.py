@@ -41,7 +41,7 @@ from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 # what was on PyPI at this time is what CI resolves with (see above)
-AS_OF = "2026-12-22T00:00:00Z"
+AS_OF = "2026-12-23T21:00:30Z"
 SYSTEMS = {
     "Linux": "x86_64-manylinux_2_28",
     "macOS": "aarch64-apple-darwin",
