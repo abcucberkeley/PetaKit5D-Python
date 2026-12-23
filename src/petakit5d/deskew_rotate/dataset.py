@@ -155,6 +155,9 @@ def controller_resources(
     data_type: str,
     computes: bool,
     cpus_per_task: float,
+    *,
+    in_parts: bool = False,
+    read_block_size: Sequence[int] = (),
 ) -> tuple[float, float]:
     """The request ``(cpus_per_task, mem_allocate)`` of the job of a large file
     (``deskew_rotate_zarr``, the wrapper's ``dsr_controller_resources``), which runs its y
@@ -162,7 +165,8 @@ def controller_resources(
     and if it computes batches itself (``computes``) the estimate of its largest batch on the
     CPUs of a batch's job. The geometry is ``deskew_rotate_zarr``'s, without MIP masks (which
     only make the result smaller), its resample factor completed to ``[x y z]`` as there.
-    ``in_size`` is the input's ``(nz, ny, nx)``. (MATLAB also counts a batch's flipped copy
+    ``in_size`` is the input's ``(nz, ny, nx)``; ``in_parts`` and ``read_block_size`` as for
+    ``estimate_deskew_rotate_memory``. (MATLAB also counts a batch's flipped copy
     for ``flip_zstack``; the port's blocks flip in place.)"""
     from petakit5d.deskew_rotate.geometry import _cos, _round, _sin
     from petakit5d.deskew_rotate.memory import estimate_deskew_rotate_memory
@@ -204,6 +208,8 @@ def controller_resources(
         out_size=zyx(batch_out),
         large_file=True,
         block_size=zyx(out_block),
+        read_block_size=read_block_size,
+        in_parts=in_parts,
         data_type=data_type,
     )[0]
     merge_mem = 0.0
@@ -363,8 +369,8 @@ def deskew_rotate_dataset(
     from petakit5d.core.ids import get_uuid
     from petakit5d.deskew_rotate.file import deskew_rotate_file
     from petakit5d.deskew_rotate.memory import estimate_deskew_rotate_memory
-    from petakit5d.deskew_rotate.zarr import _OBJECTIVE, deskew_rotate_zarr
-    from petakit5d.io import get_image_dtype, get_image_size
+    from petakit5d.deskew_rotate.zarr import _OBJECTIVE, _in_parts, deskew_rotate_zarr
+    from petakit5d.io import get_image_dtype, get_image_size, get_zarr_info
     from petakit5d.jobs import framework
     from petakit5d.jobs.coordinator import coordinator_computes, coordinator_nice
     from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
@@ -582,6 +588,8 @@ def deskew_rotate_dataset(
             # (GPU blocks: jobs of their own, as the in-place decon's)
             not gpu_job and coordinator_computes(config_file),
             _first(cpus_per_task),
+            in_parts=_in_parts(inputs[0], save_16bit, gpu_job, None),
+            read_block_size=get_zarr_info(inputs[0]).block_size,
         )
     else:
         # the arrays of the largest input (with all its partial files), plus the process

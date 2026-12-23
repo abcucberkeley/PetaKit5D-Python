@@ -591,10 +591,10 @@ def read_zarr_matlab_layout(
     ``*_matlab_layout`` functions). Not part of the MATLAB-name API.
 
     An array MATLAB wrote (chunks in order F, Zarr v2 or v3) is read as it is stored, without
-    ``read_zarr``'s transposing pass and without the pass back; a native array is read and each
-    z plane turned around in place. The bytes are those of ``read_zarr`` with the last two axes
-    swapped. ``out``: a ``ReadBuffer`` or a writeable C-contiguous ``(nz, nx, ny)`` array of the
-    file's class; it is returned (always 3D)."""
+    ``read_zarr``'s transposing pass and without the pass back; a native array's chunks are turned
+    around as they are read (``_read_turned``). The bytes are those of ``read_zarr`` with the
+    last two axes swapped. ``out``: a ``ReadBuffer`` or a writeable C-contiguous ``(nz, nx, ny)``
+    array of the file's class; it is returned (always 3D)."""
     import cppzarr
 
     from petakit5d.io.imagesize import ReadBuffer
@@ -646,6 +646,9 @@ def read_zarr_matlab_layout(
         return res
     zs = start if len(fshape) == 3 else start[1:]
     ze = stop if len(fshape) == 3 else stop[1:]
+    if len(fshape) == 3 and min(res.shape) > 0:
+        _read_turned(path, zs, ze, res, n)
+        return res
     view = flat.reshape((nz, ny, nx) if len(fshape) == 3 else (ny, nx))
     cppzarr.read_zarr(path, zs, ze, order="C", num_threads=n, out=view)
     kernel = _inplace_kernel()
@@ -654,6 +657,15 @@ def read_zarr_matlab_layout(
     else:
         res[...] = np.swapaxes(view.reshape(nz, ny, nx).copy(), 1, 2)
     return res
+
+
+def _read_turned(path: str, start, stop, out: np.ndarray, n: int) -> None:
+    """The region ``start`` to ``stop`` (``(z, y, x)``) of a native 3D array into ``out``, an array
+    or a view of any positive strides in MATLAB's layout, ``(nz, nx, ny)``, of the file's class:
+    cpp-zarr places each decompressed chunk turned, so no pass over the volume follows."""
+    import cppzarr
+
+    cppzarr.read_zarr(path, list(start), list(stop), num_threads=n, out=out.transpose(0, 2, 1))
 
 
 def _target(out, shape, dtype) -> tuple[np.ndarray, np.ndarray]:

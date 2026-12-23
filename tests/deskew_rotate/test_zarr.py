@@ -437,9 +437,93 @@ def test_large_file_blocks_request_one_batch(tmp_path, framework_spy):
         out_size=(out[0], 16, out[2]),
         large_file=True,
         block_size=(out[0], 16, 64),
+        in_parts=True,
+        read_block_size=(64, 16, 64),
     )[0]
     assert out[0] == 47
     assert framework_spy.calls[0]["mem_allocate"] == pytest.approx(expected, rel=1e-12)
+
+
+@pytest.mark.parametrize(
+    "dtype, layout, kw, parts",
+    [
+        ("uint16", "native", {}, True),
+        ("uint16", "native", {"resample_factor": (1, 1, 1)}, True),
+        ("uint16", "native", {"save_16bit": False}, False),
+        ("uint16", "native", {"resample_factor": (2, 2, 2)}, False),
+        ("uint16", "native", {"interp_method": "cubic"}, False),
+        ("uint16", "native", {"gpu_job": True}, False),
+        ("uint16", "matlab", {}, False),
+        ("float32", "native", {}, False),
+        ("uint8", "native", {}, False),
+    ],
+)
+def test_large_file_requests_layers_only_where_batches_go_by_layers(
+    tmp_path, framework_spy, monkeypatch, dtype, layout, kw, parts
+):
+    from petakit5d.deskew_rotate import memory
+    from petakit5d.jobs.tasks import run_record
+
+    seen, real = [], memory.estimate_deskew_rotate_memory
+    monkeypatch.setattr(
+        memory,
+        "estimate_deskew_rotate_memory",
+        lambda *a, **k: seen.append(k) or real(*a, **k),
+    )
+    fn = str(tmp_path / f"{FSN}.zarr")
+    synth.write_zarr(fn, np.zeros((80, 64, 96), dtype), (64, 16, 64), layout)
+    ran, real_boxes = [], dz._part_boxes
+    monkeypatch.setattr(dz, "_part_boxes", lambda *a: ran.append(a) or real_boxes(*a))
+    # (the first block task runs as the call submits it)
+    framework_spy.action = lambda: run_record(framework_spy.calls[0]["tasks"][0].record())
+    dz.deskew_rotate_zarr(fn, PX, DZ, save_mip=False, **{**KW, **kw})
+    assert [k["in_parts"] for k in seen] == [parts]
+    assert bool(ran) == parts, "the block takes another way than the estimate counts"
+
+
+# peak resident memory (GiB) of deskew_rotate_zarr processes with 4 threads, one batch of generated
+# data, chunks of 256: the batch (z, y, x), its result, dz, options
+RESAMPLED = [
+    ((300, 1100, 1800), (641, 733, 1566), 0.3, {"resample_factor": (1.5, 1.5, 1.5)}, 7.39),
+    ((300, 1100, 1800), (961, 550, 2072), 0.2, {"resample_factor": (1, 2, 1)}, 6.51),
+    ((300, 1100, 1800), (961, 550, 2349), 0.3, {"resample_factor": (1, 2, 1)}, 9.27),
+    ((300, 1025, 1800), (481, 1024, 2349), 0.3, {"resample_factor": (2, 1, 1)}, 8.66),
+    ((300, 1100, 1800), (481, 550, 1175), 0.3, {"resample_factor": (2, 2, 2)}, 5.80),
+]
+
+
+@pytest.mark.parametrize("size, out, step, kw, peak", RESAMPLED)
+def test_the_estimate_covers_a_resampled_batch(size, out, step, kw, peak):
+    """(imwarp's copies of the batch and its result in the other layout counted)"""
+    from petakit5d.deskew_rotate.memory import estimate_deskew_rotate_memory
+
+    kw = {"out_size": out, "large_file": True, "block_size": (256, 256, 256), **kw}
+    mem = estimate_deskew_rotate_memory(size, PX, step, **kw)[0]
+    assert peak < mem < 1.3 * peak + 1
+
+
+def test_a_layer_holds_no_more_than_the_estimate_counts():
+    rng = CounterRNG(3, "dsrzarr/layers")
+    thicker = 0
+    for _ in range(300):
+        nz, ny, nx = (int(v) for v in rng.integers(20, 700, 3))
+        angle, step = (float(v) for v in rng.integers(20, 70, 2))
+        step /= 100
+        chunk = tuple(int(v) for v in rng.integers(8, 300, 3))
+        g = dz._kernel_geometry((nz, ny, nx), angle, step, PX, True, None, "linear")
+        if g is None or min(g.out_size) < 2:
+            continue
+        box = (0, 0, 0, *g.out_size)
+        n_in, n_out = nz * ny * nx, int(np.prod(g.out_size))
+        for threads in (1, 8, 48, 256):
+            parts = dz._part_boxes(box, box, g.tmat, g.nz, chunk, threads, n_in)
+            assert parts[0][0] == 0 and parts[-1][3] == g.out_size[0]
+            layer = max(p[3] - p[0] for p in parts)
+            thicker += layer > chunk[0]
+            held = layer * g.out_size[1] * g.out_size[2]
+            one = min(chunk[0], g.out_size[0]) * g.out_size[1] * g.out_size[2]
+            assert held <= min(n_out, max(n_in, one))
+    assert thicker > 50
 
 
 def test_large_file_skips_an_existing_result(tmp_path, framework_spy, capsys):

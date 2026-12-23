@@ -26,6 +26,11 @@ bytes per voxel and ``N`` a voxel count:
 - separate deskew and rotation (``imwarp`` twice, in single): ``(b + 4) N_in`` for the
   single copy, ``4 (N_in + N_ds)``, ``6 N_ds`` for the 16-bit DS, ``4 (N_ds + N_out)`` and
   ``6 N_out`` (above 1000 slices the deskewed volume is read back for the rotation: ``6 N_ds``);
+- large-file batches through ``imwarp`` (resampling, cubic): ``(2 b N_in + b (N_int + 2 N_out))``,
+  the batch and its result each in both layouts, the interpolated batch beside them;
+- large-file batches in parts (``in_parts``: native uint16 data on the kernels, uint16 result):
+  ``2 (N_in + N_layer)`` and a chunk per thread, ``N_layer`` the layer computed and written at a
+  time, at most ``N_in`` voxels or one chunk along z;
 - the 16-bit or single copy of a result, the output axis order (``2 o N_out``), the
   rescale (``rescale_rotate``: the result, its double slab copies and the single or double
   result), and zarr writes (the result and a chunk per writer thread, measured).
@@ -62,6 +67,16 @@ def _byte_number(data_type) -> int:
 
     name = data_type if isinstance(data_type, str) else matlab_class(np.dtype(data_type))
     return data_type_to_byte_number(name)
+
+
+def _chunk_voxels(size: Sequence[int], chunks: Sequence[int]) -> int:
+    """the voxels of a chunk per thread (up to ZARR_THREADS of the chunks) of an array of ``size``
+    (0 without ``chunks``)"""
+    if not len(chunks):
+        return 0
+    c = [min(int(a), max(int(s), 1)) for a, s in zip(chunks, size, strict=True)]
+    n = math.prod(math.ceil(max(int(s), 1) / k) for s, k in zip(size, c, strict=True))
+    return min(ZARR_THREADS, n) * math.prod(c)
 
 
 def _resample_xyz(resample_factor) -> list[float] | None:
@@ -104,6 +119,8 @@ def estimate_deskew_rotate_memory(
     save_zarr: bool = False,
     block_size: Sequence[int] = (500, 500, 500),
     large_file: bool = False,
+    in_parts: bool = False,
+    read_block_size: Sequence[int] = (),
     data_type: str = "uint16",
     rescale_rotate: bool = False,
     x_step_thresh: float = 2.0,
@@ -116,7 +133,9 @@ def estimate_deskew_rotate_memory(
     before the input box (None: ``im_size``). ``partial_file``: read from several files.
     ``preprocess``: flat field, flip or input axis order. ``out_size``: the output size
     (one batch's in large-file mode; None: computed). ``data_type``: the input's class (MATLAB's
-    name or a NumPy type). The other options are ``deskew_rotate_file``'s. MATLAB's options and
+    name or a NumPy type). ``in_parts``: a ``large_file`` batch computed and written in layers
+    (``deskew_rotate.zarr._part_boxes``; ``out_size`` the whole batch's), of a file with chunks of
+    ``read_block_size``. The other options are ``deskew_rotate_file``'s. MATLAB's options and
     defaults, with ``rescale_rotate`` and ``x_step_thresh`` added, except ``block_size``:
     ``deskew_rotate_file``'s chunks ``(500, 500, 500)`` (MATLAB's estimate assumes 256^3; its
     callers pass the chunks they write).
@@ -129,7 +148,7 @@ def estimate_deskew_rotate_memory(
     n_in = nz * ny * nx
     rd = im_size if read_size is None or len(read_size) == 0 else read_size
     n_read = math.prod(int(v) for v in rd)
-    b = _byte_number(data_type)
+    b = file_b = _byte_number(data_type)
     linear = interp_method.lower() == "linear"
     angle = 90 - skew_angle if z_stage_scan else skew_angle
     theta = angle * math.pi / 180
@@ -220,10 +239,23 @@ def estimate_deskew_rotate_memory(
             else:
                 out_b = b
             arrays.append(b * n_in + out_b * (n_int + n_out))
+            if large_file and (rs is not None or not linear):
+                # a batch through imwarp: the reader's buffer (and its single copy), the batch and
+                # the result each in both layouts, and the interpolated batch are held at once
+                w = 2 if save_16bit and file_b == 2 else 4
+                held = file_b + w * (1 + (file_b != w))
+                arrays.append(held * n_in + w * (n_int + 2 * n_out))
         if save_16bit and out_b != 2:
             arrays.append((out_b + 2) * n_out)
         elif not save_16bit and out_b != 4:
             arrays.append((out_b + 4) * n_out)
+    parts = large_file and in_parts and save_16bit and b == 2 and rs is None and linear
+    if parts:
+        # a layer: one chunk along z, or more while it has no more voxels than the input batch
+        n_layer = min(n_out, max(n_in, min(int(block_size[0]), osz[0]) * osz[1] * osz[2]))
+        # (the reader and the writer hold about a chunk per thread, one after the other)
+        buffers = max(_chunk_voxels(osz, block_size), _chunk_voxels(im_size, read_block_size))
+        arrays = [2 * (n_in + n_layer + buffers)]
     if output_axis_order.lower() != "zyx" and n_out:
         arrays.append(2 * out_b * n_out)
     final_b = 2 if save_16bit else 4
@@ -231,7 +263,7 @@ def estimate_deskew_rotate_memory(
         # the result and the rescaled array (of the result's class, single or double; double
         # temporaries per slab only)
         arrays.append((out_b + max(out_b, 4)) * n_out)
-    if (save_zarr or large_file) and n_out:
+    if (save_zarr or large_file) and n_out and not parts:
         chunk = [min(int(c), max(int(s), 1)) for c, s in zip(block_size, osz, strict=True)]
         nchunks = math.prod(math.ceil(max(s, 1) / c) for s, c in zip(osz, chunk, strict=True))
         arrays.append(final_b * n_out + min(ZARR_THREADS, nchunks) * math.prod(chunk) * final_b)

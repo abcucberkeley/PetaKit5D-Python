@@ -46,6 +46,12 @@ cubic), within the region; the last batch gets two copies of the region's last r
 a result row samples that row exactly (``imwarp`` takes a sample past it by its last bit as
 outside). Where the batches' grids lie on the result's (or ``ry`` is 1), nothing changes.
 
+uint16 batches of a native file (uint16 result, the deskew kernels) are computed, projected and
+written in parts (``_part_boxes``): layers of whole chunks along z, each only as wide along x as the
+slanted scan reaches there. The rest of the result is zero, and in a sparse result nothing is
+computed or written there; the memory held is one layer's instead of the batch's. The files are
+those of whole batches, which all others stay (with ``gpu_job`` too).
+
 With ``gpu_job`` (Python only, off by default) the blocks run on a GPU (``deskew_rotate.gpu``): the
 same voxels, metadata and MIPs.
 
@@ -56,6 +62,7 @@ is never made again).
 
 from __future__ import annotations
 
+import itertools
 import math
 import os
 import time
@@ -75,6 +82,8 @@ __all__ = [
 ]
 
 _INTERP = "@(x) any(strcmpi(x, {'cubic', 'linear'}))"
+# a layer of a batch has at least this many chunks per writer thread
+_LAYER_CHUNKS = 4
 _OBJECTIVE = "Currently objective scan is not supported for large scale deskew/rotation!\\n"
 
 
@@ -298,6 +307,153 @@ def _block_mips_zxy(out_zxy: np.ndarray, box: Sequence[int], mbs: Sequence[int],
     ]
 
 
+def _kernel_geometry(
+    shape: tuple[int, int, int],
+    angle: float,
+    dz: float,
+    px: float,
+    reverse: bool,
+    resample_factor: Any,
+    interp_method: Any,
+) -> Any:
+    """The geometry of a batch of ``shape`` ``(z, y, x)`` if the deskew kernels compute its
+    result, else None"""
+    from petakit5d.deskew_rotate.geometry import deskew_rotate_geometry
+
+    if not isinstance(interp_method, str):
+        return None
+    try:
+        g = deskew_rotate_geometry(
+            shape,
+            float(angle),
+            float(dz),
+            float(px),
+            reverse=reverse,
+            objective_scan=False,
+            resample_factor=resample_factor,
+            interp_method=interp_method,
+        )
+    except (ValueError, IndexError):
+        return None
+    # (the fused kernel takes inputs at least ceil(x step) + 2 wide; MATLAB's code the others)
+    if not g.use_fast_method or (g.do_interp and shape[2] < math.ceil(g.x_step) + 2):
+        return None
+    return g
+
+
+def _part_boxes(
+    box: Sequence[int],
+    dsr_box: Sequence[int],
+    tmat: np.ndarray,
+    nz: int,
+    chunk: Sequence[int],
+    num_threads: int,
+    most: int | None = None,
+) -> list[list[int]]:
+    """The boxes a batch's region ``box`` of the result zarr is computed and written in: layers
+    of whole chunks along z, each with the chunks along x its data can reach (a layer without
+    data has an empty box). All outside them is zero.
+
+    A result voxel ``(z, x)`` (in the full result: ``dsr_box`` is the region there) samples the
+    grid slice ``t = tmat[2, 1] x + tmat[2, 2] z + tmat[2, 3]`` and is zero unless ``0 <= t <= nz
+    - 1``; the range is taken two slices wider, so rounding doesn't matter. A layer takes enough
+    chunks to keep the writer's threads busy, but no more than ``most`` voxels at the batch's full
+    width (at least one chunk along z): the memory estimate counts that."""
+    a, b, c = (float(tmat[2, k]) for k in (1, 2, 3))
+    z0, y0, x0, z1, y1, x1 = (int(v) for v in box)
+    cz, cy, cx = (int(v) for v in chunk)
+    dz, dx = int(dsr_box[0]) - z0, int(dsr_box[2]) - x0
+
+    def layers(step: int) -> list[list[int]]:
+        out = []
+        for lo in range(z0 // step * step, z1, step):
+            zs = [max(lo, z0), min(lo + step, z1)]
+            t = [b * (zs[0] + dz) + c, b * (zs[1] - 1 + dz) + c]
+            lo_x, hi_x = x0, x1
+            if a != 0:
+                r = sorted(((-2 - max(t)) / a, (nz + 1 - min(t)) / a))
+                lo_x = max(x0, math.floor(min(max(r[0] - dx, x0), x1)) // cx * cx)
+                hi_x = min(x1, -(-(math.floor(min(max(r[1] - dx, x0), x1)) + 1) // cx) * cx)
+            out.append([zs[0], y0, lo_x, zs[1], y1, max(lo_x, hi_x)])
+        return out
+
+    one = layers(cz)
+    rows = -(-y1 // cy) - y0 // cy
+    chunks = rows * sum(-(-p[5] // cx) - p[2] // cx for p in one if p[5] > p[2])
+    n = math.ceil(_LAYER_CHUNKS * num_threads * len(one) / max(1, chunks))
+    if most is not None:
+        n = min(n, most // max(1, cz * (y1 - y0) * (x1 - x0)))
+    return one if n <= 1 else layers(n * cz)
+
+
+def _in_parts(zarr_fullpath: str, save_16bit: bool, use_gpu: bool, rows: Any) -> bool:
+    """Whether a file's batches may be done in parts (``by_parts`` of ``deskew_rotate_block``): a
+    native uint16 volume, a uint16 result, no grid of the region's (``rows``), not with ``use_gpu``
+    (the batches left to the CPU stay whole)"""
+    from petakit5d.io import get_image_dtype
+    from petakit5d.io.imagesize import zarr_layout, zarr_meta
+
+    if use_gpu or not save_16bit or rows is not None:
+        return False
+    meta = zarr_meta(zarr_fullpath)
+    return (
+        get_image_dtype(zarr_fullpath, True) == "uint16"
+        and zarr_layout(meta) == "zyx"
+        and len(meta["shape"]) == 3
+    )
+
+
+def _holds_chunks(path: str, boxes: Sequence[Sequence[int]]) -> bool:
+    """Whether the zarr ``path`` may hold chunk files in one of ``boxes`` (an earlier try's)"""
+    from petakit5d.io.imagesize import zarr_meta
+
+    meta = zarr_meta(path)
+    if "chunks" not in meta or any(meta.get("subfolders") or ()):
+        return True
+    flat = meta.get("dimension_separator", ".") == "."
+    listed: dict[str, set[str]] = {}
+
+    def holds(folder: str, name: str) -> bool:
+        if folder not in listed:
+            try:
+                listed[folder] = set(os.listdir(folder))
+            except FileNotFoundError:
+                listed[folder] = set()
+        return name in listed[folder]
+
+    for box in boxes:
+        z, y, x = (
+            range(int(box[k]) // int(c), -(-int(box[k + 3]) // int(c)))
+            for k, c in enumerate(meta["chunks"])
+        )
+        for a, b, c in itertools.product(z, y, x):
+            if holds(path, f"{a}.{b}.{c}") if flat else holds(f"{path}/{a}/{b}", str(c)):
+                return True
+    return False
+
+
+class _BlockMips:
+    """The MIPs ``[z, y, x]`` of a block (``tools.mip.block_mips``) from those of its parts, zero
+    where there is none"""
+
+    def __init__(self, box: Sequence[int], mbs: Sequence[int], dtype: str):
+        self._box, self._mbs, self._dtype = [int(v) for v in box], [int(v) for v in mbs], dtype
+        b, m = self._box, self._mbs
+        size = [b[k + 3] - b[k] for k in range(3)]
+        self.mips = []
+        for k in range(3):
+            s = list(size)
+            s[k] = -(-b[k + 3] // m[k]) - b[k] // m[k]
+            self.mips.append(np.zeros(s, dtype=dtype))
+
+    def add(self, part_zxy: np.ndarray, box: Sequence[int]) -> None:
+        b, m = self._box, self._mbs
+        for k, p in enumerate(_block_mips_zxy(part_zxy, box, m, self._dtype)):
+            at = [box[q] // m[q] - b[q] // m[q] if q == k else box[q] - b[q] for q in range(3)]
+            v = self.mips[k][tuple(slice(s, s + n) for s, n in zip(at, p.shape, strict=True))]
+            np.maximum(v, p, out=v)
+
+
 def _kernel_out(
     kept: np.ndarray | None,
     in_zxy: np.ndarray,
@@ -317,28 +473,10 @@ def _kernel_out(
     batch's result: MATLAB's layout ``(z, x, y)`` C, the box's size and the kernels' class), or
     None (a new output, as for the first batch). The kernels write all of a kept output, so a
     task's batches reuse the first one's memory."""
-    from petakit5d.deskew_rotate.geometry import deskew_rotate_geometry
-
     if batch_rows is not None or in_zxy.dtype not in (np.uint16, np.float32):
         return False, None
-    if not isinstance(interp_method, str):
-        return False, None
     shape = (in_zxy.shape[0], in_zxy.shape[2], in_zxy.shape[1])
-    try:
-        g = deskew_rotate_geometry(
-            shape,
-            float(angle),
-            float(dz),
-            float(px),
-            reverse=reverse,
-            objective_scan=False,
-            resample_factor=resample_factor,
-            interp_method=interp_method,
-        )
-    except (ValueError, IndexError):
-        return False, None
-    # (the fused kernel takes inputs at least ceil(x step) + 2 wide; MATLAB's code the others)
-    if not g.use_fast_method or (g.do_interp and shape[2] < math.ceil(g.x_step) + 2):
+    if _kernel_geometry(shape, angle, dz, px, reverse, resample_factor, interp_method) is None:
         return False, None
     b = [int(v) for v in box]
     dtype = np.dtype(np.uint16 if in_zxy.dtype == np.uint16 and save_16bit else np.float32)
@@ -474,10 +612,24 @@ def deskew_rotate_block(
     done)."""
     from petakit5d.core.threads import resolve_threads
     from petakit5d.deskew_rotate.file import _to_class
-    from petakit5d.deskew_rotate.volume import deskew_rotate_volume_matlab_layout
-    from petakit5d.io import ReadBuffer, get_image_dtype, write_mat, write_zarr
-    from petakit5d.io.zarr import read_zarr_matlab_layout
+    from petakit5d.deskew_rotate.volume import (
+        _say_interpolated,
+        deskew_rotate_volume_matlab_layout,
+    )
+    from petakit5d.io import (
+        ReadBuffer,
+        get_image_dtype,
+        get_image_size,
+        get_zarr_info,
+        write_mat,
+        write_zarr,
+    )
+    from petakit5d.io.zarr import _read_turned, read_zarr_matlab_layout
     from petakit5d.jobs import writers
+    from petakit5d.kernels.deskew import (
+        skewed_space_interp_volume_deskew_rotate_warp_matlab_layout,
+        volume_deskew_rotate_warp_matlab_layout,
+    )
     from petakit5d.tools.mip import save_block_mips
 
     t_start = time.perf_counter()
@@ -530,6 +682,80 @@ def deskew_rotate_block(
     # kept: each batch is written before the next is read)
     buf = ReadBuffer()
     kept = None
+    # (uint16 batches of a native file are done in parts, in part_buf; with use_gpu the batches
+    # left to the CPU stay whole)
+    in_parts = (
+        _in_parts(zarr_fullpath, save_16bit, _logical(use_gpu), rows)
+        and get_image_dtype(dsr_fullpath, True) == "uint16"
+    )
+    part_buf = ReadBuffer()
+
+    def by_parts(i: int) -> bool:
+        """a batch by the kernels, a layer of chunks after another, each only where there can be
+        data (``_part_boxes``); False: not done, the kernels don't compute the batch"""
+        ib = [int(v) for v in in_boxes[i]]
+        ob = [int(v) for v in or_boxes[i]]
+        db = [int(v) for v in dsr_boxes[i]]
+        shape = (ib[3] - ib[0], ib[4] - ib[1], ib[5] - ib[2])
+        g = _kernel_geometry(
+            shape, skew_angle, dz, xy_pixel_size, reverse, resample_factor, interp_method
+        )
+        if g is None or min(shape) < 2 or any(not 0 <= db[k] < db[k + 3] for k in range(3)):
+            return False
+        if db[1] >= shape[1]:
+            return False
+        size = get_image_size(zarr_fullpath)
+        if any(not 0 <= ib[k] < ib[k + 3] <= size[k] for k in range(3)):
+            return False  # (the reader of whole batches says what is wrong with the box)
+        if not np.all(np.isfinite(g.tmat)):
+            return False
+        chunk = get_zarr_info(dsr_fullpath).block_size
+        parts = _part_boxes(ob, db, g.tmat, g.nz, chunk, n, math.prod(shape))
+        outside = [
+            [p[0], p[1], x0, p[3], p[4], x1]
+            for p in parts
+            for x0, x1 in ((ob[2], p[2]), (p[5], ob[5]))
+            if x1 > x0
+        ]
+        if not sparse or _holds_chunks(dsr_fullpath, outside):
+            # (every chunk is written, or an earlier try's removed)
+            parts = [[*p[:2], ob[2], *p[3:5], ob[5]] for p in parts]
+        if g.do_interp:
+            _say_interpolated(dz, g)
+        # the kernels' layout, MATLAB's ((z, x, y) C). Each result row comes from its input row
+        # alone, so the batch's border rows aren't read: only their number counts, since a voxel's
+        # place in its row of the batch decides the order of its sum (their values are never used)
+        vol = buf.view((shape[0], shape[2], shape[1]), np.uint16)
+        y0, y1 = db[1], min(db[4], shape[1])
+        _read_turned(
+            zarr_fullpath,
+            (ib[0], ib[1] + y0, ib[2]),
+            (ib[3], ib[1] + y1, ib[5]),
+            vol[:, :, y0:y1],
+            n,
+        )
+        if flip_zstack:
+            _flip_z_in_place(vol)
+        m = None if mbs is None else _BlockMips(ob, mbs, out_dtype)
+        for p in parts:
+            if p[5] <= p[2]:
+                continue
+            o = part_buf.view((p[3] - p[0], p[5] - p[2], p[4] - p[1]), np.uint16)
+            b = [p[k] - ob[k % 3] + db[k % 3] for k in range(6)]
+            if g.do_interp:
+                skewed_space_interp_volume_deskew_rotate_warp_matlab_layout(
+                    vol, g.x_step, g.int_stepsize, reverse, g.tmat, b, True, num_threads=n, out=o
+                )
+            else:
+                volume_deskew_rotate_warp_matlab_layout(vol, g.tmat, b, True, num_threads=n, out=o)
+            write_zarr(
+                _zyx_view(o), dsr_fullpath, bbox=p, create=False, sparse_data=sparse, num_threads=n
+            )
+            if m is not None:
+                m.add(o, p)
+        if m is not None:
+            mips[i] = m.mips
+        return True
 
     def on_cpu(i: int) -> None:
         nonlocal kept
@@ -651,7 +877,8 @@ def deskew_rotate_block(
             if gpu is not None and gpu.batch(i):
                 on_gpu.append(i)
             else:
-                on_cpu(i)
+                if not (in_parts and by_parts(i)):
+                    on_cpu(i)
                 done[i] = True
             _toc(t0)
         # (the GPU's batches are done once their writes are; those it could not finish run here)
@@ -666,6 +893,7 @@ def deskew_rotate_block(
         if gpu is not None:
             gpu.close()
     buf.release()
+    part_buf.release()
     kept = None
 
     if all(done):
@@ -1165,6 +1393,19 @@ def deskew_rotate_zarr(
             in_sizes = g.in_batch_bboxes[:, 3:] - g.in_batch_bboxes[:, :3] + 1
             out_sizes = g.out_region_bboxes[:, 3:] - g.out_region_bboxes[:, :3] + 1
             ind = int(np.argmax(np.prod(in_sizes, axis=1) + np.prod(out_sizes, axis=1)))
+            in_parts = (
+                _in_parts(frame_fullpath, save_16bit, gpu_job, rows_kw.get("input_rows"))
+                and _kernel_geometry(
+                    _zyx(in_sizes[ind]),
+                    skew_angle,
+                    dz,
+                    xy_pixel_size,
+                    _logical(reverse),
+                    rs_task,
+                    interp_method,
+                )
+                is not None
+            )
             mem = estimate_deskew_rotate_memory(
                 _zyx(in_sizes[ind]),
                 xy_pixel_size,
@@ -1176,6 +1417,8 @@ def deskew_rotate_zarr(
                 out_size=_zyx(out_sizes[ind]),
                 large_file=True,
                 block_size=out_block,
+                read_block_size=get_zarr_info(frame_fullpath).block_size,
+                in_parts=in_parts,
                 data_type=get_image_dtype(frame_fullpath),
             )[0]
             settings = {
