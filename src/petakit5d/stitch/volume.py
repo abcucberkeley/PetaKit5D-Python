@@ -197,6 +197,7 @@ def _one_job(func: Callable[..., None]) -> Callable[..., None]:
     @functools.wraps(func)
     def run(*args: Any, **kw: Any) -> None:
         from petakit5d.core.paths import fileparts
+        from petakit5d.jobs.tasks import in_job_process
         from petakit5d.jobs.writers import one_job
 
         result, uuid = kw.get("result_path"), kw.get("uuid")
@@ -206,7 +207,10 @@ def _one_job(func: Callable[..., None]) -> Callable[..., None]:
         if not result or not uuid or _isdir(result):
             return func(*args, **kw)
         folder, name, _ = fileparts(result)
-        with one_job(result, uuid, f"{folder}/zarr_flags/{name}_{uuid}_job/") as there:
+        flag_root = f"{folder}/zarr_flags"
+        if in_job_process() and not _isdir(flag_root):
+            _mkdir_shared(flag_root)  # (made here first: the others of the group write there too)
+        with one_job(result, uuid, f"{flag_root}/{name}_{uuid}_job/") as there:
             if there:
                 _print(f"Stitched result {result} is finished by another job, skip it!")
                 return None

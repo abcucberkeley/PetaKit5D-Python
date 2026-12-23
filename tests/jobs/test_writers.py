@@ -511,16 +511,22 @@ def test_one_job_of_a_task_works_at_a_time(tmp_path, fake_slurm, wait_spy):  # n
 
     result_fn, flag_root = make_result_folder(tmp_path)
     flag = flag_root + "result_aaa/"
-    # (not a job of the framework: no record, no wait)
+    # (not a job of the framework: no record of its own, but it waits for a job that has one)
+    with writers.one_job(result_fn, "aaa", flag) as there:
+        assert there is False and wait_spy.calls == [] and not os.path.exists(flag)
     write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
     fake_slurm.set_job_states("778_4", ["R"])
+    wait_spy.at_call[1] = lambda: fake_slurm.set_job_states("778_4", ["done"])
     with writers.one_job(result_fn, "aaa", flag) as there:
-        assert there is False and wait_spy.calls == []
+        assert there is False and len(wait_spy.calls) == 1
+    assert not os.path.exists(flag)
+    write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
+    fake_slurm.set_job_states("778_4", ["R"])
     with job_process():
         # the other job ends without a result: this one has its turn, and leaves no record
-        wait_spy.at_call[1] = lambda: fake_slurm.set_job_states("778_4", ["done"])
+        wait_spy.at_call[2] = lambda: fake_slurm.set_job_states("778_4", ["done"])
         with writers.one_job(result_fn, "aaa", flag) as there:
-            assert there is False and len(wait_spy.calls) == 1
+            assert there is False and len(wait_spy.calls) == 2
             assert f"owner={writers.my_owner()}\n" in Path(flag, "writer.txt").read_text()
         assert not os.path.exists(flag)
         with pytest.raises(ValueError, match="failed"), writers.one_job(result_fn, "aaa", flag):
@@ -532,10 +538,33 @@ def test_one_job_of_a_task_works_at_a_time(tmp_path, fake_slurm, wait_spy):  # n
         assert "owner=778_4:node2:12" in Path(flag, "writer.txt").read_text()
         # the other job's result comes
         fake_slurm.set_job_states("778_4", ["R"])
-        wait_spy.at_call[2] = lambda: Path(result_fn).mkdir()
+        wait_spy.at_call[3] = lambda: Path(result_fn).mkdir()
         with writers.one_job(result_fn, "aaa", flag) as there:
             assert there is True
-        assert not os.path.exists(flag) and len(wait_spy.calls) == 2
+        assert not os.path.exists(flag) and len(wait_spy.calls) == 3
+
+
+def test_a_record_whose_folder_goes_at_the_same_moment_is_made(tmp_path, monkeypatch):
+    """the job that ends removes its record and the folder while the next one makes its own"""
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag, real, gone = flag_root + "result_aaa/", os.makedirs, []
+
+    def makedirs(path, *args, **kw):
+        real(path, *args, **kw)
+        if not gone:
+            gone.append(os.rmdir(path))
+
+    monkeypatch.setattr(writers.os, "makedirs", makedirs)
+    assert writers.wait_same(result_fn, "aaa", flag) is None
+    assert gone and os.listdir(flag) == ["writer.txt"]
+
+
+@pytest.mark.timeout(60)
+def test_a_folder_in_the_records_place_is_not_waited_for(tmp_path, wait_spy):
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag = flag_root + "result_aaa/"
+    os.makedirs(flag + "writer.txt")
+    assert writers.wait_same(result_fn, "aaa", flag) is None and wait_spy.calls == []
 
 
 def test_an_error_after_another_jobs_result_is_not_one(tmp_path, capsys):

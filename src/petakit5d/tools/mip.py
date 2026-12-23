@@ -38,6 +38,7 @@ pool sizes divided by the factors. Not ported: the ``mean_*`` methods of ``proje
 
 from __future__ import annotations
 
+import glob
 import math
 import os
 import shutil
@@ -1244,7 +1245,25 @@ def _remove_older(tmp_path: str, mip_path: str, fsname: str) -> None:
                 pass
 
 
-def _mip_zarr(
+def _mip_zarr(zarr_fullpath: str, mip_path: str, fsname: str, *, uuid: str = "", **kw: Any) -> None:
+    """``_mip_zarr_files``. If it fails with an id of its own (uuid ''), by which no later call
+    finds its flags and temporary slabs, they are removed"""
+    from petakit5d.core.ids import get_uuid
+    from petakit5d.jobs.publish import remove_path
+
+    own = "" if uuid else get_uuid()
+    try:
+        _mip_zarr_files(zarr_fullpath, mip_path, fsname, uuid=uuid or own, **kw)
+    except Exception:
+        if own and not kw.get("debug"):
+            folder = glob.escape(mip_path)
+            for name in (f"zarr_flag/*_{own}*", f"*_{own}*.zarr"):
+                for path in glob.glob(f"{folder}/{name}"):
+                    remove_path(path)
+        raise
+
+
+def _mip_zarr_files(
     zarr_fullpath: str,
     mip_path: str,
     fsname: str,

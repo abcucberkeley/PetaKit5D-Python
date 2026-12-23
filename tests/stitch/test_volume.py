@@ -1956,6 +1956,26 @@ def test_a_second_job_of_the_volume_waits_for_the_first(tmp_path, monkeypatch, c
         first.wait()
 
 
+@pytest.mark.skipif(os.name == "nt", reason="POSIX permissions")
+def test_a_job_leaves_the_flag_folder_to_the_group(tmp_path):
+    # (its record makes the folder before the blending does, which a failed or 'separate' stitch
+    # doesn't reach: another user's stitch into the same folder could then not make its flags)
+    from petakit5d.jobs.tasks import job_process
+
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    kw = {**_SMALL_KW, "blend_method": "separate", "uuid": "same"}
+    before = os.umask(0o022)
+    try:
+        with job_process():
+            _stitch(root, fa, ca, ta, **kw)
+    finally:
+        os.umask(before)
+    flags = f"{root}/matlab_stitch/zarr_flags"
+    assert os.stat(flags).st_mode & 0o020 and not os.listdir(flags)
+
+
 def test_flags_removed_by_another_copy_before_this_ones_tasks_end(tmp_path, monkeypatch, capsys):
     # the other copy finished the tasks and removed their flags while this one waited for the last:
     # its own tasks then fail. It must leave the temporary result to the other copy, which is

@@ -97,6 +97,7 @@ _ENDED = re.compile(r"^ended=", re.MULTILINE)
 # a record replaced on Windows while a reader has it open: tries and the pause between (s)
 _REPLACE_TRIES = 5
 _REPLACE_PAUSE = 0.1
+_CLAIM_TRIES = 10  # of a record whose folder another job removes at the same moment
 
 
 @dataclass
@@ -206,6 +207,8 @@ class ResultWriters:
                 if _claim_record(flag_path, record):
                     return False if found else None
                 txt = _read(fn)
+                if txt is None and os.path.isdir(fn):
+                    return None  # (no place for a record: as in a folder that can't be written)
                 if txt is None and not os.path.isfile(fn):
                     continue  # (gone again)
             txt, found = txt or "", True  # (an earlier job's, also if another takes it over)
@@ -487,13 +490,18 @@ def _claim_record(flag_path: str | os.PathLike[str], txt: str) -> bool:
 
     fn = _record_file(flag_path)
     tmp = f"{fn[:-4]}_{_uuid.uuid4()}.txt"
-    try:
-        os.makedirs(os.path.dirname(fn), exist_ok=True)  # (another job's publish removes it)
-        with open(tmp, "w", encoding="utf-8", newline="") as f:
-            f.write(txt)
-        made = rename_no_replace(tmp, fn)
-    except OSError:
-        made = True
+    made = True
+    for _ in range(_CLAIM_TRIES):
+        try:
+            os.makedirs(os.path.dirname(fn), exist_ok=True)
+            with open(tmp, "w", encoding="utf-8", newline="") as f:
+                f.write(txt)
+            made = rename_no_replace(tmp, fn)
+        except FileNotFoundError:  # (the folder went with another job's record: made again)
+            continue
+        except OSError:
+            pass
+        break
     if not made or os.path.lexists(tmp):
         remove_path(tmp)
     return made
@@ -619,11 +627,12 @@ def one_job(
     """around a task that a job of the framework runs: of equal jobs (the same task submitted twice,
     see ``wait_same``) one works at a time. True if the result is there when this one's turn comes.
     record_path: a folder for the record alone, removed at the end (the task's flag folder can
-    go while the task still works). Outside such a job nothing is waited for"""
+    go while the task still works). A process that isn't such a job (the caller, which takes over
+    the last volume) makes no record, but waits for a job that has one"""
     from petakit5d.jobs.publish import remove_path
     from petakit5d.jobs.tasks import in_job_process
 
-    if not in_job_process():
+    if not in_job_process() and _read(_record_file(record_path)) is None:
         yield False
         return
     there = wait_same(result_fullpath, uuid, record_path) is True

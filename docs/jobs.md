@@ -572,7 +572,8 @@ and the process), `wait_same` (two jobs of one task, as after an sbatch that fai
 took the job: one step looks for the other's record and makes this one's, so that one of them
 works and the other waits; at most 3 minutes for a job that Slurm is ending or has suspended, or
 doesn't answer about), `one_job` (the same around a task without such a record: the stitching of
-a volume), and `orphaned` (block jobs of a writer that is gone skip their work).
+a volume; the caller, where it takes over a volume, waits for such a job too), and `orphaned` (block
+jobs of a writer that is gone skip their work).
 The job entry point turns SIGTERM into an exception, so that the record of a cancelled job is
 released at once. The module docstrings hold the rules.
 
