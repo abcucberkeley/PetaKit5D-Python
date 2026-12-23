@@ -268,6 +268,11 @@ they were submitted. The jobs of whole files that 1.0.0rc3 or earlier queued nam
 start after the upgrade run on half spectra, without a warning, so let them end before you upgrade if the
 series must be made one way.
 
+**Behaviour change: copying a folder and SIM on a cluster.** `XR_parallel_rsync_wrapper` ends with an error
+if rsync can't copy every file, sends at most 32 jobs at once unless `numStream` is given, and is one rsync
+without Slurm (parity rows CP1 and CP2). The SIM functions take `configFile` and `GPUConfigFile`: give them,
+since their jobs otherwise ask Slurm for no GPU and reconstruct on the CPU, now with a warning (R9 and R10).
+
 **Runs started with 1.0.0rc2.** The tasks such a run left (its `call.json` files and function
 strings) hold no `fft_padding`, so under this version they run with the new default: an OMW run
 resumed after the upgrade would mix results made with and without padding. To continue an rc2 run

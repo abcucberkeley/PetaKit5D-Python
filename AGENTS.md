@@ -98,7 +98,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 - Check it: `python -m petakit5d.gpu.selftest` (exit status 0: all checks passed; 1: one failed; 2: no GPU).
 - Deconvolution: `gpu_job=True`, also with `parse_cluster=False`; by default `decon_dataset` chooses there.
   Without a usable GPU it raises `NoUsableGPUError`; only a file too large for the GPU runs on the CPU. SIM:
-  `use_gpu=True` (the default) runs on the CPU, with no warning, when no GPU is usable.
+  `use_gpu=True` (the default) runs on the CPU, with a warning, when no GPU is usable.
 - Large-file deskew/rotation: `gpu_job=True` (default False), uint16, linear; otherwise, or with no usable
   GPU, on the CPU, same voxels (`docs/guide/gpu_io.md`).
 - The GPU deconvolution reads and writes via GPU memory, zarr only with nvCOMP, which
@@ -130,7 +130,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 
 - Dataset functions write results into subfolders of the data folder, and job logs beside it (`job_log_dir`).
 - Errors carry MATLAB's identifier in `.identifier` (the port's own: `petakit5d:<area>:<name>`); `pk5d` exits 0,
-  1 (the function raised, or a tool's tasks failed) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
+  1 (the function raised, or a tool's or SIM's tasks failed) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
 - Windows: paths longer than 260 characters fail unless long paths are enabled (`docs/guide/install.md`).
 - Not supported: Python 3.15, free-threaded Pythons, Intel Macs, Linux on ARM. `pk5d list --all` adds the
   functions not ported yet.

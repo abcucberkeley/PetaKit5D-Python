@@ -103,6 +103,28 @@ makes them, and the port with it: the correction refuses modes other than `'vali
 the others cropped against the offsets), and a nonzero `padValue` for large zarr
 files, which are cropped in batches and padded with 0.
 
+## Copying a folder (`tools.rsync`, CP1 and CP2)
+
+**CP1.** `XR_parallel_rsync_wrapper` copies the files in batches, each a task of the job framework, in up
+to five rounds, then runs one `rsync -avP` of the whole folder, whose exit status it ignores. Without
+Slurm the batches run one after another, so they only cost time, and a file that can't be copied makes
+the call wait three minutes before each further try. `parallel_rsync` then runs that last rsync alone
+(also with `parse_cluster=False`): the same files, and no `tmp` folder in the destination. In both ways an
+rsync that leaves something out raises `RsyncError` (`petakit5d:rsync:incomplete`) with its exit status
+and last messages; MATLAB returns as if the copy were complete. What was copied stays, and the next call
+goes on from there. Not an error but a warning (`petakit5d:rsync:onlyAttributes`): statuses 23 and 24 where
+every message is about times, permissions or owners that couldn't be set (the destination is somebody
+else's folder; the contents are all there) or about files that vanished from the source meanwhile. On Slurm
+a batch has one job a round (MATLAB: up to three), and the rounds end once one has copied nothing, so a
+file that can't be copied is mostly tried in two jobs (MATLAB: fifteen, minutes apart), then by the last
+rsync. A folder on another machine (`host:/folder`), whose files
+can't be looked at, goes through the one rsync too.
+
+**CP2.** `numStream` is empty by default: at most 32 jobs at once. With MATLAB's `Inf` every job is
+submitted at once (1,000 files: 500 jobs; 100,000: 10,000), which fills the queue for everybody, while the
+copies share one file server. A number given wins, `Inf` too; `maxJobNum` of the config file wins over
+both, as in MATLAB.
+
 ## Cropping a folder that doesn't exist (`tools.crop`, CR1)
 
 `XR_crop_dataset` makes each result folder first, which makes a data folder that isn't there (a

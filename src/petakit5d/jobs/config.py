@@ -337,11 +337,13 @@ class ClusterConfigWarning(UserWarning):
 
 
 _NO_CONFIG_SAID = [False]
+_NO_GPU_SAID: set[str] = set()  # (warn_no_gpu's texts)
 
 
 def forget_said() -> None:
-    """the next jobs without a config file are warned of again"""
+    """the next jobs without a config file, or GPU jobs without a request, are warned of again"""
     _NO_CONFIG_SAID[0] = False
+    _NO_GPU_SAID.clear()
 
 
 def default_config_file(*, gpu: bool = False) -> str:
@@ -399,11 +401,15 @@ def gpu_config(
 
 
 def warn_no_gpu(
-    gpu_config_file: str | os.PathLike[str] | None, options: Mapping[str, Any] | None = None
+    gpu_config_file: str | os.PathLike[str] | None,
+    options: Mapping[str, Any] | None = None,
+    *,
+    repeat: bool = True,
 ) -> None:
     """before the first GPU job of a call: a warning if its config file (``gpu_config``'s) or the
     call's own ``options`` (``asks_for_gpu``) ask Slurm for no GPU. Only a warning: a site can add
-    one by itself."""
+    one by itself. ``repeat`` False (the framework, which a call may run once per folder and
+    pattern): not if this process has said the same."""
     if any(os.environ.get(v) for v in _GPU_VARIABLES):
         return
     if asks_for_gpu(gpu_config_file) or asks_for_gpu(options):
@@ -417,10 +423,13 @@ def warn_no_gpu(
         # (it says what the warning of jobs without a config file would)
         _NO_CONFIG_SAID[0] = True
         text = (
-            "gpu_job needs a gpu_config_file on a cluster: without one the jobs ask Slurm for no "
+            "GPU jobs need a gpu_config_file on a cluster: without one they ask Slurm for no "
             "GPU, partition, account or memory; give gpu_config_file (or set "
             f"{GPU_CONFIG_FILE_VARIABLE}), or a config_file whose SlurmParam asks for a GPU."
         )
+    if not repeat and text in _NO_GPU_SAID:
+        return
+    _NO_GPU_SAID.add(text)
     warnings.warn(ClusterConfigWarning(text, "petakit5d:jobs:noGPURequest"), stacklevel=3)
 
 

@@ -450,6 +450,7 @@ Deskew every ``*<pattern>*.tif`` of the datasets phase by phase (``deskew_phases
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used (a job setting). |
 | `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used (a job setting). |
 | `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used (a job setting). |
+| `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the jobs. (Python only) |
 
 ### `deskewPhasesFrame` -> `petakit5d.sim.file.deskew_phases_file`
 
@@ -1111,6 +1112,7 @@ Rotate every ``*<pattern>*.tif`` of the datasets (``rotate_file``, MATLAB's ``XR
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used (a job setting). |
 | `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used (a job setting). |
 | `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used (a job setting). |
+| `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the jobs. (Python only) |
 
 ### `rotateFrame3D` -> `petakit5d.deskew_rotate.volume.rotate_volume`
 
@@ -1238,7 +1240,7 @@ The OTF orders ``(norders, z, y, x)`` (``(norientations, norders, z, y, x)`` for
 | `displayFit` | `display_fit` | par |  | `false` | `False` | `@islogical` | Show the Gaussian fit (MATLAB's figures; not ported). |
 | `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Not used. |
 | `gpuPrecision` | `gpu_precision` | par |  | `'double'` | `'double'` | `@ischar` | Precision of the phase ramps and GPU arrays. |
-| `useGPU` | `use_gpu` | par |  | `true` | `True` | `@islogical` | Run on a GPU if one is usable. |
+| `useGPU` | `use_gpu` | par |  | `true` | `True` | `@islogical` | Run on a GPU if one is usable (else a warning). |
 | `saveOTF` | `save_otf` | par |  | `false` | `False` | `@islogical` | Save the OTF (fails, as MATLAB's: see the docstring). |
 | `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Not used. |
 | `num_threads` | `num_threads` | par |  | `[]` | `None` |  | Threads (None: all available). (Python only) |
@@ -1246,7 +1248,7 @@ The OTF orders ``(norders, z, y, x)`` (``(norientations, norders, z, y, x)`` for
 
 ### `simRecon` -> `petakit5d.sim.recon.sim_recon_volume`
 
-A super-resolved SIM volume from the raw phases of a deskewed volume and the OTF (``simRecon``): ``(nz, 2 (ny // 2) + ny, 2 (nx // 2) + nx)`` (twice the lateral size), single (double with ``gpu_precision='double'``). With ``use_gpu`` it runs on a usable GPU (CuPy), else on the CPU; MATLAB's ``useGPU`` is the same (true with a GPU).
+A super-resolved SIM volume from the raw phases of a deskewed volume and the OTF (``simRecon``): ``(nz, 2 (ny // 2) + ny, 2 (nx // 2) + nx)`` (twice the lateral size), single (double with ``gpu_precision='double'``). With ``use_gpu`` it runs on a usable GPU (CuPy), else on the CPU, with a warning; MATLAB's ``useGPU`` is the same (true with a GPU).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1276,7 +1278,7 @@ A super-resolved SIM volume from the raw phases of a deskewed volume and the OTF
 | `Background` | `background` | par | same | `105` | `105` | `@isnumeric` | Background subtracted from the data. |
 | `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Not used here (sim_recon_file saves). |
 | `gpuPrecision` | `gpu_precision` | par |  | `'single'` | `'single'` | `@ischar` | Precision of GPU arrays and phase ramps: 'single', 'double'. |
-| `useGPU` | `use_gpu` | par |  | `true` | `True` | `@islogical` | Run on a GPU if one is usable. |
+| `useGPU` | `use_gpu` | par |  | `true` | `True` | `@islogical` | Run on a GPU if one is usable (else a warning). |
 | `num_threads` | `num_threads` | par |  | `[]` | `None` |  | Threads (None: all available). (Python only) |
 | `fft_backend` | `fft_backend` | par |  | `[]` | `None` |  | CPU FFT backend (None: the default). (Python only) |
 
@@ -1338,6 +1340,8 @@ SIM reconstructions (``sim_recon_file``) of every ``*<pattern>*.tif`` of the dat
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Not used (a job setting). |
 | `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Not used (a job setting). |
 | `unitWaitTime` | `unit_wait_time` | par |  | `2` | `2` | `@isnumeric` | Not used (a job setting). |
+| `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the jobs. (Python only) |
+| `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the GPU jobs (empty: config_file). (Python only) |
 
 ### `simReconAutomaticProcessing` -> `petakit5d.sim.automatic.sim_recon_automatic_processing`
 
@@ -1416,6 +1420,8 @@ Deskew and reconstruct the SIM datasets (``simReconAutomaticProcessing``): the s
 | `SlurmParam` | `slurm_param` | par |  | `''` | `''` | `@ischar` | Not used (the stages' jobs take the cluster configuration's): warned off its default. (default differs from MATLAB: site-specific MATLAB default (from the cluster config)) |
 | `intThresh` | `int_thresh` | par |  | `1` | `1` | `@isnumeric` | A chunk is reconstructed if its sum is above this. |
 | `occThresh` | `occ_thresh` | par |  | `0.8` | `0.8` | `@isnumeric` | ... and its nonzero fraction at least this. |
+| `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the jobs. (Python only) |
+| `GPUConfigFile` | `gpu_config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file of the GPU jobs (empty: config_file). (Python only) |
 
 ### `simReconFrame` -> `petakit5d.sim.file.sim_recon_file`
 
@@ -1448,7 +1454,7 @@ SIM reconstructions of files of raw phases (``simReconFrame``) into ``<folder>/<
 | `perdecomp` | `perdecomp` | par |  | `false` | `False` | `@islogical` | Periodic-plus-smooth decomposition against edge effects. |
 | `edgeTaper` | `edge_taper` | par |  | `false` | `False` | `@islogical` | Taper the edges (Tukey window) against edge effects. |
 | `edgeTaperVal` | `edge_taper_val` | par |  | `0.1` | `0.1` | `@isnumeric` | Roll-off of the Tukey window. |
-| `useGPU` | `use_gpu` | par |  | `true` | `True` | `@islogical` | Run on a GPU if one is usable. |
+| `useGPU` | `use_gpu` | par |  | `true` | `True` | `@islogical` | Run on a GPU if one is usable (else a warning). |
 | `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Replace existing results. |
 | `Save16bit` | `save_16bit` | par |  | `false` | `False` | `@islogical` | Save the result as uint16 (else single). |
 | `gpuPrecision` | `gpu_precision` | par |  | `'single'` | `'single'` | `@ischar` | Precision of GPU arrays and phase ramps: 'single', 'double'. |
@@ -2710,14 +2716,14 @@ The FSC analysis of a tiff file (of each box of ``bbox``) saved as ``fnout`` (``
 
 ### `XR_parallel_rsync_wrapper` -> `petakit5d.tools.rsync.parallel_rsync`
 
-Copy a folder with many rsync calls run as jobs, then one rsync of the whole folder.
+Copy a folder with many rsync calls run as jobs, then one rsync of the whole folder; without Slurm (or with ``parse_cluster=False``) with that one rsync only.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
 | `source` | `source` | req |  |  |  | `@(x) ischar(x)` | Source folder (with a trailing / its contents). |
 | `dest` | `dest` | req |  |  |  | `@(x) ischar(x)` | Destination folder. |
 | `cpusPerTask` | `cpus_per_task` | par |  | `1` | `1` | `@isnumeric` | CPUs per rsync job. |
-| `numStream` | `num_stream` | par |  | `Inf` | `inf` | `@isnumeric` | Number of jobs at once (streams of the transfer). |
+| `numStream` | `num_stream` | par |  | `inf` | `None` | `@isnumeric` | Number of jobs at once (streams of the transfer; None: at most 32). (default differs from MATLAB: None: at most 32 jobs at once; MATLAB's Inf submits them all (parity row CP2)) |
 | `SlurmParam` | `slurm_param` | par |  | `''` | `''` | `@ischar` | Slurm options of the jobs. (default differs from MATLAB: site-specific MATLAB default (from the cluster config)) |
 | `niceFactor` | `nice_factor` | par |  | `0` | `0` | `@isnumeric` | Slurm nice value of the jobs (--nice). |
 | `includeSubdir` | `include_subdir` | par |  | `true` | `True` | `@islogical` | Also copy the subfolders. |

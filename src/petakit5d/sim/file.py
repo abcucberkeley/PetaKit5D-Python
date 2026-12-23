@@ -194,7 +194,7 @@ def _recon_to_matlab(v):
     Param("perdecomp", "@islogical", "Periodic-plus-smooth decomposition against edge effects."),
     Param("edgeTaper", "@islogical", "Taper the edges (Tukey window) against edge effects."),
     Param("edgeTaperVal", "@isnumeric", "Roll-off of the Tukey window."),
-    Param("useGPU", "@islogical", "Run on a GPU if one is usable."),
+    Param("useGPU", "@islogical", "Run on a GPU if one is usable (else a warning)."),
     Param("Overwrite", "@islogical", "Replace existing results."),
     Param("Save16bit", "@islogical", "Save the result as uint16 (else single)."),
     Param(
@@ -307,17 +307,14 @@ def sim_recon_file(
     from petakit5d.io import write_tiff
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs.publish import publish_result
+    from petakit5d.sim._call import file_otf, usable_gpu
     from petakit5d.sim.recon import SimError, SimWarning, sim_recon_volume, warn_every_time
 
     del edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj, resize_images, cpu_max_mem
     del large_file, parse_cluster, master_compute, master_cpu, job_log_dir, cpus_per_task
     del max_trial_num, unit_wait_time
     frames = _as_list(frame_fullpaths)
-    gpu = False
-    if use_gpu:
-        from petakit5d.gpu.device import usable_gpu_count
-
-        gpu = usable_gpu_count()[0] > 0
+    gpu = usable_gpu(use_gpu)
     if isinstance(otf, (str, os.PathLike)):
         empty = os.fspath(otf) == ""
     else:
@@ -338,9 +335,8 @@ def sim_recon_file(
         "fft_backend": fft_backend,
     }
     if isinstance(otf, (str, os.PathLike)):
-        from petakit5d.sim.otf import sim_psf_to_otf
-
-        otf = sim_psf_to_otf(os.fspath(otf), save_16bit=bool(save_16bit), **common)
+        # (the last PSF's is kept for the call's next file, sim._call)
+        otf = file_otf(os.fspath(otf), **common)
     if erode_maskfile and os.path.exists(erode_maskfile):
         edge_erosion = 0
     if not uuid:

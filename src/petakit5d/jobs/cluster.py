@@ -510,7 +510,7 @@ class _ClusterLoop:
                 "SlurmConstraint": s.get("slurm_constraint", ""),
                 "SlurmAlternatives": s.get("slurm_alternatives"),
             }
-            warn_no_gpu(s.get("config_file", ""), options)
+            warn_no_gpu(s.get("config_file", ""), options, repeat=False)
         warn_no_config(s)
 
     def _runners(self) -> Any:

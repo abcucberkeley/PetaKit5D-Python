@@ -35,8 +35,8 @@ Values are the Python API's (docs/conventions.md, PLAN 3.2): boxes `(z0, y0, x0,
 `XR_crop_dataset(..., [1 1 1 100 100 50], 'BatchSize', [512 512 512], 'pad', true)` in MATLAB.
 
 Exit status: 0; 1 when the function raised (its traceback is printed) or warned at its end of tasks
-that failed in all their tries ([parity](parity/tools.md), TL1: the tools and the file conversions;
-the deconvolution, deskewing, stitching and SIM functions raise or print them); 2 for a usage or
+that failed in all their tries ([parity](parity/tools.md), TL1: the tools, the file conversions and the
+SIM functions; the deconvolution, deskewing and stitching raise or print them); 2 for a usage or
 argument error. A result is printed as JSON (or its repr).
 
 ## `pk5d-master`

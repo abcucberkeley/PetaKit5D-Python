@@ -25,6 +25,7 @@ from typing import Any
 
 __all__ = [
     "DatasetWarning",
+    "count_failed",
     "failed_calls",
     "input_format",
     "no_input",
@@ -304,6 +305,12 @@ def failed_calls() -> int:
     return _failed
 
 
+def count_failed() -> None:
+    """for a function that warns of its failed tasks itself: they count in ``failed_calls``"""
+    global _failed
+    _failed += 1
+
+
 def warn_failed(
     func: str,
     inputs: Sequence[Any],
@@ -319,13 +326,12 @@ def warn_failed(
     """One warning at the end of a call (``petakit5d:datasets:tasksFailed``) if tasks didn't make
     their results in all their tries: how many, which files, and where the job logs are. Returns
     their number."""
-    global _failed
     if done is None:
         return 0
     failed = [i for i, ok in enumerate(done) if not ok and not os.path.exists(outputs[i])]
     if not failed:
         return 0
-    _failed += 1
+    count_failed()
     names = []
     for i in failed:
         f = inputs[i] if isinstance(inputs[i], str) else next(iter(inputs[i]), "")

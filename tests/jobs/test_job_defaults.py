@@ -173,6 +173,8 @@ def test_gpu_jobs_that_ask_for_no_gpu(tmp_path, fake_slurm, monkeypatch):
     # (one warning for a call without a config file, not that of CPU jobs too)
     assert ids(0) == [NO_GPU] and ids(1, config_file=cpu) == [NO_GPU]
     assert ids(2, config_file=gpu) == [] and ids(3, slurm_param="-p gpu8 --gpus=1") == []
+    # (one call can run the framework once per folder and pattern: the same is said once)
+    assert ids("again", config_file=cpu) == []
     monkeypatch.setenv("SBATCH_GRES", "gpu:1")
     assert ids(4, config_file=cpu) == []
 

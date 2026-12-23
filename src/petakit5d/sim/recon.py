@@ -860,7 +860,7 @@ ARRAY_OR_PATH = (_array_or_path_in, _array_or_path_out)
     Param(
         "gpuPrecision", "@ischar", "Precision of GPU arrays and phase ramps: 'single', 'double'."
     ),
-    Param("useGPU", "@islogical", "Run on a GPU if one is usable."),
+    Param("useGPU", "@islogical", "Run on a GPU if one is usable (else a warning)."),
     Param("num_threads", None, "Threads (None: all available).", python_only=True),
     Param("fft_backend", None, "CPU FFT backend (None: the default).", python_only=True),
     task="C06",
@@ -901,15 +901,12 @@ def sim_recon_volume(
     """A super-resolved SIM volume from the raw phases of a deskewed volume and the OTF
     (``simRecon``): ``(nz, 2 (ny // 2) + ny, 2 (nx // 2) + nx)`` (twice the lateral size), single
     (double with ``gpu_precision='double'``). With ``use_gpu`` it runs on a usable GPU (CuPy),
-    else on the CPU; MATLAB's ``useGPU`` is the same (true with a GPU)."""
+    else on the CPU, with a warning; MATLAB's ``useGPU`` is the same (true with a GPU)."""
     from petakit5d.core.threads import resolve_threads
+    from petakit5d.sim._call import usable_gpu
 
     del save_16bit
-    gpu = False
-    if use_gpu:
-        from petakit5d.gpu.device import usable_gpu_count
-
-        gpu = usable_gpu_count()[0] > 0
+    gpu = usable_gpu(use_gpu)
     ops = _Ops(gpu, gpu_precision, resolve_threads(num_threads), fft_backend)
     if gpu:
         from petakit5d.gpu.device import select_device
