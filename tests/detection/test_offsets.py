@@ -674,6 +674,19 @@ def test_a_lock_left_by_a_killed_run_skips_with_a_warning(tmp_path):
     assert not (ds / "xz_offset.mat").exists() and (ds / "xz_offset.tmp").exists()
 
 
+def test_a_lock_just_renewed_is_left_though_stat_shows_it_old(tmp_path, stat_shows):
+    """the run that holds the lock renewed it a moment ago, and this machine's stat still gives
+    its earlier time: the lock isn't cleaned, and the warning gives its real age"""
+    write_condition(tmp_path / "two", ["ch1", "ch2"], 3)
+    ds = _movie_dir(tmp_path) / "ch1" / "DS"
+    (ds / "xz_offset.tmp").write_text("another run")
+    stat_shows(ds / "xz_offset.tmp", 1000)
+    with pytest.warns(offsets.OffsetWarning, match=r"\(0 minutes old"):
+        _correct(str(tmp_path) + "/", *ARGS2, [])
+    assert (ds / "xz_offset.tmp").read_text() == "another run"
+    assert not (ds / "xz_offset.mat").exists()
+
+
 def test_channel_1_s_padding_keeps_the_lock_in_its_folder(tmp_path):
     """channel 1's padding replaces its DS folder, which holds the lock: the lock (whoever's)
     is moved into the new folder"""

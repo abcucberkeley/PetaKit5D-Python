@@ -347,6 +347,23 @@ def test_fresh_marker_of_another_caller_leaves_the_task_to_it(tmp_path, monkeypa
     assert tmp_files(tmp_path / "out") == []
 
 
+def test_a_marker_just_renewed_is_left_though_stat_shows_it_old(tmp_path, monkeypatch, stat_shows):
+    # another machine took task 1 a moment ago, and this one's stat still gives the marker's
+    # earlier time
+    in_fns, out_fns, log_fn = make_tasks(tmp_path, 2)
+    marker = tmp_path / "out" / "out_1.tmp"
+    marker.touch()
+    stat_shows(marker, 1000)
+
+    def fake_sleep(t):
+        Path(out_fns[0]).write_text("by the other caller")
+        os.remove(marker)
+
+    monkeypatch.setattr(framework.time, "sleep", fake_sleep)
+    flags = run_tasks(in_fns, out_fns, task_list(in_fns, out_fns, log_fn, "copy"), **LOCAL)
+    assert flags == [True, True] and read_log(log_fn) == out_fns[1:]
+
+
 def test_a_marker_another_caller_makes_at_the_same_time_leaves_the_task_to_it(
     tmp_path, monkeypatch
 ):

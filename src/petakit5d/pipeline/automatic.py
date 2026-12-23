@@ -345,6 +345,12 @@ def _pause(seconds: float) -> None:
     files._pause(seconds)
 
 
+def _marker_age(path: str, limit: float) -> float:
+    from petakit5d.jobs import files
+
+    return files.marker_age_minutes(path, limit)
+
+
 def _minutes() -> float:
     """a clock of this computer in minutes (not the files' times, which can come from another
     computer or from before a copy)"""
@@ -1168,7 +1174,7 @@ class _State:
                 self.active[f][0] = submit_status > 0 or job_status >= 0
             else:
                 try:
-                    age = (time.time() - os.path.getmtime(tmp)) / 60
+                    age = _marker_age(tmp, float(_number(m["unitWaitTime"])))
                 except OSError:
                     age = math.inf
                 if age < float(_number(m["unitWaitTime"])):

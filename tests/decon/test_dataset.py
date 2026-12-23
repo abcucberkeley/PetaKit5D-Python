@@ -932,6 +932,26 @@ def test_a_young_tmp_marker_is_another_process_file(tmp_path, monkeypatch):
     assert os.path.isfile(d.out(d.fsns[0])) and not os.path.exists(marker)
 
 
+def test_a_marker_just_renewed_is_left_though_stat_shows_it_old(tmp_path, monkeypatch, stat_shows):
+    """another machine took the file a moment ago and this one's stat still gives the marker's
+    earlier time: the file is left to it"""
+    d = DS(tmp_path)
+    os.makedirs(d.data + "matlab_decon")
+    marker = d.data + f"matlab_decon/{d.fsns[0]}.tmp"
+    Path(marker).touch()
+    stat_shows(marker, 1000)
+    waits = []
+
+    def wait(groups, t):
+        waits.append(os.path.exists(d.out(d.fsns[0])))
+        os.utime(marker, (1, 1))
+        return False
+
+    monkeypatch.setattr(jfiles, "wait_for_files", wait)
+    run_wrapper(d, decon_iter=1)
+    assert waits == [False] and os.path.isfile(d.out(d.fsns[0]))
+
+
 def test_zarr_results_have_matlabs_marker_name(tmp_path, monkeypatch):
     d = DS(tmp_path)
     seen = []

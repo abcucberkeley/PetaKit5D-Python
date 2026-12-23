@@ -522,6 +522,27 @@ def test_a_young_tmp_marker_is_another_process_volume(tmp_path, frames, monkeypa
     assert len(frames.calls) == 1 and not os.path.exists(marker)
 
 
+def test_a_marker_just_renewed_is_left_though_stat_shows_it_old(
+    tmp_path, frames, monkeypatch, stat_shows
+):
+    """another machine took the volume a moment ago and this one's stat still gives the
+    marker's earlier time: the volume is left to it"""
+    csv, marker = _marker_scene(tmp_path)
+    Path(marker).touch()
+    stat_shows(marker, 1000)
+    waits = []
+
+    def wait(groups, t):
+        waits.append(len(frames.calls))
+        os.utime(marker, (1, 1))
+        return False
+
+    monkeypatch.setattr(jfiles, "wait_for_files", wait)
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    stitch(tmp_path, csv)
+    assert waits == [0] and len(frames.calls) == 1
+
+
 def _marker_scene(tmp_path):
     csv = write_tiles(tmp_path, random_volume(GRID_GT))
     os.makedirs(f"{tmp_path}/matlab_stitch")
@@ -612,39 +633,22 @@ def test_a_marker_that_comes_in_the_meantime_is_not_this_run_s(tmp_path, frames,
     assert os.path.isfile(marker)
 
 
-def _cached_stat(monkeypatch, marker, mtime):
-    """os.stat gives an earlier time of the marker, as on NFS, where a machine can see another
-    one's write only a minute later (an opened file has the server's time)"""
-    stat = os.stat
-
-    def cached(path, *a, **kw):
-        st = stat(path, *a, **kw)
-        if isinstance(path, str) and os.path.normpath(path) == os.path.normpath(marker):
-            return SimpleNamespace(
-                st_mode=st.st_mode, st_mtime=mtime / 1e9, st_mtime_ns=mtime, st_size=st.st_size
-            )
-        return st
-
-    monkeypatch.setattr(os, "stat", cached)
-
-
 def _server_time(marker) -> int:
     with open(marker) as f:
         return os.fstat(f.fileno()).st_mtime_ns
 
 
-@pytest.mark.skipif(os.name == "nt", reason="An open file can't be removed on Windows.")
 def test_a_marker_another_machine_wrote_stays_though_stat_does_not_show_it(
-    tmp_path, frames, monkeypatch
+    tmp_path, frames, stat_shows
 ):
     """(parity row ST7) another machine takes the run's marker over, and this one's stat still
     gives the time the run gave it"""
     csv, marker = _marker_scene(tmp_path)
 
     def other_machine():
-        made = os.stat(marker).st_mtime_ns
+        made = os.path.getmtime(marker)
         os.utime(marker, (5000, 5000))
-        _cached_stat(monkeypatch, marker, made)
+        stat_shows(marker, made)
 
     frames.action = _refuse(marker, other_machine)
     with pytest.raises(V.StitchVolumeError, match="refused"):
@@ -652,16 +656,15 @@ def test_a_marker_another_machine_wrote_stays_though_stat_does_not_show_it(
     assert os.path.exists(marker) and _server_time(marker) == 5000 * 10**9
 
 
-@pytest.mark.skipif(os.name == "nt", reason="An open file can't be removed on Windows.")
 @pytest.mark.parametrize("there", [False, True], ids=["made", "taken_over"])
-def test_a_run_s_own_marker_is_known_though_stat_is_late(tmp_path, frames, monkeypatch, there):
+def test_a_run_s_own_marker_is_known_though_stat_is_late(tmp_path, frames, stat_shows, there):
     """(parity row ST7) stat gives an older time during the whole run: the run still removes the
     marker it made, and gives one it took over the time it had on the server"""
     csv, marker = _marker_scene(tmp_path)
     if there:
         Path(marker).touch()
         os.utime(marker, (3000, 3000))
-    _cached_stat(monkeypatch, marker, 1000 * 10**9)
+    stat_shows(marker, 1000)
     frames.action = _refuse(marker)
     with pytest.raises(V.StitchVolumeError, match="refused"):
         stitch(tmp_path, csv)
@@ -2608,6 +2611,13 @@ def test_processed_tiles_coming(tmp_path):
     old = time.time() - 11 * 60
     os.utime(m, (old, old))
     assert not SD.processed_tiles_coming(tiles)
+
+
+def test_processed_tiles_are_coming_though_stat_shows_an_old_marker(tmp_path, stat_shows):
+    m = tmp_path / SD.DESKEW_MARKER
+    m.touch()
+    stat_shows(m, 1000)
+    assert SD.processed_tiles_coming([str(tmp_path / "a.zarr")])
 
 
 def test_process_functions_follow_the_first_tile_s_channel(tmp_path, frames):

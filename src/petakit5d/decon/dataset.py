@@ -1169,7 +1169,7 @@ class _Loop:
                             self._candidate(s, f, frame, func_str, task_id, rname, controller)
                         )
                         continue
-                    age = (time.time() - os.path.getmtime(tmp_marker)) / 60
+                    age = F.marker_age_minutes(tmp_marker, s["unit_wait_time"])
                     if age < s["unit_wait_time"]:
                         continue
                     _touch(tmp_marker)

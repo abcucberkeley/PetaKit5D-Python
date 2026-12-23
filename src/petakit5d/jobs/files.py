@@ -1,4 +1,4 @@
-"""File checks of the job framework: batch_file_exist and wait_for_files.
+"""File checks of the job framework: batch_file_exist, wait_for_files and the age of markers.
 
 batch_file_exist gives the result of MATLAB's ``exist(path, 'file') > 0`` (files and folders;
 trailing separators don't matter) for many paths at once. On Linux each parent folder is
@@ -14,6 +14,7 @@ MATLAB's exist.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sys
@@ -76,6 +77,43 @@ def exist(path: str) -> bool:
         path = os.path.expanduser(path)
     stripped = path.rstrip(_SEPS)
     return os.path.exists(stripped or path[0])
+
+
+# an opened file has the server's time (on Windows an open file could not be removed by the
+# process that made it: there stat's time)
+_OPEN_FOR_TIME = os.name != "nt"
+
+
+def marker_time(path: str | os.PathLike) -> int:
+    """The modification time (ns) of a marker or lock file as the file server has it. On NFS
+    ``os.stat`` can give the time before another machine's write for the attribute cache time
+    (up to about a minute); opening the file asks the server. FileNotFoundError when it is
+    gone; a file that can't be opened for another reason has stat's time."""
+    if _OPEN_FOR_TIME:
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except FileNotFoundError:
+            raise
+        except OSError:
+            pass
+        else:
+            try:
+                return os.fstat(fd).st_mtime_ns
+            finally:
+                os.close(fd)
+    return os.stat(path).st_mtime_ns
+
+
+def marker_age_minutes(path: str | os.PathLike, limit: float = -math.inf) -> float:
+    """The age of a marker or lock file in minutes, to decide whether another process still
+    works (``marker_time``; OSError when it is gone). The file is opened only when stat's age
+    is ``limit`` or more: a time that stat still has is an earlier one, so a marker that is
+    young by it is young, and a wait for another process costs no open a look."""
+    now = time.time()
+    age = (now - os.stat(path).st_mtime) / 60
+    if age < limit:
+        return age
+    return (now - marker_time(path) / 1e9) / 60
 
 
 def batch_file_exist(

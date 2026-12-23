@@ -25,7 +25,7 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from petakit5d.jobs.coordinator import settings_master_fit as _master_task_fits
-from petakit5d.jobs.files import batch_file_exist, exist, fileparts, slash_path
+from petakit5d.jobs.files import batch_file_exist, exist, fileparts, marker_time, slash_path
 from petakit5d.jobs.tasks import Call, Task, describe, in_job_process, run_record, task_record
 from petakit5d.params import Param as _Param
 from petakit5d.params import register
@@ -585,7 +585,7 @@ def run_local(call: Call) -> list[bool]:
             # outputs again: another caller may have finished it, and removed its marker,
             # since this round looked
             if os.path.exists(tmp):
-                age = _marker_age(tmp)
+                age = _marker_age(tmp, 60 * unit_wait)
                 if age is not None and age / 60 < unit_wait:
                     continue
                 _touch(tmp)
@@ -836,14 +836,15 @@ def _new_marker(path: str) -> bool:
     return True
 
 
-def _marker_age(path: str) -> float | None:
+def _marker_age(path: str, limit: float) -> float | None:
     # seconds since the marker's modification time, whole seconds as MATLAB's dir().date;
-    # None if it went away
+    # None if it went away. From limit on by the server's time (files.marker_age_minutes)
+    now = time.time()
     try:
-        mtime = os.stat(path).st_mtime
+        age = now - math.floor(os.stat(path).st_mtime)
+        return age if age < limit else now - marker_time(path) // 10**9
     except OSError:
         return None
-    return time.time() - math.floor(mtime)
 
 
 def _f1(x: float) -> str:

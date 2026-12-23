@@ -16,6 +16,7 @@ PETAKIT5D_TEST_FFTW.
 import functools
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -76,6 +77,30 @@ def _demo_folder_skip_reason(item) -> str | None:
             if not os.path.isdir(os.path.join(root, folder)):
                 return f"PETAKIT5D_DEMO_DATA has no folder {folder}"
     return None
+
+
+@pytest.fixture
+def stat_shows(monkeypatch):
+    """stat_shows(path, mtime): os.stat gives the file's time as mtime (s), as on NFS, where a
+    machine can see another one's write only a minute later (an opened file has the server's
+    time)"""
+    if os.name == "nt":
+        pytest.skip("The time of a marker is stat's on Windows.")
+    times: dict[str, float] = {}
+    stat = os.stat
+
+    def cached(path, *a, **kw):
+        st = stat(path, *a, **kw)
+        if times and isinstance(path, (str, os.PathLike)):
+            t = times.get(os.path.normpath(os.fspath(path)))
+            if t is not None:
+                return SimpleNamespace(
+                    st_mode=st.st_mode, st_size=st.st_size, st_mtime=t, st_mtime_ns=int(t * 1e9)
+                )
+        return st
+
+    monkeypatch.setattr(os, "stat", cached)
+    return lambda path, mtime: times.__setitem__(os.path.normpath(os.fspath(path)), mtime)
 
 
 def pytest_collection_modifyitems(config, items):

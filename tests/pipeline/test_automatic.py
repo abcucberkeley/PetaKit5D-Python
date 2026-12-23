@@ -1313,6 +1313,27 @@ def test_young_tmp_marker_is_another_process_file(tmp_path, monkeypatch):
     assert os.path.isfile(dsr_of(tile_fn(data))) and not os.path.exists(marker)
 
 
+def test_a_marker_just_renewed_is_left_though_stat_shows_it_old(tmp_path, monkeypatch, stat_shows):
+    """another machine took the file a moment ago and this one's stat still gives the marker's
+    earlier time: the file is left to it"""
+    data = tmp_path / "data"
+    small_tiles(data, 1)
+    os.makedirs(f"{data}/DSR")
+    marker = f"{data}/DSR/{os.path.basename(tile_fn(data))[:-4]}.tmp"
+    Path(marker).touch()
+    stat_shows(marker, 1000)
+    waits = []
+
+    def wait(groups, t):
+        waits.append(os.path.exists(dsr_of(tile_fn(data))))
+        os.utime(marker, (1, 1))
+        return False
+
+    monkeypatch.setattr(jfiles, "wait_for_files", wait)
+    run(dp(data))
+    assert waits == [False] and os.path.isfile(dsr_of(tile_fn(data)))
+
+
 def test_a_file_deleted_during_the_run_is_finished(tmp_path, monkeypatch):
     data = tmp_path / "data"
     fns = small_tiles(data, 2)

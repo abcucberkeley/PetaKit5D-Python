@@ -496,19 +496,19 @@ def _file_identity(path: str) -> int | None:
 
 
 def _marker_time(path: str) -> int | None:
-    """a marker's ``_file_identity`` as the file server has it: on NFS another machine's write
-    can stay hidden from ``stat`` for a minute, but not once the file is opened (on Windows an
-    open file could not be removed by its run)"""
-    if os.name == "nt":
-        return _file_identity(path)
+    """a marker's ``_file_identity`` as the file server has it (``jobs.files.marker_time``)"""
+    from petakit5d.jobs import files
+
     try:
-        fd = os.open(path, os.O_RDONLY)
+        return files.marker_time(path)
     except OSError:
         return None
-    try:
-        return os.fstat(fd).st_mtime_ns
-    finally:
-        os.close(fd)
+
+
+def _marker_age(path: str, limit: float) -> float:
+    from petakit5d.jobs import files
+
+    return files.marker_age_minutes(path, limit)
 
 
 def _wait(groups: list[list[str]], wait_time: float) -> None:
@@ -530,7 +530,7 @@ def processed_tiles_coming(tile_fullpaths: Sequence[str]) -> bool:
         # (batch_file_exist sees a marker another node just made)
         if _batch_exist([marker])[0]:
             try:
-                age = (time.time() - os.path.getmtime(marker)) / 60
+                age = _marker_age(marker, DESKEW_MARKER_MINUTES)
             except OSError:
                 continue
             if age < DESKEW_MARKER_MINUTES:
@@ -1395,7 +1395,7 @@ class _Loop:
                         save_fname,
                     )  # fmt: skip
             else:
-                age = (time.time() - os.path.getmtime(tmp_fname)) / 60
+                age = _marker_age(tmp_fname, nf * s["unit_wait_time"])
                 if age < nf * s["unit_wait_time"]:
                     # (another process stitches it)
                     results.append(save_fname)
