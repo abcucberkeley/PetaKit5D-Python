@@ -475,6 +475,29 @@ def _():
     return out
 
 
+@case("stitch.feather_blend_tiles")
+def _():
+    from petakit5d.kernels import stitch as S
+
+    boxes = [(0, 0, 0, 4, 21, 19), (1, 3, 0, 5, 24, 19), (0, 5, 6, 3, 26, 25)]
+    region = (1, 3, 0, 4, 22, 23)
+    maps = []
+    for k, b in enumerate(boxes):
+        w = uniform(f"fbtw{k}", tuple(b[q + 3] - b[q] for q in range(3)), 0.0, 2.0, np.float32)
+        w[logical(f"fbtz{k}", w.shape, 0.1)] = 0
+        maps.append((w, [max(b[q], region[q]) - b[q] for q in range(3)]))
+    out = []
+    for dt in (np.uint16, np.float32):
+        t = list(_tiles(f"fbt{np.dtype(dt).name}", dt))
+        t = [(a, (a.shape[0] - b[3] + b[0], 0, 0)) for a, b in zip(t, boxes, strict=True)]
+        for paste, box in ((True, region), (False, (0, 0, 0, 5, 26, 25))):
+            o = np.full((5, 26, 25), 7, dtype=dt)
+            m = maps if paste else [(w, (0, 0, 0)) for w, _ in maps]
+            S.feather_blend_tiles(t, boxes, m, o, box, paste=paste)
+            out.append(o)
+    return out
+
+
 @case("stitch.tile_blending")
 def _():
     from petakit5d.kernels import stitch as S

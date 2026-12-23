@@ -27,10 +27,20 @@ inline int64_t floordiv(const int64_t a, const int64_t b) {  // b > 0
     return q;
 }
 
+// the same for |a| < 2^34 and b < 2^17, by a division of doubles (several times as fast as one of
+// 64-bit integers): a / b is an integer or at least 1 / b > 2^-17 from one, more than the
+// quotient's rounding error (below 2^-18), so its floor is exact
+inline int64_t floordiv_small(const int64_t a, const int64_t b) {
+    const double v = (double)a / (double)b;
+    int64_t q = (int64_t)v;
+    if ((double)q > v) --q;
+    return q;
+}
+
 // d[x] = min over i with f[i] < INF of (x - i)^2 + f[i], for x = 0 .. n - 1 (INF if no such i).
-// s, t: scratch of n entries each.
-template <typename T>
-void envelope(const T* f, T* d, const idx_t n, const T INF, idx_t* s, idx_t* t) {
+// s, t: scratch of n entries each. SMALL: squared distances below 2^32 and n <= 2^16.
+template <typename T, bool SMALL>
+void envelope_run(const T* f, T* d, const idx_t n, const T INF, idx_t* s, idx_t* t) {
     idx_t q = -1;
     auto F = [&](const idx_t x, const idx_t i) -> int64_t {
         const int64_t dx = (int64_t)(x - i);
@@ -45,7 +55,8 @@ void envelope(const T* f, T* d, const idx_t n, const T INF, idx_t* s, idx_t* t) 
             t[0] = 0;
         } else {
             const int64_t i = (int64_t)s[q], uu = (int64_t)u;
-            const int64_t w = 1 + floordiv(uu * uu - i * i + (int64_t)f[u] - (int64_t)f[i], 2 * (uu - i));
+            const int64_t a = uu * uu - i * i + (int64_t)f[u] - (int64_t)f[i], b = 2 * (uu - i);
+            const int64_t w = 1 + (SMALL ? floordiv_small(a, b) : floordiv(a, b));
             if (w < (int64_t)n) {
                 ++q;
                 s[q] = u;
@@ -57,9 +68,36 @@ void envelope(const T* f, T* d, const idx_t n, const T INF, idx_t* s, idx_t* t) 
         for (idx_t x = 0; x < n; ++x) d[x] = INF;
         return;
     }
-    for (idx_t x = n - 1; x >= 0; --x) {
-        d[x] = (T)F(x, s[q]);
-        if (x == t[q]) --q;
+    // each parabola's stretch, a loop without branches (in T: the values fit it)
+    for (idx_t end = n; q >= 0; end = t[q], --q) {
+        const T fi = f[s[q]];
+        const idx_t i = s[q];
+        for (idx_t x = t[q]; x < end; ++x) {
+            const T dx = (T)(x - i);
+            d[x] = dx * dx + fi;
+        }
+    }
+}
+
+// envelope_run in the stretches between the zeros of f: beyond a zero no parabola lies below the
+// zero's own, so each stretch depends on itself and the zeros at its ends alone
+template <typename T>
+void envelope(const T* f, T* d, const idx_t n, const T INF, idx_t* s, idx_t* t) {
+    const bool small = sizeof(T) == 4 && n <= 65536;
+    for (idx_t u = 0; u < n;) {
+        if (f[u] == 0) {
+            d[u++] = 0;
+            continue;
+        }
+        idx_t e = u + 1;
+        while (e < n && f[e] != 0) ++e;
+        const idx_t lo = u > 0 ? u - 1 : 0, hi = e < n ? e + 1 : n;
+        if (small) {
+            envelope_run<T, true>(f + lo, d + lo, hi - lo, INF, s, t);
+        } else {
+            envelope_run<T, false>(f + lo, d + lo, hi - lo, INF, s, t);
+        }
+        u = hi;
     }
 }
 
