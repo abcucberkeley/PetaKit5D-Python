@@ -128,6 +128,11 @@ CPUs) and runs one task at a time, in task order. A task's output is printed whe
 tasks on the pool only (`max_trial_num` rounds); a GPU job gets one worker per usable GPU, each
 with its own CUDA_VISIBLE_DEVICES. The pool runs Python and bash tasks.
 
+**A pool of your own** (`multiprocessing`, `concurrent.futures`) doesn't divide the CPUs: each of its
+processes sees all of them, and a call without `num_threads` uses them all. Give each call its share:
+`num_threads=max(1, petakit5d.core.threads.available_cpus() // workers)`. How to start the
+processes: [guide/index.md](guide/index.md).
+
 ## Cluster mode
 
 `jobs.cluster.run_cluster(call)` is the parseCluster branch of
