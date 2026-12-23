@@ -739,10 +739,11 @@ def _full_otf(psf: Any, g: _Geom, plan: Any) -> Any:
     return h
 
 
-def _otfs(method, psfs, g, use_mex, layout, keep_plans):
-    """the OTFs on the GPU, cached for the same PSF bits, data size, path, layout and GPU"""
-    cp = _cp()
-    key = (g.shape, use_mex, layout if use_mex else "matlab", cp.cuda.Device().id)
+def _kept_otfs(method, psfs, g, use_mex, layout):
+    """the kept OTFs of the same PSF bits, data size, path, layout and GPU; else None, and the
+    method's kept ones are given up (the memory check counts their memory as the call's, so no
+    reference to them may stay while the call's own are made)"""
+    key = (g.shape, use_mex, layout if use_mex else "matlab", _cp().cuda.Device().id)
     with _CACHE_LOCK:
         e = _CACHE.get(method)
         if e is not None and e.key == key and len(e.psfs) == len(psfs):
@@ -752,6 +753,16 @@ def _otfs(method, psfs, g, use_mex, layout, keep_plans):
             ):
                 return e.otfs
         _CACHE.pop(method, None)
+    return None
+
+
+def _otfs(method, psfs, g, use_mex, layout, keep_plans):
+    """the OTFs on the GPU, cached for the same PSF bits, data size, path, layout and GPU"""
+    cp = _cp()
+    otfs = _kept_otfs(method, psfs, g, use_mex, layout)
+    if otfs is not None:
+        return otfs
+    key = (g.shape, use_mex, layout if use_mex else "matlab", cp.cuda.Device().id)
     norm = [_normalized(p) for p in psfs]
     if use_mex:
         from petakit5d.kernels.decon_gpu import LucyRFFTGPU
@@ -858,6 +869,17 @@ def _check_memory(need: MemoryNeed, cached: int) -> None:
         )
 
 
+def _kept_plan_bytes(g: _Geom, use: bool, layout: str) -> int | None:
+    """the work area of the FFT plan of a call of this size where the plan cache holds it"""
+    from petakit5d.gpu import fft
+
+    if use:
+        from petakit5d.kernels.decon_gpu import geometry
+
+        return fft.cached_work_bytes("real", geometry(g.shape, layout).fft_shape, True)
+    return fft.cached_work_bytes("complex", g.mshape)
+
+
 def _padded_need_note(
     err: BaseException,
     method: str,
@@ -865,23 +887,15 @@ def _padded_need_note(
     g: _Geom,
     dtype: Any,
     use: bool,
-    layout: str,
+    work: int | None,
     mask: bool,
     need: MemoryNeed,
     reach: int | None = None,
 ) -> None:
     """add to a padded call's out-of-memory error its need in all and the data's own (in GiB, as
     the check: arithmetic only, no GPU call, no plan made): the data's own with its FFT plan's real
-    work area where the plan cache holds that plan, else as a range from no work area to one
-    spectrum; and the two remedies"""
-    from petakit5d.gpu import fft
-
-    if use:
-        from petakit5d.kernels.decon_gpu import geometry
-
-        work = fft.cached_work_bytes("real", geometry(g0.shape, layout).fft_shape, True)
-    else:
-        work = fft.cached_work_bytes("complex", g0.mshape)
+    work area where the plan cache held that plan at the check (``work``), else as a range from no
+    work area to one spectrum; and the two remedies"""
 
     def gib(plan_bytes: int | None) -> float:
         return (
@@ -1528,6 +1542,8 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     # (of the kept FFT plans only this call's is held for it: one of another size is in its way,
     # and is given up when the call doesn't fit beside it)
     own = plan_bytes or 0
+    # (the data's own plan, for the error of a padded call: looked up before the plans go)
+    work = None if pads is None else _kept_plan_bytes(g0, use, layout)
     try:
         try:
             _check_memory(need, _cached_otf_bytes(method) + own + held)
@@ -1539,8 +1555,10 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
             _check_memory(need, _cached_otf_bytes(method) + own + held)
     except MemoryError as e:
         if pads is not None:
-            _padded_need_note(e, method, g0, g, data.dtype, use, layout, need_mask, need, reach)
+            _padded_need_note(e, method, g0, g, data.dtype, use, work, need_mask, need, reach)
         raise
+    # (another call's OTFs make room before the first allocation: the check counted on it)
+    _kept_otfs(method, ps, g, use, layout)
     data_first = use and method == "omw"
     if data_first:
         raw = data.take() if tile else _to_gpu(data)

@@ -76,10 +76,18 @@ option.
   its work.
 - **Time:** about 35-50 s against about 106 s for one timepoint (2 channels) with 4 CPUs, every chunk
   stored, on one shared A100 node (one job; the CPU times are single runs).
+  One volume of 767 x 7147 x 1441 (z, y, x; warm input, medians of three jobs a machine) took 7-9 s
+  against 17-22 s with 4 CPUs and about 7 s against 8-10 s with 16 CPUs on a B200. On an A100
+  node shared with other jobs it took 35 s against 40 s with 4 CPUs, but 36 s against 18 s with 16:
+  the writes from GPU memory were slow there for minutes at a time, in several jobs, for a reason
+  not found, while the CPU path kept its speed. `gpu_job` neither notices this nor goes back to the
+  CPU by itself: on a shared machine, time one volume both ways first.
 - **GPU memory:** about 6 to 7 times a batch of the input (2.3 GB for 1024 rows of 1441 x 767),
   three parts of its result (up to 4 GiB each) and up to 6 GiB for each of two writes at a time.
   With less free memory the parts get smaller, then there is one write at a time, then the next
-  batch is no longer read ahead; a smaller `batch_size` needs less.
+  batch is no longer read ahead; a smaller `batch_size` needs less. If a batch still doesn't fit, the
+  memory that earlier work of the process keeps on the GPU (a deconvolution's OTFs and FFT plans, in
+  local mode) is given back before the CPU path is taken.
 - **On a cluster** the blocks are GPU jobs with `gpu_config_file` ([cluster.md](cluster.md#gpu-jobs));
   the file's own job then computes none of them, unless that config file sets `masterCompute` to
   true and the job has a usable GPU.

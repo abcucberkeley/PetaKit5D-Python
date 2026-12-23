@@ -403,12 +403,22 @@ the whole call (reads and writes included):
     - After a call of another size (a block task with batches of unequal sizes) blocks of CuPy's
       pool can stay split, and a call at the check's figure can still run out of memory: up to
       between 1 and 1.5 tiles short. The same size again (its OTFs, plan and pool cached)
-      completed, padded and not.
+      completed, padded and not. Part of that was the kept OTFs of the other size: the check
+      counted their memory as the call's, but a reference kept them while the new ones were
+      made. Since a second fix of 2026-12-22 they are given up before the call allocates. In 384
+      calls with the free memory cut near the check's figure, after one or two calls of other
+      sizes (48, 60 and 30 planes of 1050 x 540, no padding), 131 ran out of memory after a
+      passed check before that fix and 66 since (RTX 6000 Ada); in all 66 the split blocks and the
+      free memory together would have held the array asked for. Called again once the kept memory
+      is given back, as the block tasks do, such calls complete with the usual bits (all 54 of the
+      same trial on a Titan V, the other memory still taken).
     - With an FFT plan of another size cached, the check counted that plan's work area as held,
       so it asked for too little by that work area (`'none'`, 48 then 60 planes of the batch
       above: 204 MB short). Since the fix of 2026-12-22 it counts the call's own plan only, and
       gives the others up when the call doesn't fit beside them (tested with stand-ins for the
-      GPU, `tests/decon/test_gpu_memory_check.py`; not yet measured on one).
+      GPU, `tests/decon/test_gpu_memory_check.py`; measured on an A100 and an RTX 6000 Ada:
+      of 96 calls with room for their own plan only, 33 completed before the fix, 54 since, and
+      76 with the one above; the split pool is what is left).
     - double data, and single data with a background per voxel: the check asks for too little,
       padded or not (OMW: the live peak 28 bytes per voxel above the check's figure for double
       data, 12-13 for single data with such a background). uint16 data (measured here) and

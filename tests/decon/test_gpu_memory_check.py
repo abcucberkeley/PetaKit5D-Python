@@ -9,6 +9,7 @@ held for the call, so after a call of another size it asked for that plan's work
 from __future__ import annotations
 
 import math
+import weakref
 from types import SimpleNamespace
 
 import numpy as np
@@ -54,16 +55,18 @@ def gpu(monkeypatch):
     def after_the_check(*a, **k):
         raise Passed
 
+    g.otfs, g.kept_otfs = rl_gpu._otfs, rl_gpu._kept_otfs
+    monkeypatch.setattr(rl_gpu, "_kept_otfs", after_the_check)
     monkeypatch.setattr(rl_gpu, "_otfs", after_the_check)
     monkeypatch.setattr(rl_gpu, "_to_gpu", after_the_check)
     return g
 
 
-def call(shape, method, use):
+def call(shape, method, use, **kw):
     psf = np.ones((3, 3, 3), np.float32)
     data = np.zeros(shape, np.uint16)
     psfs = (psf, psf) if method == "omw" else (psf,)
-    rl_gpu._gpu_body(method, data, psfs, 2, True, 100.0, use, "matlab", KW, False)
+    rl_gpu._gpu_body(method, data, psfs, 2, True, 100.0, use, "matlab", {**KW, **kw}, False)
 
 
 def plan_of(shape, method, use):
@@ -100,3 +103,53 @@ def test_a_plan_of_another_size_is_not_held_for_the_call(gpu, method, use, room)
     assert need - OTFS - own + rl_gpu._SLACK <= gpu.free()
     # (the other plan is given up only when the call needs its memory)
     assert fft.cached_plan_bytes() == own + (first if room == "for both plans" else 0)
+
+
+@pytest.mark.parametrize("use", [False, True], ids=["loop", "half spectra"])
+def test_the_error_of_a_padded_call_knows_the_unpadded_plan(gpu, use):
+    """(it is a plan of another size: given up before the check fails for good)"""
+    shape = (48, 40, 37)
+    with pytest.raises(Passed):
+        call(shape, "omw", use)
+    own = fft.cached_plan_bytes()
+    need = rl_gpu.memory_need("omw", shape, np.uint16, use_mex=use, plan_bytes=own).total
+    gpu.total = OTFS + own + 1000
+    with pytest.raises(GPUOutOfMemoryError) as e:
+        call(shape, "omw", use, fft_padding="mirror")
+    assert fft.cached_plan_bytes() != own
+    assert f"the data's own size {shape} needs {need / 2**30:.3g} GiB" in str(e.value)
+
+
+@pytest.mark.parametrize("use", [False, True], ids=["loop", "half spectra"])
+@pytest.mark.parametrize("method", ["omw", "simplified"])
+@pytest.mark.parametrize("size", ["another size", "the same size"])
+def test_the_otfs_of_another_size_are_gone_before_the_call_allocates(
+    gpu, monkeypatch, method, use, size
+):
+    """the check counts their memory as the call's: a reference to them kept while the new ones
+    are made (as one in ``_otfs`` was) let calls run out of memory after a passed check"""
+    psf = np.ones((3, 3, 3), np.float32)
+    psfs = (psf,) * (2 if method == "omw" else 1)
+
+    class Otf:
+        nbytes = OTFS
+
+    otf = Otf()
+    old = weakref.ref(otf)
+    shape = SECOND if size == "another size" else FIRST
+    key = (rl_gpu._geom(FIRST).shape, use, "matlab", 0)
+    rl_gpu._CACHE[method] = rl_gpu._Entry(key, psfs, (otf,))
+    del otf
+    seen = []
+
+    def first_allocation(*a, **k):
+        seen.append(old() is not None)
+        raise Passed
+
+    monkeypatch.setattr(rl_gpu, "_kept_otfs", gpu.kept_otfs)
+    monkeypatch.setattr(rl_gpu, "_otfs", gpu.otfs)
+    monkeypatch.setattr(rl_gpu, "_normalized", first_allocation)
+    monkeypatch.setattr(rl_gpu, "_to_gpu", first_allocation)
+    with pytest.raises(Passed):
+        call(shape, method, use)
+    assert seen == [size == "the same size"]

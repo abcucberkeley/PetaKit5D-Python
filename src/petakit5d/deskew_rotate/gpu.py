@@ -106,6 +106,16 @@ def _gpu_errors() -> tuple[type[BaseException], ...]:
     )
 
 
+def _free_kept() -> None:
+    """give back the GPU memory this process keeps for later calls: a decon's OTFs and FFT plans,
+    the pool's cached blocks, the buffers of cpp-tiff and cpp-zarr"""
+    from petakit5d.decon.rl_gpu import clear_otf_cache
+    from petakit5d.gpu.memory import release_cached
+
+    clear_otf_cache()
+    release_cached(plans=True)
+
+
 def _small(box: Sequence[int]) -> str:
     """why ``gpu.zarr`` leaves a uint16 box to the CPU read by its size ('' if it does not)"""
     from petakit5d.gpu import zarr as gzarr
@@ -270,6 +280,10 @@ class GPUBatches:
         self._ended = False  # (its memory was given back)
         self.need = self.free = 0
         self.planned = self._plan()
+        if not self.planned:
+            # (what earlier work of this process keeps, as a decon in local mode, is not in use)
+            _free_kept()
+            self.planned = self._plan()
         if not self.planned:
             return
         from concurrent.futures import ThreadPoolExecutor

@@ -471,8 +471,8 @@ def deskew_rotate_block(
     Nothing is done if the flag exists (unless ``overwrite``) or if the writer of the result
     has ended (``writers.orphaned``). Returns the batches' done flags (None if nothing was
     done)."""
-    from petakit5d.core import dtypes
     from petakit5d.core.threads import resolve_threads
+    from petakit5d.deskew_rotate.file import _to_class
     from petakit5d.deskew_rotate.volume import deskew_rotate_volume_matlab_layout
     from petakit5d.io import ReadBuffer, get_image_dtype, write_mat, write_zarr
     from petakit5d.io.zarr import read_zarr_matlab_layout
@@ -541,8 +541,8 @@ def deskew_rotate_block(
         # XR_deskewRotateFrame; in the read buffer)
         if flip_zstack:
             _flip_z_in_place(in_zxy)
-        if not (save_16bit and dtype == "uint16"):
-            in_zxy = np.ascontiguousarray(dtypes.to_class(in_zxy, "single"))
+        if not (save_16bit and dtype == "uint16") and in_zxy.dtype != np.float32:
+            in_zxy = _to_class(in_zxy, "single", n)
         dsr_box = [int(v) for v in dsr_boxes[i]]
         batch_rows = None
         if rows is not None:
@@ -598,7 +598,7 @@ def deskew_rotate_block(
         del in_zxy, out
         if save_16bit and dtype != "uint16" and out_zxy.dtype != np.uint16:
             # uint16 rounds to the nearest integer
-            out_zxy = np.ascontiguousarray(dtypes.to_class(out_zxy, "uint16"))
+            out_zxy = _to_class(out_zxy, "uint16", n)
         # written from MATLAB's layout through a (z, y, x) view
         write_zarr(
             _zyx_view(out_zxy),

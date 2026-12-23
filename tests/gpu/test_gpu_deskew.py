@@ -316,7 +316,14 @@ class _StandIns:
         monkeypatch.setattr(KG, "SkewedWarp", Kernel)
         monkeypatch.setattr(rl_gpu, "_to_host", lambda a: a.get())
         monkeypatch.setattr(memory, "available_bytes", lambda: self.free)
-        monkeypatch.setattr(memory, "release_cached", lambda: self.count("closed"))
+        self.kept = 0  # bytes this process keeps for later calls
+        monkeypatch.setattr(memory, "release_cached", self.release)
+
+    def release(self, *, plans=False):
+        if plans:
+            self.free, self.kept = self.free + self.kept, 0
+        else:
+            self.count("closed")
 
     def count(self, what):
         """counts the call; True where it is to fail by its return value"""
@@ -644,6 +651,23 @@ def test_no_room_on_the_gpu(tmp_path, stand_ins, monkeypatch, capsys, mode):
     assert "GiB of GPU memory" in capsys.readouterr().out
     assert stand_ins.calls["cpu"] == 3 and stand_ins.calls["read"] == 0
     _same(_run(tmp_path / "cpu"), b, zarr_bytes=True)
+
+
+@pytest.mark.parametrize("room", [True, False])
+def test_the_memory_an_earlier_decon_keeps_is_given_back(tmp_path, stand_ins, monkeypatch, room):
+    """(a decon's OTFs and FFT plans stay on the GPU in local mode) only when no plan fits"""
+    from types import SimpleNamespace
+
+    from petakit5d.decon import rl_gpu
+
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "required")
+    monkeypatch.setattr(rl_gpu, "_CACHE", {"omw": SimpleNamespace(otfs=())})
+    stand_ins.kept = 1 << 40
+    stand_ins.free = 1 << 40 if room else 1000
+    b = _run(tmp_path / "gpu", gpu_job=True)
+    assert stand_ins.calls["kernel"] == 3 and stand_ins.calls["cpu"] == 0
+    assert bool(rl_gpu._CACHE) == bool(stand_ins.kept) == room
+    _same(_run(tmp_path / "cpu"), b)
 
 
 def test_no_usable_gpu(tmp_path, monkeypatch, capsys):
@@ -1069,3 +1093,44 @@ def test_failures_on_a_gpu(gpu, tmp_path, monkeypatch, capsys, what):
     said = "written from host memory" if what == "write" else "are deskewed and rotated on the CPU"
     assert said in out
     _same(_run(tmp_path / "cpu"), b, zarr_bytes=what == "write")
+
+
+@pytest.mark.gpu
+def test_after_a_decon_in_the_same_process(gpu, tmp_path, monkeypatch, capsys):
+    """the GPU's free memory cut to less than a block needs beside the OTFs and FFT plans that a
+    decon keeps, and to more than it needs without them: the blocks run on the GPU"""
+    from petakit5d.decon import rl_gpu
+    from petakit5d.gpu import fft, memory
+
+    a = _run(tmp_path / "cpu")
+    rl_gpu.clear_otf_cache()
+    memory.release_cached(plans=True)
+    # (a block's smallest need)
+    needs = []
+    plan, available = G.GPUBatches._plan, memory.available_bytes
+
+    def planned(self):
+        ok = plan(self)
+        needs.append(self.need)
+        return ok
+
+    monkeypatch.setenv("PETAKIT5D_GPU_IO", "auto")
+    monkeypatch.setattr(G.GPUBatches, "_plan", planned)
+    monkeypatch.setattr(memory, "available_bytes", lambda: 0)
+    _run(tmp_path / "none", gpu_job=True)
+    monkeypatch.setattr(memory, "available_bytes", available)
+    rl_gpu.decon_lucy_omw(H.frame(1, (64, 512, 512)), H.psf(), H.psf(), 1, background=100.0)
+    kept = fft.cached_plan_bytes() + rl_gpu._cached_otf_bytes("omw")
+    assert kept > 256 << 20
+    gpu.cuda.Device().synchronize()
+    memory.release_cached()
+    ballast = gpu.cuda.runtime.malloc(available() - (max(needs) - kept // 2))
+    # (not ``required``: with so little memory left a write may go to the CPU writer)
+    batches = _spy(monkeypatch, G.GPUBatches, "_compute")
+    capsys.readouterr()
+    try:
+        b = _run(tmp_path / "gpu", gpu_job=True)
+    finally:
+        gpu.cuda.runtime.free(ballast)
+    assert len(batches) == 3 and "rotated on the CPU" not in capsys.readouterr().out
+    _same(a, b)
