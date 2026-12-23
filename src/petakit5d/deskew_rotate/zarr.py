@@ -1058,7 +1058,9 @@ def _gpu_blocks_in_jobs(settings: dict[str, Any]) -> dict[str, Any]:
     if not applied["master_compute"] or usable_gpu_count()[0] > 0:
         return settings
     print("No usable GPU here: the GPU blocks run in jobs of their own (not masterCompute).")
-    return {**applied, "master_compute": False, "config_file": ""}
+    # (a blank SlurmParam: without any options run_tasks takes the environment's file)
+    param = applied["slurm_param"] or " "
+    return {**applied, "master_compute": False, "config_file": "", "slurm_param": param}
 
 
 @register(

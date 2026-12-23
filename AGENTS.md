@@ -5,7 +5,7 @@
 > version, a build, test or release step) updates this file in the same commit, and
 > `python tools/check_agents_md.py` must pass. If something here is wrong, fix it; do not work around it.
 >
-> Checked against release `1.0.0rc3`.
+> Checked against release `1.0.0rc4`.
 
 ## What this is
 
@@ -25,8 +25,8 @@ through the packages `cpp-tiff`, `cpp-zarr` and `parallel-imaris-writer`.
 
 ```sh
 # in a new virtual environment (python -m venv), activated:
-pip install "petakit5d>=1.0.0rc3"        # takes petakit5d's candidates; --pre would take NumPy's too
-pip install "petakit5d[gpu]>=1.0.0rc3"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
+pip install "petakit5d>=1.0.0rc4"        # takes petakit5d's candidates; --pre would take NumPy's too
+pip install "petakit5d[gpu]>=1.0.0rc4"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
 pip install .                            # from a clone: needs a C++17 compiler with OpenMP
 pk5d list                                # check: prints the ported functions, by Python and MATLAB name
 python -c "import petakit5d; print(petakit5d.__version__)"
@@ -197,7 +197,7 @@ python tools/gen_mapping.py --check                                     # the ge
 - `.github/workflows/python.yml`: pushes to `main` and `dev`, pull requests, by hand. The suite on ubuntu-24.04,
   macos-15 and windows-2025 with Python 3.12 and 3.14 (Windows: MinGW-w64 and MSVC), ruff, this file's check and
   `tools/check_extras.py` (each extra resolves, on PyPI as of its date; needs `uv`), the cluster tests
-  on a one-node Slurm; every job gates. Limits: 45 min Linux, 120 macOS, 90 Windows, 60 cluster.
+  on a one-node Slurm; every job gates. Limits: 75 min Linux, 120 macOS, 100 Windows, 60 cluster.
 - `.github/workflows/wheels.yml`: tags `v*`, the branch `wheels-trial`, by hand. Builds, audits and tests the
   wheels with cibuildwheel, checks them with `tools/check_wheel.py`, and checks that the source distribution
   builds (it is not released). It publishes nothing. CI has no GPU.

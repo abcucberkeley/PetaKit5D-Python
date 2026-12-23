@@ -688,6 +688,81 @@ def test_the_matlab_name_layer(tmp_path):
     assert outs[0] == outs[1] == outs[2]
 
 
+@pytest.mark.parametrize("pc", [False, True], ids=["posix", "windows"])
+def test_a_volume_leaves_the_maps_that_others_blend_with(tmp_path, monkeypatch, pc):
+    """on Windows the volumes of a result folder share imdist/: a volume whose tiles have another
+    size makes maps of its own beside the primary's, with which the volumes after it blend"""
+    from petakit5d.stitch import distance
+
+    from .test_dataset import GRID_GT, GRID_TILE, name_of, random_volume, write_tiles
+    from .test_dataset import stitch as stitch_dataset
+
+    monkeypatch.setattr(distance, "_is_pc", lambda: pc)
+    gt, outs = random_volume(GRID_GT), []
+    tiles = (GRID_TILE, (GRID_TILE[0] - 2, *GRID_TILE[1:]), GRID_TILE)
+    for save in (True, None):
+        data = tmp_path / str(save)
+        for it, tile in enumerate(tiles):
+            csv = write_tiles(data, gt, iter=it, tile=tile)
+        for f in sorted(data.glob("*.tif")):
+            write_zarr(str(f)[:-4] + ".zarr", read_tiff(str(f)), (16, 32, 32))
+            f.unlink()
+        with open(csv) as f:
+            text = f.read()
+        with open(csv, "w", newline="\n") as f:
+            f.write(text.replace(".tif", ".zarr"))
+        with open(f"{data}/fun.txt", "w", newline="\n") as f:
+            f.write("@(x)x+1000\n")
+        with warnings.catch_warnings():
+            warnings.simplefilter("ignore", V.StitchVolumeWarning)
+            stitch_dataset(data, csv, zarr_file=True, process_fun_path=f"{data}/fun.txt",
+                           blend_method="feather", save_processed_tiles=save, **SMALL)  # fmt: skip
+        outs.append(_files(str(data)))
+    assert all(f"./{name_of(it)}.zarr" in outs[0] for it in range(3))
+    assert sum(n.startswith("imdist/") for n in outs[0]) == 2
+    assert outs[0] == outs[1]
+
+
+@pytest.mark.parametrize("pc", [False, True], ids=["posix", "windows"])
+@pytest.mark.parametrize("before", ["same", "B without copies", "B with copies", "own copies"])
+def test_no_maps_of_a_changed_tile_are_kept(tmp_path, monkeypatch, before, pc):
+    """the maps of a volume whose tile was changed since are made again, also where the record is
+    another volume's (Windows' shared folder) or is of copies that are gone (an earlier version's
+    result folder): the maps and the result are those of a new folder"""
+    from petakit5d.stitch import distance
+
+    # (a function that keeps a tile's zeros, which the maps are made of)
+    sc, low = _zarr(_grid()), "@(x)min(x,3000)"
+    kw = {"blend_method": "feather", **SMALL}
+    fns, *places = _write(sc, str(tmp_path / "names"))
+    names = [os.path.basename(fn) for fn in fns]
+
+    def change(root):
+        first = f"{root}/{names[0]}"
+        a = np.asarray(read_zarr(first)).copy()
+        a[:, :, : a.shape[2] // 2] = 0
+        shutil.rmtree(first)
+        write_zarr(first, a, (16, 32, 32))
+
+    monkeypatch.setattr(distance, "_is_pc", lambda: pc)
+    root = _run(tmp_path / "a", sc, before == "own copies" or None, fun=low, **kw)
+    old = _files(root)
+    fun = {"process_fun_path": [[f"{root}/fun.txt"]]}
+    if before.startswith("B"):
+        save = before == "B with copies"
+        _stitch(root, *_write(sc, root, "B"), save_processed_tiles=save, **fun, **kw)
+    elif before == "own copies":
+        shutil.rmtree(f"{root}/zarr_processed")
+    change(root)
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch(root, [f"{root}/{n}" for n in names], *places, **fun, **kw)
+    new = _files(root)
+    fresh = _files(_run(tmp_path / "b", sc, None, fun=low, before=change, **kw))
+    maps = [n for n in fresh if n.startswith("imdist/")]
+    assert maps and any(fresh[n] != old[n] for n in maps)
+    assert [n for n in [*maps, f"./{NAME}.zarr"] if new[n] != fresh[n]] == []
+
+
 @pytest.mark.parametrize("cli", [False, True], ids=["python", "cli"])
 def test_the_dataset_s_option(tmp_path, cli):
     from .test_dataset import GRID_GT, dp, random_volume, write_tiles

@@ -549,6 +549,8 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    only an earlier build of rc2 ran them (the maintainers released without that run).
    **For 1.0.0rc3**: the libraries, floors and lock files of rc2. The `gpu` extra's ranges are
    rc2's too, and a new install takes CuPy 14.3.0 for it ([0003](decisions/0003-gpu.md)).
+   **For 1.0.0rc4**: rc3's libraries, floors, lock files and `gpu` extra. The `formats` extra asks
+   for czifile and imagecodecs from Python 3.12 on, so that it installs on 3.11 as well.
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`). The install advice
    in `README.md`, `docs/guide/install.md` and `AGENTS.md` names it, `"petakit5d>=1.0.0rcN"`: raise
    it for a candidate, drop the specifier at 1.0.0 (`tests/release/test_version_advice.py` fails

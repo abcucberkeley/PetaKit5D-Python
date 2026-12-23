@@ -2418,8 +2418,9 @@ def test_the_jobs_of_volumes_nobody_asked_for_are_few_and_small(
     shape = job_shape(s, volumes)
     batches = -(-volumes // shape.task_batch_num)
     assert (shape.cpus_per_task, s["max_job_num"], shape.para_job_num, batches) == want
-    # (the config file is in these settings already: its maxJobNum must not come back)
-    assert s["config_file"] == ""
+    # (the config file is in these settings already: its maxJobNum must not come back, nor the
+    # environment's file, which run_tasks takes without a config file and Slurm options)
+    assert s["config_file"] == "" and s["slurm_param"]
 
 
 def test_one_job_at_a_time_is_no_reason_to_split(tmp_path):
@@ -2829,12 +2830,16 @@ class LocalJobs(threading.Thread):
 
 @needs_piw
 @pytest.mark.skipif(sys.platform != "linux", reason="task runners are for Linux")
-@pytest.mark.parametrize("kill", [None, 1])
+@pytest.mark.parametrize(
+    ("kill", "named"),
+    [(None, "call"), (1, "call"), (None, "environment"), (None, "both")],
+)
 def test_a_script_of_one_large_job_becomes_few_jobs_and_the_same_file(
-    tmp_path, fake_slurm, monkeypatch, kill
+    tmp_path, fake_slurm, monkeypatch, kill, named
 ):
     # the default call (24 CPUs a job) with 16 volumes and a config file that allows 5000 jobs:
-    # as many jobs as may run at once, which convert all volumes between them
+    # as many jobs as may run at once, which convert all volumes between them (named: whether the
+    # call names the config file or PETAKIT5D_CONFIG_FILE, or the call one and the variable another)
     for name in slurm_fake.SLURM_JOB_VARIABLES:
         monkeypatch.delenv(name, raising=False)
     monkeypatch.setattr(imaris, "VOLUME_JOBS", 3)
@@ -2856,6 +2861,11 @@ def test_a_script_of_one_large_job_becomes_few_jobs_and_the_same_file(
     config.write_text(
         json.dumps({"maxJobNum": 5000, "PythonLaunchStr": launch, "queryInterval": 0.5})
     )
+    if named != "call":
+        env = config if named == "environment" else tmp_path / "environment.json"
+        if named == "both":
+            env.write_text(config.read_text())
+        monkeypatch.setenv("PETAKIT5D_CONFIG_FILE", str(env))
     jobs = LocalJobs(fake_slurm, tmp_path, 2, kill)
     jobs.start()
     try:
@@ -2867,7 +2877,7 @@ def test_a_script_of_one_large_job_becomes_few_jobs_and_the_same_file(
             zarr_file=True,
             master_compute=False,
             job_log_dir=str(logs),
-            config_file=str(config),
+            config_file="" if named == "environment" else str(config),
         )
     finally:
         jobs.end()

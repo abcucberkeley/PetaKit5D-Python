@@ -1080,6 +1080,8 @@ def _volume_jobs(settings: dict[str, Any], volumes: int, datasets: int) -> dict[
     from petakit5d.jobs.cluster import job_shape
 
     s = dict(settings, config_file="")
+    if settings["config_file"] and not s["slurm_param"]:
+        s["slurm_param"] = " "  # (without any options run_tasks takes the environment's file)
     whole = job_shape(dict(s, mem_allocate=None), datasets).cpus_per_task
     s.update(
         cpus_per_task=min(s["cpus_per_task"], VOLUME_JOB_CPUS),
@@ -1479,6 +1481,10 @@ def imaris_conversion_dataset(
         # (MATLAB checks with the last dataset's path)
         last = datasets[-1][0] if datasets else ""
         parse_cluster = bool(check_slurm_cluster(last, job_log_dir).parse_cluster)
+    if parse_cluster and not config_file:
+        from petakit5d.jobs.config import default_config_file
+
+        config_file = default_config_file()  # (the environment's: it shapes the volumes' jobs)
 
     call = {
         "cpus_per_task": cpus_per_task,

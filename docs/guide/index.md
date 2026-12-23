@@ -198,7 +198,7 @@ threads at most the CPUs). A fork waits for native FFTs that other threads are r
 
 ### Files converted from ND2 and CZI before
 
-Until 2026-12-23 the Bio-Formats conversion (`petakit5d.io.bioformats`), like MATLAB's, dealt the
+Up to 1.0.0rc3 the Bio-Formats conversion (`petakit5d.io.bioformats`), like MATLAB's, dealt the
 planes to 2 channels unless `n_channels` was given, whatever the file had. A file with another number
 of channels was converted wrongly, without an error. To recognise such results, compare them with the
 source file (its viewer shows the channels C, the slices Z and the time points T):

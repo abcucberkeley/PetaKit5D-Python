@@ -90,7 +90,7 @@ stable-ABI wheel) on Linux x86-64 (glibc 2.28 or newer), macOS on Apple silicon 
 Windows x86-64. Python 3.15 needs h5py wheels for it, which don't exist yet, so PetaKit5D-Python
 does not install there. While only the release candidates of 1.0.0 are out, `pip install petakit5d`
 takes the newest candidate in a fresh environment (over an older one, add `-U`);
-`pip install "petakit5d>=1.0.0rc3"` asks for this one or a newer version. Leave out `--pre`: it
+`pip install "petakit5d>=1.0.0rc4"` asks for this one or a newer version. Leave out `--pre`: it
 also takes pre-releases of the dependencies, NumPy's and SciPy's among them. The optional extras
 go in brackets, quoted for the shell: `pip install "petakit5d[figures,n5,imaris]"`. The extras, the
 GPU packages and the FFT backends are in `docs/guide/install.md`, the supported systems in
