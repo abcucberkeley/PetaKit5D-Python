@@ -1028,8 +1028,8 @@ def compute_tile_distance_transform(
     when all tiles share a map). An existing folder made with other overlap regions (without
     ``single_dist_map``) is removed first. ``tile_sources``: the tiles read without a processed
     copy (``tile_source``; the block information file has them too): the tasks' inputs are the raw
-    tiles then, the maps have the copies' names, and existing maps of tiles or a processing that
-    were changed since are removed too."""
+    tiles then, the maps have the copies' names, and this volume's existing maps are made again
+    unless they are recorded as made of the same tiles and processing."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, mkdir_recursive
     from petakit5d.core.text import sprintf, through_text
@@ -1059,12 +1059,17 @@ def compute_tile_distance_transform(
     om, regions, omap = a["overlap_matrix"], a["ol_region_cell"], a["overlap_map_mat"]
     param_fullname = dist_path + "parameters.mat"
     if os.path.isfile(param_fullname):
-        # (the maps of tiles read without a processed copy also when a tile or its processing was
-        # changed since: the copies of before stay as they are, so theirs are kept)
-        made_of = "" if tile_sources is None else sources_in(param_fullname)
-        if (made_of and made_of != source_text) or not _same_setting(
-            param_fullname, om, regions, bool(single_dist_map)
-        ):
+        if source_text and sources_in(param_fullname) != source_text:
+            # (tiles read without a processed copy: the maps are of other tiles or another
+            # processing, or of copies, of which the record doesn't say what they were made of.
+            # Only this volume's are removed: on Windows the folder is shared, its record is the
+            # last volume's, and other volumes can blend with theirs. Before the new record is
+            # written: a kill in between leaves no old map that it vouches for)
+            own = tuple(f"{fileparts(p)[1]}_" for p in paths)
+            for name in os.listdir(dist_path):
+                if name.startswith(own) and name.endswith(".zarr"):
+                    shutil.rmtree(dist_path + name)
+        elif not _same_setting(param_fullname, om, regions, bool(single_dist_map)):
             print(
                 "The existing distance transforms are not in the same setting as current "
                 "running, delete them!",
