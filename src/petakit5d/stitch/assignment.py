@@ -38,10 +38,16 @@ Conventions (S03's for the stitching geometry):
 The grid, global, group and test methods solve with ``matlabcompat.lsq.assignment`` (MATLAB's
 ``stitch_assignment_lsqlin``, the three axes in one call), then round with ``round(x + 1e-9)`` and
 subtract tile 1's value, as MATLAB does, so the shifts do not depend on the thread count.
+
+Python-only: before the assignment, ``shift_assignment`` checks the pairs it uses against each
+other (``pair_check``; ``pair_check.py``, parity row ST5), warns of those that contradict the
+others and lists them in ``<xcorr_dir>/contradicting_pairs.json``. The shifts don't change.
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
 import math
 import os
 import time
@@ -77,6 +83,8 @@ METHODS = ("local", "global", "grid", "test", "group")
 SPARSE_TILE_NUM = 400
 # registration results of more tiles go to subfolders of this many tiles
 XCORR_BATCH_SIZE = 10000
+# the pair check's list, beside the registration results (only where pairs contradict)
+PAIR_CHECK_FILE = "contradicting_pairs.json"
 # the registration task of S04 (stitch_shift_assignment's cross_correlation_registration_wrapper)
 REGISTRATION_TASK = "petakit5d.stitch.registration:cross_correlation_registration"
 
@@ -90,7 +98,8 @@ class AssignmentError(ValueError):
 
 
 class AssignmentWarning(UserWarning):
-    """A warning MATLAB gives here; ``identifier`` is its warning id (``''`` for none)."""
+    """A warning MATLAB gives here (``identifier`` is its warning id, ``''`` for none) or the
+    port's own (``petakit5d:stitch:contradictingPairs``)."""
 
     def __init__(self, message: str, identifier: str = "") -> None:
         super().__init__(message)
@@ -803,6 +812,7 @@ def shift_assignment(
     mcc_mode: bool = False,
     config_file: str = "",
     local_worker_num: int = 1,
+    pair_check: str = "warn",
 ) -> tuple[np.ndarray, np.ndarray]:
     """``[xyz_shift, dxyz_shift] = stitch_shift_assignment(...)``: registers the overlapping
     tiles and assigns their shifts by ``assign_method`` (``METHODS``).
@@ -814,7 +824,9 @@ def shift_assignment(
     (existing results are kept), tried three times with 2, 4 and 8 CPUs. The pairs' shifts get
     the sign of their tiles' order in ``xyz`` along each axis, their bounds the overlap size less
     1 (less 3 for 'grid'; z 0 in 2D for 'grid' and 'group') within ``max_offset``, turned around
-    where the second tile is not ahead, twice ``max_offset`` between groups. Returns the shifted
+    where the second tile is not ahead, twice ``max_offset`` between groups. With ``pair_check``
+    'warn' one warning names the pairs that contradict the others (``check_pairs``; 'none': not
+    checked), and the shifts are the same with both. Returns the shifted
     positions ``xyz + dxyz_shift`` and ``dxyz_shift = d_shift * xyz_voxel_sizes`` (x, y, z um)."""
     from petakit5d.core.paths import mkdir_recursive
     from petakit5d.core.text import sprintf, through_mat2str
@@ -822,7 +834,9 @@ def shift_assignment(
     from petakit5d.jobs import framework
     from petakit5d.matlabcompat.stats import prctile
     from petakit5d.stitch.geometry import pair_index, parse_data_order
+    from petakit5d.stitch.pair_check import check_mode
 
+    check_mode(pair_check)
     print("Compute cross-correlation based registration between overlap tiles...")
     t0 = time.perf_counter()
     if axis_weight is None or np.size(axis_weight) == 0:
@@ -957,6 +971,20 @@ def shift_assignment(
             mx.shape[0],
         )
     )
+    text = ""
+    try:
+        if pair_check == "warn":
+            steps = _registration_steps(ds, pool_size if large_file else None)[dop]
+            text = check_pairs(xcorr_dir, mx, ash, xcorr_thresh, tidx, vs, steps, method,
+                               tile_paths)  # fmt: skip
+        else:
+            # (an earlier list is not this registration's)
+            _store_list(xcorr_dir, None)
+    except Exception as err:  # (nothing in the check fails a stitch)
+        _say(f"The pair check did not run, the stitching goes on without it: {_reason(err)}")
+        _store_list(xcorr_dir, None, quiet=True)
+    if text:
+        _tell(text)
     # the overlap sizes (voxels) and bounds of the pairs in the order of max_xcorr_mat
     i_p, j_p = _tiles(mx[:, 0]), _tiles(mx[:, 1])
     pinds_p = np.array([pair_index(int(u), int(v), n) for u, v in zip(i_p, j_p, strict=True)], int)
@@ -1010,6 +1038,156 @@ def shift_assignment(
     print(f"Elapsed time is {time.perf_counter() - t0:.6f} seconds.")
     print("")
     return xyz_shift, dxyz_shift
+
+
+def _registration_steps(ds: np.ndarray, pool_size) -> np.ndarray:
+    """the steps (voxels, the data's axis order) in which the registration finds a shift: its
+    downsampling, for the tiles' MIP slabs in whole poolings of theirs (``pool_size[3:6]``)"""
+    from petakit5d.core.dtypes import mround
+
+    steps = np.array(np.broadcast_to(ds, 3), dtype=np.float64)
+    pool = np.ones(0) if pool_size is None else np.asarray(pool_size, dtype=np.float64).ravel()
+    if pool.size >= 6:
+        steps = np.maximum(mround(steps / pool[3:6]), 1) * pool[3:6]
+    return steps
+
+
+def check_pairs(xcorr_dir, mx, ash, xcorr_thresh, tidx, vs, steps, method, tile_paths) -> str:
+    """``pair_check='warn'``: the check of the pairs the method uses (those at or above the
+    threshold; for 'test' only within a location) against each other; ``steps``: the
+    registration's downsampling (x, y, z). Pairs that contradict the others are listed in
+    ``PAIR_CHECK_FILE`` in ``xcorr_dir`` (without any, an earlier list is removed) and named in
+    the text returned for the one warning ('': none). Changes nothing else."""
+    from petakit5d.stitch import pair_check as pc
+
+    i, j = _tiles(mx[:, 0]), _tiles(mx[:, 1])
+    used = ~(mx[:, 2] < xcorr_thresh)
+    if method == "test":
+        used &= tidx[i, 3] == tidx[j, 3]
+    t0 = time.perf_counter()
+    result = pc.contradicting_pairs(mx[used, 0:2], ash[used, 2:5], mx[used, 2], vs, steps=steps)
+    found = result["contradicting_pairs"]
+    print(
+        f"Pair check: {len(found)} of {result['pair_num']} pairs contradict the others by more "
+        f"than {pc.limit_text(result['limit_px'])} ({time.perf_counter() - t0:.3f} s)."
+    )
+    if result["unmeasured_pair_num"]:
+        print(
+            f"    {result['unmeasured_pair_num']} pairs were left out of it (too little data in "
+            "their overlap to measure a shift)."
+        )
+    if result["unchecked_pair_num"]:
+        print(
+            f"    {result['unchecked_pair_num']} pairs were not checked (more than "
+            f"{pc.MAX_TILES} connected tiles)."
+        )
+    if not found:
+        _store_list(xcorr_dir, None)
+        return ""
+    # (the location only where there are several; no indices where they don't tell tiles apart)
+    ncol = 3 if np.all(tidx[:, 3] == tidx[0, 3]) else 4
+    named = len(np.unique(tidx, axis=0)) == len(tidx)
+    for s in found:
+        if named:
+            s["tile_idx"] = [tidx[t, :ncol].tolist() for t in s["tiles"]]
+        s["tile_files"] = [os.path.basename(os.fspath(tile_paths[t])) for t in s["tiles"]]
+    return pc.describe(_volume_name(xcorr_dir), result, _store_list(xcorr_dir, result))
+
+
+def _say(text: str) -> None:
+    """prints a line; one the output can't take is not worth a stitch"""
+    with contextlib.suppress(Exception):
+        try:
+            print(text)
+        except UnicodeError:
+            print(ascii(text))
+
+
+def _reason(err: Exception) -> str:
+    return " ".join(f"{type(err).__name__}: {err}".split())
+
+
+def _tell(text: str) -> None:
+    """the pair check's warning; printed where warnings are made errors, which would end the
+    stitch"""
+    from petakit5d.stitch.pair_check import WARNING_ID
+
+    try:
+        warnings.warn(AssignmentWarning(text, WARNING_ID), stacklevel=3)
+    except Exception:
+        _say(text)
+
+
+def _store_list(xcorr_dir: str, result: dict | None, quiet: bool = False) -> str:
+    """the pair check's list written (returns its path), or an earlier one removed (None). Never
+    raises: what can't be written or removed is said in one line (not with ``quiet``) and '' is
+    returned"""
+    tmp = ""
+    try:
+        from petakit5d.core.ids import get_uuid
+
+        path = join_path(xcorr_dir, PAIR_CHECK_FILE)
+        if result is None:
+            with contextlib.suppress(FileNotFoundError):
+                os.remove(path)
+            return ""
+        tmp = f"{path[:-5]}_{get_uuid()}.json"
+        with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
+            json.dump(result, fh, indent=1)
+        os.replace(tmp, path)
+        return path
+    except Exception as err:
+        if not quiet:
+            done = "written" if result else "removed (it is of an earlier registration)"
+            _say(f"The pair check's list in {xcorr_dir} could not be {done}: {_reason(err)}")
+        if tmp:
+            with contextlib.suppress(Exception):
+                os.remove(tmp)
+            # (nor may an earlier one stand for this registration)
+            _store_list(xcorr_dir, None, quiet=True)
+        return ""
+
+
+def _volume_name(xcorr_dir: str) -> str:
+    return os.path.basename(os.fspath(xcorr_dir).rstrip("/\\"))
+
+
+def warn_of_job_pair_checks(xcorr_dirs: Sequence[str]) -> None:
+    """One warning in the caller's process for registrations that were made elsewhere, whose own
+    warnings are in the job logs: the job's text for one volume, else a line for each of the
+    first ``MAX_LINES``. A list that can't be read is said in a line."""
+    from petakit5d.stitch import pair_check as pc
+
+    hits = []
+    for folder in xcorr_dirs:
+        path = join_path(folder, PAIR_CHECK_FILE)
+        try:
+            with open(path, encoding="utf-8") as fh:
+                r = json.load(fh)
+            # (a list of another form fails here)
+            text = pc.describe(_volume_name(folder), r, path)
+            if r["contradicting_pairs"]:
+                hits.append((_volume_name(folder), r, path, text))
+        except FileNotFoundError:
+            # (no pair contradicts the others)
+            continue
+        except Exception as err:
+            _say(f"The pair check's list {path} could not be read: {_reason(err)}")
+    if len(hits) == 1:
+        _tell(hits[0][3])
+    elif hits:
+        lines = [
+            f"{len(hits)} volumes have measured tile matches that contradict the others: wrong "
+            "matches, which misplace tiles, or a sample that moved between tiles, which looks the "
+            "same here. Check the stitched volumes at the tiles listed:"
+        ]
+        lines += [
+            f"  {name}: {len(r['contradicting_pairs'])} of {r['pair_num']} matches, {path}"
+            for name, r, path, _ in hits[: pc.MAX_LINES]
+        ]
+        if len(hits) > pc.MAX_LINES:
+            lines.append(f"  and {len(hits) - pc.MAX_LINES} more (the same file of each volume)")
+        _tell("\n".join(lines))
 
 
 def _groups(tidx: np.ndarray, group_file: str) -> np.ndarray:

@@ -934,6 +934,13 @@ def _process_fun_rows(process_fun_path: Any) -> list[list[str]] | None:
         convert="size_yxz",
     ),
     Param("groupFile", "@ischar", "Groups of tiles (csv) for 'group'."),
+    Param(
+        "pairCheck",
+        "@ischar",
+        "Check the measured tile matches against each other: 'warn' names those that contradict "
+        "the others, 'none' does not check; the same results.",
+        python_only=True,
+    ),
     Param("singleDistMap", "@islogical", "One distance map for the tiles of a location."),
     Param("distBboxes", "@isnumeric", "Boxes of the distance maps.", convert="bboxes"),
     Param("zarrFile", "@islogical", "Tiles are zarr."),
@@ -1060,6 +1067,7 @@ def stitch_volume(
     shift_method: str = "grid",
     axis_weight: Sequence[float] = (10, 1, 0.1),
     group_file: str = "",
+    pair_check: str = "warn",
     single_dist_map: bool = True,
     dist_bboxes: Any = None,
     zarr_file: bool = False,
@@ -1104,7 +1112,9 @@ def stitch_volume(
     from petakit5d.core.paths import fileparts
     from petakit5d.params import matlab_results
     from petakit5d.params.values import to_plain
+    from petakit5d.stitch.pair_check import check_mode
 
+    check_mode(pair_check)
     if save_multires:
         raise NotImplementedError(
             "saveMultires (a multi-resolution result) is not ported (PLAN.md 4.3)"
@@ -1425,6 +1435,7 @@ def stitch_volume(
                 mcc_mode,
                 config_file,
                 int(local_worker_num),
+                pair_check,
             )
             write_xcorr_result(xcorr_tmp, xyz_shift, dxyz_shift)
             os.replace(xcorr_tmp, xcorr_final)

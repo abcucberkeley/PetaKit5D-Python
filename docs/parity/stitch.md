@@ -333,6 +333,50 @@ Tests, in `tests/stitch/test_dataset.py`:
 - `test_online_stitch_names_each_stack_s_stitch_info_by_its_tile_count` (two stacks of 4 and 3
   tiles).
 
+## Tile matches that contradict each other (ST5; proposed)
+
+**What MATLAB does.** `stitch_shift_assignment` fits the tiles' positions to the measured shifts of
+all pairs at or above `xcorrThresh`, and never looks at how well they fit together. One wrong
+match (a shift found at a wrong place of a dim or smooth overlap, with a correlation above the
+threshold) is averaged into the positions of the tiles around it. With `'primaryFirst'` every time
+point and channel gets them. In one real series a wrong pair out of 60 moved a whole column of
+tiles in every time point, without a message.
+
+**What the port does.** Before the assignment it checks the pairs that the method uses against
+each other (`stitch.pair_check`), from their shifts and correlations alone; no image is read:
+- a pair's misfit is the distance, in xy pixels, between its shift and the shift that the least
+  squares of all other pairs give (equal weights). A pair that alone holds two parts of the tiles
+  together has none and is never named;
+- the limit along each axis is 40 px or, if more, 8 steps of the registration (the voxel size times
+  `xcorr_downsample`), so that thick planes and coarse registration alone don't warn; pairs without
+  a measurement (too little data in the overlap: shift 0, correlation 1) are not part of the check;
+- while the largest misfit is above the limit, one pair is named and left out of the check, and the
+  rest is solved again. It is the one with the lowest correlation among the pairs with at least
+  three quarters of that misfit that hang together with it through shared tiles.
+
+With `pair_check='warn'` (Python-only, the default) the named pairs are given in one warning
+(`petakit5d:stitch:contradictingPairs`, the worst five) and listed in
+`xcorr/<volume>/contradicting_pairs.json`. The assignment then runs on the same pairs as before:
+the shifts, and every file MATLAB writes too, are the same with `'warn'` and `'none'`, also where the
+check or its list fails: the log then says so in a line.
+[guide/stitching.md](../guide/stitching.md) says how to read the warning and what to do.
+
+**Limits.**
+- A sample that moves between two tiles contradicts itself in the same way as a false match, so
+  the port only warns. Leaving pairs out by these numbers would move tiles without evidence.
+- In a 2 x 2 grid, or at a corner, every pair of the loop has the same misfit, and only the
+  correlations tell them apart. The warning says where a neighbor may be the wrong one.
+- A wrong pair that correlates as well as the rest can be missed or taken for a neighbor, and an
+  error below the limit is not reported (more of them the coarser the registration: the guide has
+  the numbers). No warning does not prove that the tiles are right.
+- More than 4,000 connected tiles are not checked (the log says so).
+- A run that finds the registration of an earlier one (`xcorr/<volume>.mat`) does not check it.
+
+Tests, in `tests/stitch/test_pair_check.py`: the rule against a plain version of it, the made-up
+grids, 1,000 random graphs whose parts stay connected, the shifts and solver inputs of the five
+methods with and without the check, a series with one wrong pair (one warning, the same files), and
+the warning at the end of a cluster run.
+
 ## A moved folder's distance maps (ST6; proposed)
 
 With `blend_method='feather'`, a volume that reuses a primary's registration blends with the

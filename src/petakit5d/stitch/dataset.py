@@ -670,6 +670,13 @@ def _sprintf(fmt: str, *args: Any) -> str:
     ),
     Param("groupFile", "@ischar", "Groups of tiles (csv) for 'group'."),
     Param(
+        "pairCheck",
+        "@ischar",
+        "Check the measured tile matches against each other: 'warn' names those that contradict "
+        "the others, 'none' does not check; the same results.",
+        python_only=True,
+    ),
+    Param(
         "primaryCh",
         "@(x) isempty(x) || ischar(x)",
         "The primary channel ('Cam<c>_ch<n>' or 'ch<n>'; '': the first found).",
@@ -771,6 +778,7 @@ def stitch_dataset(
     shift_method="grid",
     axis_weight=(10, 1, 0.1),
     group_file="",
+    pair_check="warn",
     primary_ch="",
     use_primary_coords=False,
     save_16bit=True,
@@ -798,8 +806,10 @@ def stitch_dataset(
     from petakit5d.core.ids import get_uuid
     from petakit5d.params import matlab_results
     from petakit5d.params.values import to_plain
+    from petakit5d.stitch.pair_check import check_mode
     from petakit5d.stitch.volume import _mip_axis_flags
 
+    check_mode(pair_check)
     pr = {k: to_plain(v) for k, v in matlab_results(stitch_dataset, values).items()}
     mip_axis = _mip_axis_flags(mip_axis)
 
@@ -912,6 +922,7 @@ def stitch_dataset(
         "xcorr_shift": bool(xcorr_shift),
         "stitch_mip": mip_flags,
         "mip_axis": mip_axis,
+        "pair_check": pair_check,
         "pr": pr,
         "axis_order": axis_order,
         # (the size estimate's Python values)
@@ -1015,6 +1026,8 @@ class _Loop:
         self.job_ids = -np.ones(shape, dtype=np.int64)
         # secondaries waiting for their primary in the last round (not the master's last volume)
         self.waiting = np.zeros(shape, dtype=bool)
+        # volumes registered in this process (their warnings reach the caller)
+        self.here: set[tuple[int, ...]] = set()
         # volumes with all their tiles seen in an earlier round (streaming: a waiting volume's
         # tiles count as new only in the round they come)
         self.seen = np.zeros(shape, dtype=bool)
@@ -1163,6 +1176,8 @@ class _Loop:
                     _wait([], ROUND_WAIT)
         if ends is not None:
             self._report_not_made(ends)
+        if self.cluster and s["pair_check"] == "warn" and s["xcorr_shift"]:
+            self._report_pair_checks()
 
     def _volume(self, sub, last_f: int, awaited: list, results: list) -> None:  # noqa: C901
         s, info = self.s, self.info
@@ -1405,6 +1420,9 @@ class _Loop:
             )
         ):
             self.trials[sub] += 1
+            if not os.path.exists(f"{rt}/xcorr/{fsname}.mat"):
+                # (else it takes a registration made before, perhaps by a job)
+                self.here.add(sub)
             from petakit5d.jobs.tasks import run_record, task_record
 
             t0 = time.perf_counter()
@@ -1495,6 +1513,40 @@ class _Loop:
 
                 logs = fileparts(self.s["job_error_fname"] or DEFAULT_JOB_ERROR_FNAME)[0]
                 _print(f"    The errors of failed jobs are in the job logs (.err): {logs}")
+
+    def _report_pair_checks(self) -> None:
+        """at the end of a cluster run: the warnings of the pair check (``pair_check``) of the
+        registrations this run's volumes used, unless they were made in this process: a job's
+        warning is in its log only, an earlier run's may not have reached its caller. An error
+        here does not fail the run."""
+        from petakit5d.core.paths import fileparts
+        from petakit5d.stitch.assignment import _reason, _say, warn_of_job_pair_checks
+
+        try:
+            own = [self._own_names(t) for t in self._registrations() if t not in self.here]
+            rt = self.s["stitching_rt"]
+            warn_of_job_pair_checks([f"{rt}/xcorr/{fileparts(o[1])[1]}" for o in own if o])
+        except Exception as err:
+            _say(f"The lists of the jobs' pair checks were not read: {_reason(err)}")
+
+    def _registrations(self) -> list[tuple[int, ...]]:
+        """the volumes whose registrations the volumes tried in this run used (a primary's can be
+        an earlier run's)"""
+        tried = [tuple(int(v) for v in t) for t in np.argwhere(self.trials > 0)]
+        mode = self.info.xcorr_mode
+        if mode == "stitchInfo":
+            return []
+        if mode == "primaryFirst":
+            return [(0, 0, 0, 0, 0)] if tried else []
+        if mode == "primary":
+            # (a secondary's as `_volume` names its file: the first stack's without camera
+            # names, the first z layer's)
+            cams = _mtrue(self.info.specify_cam)
+            for k, (n, cam, st, c, _) in enumerate(tried):
+                if cam or c:
+                    prim = [(n, 0, st if cams else 0, 0, z) for z in range(self.dims[4])]
+                    tried[k] = next((p for p in prim if self._own_names(p)), prim[0])
+        return list(dict.fromkeys(tried))
 
     def _record_info(self, stitch_info_fullpath: str) -> None:
         """records, at a primary's first visit, its stitch information file as it is before this
@@ -1754,6 +1806,9 @@ class _Loop:
         if any(s["mip_axis"][1:]) or not s["mip_axis"][0]:
             z, y, x = (int(f) for f in s["mip_axis"])
             func_str = _sprintf("%s,'mipAxis',[%d,%d,%d])", func_str[:-1], y, x, z)
+        # (the Python-only pairCheck, only when it is not the frame's default)
+        if s["pair_check"] != "warn":
+            func_str = _sprintf("%s,'pairCheck','%s')", func_str[:-1], s["pair_check"])
         # (only then, so that the jobs of before the option still run)
         if not self.cluster and (s["local_worker_num"] > 1 or s["local_worker_num_given"]):
             func_str = _sprintf("%s,'localWorkerNum',%d)", func_str[:-1], s["local_worker_num"])

@@ -2514,6 +2514,7 @@ Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the 
 | `shiftMethod` | `shift_method` | par |  | `'grid'` | `'grid'` | `@ischar` | 'grid', 'local', 'global' or 'group'. |
 | `axisWeight` | `axis_weight` | par | size_yxz | `[1,0.1,10]` | `(10, 1, 0.1)` | `@isnumeric` | Weights of the tile index axes (z, y, x) in the assignment. |
 | `groupFile` | `group_file` | par |  | `''` | `''` | `@ischar` | Groups of tiles (csv) for 'group'. |
+| `pairCheck` | `pair_check` | par |  | `'warn'` | `'warn'` | `@ischar` | Check the measured tile matches against each other: 'warn' names those that contradict the others, 'none' does not check; the same results. (Python only) |
 | `primaryCh` | `primary_ch` | par |  | `''` | `''` | `@(x) isempty(x) \|\| ischar(x)` | The primary channel ('Cam<c>_ch<n>' or 'ch<n>'; '': the first found). |
 | `usePrimaryCoords` | `use_primary_coords` | par | same | `false` | `False` | `@islogical` | Secondaries take the primary's stage coordinates. |
 | `save16bit` | `save_16bit` | par | same | `true` | `True` | `@islogical` | Save the results as uint16. |
@@ -3218,6 +3219,7 @@ Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps 
 | `shiftMethod` | `shift_method` | par |  | `'grid'` | `'grid'` | `@ischar` | 'grid', 'local', 'global', 'group' or 'test'. |
 | `axisWeight` | `axis_weight` | par | size_yxz | `[1,0.1,10]` | `(10, 1, 0.1)` | `@isnumeric` | Weights of the tile index axes (z, y, x) in the assignment. |
 | `groupFile` | `group_file` | par |  | `''` | `''` | `@ischar` | Groups of tiles (csv) for 'group'. |
+| `pairCheck` | `pair_check` | par |  | `'warn'` | `'warn'` | `@ischar` | Check the measured tile matches against each other: 'warn' names those that contradict the others, 'none' does not check; the same results. (Python only) |
 | `singleDistMap` | `single_dist_map` | par |  | `true` | `True` | `@islogical` | One distance map for the tiles of a location. |
 | `distBboxes` | `dist_bboxes` | par | bboxes | `[]` | `None` | `@isnumeric` | Boxes of the distance maps. |
 | `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | Tiles are zarr. |
