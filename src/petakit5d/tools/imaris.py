@@ -27,10 +27,16 @@ points from the file names, PIW's Creator and Version); a box works with TIFF in
 empty; values PIW refuses and file sets it cannot convert raise before anything is made, and a
 failed conversion raises (MATLAB's bash task ignores the converter's exit status).
 
-``task_per_volume`` (Python only, off by default) converts each dataset through PIW's cluster
-steps instead: ``cluster_plan`` in this process, one framework task per time point and channel
+``task_per_volume`` (Python only) converts each dataset through PIW's cluster steps instead:
+``cluster_plan`` in this process, one framework task per time point and channel
 (``cluster_task``), which writes its compressed chunks straight into the one file, and
-``cluster_finish`` in this process. The file is the one-process conversion's.
+``cluster_finish`` in this process. The file is the one-process conversion's. By default (None)
+the call does so where its tasks are Slurm jobs and the data and the storage allow it, with few
+and small jobs that go on with the next volumes (``_volume_jobs``), and goes back to one task per
+dataset if the volumes' tasks can't run for a reason that is not the data's.
+
+Before anything is made, the free space of the result folders is compared with what the call
+writes (``_check_space``).
 
 TIFF files of different heights or widths with a box take those steps too, one volume after
 another in the dataset's task: ``convert_to_ims`` scrambles them (``PIW_BOX_FIXED``).
@@ -95,6 +101,29 @@ _STAGE = "convert"
 # allowance when it decides whether the part fits in memory)
 _TASK_EXTRA_GB = 8.0
 _PART_FACTOR = 1.15
+# one task per volume without being asked for (task_per_volume=None): the CPUs of a volume's job,
+# and the most jobs and CPUs in the queue at once (more only where one job per dataset asks for
+# more). Measured with 1.4.0 (2026-12): 10 jobs of 8 CPUs convert 7 volumes of 53 GB a minute, 0.65
+# to 0.84 of 10 times one job's rate
+VOLUME_JOB_CPUS = 8
+VOLUME_JOBS = 12
+VOLUME_JOBS_CPUS = 96
+# batches per job where a job does not take the volumes of others (no task runners)
+_BATCHES_PER_JOB = 4
+# errors of a volume's task that are the node's, not the data's
+_NODE_ERRORS = ("ImportError", "ModuleNotFoundError", "MemoryError")
+# made in a working folder by the first job that sees it
+_SEEN = "seen_by_a_job"
+# free space: the file's size is estimated only where the uncompressed data (with the smaller
+# resolution levels, 1/7 of the voxels) might not fit. The call is refused below SPACE_REFUSE of the
+# estimate, and warns below SPACE_WARN of it
+SPACE_LEVELS = 8 / 7
+SPACE_REFUSE = 0.5
+SPACE_WARN = 1.25
+# the estimate's sample: files (spread over the dataset), pieces per axis and their size (z, y, x)
+_SAMPLE_FILES = 4
+_SAMPLE_GRID = (3, 4, 4)
+_SAMPLE_PIECE = (16, 64, 64)
 _WINDOWS = os.name == "nt"
 # MATLAB's class of a zarr data type (v2's dtype without its byte order, v3's data_type)
 _ZARR_CLASS = {
@@ -495,14 +524,17 @@ def write_timepoints(folder: str, folders: Sequence[str], patterns: Sequence[str
         fh.write("\n".join(lines) + "\n")
 
 
-def _save_parameters(path: str, values: dict[str, Any]) -> None:
-    """parameters.mat (v7.3) and parameters.json of the call (MATLAB's ``pr``)"""
+def _save_parameters(path: str, values: dict[str, Any], way: dict[str, Any]) -> None:
+    """parameters.mat (v7.3) and parameters.json of the call (MATLAB's ``pr``), with the fields of
+    ``way``, which MATLAB doesn't have"""
     from petakit5d.core.textfiles import write_json_file
     from petakit5d.io import write_mat
     from petakit5d.params import matlab_results
     from petakit5d.params.values import to_plain
 
     pr = {k: to_plain(v) for k, v in matlab_results(imaris_conversion_dataset, values).items()}
+    if way:
+        pr = dict(sorted({**pr, **way}.items(), key=lambda kv: kv[0].lower()))
     write_mat(path + "parameters.mat", {"pr": pr})
     write_json_file(pr, path + "parameters.json")
 
@@ -686,19 +718,42 @@ def _input_files(piw, options: dict[str, Any]) -> list[list[str]]:
 # ---------------------------------------------------------------------------------------------
 
 
-def convert_volume_to_ims(workdir: str, index: int, done_fullpath: str) -> None:
+def convert_volume_to_ims(
+    workdir: str, index: int, done_fullpath: str, unseen_fullpath: str = ""
+) -> None:
     """Convert one volume of a planned dataset (a job framework task): PIW's ``cluster_task``
     ``index`` (time point x channels + channel) of ``workdir``, then ``done_fullpath``, a small
     JSON file with the task's times. A volume that is in the file already is skipped; one that
     failed or was killed is run again, and writes the same bytes to the same place. A failure
-    does not raise: its message goes to ``<done name>.error.txt`` for the wrapper."""
+    does not raise: its message goes to ``<done name>.error.txt`` for the wrapper. Where
+    ``workdir`` is not there (a node without the result folder's storage), ``unseen_fullpath``,
+    which is not in the result folder, tells the wrapper. With ``unseen_fullpath`` a fault of the
+    node raises in a job, so that the job takes no volumes of others, which would fail there too."""
     import json
 
     from petakit5d.core.threads import resolve_threads
+    from petakit5d.jobs.tasks import in_job_process
 
     if os.path.exists(done_fullpath):
         return
     error = _done_error_file(done_fullpath)
+    in_job = bool(unseen_fullpath) and in_job_process()
+    if in_job:
+        if not _seen(workdir):
+            import platform
+
+            # (no message beside the done file: in a folder that shows after all it would count as
+            # an error of the data)
+            with open(unseen_fullpath, "w", encoding="utf-8", newline="\n") as fh:
+                fh.write(platform.node())
+            raise FileNotFoundError(f"{workdir} is not there on this node")
+        # (before the conversion: a large volume takes longer than another node looks for the
+        # folder)
+        try:
+            with open(f"{workdir}/{_SEEN}", "w"):
+                pass
+        except OSError:
+            pass
     try:
         piw = _piw()
         with _PIW_LOCK:
@@ -725,6 +780,20 @@ def convert_volume_to_ims(workdir: str, index: int, done_fullpath: str) -> None:
                 fh.write(f"{type(e).__name__}: {e}")
         except OSError as e2:
             print(f"Could not record the failure: {e2}", flush=True)
+        if in_job and type(e).__name__ in _NODE_ERRORS:
+            raise
+
+
+def _seen(folder: str) -> bool:
+    """whether a folder made on another machine is there (shared storage can show it late)"""
+    from petakit5d.jobs import files
+
+    end = files._clock() + files.LATE_FILE_TIME
+    while not files.batch_file_exist([folder])[0]:
+        if files._clock() >= end:
+            return False
+        files._pause(2.0)
+    return True
 
 
 def _done_error_file(done_fullpath: str) -> str:
@@ -789,6 +858,7 @@ class _VolumeDataset:
         self.done: list[str] = []  # the done file of each task
         self.error = ""
         self.refused: dict[str, str] = {}  # sbatch's message, by the done file of a refused task
+        self.not_data = False  # the error is not the data's: one process may convert them
 
     def plan(self) -> None:
         """PIW's plan, and the done files' names (a failure is kept for the wrapper's error)"""
@@ -809,6 +879,7 @@ class _VolumeDataset:
         except Exception as e:
             self.volumes, self.done = [], []
             self.error = f"{type(e).__name__}: {e}"
+            self.not_data = isinstance(e, OSError)
 
     def finish(self) -> None:
         """the finished file, once every volume is in it: timepoints.txt, then published"""
@@ -823,10 +894,8 @@ class _VolumeDataset:
         if bad:
             i = bad[0]
             why = self.refused.get(self.done[i], "its task left no result (see the job logs)")
-            error = _done_error_file(self.done[i])
-            if os.path.isfile(error):
-                with open(error, encoding="utf-8") as fh:
-                    why = fh.read().strip()
+            why = self._task_error(i) or why
+            self.not_data = self.only_node_errors(bad)
             self.error = (
                 f"{len(bad)} of {len(self.done)} volumes were not converted, the first "
                 f"{self.volumes[i]}: {why}"
@@ -834,6 +903,11 @@ class _VolumeDataset:
             return
         try:
             _piw().cluster_finish(self.workdir, num_threads=resolve_threads())
+        except Exception as e:
+            self.error = f"{type(e).__name__}: {e}"
+            self.not_data = True
+            return
+        try:
             write_timepoints(
                 os.path.dirname(self.out),
                 self.options["folders"],
@@ -843,6 +917,26 @@ class _VolumeDataset:
             publish_result(self.tmp, self.out)
         except Exception as e:
             self.error = f"{type(e).__name__}: {e}"
+
+    def only_node_errors(self, bad: Sequence[int]) -> bool:
+        """whether no error of these tasks is the data's"""
+        # (a job that left no message was killed, or never started)
+        texts = [self._task_error(i) for i in bad]
+        return all(not t or t.startswith(_NODE_ERRORS) for t in texts)
+
+    def _task_error(self, i: int) -> str:
+        """the message of a task that failed ('': it left none)"""
+        try:
+            with open(_done_error_file(self.done[i]), encoding="utf-8") as fh:
+                return fh.read().strip()
+        except OSError:
+            return ""
+
+    def seen_by_jobs(self) -> bool:
+        """whether a job saw the working folder"""
+        from petakit5d.jobs.files import batch_file_exist
+
+        return batch_file_exist([f"{self.workdir}/{_SEEN}"])[0]
 
     def clean(self, tmp_dir: str) -> None:
         """removes the working folder, the temporary file and the framework's markers"""
@@ -856,27 +950,61 @@ class _VolumeDataset:
                 remove_path(p)
 
 
-def _convert_by_volume(datasets: Sequence[_VolumeDataset], memory: float, **call: Any) -> None:
-    """Plan the datasets, run one task per volume of all of them, and finish each dataset."""
+def _convert_by_volume(
+    datasets: Sequence[_VolumeDataset],
+    call: dict[str, Any],
+    config_file: str,
+    unseen: str = "",
+) -> None:
+    """Plan the datasets, run one task per volume of all of them (``call``: run_tasks' settings),
+    and finish each dataset. ``unseen``: where a task tells that its node does not see the working
+    folder; if no job sees it, the tasks end at once."""
     from petakit5d.jobs import framework
     from petakit5d.jobs.config import cluster_config_value
     from petakit5d.jobs.files import batch_file_exist
+    from petakit5d.jobs.publish import remove_path
     from petakit5d.jobs.refusals import SlurmSubmitError
     from petakit5d.jobs.tasks import Task
 
     # (a dataset whose result exists is kept as it is, as by the framework)
     todo = [d for d in datasets if not batch_file_exist([d.out])[0]]
+    more = (unseen,) if unseen else ()
     try:
         inputs, outputs, tasks = [], [], []
         for d in todo:
             d.plan()
             inputs += d.volumes
             outputs += d.done
-            tasks += [Task.of(convert_volume_to_ims, d.workdir, i, f) for i, f in enumerate(d.done)]
+            tasks += [
+                Task.of(convert_volume_to_ims, d.workdir, i, f, *more) for i, f in enumerate(d.done)
+            ]
         if tasks:
-            tries = _tries(len(tasks), call, memory)
+            call = {**call, **_tries(len(tasks), call, call["mem_allocate"])}
+            stop = {**call, "final_out_fullpath": unseen}
             try:
-                framework.run_tasks(inputs, outputs, tasks, mem_allocate=memory, **tries, **call)
+                framework.run_tasks(inputs, outputs, tasks, **(stop if unseen else call))
+                if unseen and os.path.exists(unseen):
+                    with open(unseen, encoding="utf-8") as fh:
+                        node = fh.read().strip()
+                    if any(d.seen_by_jobs() for d in todo):
+                        # (this node only: the others go on, and its volume has its tries)
+                        print(f"{node} does not see the result folder; other nodes do.")
+                        framework.run_tasks(inputs, outputs, tasks, **call)
+                    else:
+                        for d in todo:
+                            d.error = (
+                                d.error or f"{node} does not see the working folder {d.workdir}"
+                            )
+                            d.not_data = True
+                if unseen:
+                    _try_left(todo, inputs, outputs, tasks, call)
+            except OSError as e:
+                # (as a log folder in which this user can't make the call's folder)
+                if not unseen:
+                    raise
+                for d in todo:
+                    if not d.error and not all(batch_file_exist(d.done)):
+                        d.error, d.not_data = f"{type(e).__name__}: {e}", True
             except SlurmSubmitError as e:
                 # (the call's other jobs have ended: the datasets whose volumes are all converted
                 # are finished, and the error of the others names the refusal)
@@ -888,9 +1016,256 @@ def _convert_by_volume(datasets: Sequence[_VolumeDataset], memory: float, **call
         for d in todo:
             d.finish()
     finally:
-        tmp_dir = cluster_config_value(call["config_file"], "tmpDir", "")
+        tmp_dir = cluster_config_value(config_file, "tmpDir", "")
         for d in todo:
             d.clean(tmp_dir)
+        if unseen and os.path.lexists(unseen):
+            remove_path(unseen)
+
+
+def _try_left(
+    todo: Sequence[_VolumeDataset], inputs: list, outputs: list, tasks: list, call: dict[str, Any]
+) -> None:
+    """Once more the volumes that failed in all their tries for reasons that aren't the data's (a
+    bad node took them each time), if most volumes of their dataset are converted: else a series
+    is converted again from its first volume for one that is missing. (If few are, the jobs don't
+    work, and more of them wouldn't.)"""
+    from petakit5d.jobs import framework
+    from petakit5d.jobs.files import batch_file_exist
+    from petakit5d.jobs.refusals import SlurmSubmitError
+
+    left: list[int] = []
+    first = 0
+    for d in todo:
+        there = batch_file_exist(d.done)
+        bad = [i for i, ok in enumerate(there) if not ok]
+        if not d.error and 2 * len(bad) < len(there) and d.only_node_errors(bad):
+            left += [first + i for i in bad]
+        first += len(there)
+    if not left:
+        return
+    print(
+        f"Imaris conversion: the jobs of {len(left)} of {len(outputs)} volumes did not work; these "
+        "volumes are tried once more."
+    )
+    some = [[x[i] for i in left] for x in (inputs, outputs, tasks)]
+    try:
+        framework.run_tasks(*some, **{**call, **_tries(len(left), call, call["mem_allocate"])})
+    except SlurmSubmitError as e:
+        e.tasks = tuple(left[i] for i in e.tasks)
+        raise
+
+
+def _run_settings(call: dict[str, Any]) -> dict[str, Any]:
+    """run_tasks' settings of a call, the config file's values applied"""
+    from petakit5d.jobs import framework
+
+    settings = {p.python: p.default for p in framework.RUN_TASKS_PARAMS}
+    settings.update(call)
+    if call["config_file"]:
+        settings = framework.apply_config(settings, call["config_file"])
+    return settings
+
+
+def _volume_jobs(settings: dict[str, Any], volumes: int, datasets: int) -> dict[str, Any] | None:
+    """run_tasks' settings for one task per volume that the user did not ask for, so that a call
+    that asked for one large job per dataset does not fill the queue: jobs of at most
+    VOLUME_JOB_CPUS CPUs (more where a volume's memory needs them, or the config file asks for
+    more), and at once at most VOLUME_JOBS jobs and VOLUME_JOBS_CPUS CPUs, or as many as one job
+    per dataset takes, if that is more; never more jobs than the config file's maxJobNum. A job
+    goes on with the volumes that have none yet (task runners); jobs that can't (whole nodes, or
+    taskRunner off) get their volumes in batches. None if no two volumes can be converted at once.
+
+    settings: the call's with the config file's values, which run_tasks must not read again."""
+    from petakit5d.jobs.cluster import job_shape
+
+    s = dict(settings, config_file="")
+    whole = job_shape(dict(s, mem_allocate=None), datasets).cpus_per_task
+    s.update(
+        cpus_per_task=min(s["cpus_per_task"], VOLUME_JOB_CPUS),
+        task_batch_num=1,
+        min_batch_num=1,
+        para_batch_num=1,
+        min_task_job_num=1,
+        run_extra_tasks=False,
+    )
+    if not s["whole_node_job"]:
+        # (mem_allocate is one volume's)
+        s.update(gnu_parallel=False, para_job_num=1)
+    shape = job_shape(s, volumes)
+    jobs = max(VOLUME_JOBS_CPUS, datasets * whole) // shape.cpus_per_task
+    jobs = max(1, min(jobs, max(VOLUME_JOBS, datasets), s["max_job_num"], volumes))
+    if jobs * shape.para_job_num < 2:
+        return None
+    s["max_job_num"] = jobs
+    if shape.slot_mode or not s["task_runner"]:
+        s["task_batch_num"] = -(-volumes // int(jobs * _BATCHES_PER_JOB))
+    return s
+
+
+def _takes_hard_links(folder: str) -> bool:
+    """whether files in a folder can have hard links"""
+    a = f"{folder}/.pk5d_link_{secrets.token_hex(8)}"
+    b = f"{a}_2"
+    try:
+        with open(a, "x"):
+            pass
+        os.link(a, b)
+        return True
+    except (OSError, NotImplementedError, AttributeError):
+        return False
+    finally:
+        for p in (b, a):
+            try:
+                os.remove(p)
+            except OSError:
+                pass
+
+
+# ---------------------------------------------------------------------------------------------
+# free space
+# ---------------------------------------------------------------------------------------------
+
+
+def _folder_bytes(folder: str) -> int:
+    """what removing a folder frees (a killed call's working folder can hold a whole file)"""
+    n = 0
+    for d, _, names in os.walk(folder):
+        for name in names:
+            try:
+                st = os.lstat(os.path.join(d, name))
+            except OSError:
+                continue
+            n += getattr(st, "st_blocks", 0) * 512 or st.st_size
+    return n
+
+
+def _raw_bytes(size: Sequence[int], cls: str, box: tuple | None) -> int:
+    """bytes of a volume (MATLAB's size) or of its box, uncompressed"""
+    n = [int(v) for v in size] if box is None else [int(box[q + 3] - box[q]) for q in range(3)]
+    return n[0] * n[1] * n[2] * {"uint8": 1, "uint16": 2}.get(cls, 4)
+
+
+def _sample(path: str, zarr_file: bool, box: tuple | None):
+    """pieces of a volume (or its box), spread over it, as one (z, y, x) array"""
+    import numpy as np
+
+    from petakit5d.io import read_tiff, read_zarr
+
+    ny, nx, nz = _size_yxz(path)
+    box = (0, 0, 0, nz, ny, nx) if box is None else box
+    starts = []
+    for q in range(3):
+        n, piece = box[q + 3] - box[q], min(_SAMPLE_PIECE[q], box[q + 3] - box[q])
+        count = min(_SAMPLE_GRID[q], n // piece)
+        # (one in each of count equal parts, at uneven distances: at even ones they can be copies of
+        # each other in data with a period, which the compression would find)
+        part = n / count
+        at = {
+            box[q] + int(k * part + (0.5 + 0.618034 * k) % 1 * (part - piece)) for k in range(count)
+        }
+        starts.append([(a, a + piece) for a in sorted(at)])
+    f = _expand_home(path)
+    planes = []
+    for z in starts[0]:
+        if zarr_file:
+            rows = [
+                [
+                    # (one plane comes back as an image)
+                    read_zarr(f, input_bbox=(z[0], y[0], x[0], z[1], y[1], x[1])).reshape(
+                        z[1] - z[0], y[1] - y[0], x[1] - x[0]
+                    )
+                    for x in starts[2]
+                ]
+                for y in starts[1]
+            ]
+        else:
+            a = read_tiff(f, range=z).reshape(z[1] - z[0], ny, nx)
+            rows = [[a[:, y[0] : y[1], x[0] : x[1]] for x in starts[2]] for y in starts[1]]
+        planes.append(np.concatenate([np.concatenate(r, axis=2) for r in rows], axis=1))
+    return np.ascontiguousarray(np.concatenate(planes, axis=0))
+
+
+def _compressed_share(files: Sequence[str], zarr_file: bool, box: tuple | None) -> float:
+    """the compressed size of the .ims chunks of a dataset over its uncompressed size: PIW writes
+    samples of a few files to a temporary .ims"""
+    import tempfile
+
+    import h5py
+
+    n = min(_SAMPLE_FILES, len(files))
+    some = [files[round(k * (len(files) - 1) / max(1, n - 1))] for k in range(n)]
+    stored = raw = 0
+    with tempfile.TemporaryDirectory() as folder:
+        for f in dict.fromkeys(some):
+            a = _sample(f, zarr_file, box)
+            out = f"{folder}/sample.ims"
+            with _PIW_LOCK:
+                _piw().write_ims(out, a)
+            with h5py.File(out, "r") as h:
+                data = h["DataSet/ResolutionLevel 0/TimePoint 0/Channel 0/Data"]
+                stored += data.id.get_storage_size()
+            raw += a.nbytes
+    return min(1.0, stored / raw)
+
+
+def _check_space(
+    datasets: Sequence[tuple[str, int, int, Sequence[str]]],
+    zarr_file: bool,
+    box: tuple | None,
+    refuse: bool,
+) -> None:
+    """Refuse a call whose files clearly don't fit in the free space of their folders, and warn
+    if it is close, or without ``refuse``. datasets: per file to write its folder (or the
+    nearest one that exists), the bytes the call removes there first, those of its volumes
+    uncompressed, and the inputs. A conversion holds nothing but the file being written there (a
+    volume's converted part is in memory, where the job has it)."""
+    import shutil
+
+    disks: dict[Any, list] = {}
+    for d in datasets:
+        try:
+            disks.setdefault(os.stat(d[0]).st_dev, []).append(d)
+        except OSError:
+            continue
+    for some in disks.values():
+        folder = some[0][0]
+        try:
+            disk = shutil.disk_usage(folder)
+            if disk.total <= 0:
+                continue  # (a file system that doesn't tell: FUSE's default)
+            free = disk.free + sum(d[1] for d in some)
+            if free >= SPACE_WARN * SPACE_LEVELS * sum(d[2] for d in some):
+                continue
+            need = SPACE_LEVELS * sum(
+                raw * _compressed_share(files, zarr_file, box) for _, _, raw, files in some
+            )
+        except Exception as e:
+            # (a file that can't be read is the conversion's to report)
+            print(f"The free space of {folder} could not be checked: {type(e).__name__}: {e}")
+            continue
+        what = "file" if len(some) == 1 else f"{len(some)} files"
+        text = (
+            f"The Imaris {what} to write in {folder} will take about {_size_text(need)} "
+            f"(estimated from samples of the data), and {_size_text(free)} are free there"
+        )
+        if refuse and free < SPACE_REFUSE * need:
+            raise _err(
+                "petakit5d:imaris:noSpace",
+                f"{text}. Nothing was converted. check_free_space=False converts anyway.",
+            )
+        if free < SPACE_WARN * need:
+            warnings.warn(
+                ImarisWarning(
+                    f"{text}: it may not fit. A file written to a full disk can be damaged "
+                    "without an error: check it (docs/guide/imaris.md, 'Free space')."
+                ),
+                stacklevel=_caller_level(),
+            )
+
+
+def _size_text(n: float) -> str:
+    return f"{n / 1e12:.2f} TB" if n >= 1e12 else f"{n / 1e9:.2f} GB"
 
 
 # ---------------------------------------------------------------------------------------------
@@ -902,7 +1277,6 @@ def _tries(n: int, call: dict[str, Any], memory: float | None = None) -> dict[st
     """one try wherever the conversion runs in this process (local mode, or one task with master
     compute on a cluster, if its memory (GB) fits this process's own job): a conversion that fails
     is not run again; Slurm jobs get the framework's tries"""
-    from petakit5d.jobs import framework
     from petakit5d.jobs.config import cluster_config_value
     from petakit5d.jobs.coordinator import coordinator_computes, settings_master_fit
     from petakit5d.jobs.tasks import in_job_process
@@ -915,11 +1289,7 @@ def _tries(n: int, call: dict[str, Any], memory: float | None = None) -> dict[st
     here = not call["parse_cluster"]
     if not here and n == 1 and bool(computes):
         # (as run_tasks decides it)
-        settings = {p.python: p.default for p in framework.RUN_TASKS_PARAMS}
-        settings.update(call, mem_allocate=memory)
-        if config:
-            settings = framework.apply_config(settings, config)
-        here = settings_master_fit(settings).fits
+        here = settings_master_fit(_run_settings({**call, "mem_allocate": memory})).fits
     return {"max_trial_num": 1} if here else {}
 
 
@@ -963,11 +1333,16 @@ def _matlab_in(kwargs: dict[str, Any]) -> dict[str, Any]:
     Param(
         "parseCluster",
         "@islogical",
-        "Run the datasets (with taskPerVolume, their volumes) as Slurm jobs.",
+        "Run the datasets (one task per volume: their volumes) as Slurm jobs.",
     ),
     Param("masterCompute", "@islogical", "This process converts too."),
     Param("jobLogDir", "@ischar", "Folder of the job logs."),
-    Param("cpusPerTask", "@isnumeric", "CPUs of a Slurm job (a dataset's, or a volume's)."),
+    Param(
+        "cpusPerTask",
+        "@isnumeric",
+        "CPUs of a Slurm job (a dataset's, or a volume's: then at most 8, unless taskPerVolume is "
+        "true or its memory needs more).",
+    ),
     Param("uuid", "@ischar", "Id of the temporary names (empty: a new one)."),
     Param("mccMode", "@islogical", "MATLAB's compiled mode (accepted and ignored)."),
     Param("configFile", "@ischar", "Cluster configuration file."),
@@ -981,17 +1356,23 @@ def _matlab_in(kwargs: dict[str, Any]) -> dict[str, Any]:
     ),
     Param(
         "taskPerVolume",
-        "@islogical",
+        "@(x) isempty(x) || islogical(x)",
         "One task per time point and channel, all writing into the one file (uint8 and uint16; "
-        "not on Windows).",
+        "not on Windows). None: as Slurm jobs, a few at once, where the data and storage allow it.",
         python_only=True,
     ),
     Param(
         "localWorkerNum",
         None,
-        "With taskPerVolume and without a cluster, convert up to this many volumes at once.",
+        "With taskPerVolume true and without a cluster, convert up to this many volumes at once.",
         python_only=True,
         mcc="str2num",
+    ),
+    Param(
+        "checkFreeSpace",
+        "@islogical",
+        "Refuse files that clearly don't fit in the free space (false: only warn).",
+        python_only=True,
     ),
     keep_unmatched=True,
     matlab_in=_matlab_in,
@@ -1016,8 +1397,9 @@ def imaris_conversion_dataset(
     mcc_mode: bool = False,
     config_file: str = "",
     process_block_size: Sequence[int] | None = None,
-    task_per_volume: bool = False,
+    task_per_volume: bool | None = None,
     local_worker_num: float = 1,
+    check_free_space: bool = True,
 ) -> None:
     """Convert each dataset to one Imaris file, ``<data path>/<result_dir_name>/<name>.ims``
     (``XR_imaris_conversion_data_wrapper``), through Parallel_Imaris_Writer's Python API (the
@@ -1032,9 +1414,17 @@ def imaris_conversion_dataset(
     ``process_block_size`` (Python only) bounds the memory of a time point.
 
     ``task_per_volume`` (Python only) runs one task per time point and channel instead of one
-    per dataset, as Slurm jobs of ``cpus_per_task`` CPUs or, without a cluster, on
-    ``local_worker_num`` local processes at once; the tasks write into the one file, which is
-    the same. For uint8 and uint16 data on Linux and macOS.
+    per dataset; the tasks write into the one file, which is the same. For uint8 and uint16 data
+    on Linux and macOS. None (the default): where the tasks are Slurm jobs, there are two volumes
+    or more and the result folder takes hard links, with at most 12 jobs of 8 CPUs at once (or as
+    much as one job per dataset takes, if that is more), which go on with the next volumes; and
+    one task per dataset if that can't run. True: always (what can't be done raises), as Slurm
+    jobs of ``cpus_per_task`` CPUs, one per volume, or, without a cluster, on
+    ``local_worker_num`` local processes at once. False: one task per dataset (a single one with
+    ``master_compute`` in this process).
+
+    ``check_free_space`` (Python only): files that clearly don't fit in the free space of the
+    result folder's storage are refused before anything is made; False only warns.
     """
     values = dict(locals())
     from petakit5d.core.ids import get_uuid
@@ -1055,6 +1445,8 @@ def imaris_conversion_dataset(
         None if process_block_size is None else _sizes3(process_block_size, "process_block_size")
     )
     box = _box(input_bbox)
+    if isinstance(task_per_volume, (tuple, list)) and not task_per_volume:
+        task_per_volume = None  # (MATLAB's [])
     if task_per_volume and _WINDOWS:
         raise _err(
             "petakit5d:imaris:taskPerVolume",
@@ -1066,7 +1458,8 @@ def imaris_conversion_dataset(
     ):
         raise _err(
             "petakit5d:imaris:badValue",
-            "local_worker_num is the number of volumes converted at once with task_per_volume.",
+            "local_worker_num is the number of volumes converted at once with "
+            "task_per_volume=True.",
         )
 
     if not uuid:
@@ -1087,11 +1480,28 @@ def imaris_conversion_dataset(
         last = datasets[-1][0] if datasets else ""
         parse_cluster = bool(check_slurm_cluster(last, job_log_dir).parse_cluster)
 
+    call = {
+        "cpus_per_task": cpus_per_task,
+        "parse_cluster": parse_cluster,
+        "master_compute": master_compute,
+        "job_log_dir": job_log_dir,
+        "mcc_mode": mcc_mode,
+        "config_file": config_file,
+    }
+    # one task per volume without being asked: None once something speaks against it
+    settings = None
+    if task_per_volume is None and parse_cluster and not _WINDOWS:
+        settings = _run_settings(call)
+        if not settings["parse_cluster"] or settings["cluster_type"] != "slurm":
+            settings = None
+    why_whole = ""
+
     ims_name = result_dir_name or "imaris"
     reader = "zarr" if zarr_file else "tiff"
     # every dataset is checked before anything is made for any of them
     plans = []
     memory = 0.0
+    space = []
     piw = None
     for folders in datasets:
         first = folders[0]
@@ -1114,8 +1524,13 @@ def imaris_conversion_dataset(
         except ZarrLayoutError as e:
             # (a file that _check_layouts passed and that changed since)
             raise _err(_LAYOUT, str(e)) from e
+        cls = _volume_task_class(files[0], zarr_file)
         if task_per_volume:
             _check_volume_tasks(files[0], zarr_file)
+        elif settings is not None and cls not in _VOLUME_TASK_TYPES:
+            settings = None
+            why_whole = f"{files[0]} is of class {cls} (one task per volume: uint8 and uint16)"
+        if task_per_volume or settings is not None:
             # (with a box the files can differ in size)
             by_size = {tuple(s): f for s, f in zip(sizes, files, strict=False)}
             for f in by_size.values() or files[:1]:
@@ -1130,18 +1545,18 @@ def imaris_conversion_dataset(
             ) from e
         if not task_per_volume and _box_fault(piw, zarr_file, box, sizes):
             _refuse_box_fault(files, sizes)
-        plans.append((folders, names[0], axes))
+        plans.append((folders, names[0], axes, len(files)))
+        made = _expand_home(f"{first}{ims_name}/")
+        old = os.path.isdir(made)
+        if ow or not os.path.exists(f"{made}{fileparts(names[0])[1]}.ims"):
+            raw = sum(_raw_bytes(s, cls, box) for s in sizes or [_size_yxz(files[0])])
+            gone = _folder_bytes(made) if old and ow else 0
+            space.append((made if old else _expand_home(first), gone, raw, files))
+    _check_space(space, bool(zarr_file), box, bool(check_free_space))
 
-    inputs, outputs, tasks, errors = [], [], [], []
-    volume_datasets = []
-    # with task_per_volume, a call's working folders, done files and markers are its own, also when
-    # calls have the same uuid: what an earlier call converted can be of files changed since, and
-    # another call can still be running
-    tmp_id = f"{uuid}_{secrets.token_hex(4)}" if task_per_volume else uuid
-    for folders, name, axes in plans:
-        first = folders[0]
-        stem = fileparts(name)[1]
-        ims_path = _expand_home(f"{first}{ims_name}/")
+    folders_made = []
+    for folders, name, _, _ in plans:
+        ims_path = _expand_home(f"{folders[0]}{ims_name}/")
         if ow and os.path.isdir(ims_path):
             import shutil
 
@@ -1151,13 +1566,55 @@ def imaris_conversion_dataset(
             from petakit5d.io.tiff import group_writable
 
             group_writable(ims_path)
-        _save_parameters(ims_path, values)
+        folders_made.append((ims_path, os.path.exists(f"{ims_path}{fileparts(name)[1]}.ims")))
+
+    # one task per volume where it wasn't asked for: with two volumes or more to convert
+    todo = [
+        (path, plan[3])
+        for plan, (path, there) in zip(plans, folders_made, strict=True)
+        if not there
+    ]
+    by_volume = bool(task_per_volume)
+    n_volumes = sum(n for _, n in todo)
+    if settings is not None and n_volumes > len(todo):
+        no_links = [path for path, _ in todo if not _takes_hard_links(path)]
+        settings = _volume_jobs({**settings, "mem_allocate": memory}, n_volumes, len(todo))
+        if no_links:
+            why_whole = f"{no_links[0]} takes no hard links"
+        elif settings is None:
+            why_whole = (
+                "only one volume could be converted at a time (the configuration file's maxJobNum, "
+                f"or the {memory:.0f} GB of memory a volume needs)"
+            )
+        else:
+            by_volume = True
+            print(
+                f"Imaris conversion: one task per volume ({n_volumes} volumes, "
+                f"{len(todo)} {'dataset' if len(todo) == 1 else 'datasets'}), at most "
+                f"{settings['max_job_num']:.0f} jobs at once."
+            )
+    if why_whole and n_volumes > len(todo):
+        print(f"Imaris conversion: one task per dataset, since {why_whole}.")
+
+    inputs, outputs, tasks, errors = [], [], [], []
+    volume_datasets = []
+    # with one task per volume, a call's working folders, done files and markers are its own, also
+    # when calls have the same uuid: what an earlier call converted can be of files changed since,
+    # and another call can still be running
+    token = secrets.token_hex(4)
+    tmp_id = f"{uuid}_{token}" if by_volume else uuid
+    for (folders, name, axes, _), (ims_path, there) in zip(plans, folders_made, strict=True):
+        first = folders[0]
+        stem = fileparts(name)[1]
+        # (the parameters say which way was taken: [] for a result that is kept; without a cluster
+        # they are MATLAB's unless it was asked for)
+        way = None if there else by_volume
+        ways = {"taskPerVolume": way} if parse_cluster or by_volume else {}
+        _save_parameters(ims_path, values, ways)
 
         inputs.append(f"{_expand_home(first)}/{name}")
         out = f"{ims_path}{stem}.ims"
         outputs.append(out)
-        tmp = f"{ims_path}{stem}_{tmp_id}.ims"
-        errors.append(_error_file(tmp))
         options = {
             "zarr_file": bool(zarr_file),
             "pixel_sizes": list(voxel),
@@ -1166,34 +1623,53 @@ def imaris_conversion_dataset(
             "input_axes": axes,
             "process_block_size": None if process is None else list(process),
         }
-        if task_per_volume:
+        if by_volume:
             piw_options = _piw_options(folders, patterns, **options)
+            tmp = f"{ims_path}{stem}_{tmp_id}.ims"
             volume_datasets.append(_VolumeDataset(tmp, out, piw_options, len(volume_datasets)))
+        tmp = f"{ims_path}{stem}_{uuid}.ims"
+        errors.append(_error_file(tmp))
         tasks.append(Task.of(convert_dataset_to_ims, folders, patterns, tmp, out, **options))
 
     if not tasks:
         return
-    call = {
-        "cpus_per_task": cpus_per_task,
-        "parse_cluster": parse_cluster,
-        "master_compute": master_compute,
-        "job_log_dir": job_log_dir,
-        "mcc_mode": mcc_mode,
-        "config_file": config_file,
-    }
-    if task_per_volume:
-        _convert_by_volume(volume_datasets, memory, local_worker_num=local_worker_num, **call)
-        failed = [
-            f"{d.out}" + (f" ({d.error})" if d.error else "")
-            for d in volume_datasets
-            if d.error or not os.path.isfile(d.out)
-        ]
-        _raise_failed(failed, len(outputs))
-        return
+    n_all = len(outputs)
+    failed = []
+    if by_volume:
+        if settings is None:
+            jobs = {**call, "local_worker_num": local_worker_num, "mem_allocate": memory}
+            _convert_by_volume(volume_datasets, jobs, config_file)
+        else:
+            # (the folder of the call's task files, which every job must see)
+            from petakit5d.jobs.slurm import check_slurm_cluster
+
+            data_path = fileparts(inputs[-1])[0]
+            logs = check_slurm_cluster(data_path, settings["job_log_dir"]).job_log_dir
+            settings["job_log_dir"] = logs
+            unseen = f"{settings['tmp_dir'] or logs}/imaris_{uuid}_{token}.unseen"
+            _convert_by_volume(volume_datasets, settings, config_file, unseen)
+        left = []
+        for k, d in enumerate(volume_datasets):
+            if not d.error and os.path.isfile(d.out):
+                continue
+            if settings is not None and d.not_data:
+                print(
+                    f"Imaris conversion: the volume tasks of {d.out} did not work ({d.error}). "
+                    "It is converted as one task."
+                )
+                _save_parameters(folders_made[k][0], values, {"taskPerVolume": False})
+                left.append(k)
+            else:
+                failed.append(f"{d.out}" + (f" ({d.error})" if d.error else ""))
+        if not left:
+            _raise_failed(failed, n_all)
+            return
+        inputs, outputs, tasks, errors = (
+            [v[k] for k in left] for v in (inputs, outputs, tasks, errors)
+        )
     from petakit5d.jobs.config import cluster_config_value
 
     done = framework.run_tasks(inputs, outputs, tasks, **_tries(len(tasks), call), **call)
-    failed = []
     for ok, out, err in zip(done, outputs, errors, strict=True):
         why = ""
         if os.path.isfile(err):
@@ -1209,4 +1685,4 @@ def imaris_conversion_dataset(
             if marker and os.path.isfile(marker):
                 os.remove(marker)
         failed.append(f"{out}" + (f" ({why})" if why else ""))
-    _raise_failed(failed, len(outputs))
+    _raise_failed(failed, n_all)

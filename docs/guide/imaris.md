@@ -121,14 +121,14 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
 - One dataset is one task of the job framework ([cluster.md](cluster.md)): in local mode the
   datasets one after another; on a cluster one job per dataset with `cpus_per_task` CPUs, except
   that a single dataset with `master_compute` (the default) is converted in the calling process.
+  uint8 and uint16 series are converted otherwise on a cluster: by a few jobs that take one volume
+  after another (next section). `task_per_volume=False` keeps to one task per dataset.
   The conversion uses the CPUs the process may run on. Parallel_Imaris_Writer's wheels bundle
   GCC's OpenMP runtime: on Linux the same file as cpp-tiff's and cpp-zarr's, so a process has one;
   on macOS and Windows a copy of its own beside theirs, which works but is a second runtime.
 - The writer holds one time point of one channel at a time, plus compressed blocks waiting to
   be written. `process_block_size` (Python only) bounds the voxels of a time point held at once
   (TIFF files only along z), for data whose time points do not fit the job's memory.
-- By default one job converts the whole time series of a dataset. `task_per_volume=True` splits it
-  into one task per time point and channel (next section).
 - Calls from several threads of one process are safe: the port lets one conversion (a dataset's, or
   a volume's) run at a time in a process, since in Parallel_Imaris_Writer 1.4.0 the volume tasks of
   two datasets in two threads can swap their data. To convert datasets side by side, use processes
@@ -142,18 +142,55 @@ imaris_conversion_dataset(
     channel_patterns=("CamA_ch0", "CamB_ch0"),
     pixel_sizes=(0.108, 0.108, 0.108),
     zarr_file=True,
-    task_per_volume=True,
-    cpus_per_task=8,  # of a volume's job
     config_file="/mnt/projects/configs/cluster_cpu.json",
 )
 ```
 
-`task_per_volume` (Python only, off by default) converts the volumes of a dataset as separate
-tasks, through Parallel_Imaris_Writer's cluster steps: Slurm jobs of `cpus_per_task` CPUs (set it:
-with the default of 24, 40 volumes ask for 960 CPUs), or without a cluster
-(`parse_cluster=False`) `local_worker_num` local processes at once (1: one after another in this
-process), each with its share of the CPUs. The tasks write into one file, and the result is the
+`task_per_volume` (Python only) converts the volumes of a dataset as separate tasks, through
+Parallel_Imaris_Writer's cluster steps. The tasks write into one file, and the result is the
 one-process conversion's: the same compressed chunks, histograms, attributes and thumbnail.
+
+| `task_per_volume` | What runs |
+|---|---|
+| `None` (default) | one task per volume where that is possible and pays, with few and small jobs; else one task per dataset |
+| `True` | one task per volume, always; what can't be converted so raises |
+| `False` | one task per dataset, as MATLAB |
+
+**The default** converts one volume per task if the tasks are Slurm jobs (`parse_cluster`, and
+Slurm is there), the data are uint8 or uint16, a dataset has two volumes or more, the result folder
+takes hard links, and at least two volumes can run at once. Without Slurm, on Windows and for a
+single volume it converts each dataset as one task, as before; for other data, or a folder without
+hard links, it prints the reason too. The line `Imaris conversion: one task per volume (...)` and,
+on a cluster, `taskPerVolume` in the result folder's `parameters.json` say which way was taken
+(`[]`: a result that existed was kept).
+
+- **A single dataset:** a call with one dataset and `master_compute` (the default) used to convert
+  it in the calling process, without any job. Where Slurm is found it now submits up to 12 jobs.
+  `task_per_volume=False` keeps the conversion in the calling process (if its memory allows, else
+  it is one job); `parse_cluster=False` submits no job at all.
+- **What it submits:** a script that asks for one job of 24 CPUs does not get a job of 24 CPUs per
+  volume. A volume's job has `cpus_per_task` CPUs, at most 8 (more only where the volume's memory
+  needs them, or the configuration file's `minCPUNum`). At most 12 jobs with together at most
+  96 CPUs are pending or running at once, and never more than the configuration file's `maxJobNum`;
+  a call with many datasets may have as many jobs and CPUs as one job per dataset takes. A job goes
+  on with the volumes that no job has yet, so 400 volumes take 12 to 14 submissions (a failed job
+  is submitted again). When the first volumes finish, up to one more job for each running one can be
+  submitted before the call sees that those jobs go on; such a job is cancelled while it waits, or
+  converts volumes with the others. In jobs of whole nodes (`wholeNodeJob`) each job converts
+  several volumes at once and gets them in batches: with 24 CPUs, 400 volumes are 15 jobs, 4 at
+  once. With `master_compute` the calling process converts volumes too, if its memory allows.
+- **More or larger jobs:** `task_per_volume=True` takes `cpus_per_task` and the configuration file as
+  they are: one job per volume of `cpus_per_task` CPUs (24 by default: 40 volumes ask for 960
+  CPUs), as many at once as `maxJobNum` allows.
+- **If it doesn't work:** if the volume tasks can't run or finish for a reason that isn't the data's
+  (Slurm refuses the jobs for good, the nodes don't see the result folder, jobs end without a
+  message in all their tries, the writer is missing on a node, the job log folder takes no files),
+  the call prints it and converts the dataset as one task, from its first volume. If most volumes of
+  the dataset are converted, it first tries the others once more. An error of the data, such as a
+  truncated chunk, raises as below.
+- **Without a cluster** (`parse_cluster=False`), `task_per_volume=True` converts with
+  `local_worker_num` local processes at once (1: one after another in this process), each with its
+  share of the CPUs.
 
 - **Data:** uint8 and uint16, TIFF and zarr, on Linux and macOS. single (float32) data are refused:
   the voxels would be the same, but the histograms and the display range can differ. uint32
@@ -188,6 +225,30 @@ one-process conversion's: the same compressed chunks, histograms, attributes and
   hand once none of your volume tasks runs there. Where each job has a `/dev/shm` of its own, later
   jobs neither see nor remove a leftover, and clearing it is up to the cluster.
 
+## Free space
+
+Before anything is made, the call compares the free space of the result folder's storage with what
+it will write there: the finished file, and nothing else as long as the jobs have the memory they
+ask for (a volume's converted part waits in memory). If the uncompressed data could fit, that is
+all. If not, it compresses samples of up to four files of each dataset with the writer and estimates
+the size from them (times 8/7 for the smaller resolution levels). It raises
+`petakit5d:imaris:noSpace` if less than half of the estimate is free, and warns if less than
+1.25 times the estimate is. With `check_free_space=False` (Python only) it never refuses, only warns:
+for storage whose free space is told wrong, or grows while the call runs.
+
+It can't see a quota that the storage doesn't report, nor what others write meanwhile; storage that
+tells no size at all isn't checked. The writer doesn't check the space itself. A file written to
+storage that runs full can be damaged without an error (Parallel_Imaris_Writer 1.4.0, in rare cases,
+seen on Linux with Windows shares). If the storage was full or over a quota, check the file:
+
+```
+parallelimariswriter verify file.ims
+```
+
+It takes seconds and finds missing parts from the file's metadata, as the writer does at the end of every
+conversion; it doesn't decode the image data, so it doesn't find every damage. To be sure, convert again
+once there is room.
+
 ## Errors
 
 Every dataset of the call is checked first; these are raised before anything is made for any
@@ -203,8 +264,9 @@ of them:
 | `petakit5d:imaris:unsupportedLayout` | a Zarr v3 array whose axes the port does not tell (a transpose codec other than the identity and the reversal, or one cpp-zarr does not read) |
 | `petakit5d:imaris:badBbox` | a box the writer cannot crop to (a start below 0, an end not after its start, an open end, a single file smaller than the box) |
 | `petakit5d:imaris:boxOfDifferentSizes` | TIFF files of different heights or widths with a box, of a type other than uint8 and uint16, or on Windows ("The call" above) |
-| `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers, `block_size` or `process_block_size` not three whole numbers of at least 1, `local_worker_num` not a number, or given without `task_per_volume` (through `petakit5d.matlab` it is then ignored, as MATLAB ignores names it does not know) |
-| `petakit5d:imaris:taskPerVolume` | `task_per_volume` with data that are not uint8 or uint16, or on Windows |
+| `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers, `block_size` or `process_block_size` not three whole numbers of at least 1, `local_worker_num` not a number, or given without `task_per_volume=True` (through `petakit5d.matlab` it is then ignored, as MATLAB ignores names it does not know) |
+| `petakit5d:imaris:taskPerVolume` | `task_per_volume=True` with data that are not uint8 or uint16, or on Windows |
+| `petakit5d:imaris:noSpace` | the files to write clearly don't fit in the free space, unless `check_free_space=False` ("Free space" above) |
 | `petakit5d:imaris:inputFiles` | the writer's rules for the file set: a pattern without files, a file of two patterns, channels with different numbers of files |
 
 A folder without any matching file gives MATLAB's warning and is skipped.
