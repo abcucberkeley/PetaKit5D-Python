@@ -32,6 +32,7 @@ import shutil
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -519,6 +520,206 @@ def test_a_young_tmp_marker_is_another_process_volume(tmp_path, frames, monkeypa
     assert len(waits) == 1 and waits[0][1] == 5
     assert waits[0][0][0] == [slash_path(f"{tmp_path}//matlab_stitch/{NAME}.zarr")]
     assert len(frames.calls) == 1 and not os.path.exists(marker)
+
+
+def _marker_scene(tmp_path):
+    csv = write_tiles(tmp_path, random_volume(GRID_GT))
+    os.makedirs(f"{tmp_path}/matlab_stitch")
+    return csv, f"{tmp_path}/matlab_stitch/{NAME}.tmp"
+
+
+def _refuse(marker, act=None):
+    """a frame that finds the volume's marker and refuses the stitch"""
+
+    def frame(_kw):
+        assert os.path.isfile(marker)
+        if act is not None:
+            act()
+        raise V.StitchVolumeError("refused", "petakit5d:stitch:batchSizeMismatch")
+
+    return frame
+
+
+def test_a_refused_stitch_leaves_no_marker(tmp_path, frames, pauses):
+    """(parity row ST7, local mode) a stitch that is refused removes the .tmp marker it made, so
+    that the corrected call starts at once (the port before: it waited, for a process that is
+    gone, unit_wait_time minutes per tile)"""
+    csv, marker = _marker_scene(tmp_path)
+    frames.action = _refuse(marker)
+    with pytest.raises(V.StitchVolumeError, match="refused"):
+        stitch(tmp_path, csv)
+    assert not os.path.exists(marker)
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    stitch(tmp_path, csv)
+    assert len(frames.calls) == 2 and pauses == []
+    assert not os.path.exists(marker)
+
+
+def test_a_refused_stitch_gives_back_a_marker_it_took_over(tmp_path, frames):
+    """(parity row ST7) an old marker of another process, taken over by a stitch that is then
+    refused, stays with its earlier time: it is not this run's, and holds up no other"""
+    csv, marker = _marker_scene(tmp_path)
+    Path(marker).touch()
+    os.utime(marker, (1000, 1000))
+    frames.action = _refuse(marker)
+    for _ in range(2):
+        with pytest.raises(V.StitchVolumeError, match="refused"):
+            stitch(tmp_path, csv)
+        assert os.path.getmtime(marker) == 1000
+    assert len(frames.calls) == 2
+
+
+def test_a_marker_of_an_earlier_try_is_this_run_s(tmp_path, frames, pauses):
+    """(parity row ST7) a try ends without a result and without an error, the next one, which
+    takes the run's own marker over, with an error: the marker is removed"""
+    csv, marker = _marker_scene(tmp_path)
+    refuse = _refuse(marker)
+    frames.action = lambda kw: refuse(kw) if len(frames.calls) == 2 else None
+    with pytest.raises(V.StitchVolumeError, match="refused"):
+        stitch(tmp_path, csv, unit_wait_time=0, max_trial_num=3)
+    assert len(frames.calls) == 2 and not os.path.exists(marker)
+
+
+def test_given_up_volumes_leave_no_marker(tmp_path, frames, pauses):
+    """(parity row ST7) every try ends without a result and without an error"""
+    csv, marker = _marker_scene(tmp_path)
+    stitch(tmp_path, csv, unit_wait_time=0, max_trial_num=2)
+    assert len(frames.calls) == 2 and not os.path.exists(marker)
+
+
+def test_a_marker_another_process_wrote_since_stays(tmp_path, frames):
+    """(parity row ST7) the marker this run made, taken over by another process since"""
+    csv, marker = _marker_scene(tmp_path)
+    frames.action = _refuse(marker, lambda: os.utime(marker, (5000, 5000)))
+    with pytest.raises(V.StitchVolumeError, match="refused"):
+        stitch(tmp_path, csv)
+    assert os.path.getmtime(marker) == 5000
+
+
+def test_a_marker_that_comes_in_the_meantime_is_not_this_run_s(tmp_path, frames, monkeypatch):
+    """(parity row ST7) another process makes the marker between this run's look and its own"""
+    csv, marker = _marker_scene(tmp_path)
+    make = SD._make_marker
+
+    def late(path):
+        Path(path).touch()
+        return make(path)
+
+    monkeypatch.setattr(SD, "_make_marker", late)
+    frames.action = _refuse(marker)
+    with pytest.raises(V.StitchVolumeError, match="refused"):
+        stitch(tmp_path, csv)
+    assert os.path.isfile(marker)
+
+
+def _cached_stat(monkeypatch, marker, mtime):
+    """os.stat gives an earlier time of the marker, as on NFS, where a machine can see another
+    one's write only a minute later (an opened file has the server's time)"""
+    stat = os.stat
+
+    def cached(path, *a, **kw):
+        st = stat(path, *a, **kw)
+        if isinstance(path, str) and os.path.normpath(path) == os.path.normpath(marker):
+            return SimpleNamespace(
+                st_mode=st.st_mode, st_mtime=mtime / 1e9, st_mtime_ns=mtime, st_size=st.st_size
+            )
+        return st
+
+    monkeypatch.setattr(os, "stat", cached)
+
+
+def _server_time(marker) -> int:
+    with open(marker) as f:
+        return os.fstat(f.fileno()).st_mtime_ns
+
+
+@pytest.mark.skipif(os.name == "nt", reason="An open file can't be removed on Windows.")
+def test_a_marker_another_machine_wrote_stays_though_stat_does_not_show_it(
+    tmp_path, frames, monkeypatch
+):
+    """(parity row ST7) another machine takes the run's marker over, and this one's stat still
+    gives the time the run gave it"""
+    csv, marker = _marker_scene(tmp_path)
+
+    def other_machine():
+        made = os.stat(marker).st_mtime_ns
+        os.utime(marker, (5000, 5000))
+        _cached_stat(monkeypatch, marker, made)
+
+    frames.action = _refuse(marker, other_machine)
+    with pytest.raises(V.StitchVolumeError, match="refused"):
+        stitch(tmp_path, csv)
+    assert os.path.exists(marker) and _server_time(marker) == 5000 * 10**9
+
+
+@pytest.mark.skipif(os.name == "nt", reason="An open file can't be removed on Windows.")
+@pytest.mark.parametrize("there", [False, True], ids=["made", "taken_over"])
+def test_a_run_s_own_marker_is_known_though_stat_is_late(tmp_path, frames, monkeypatch, there):
+    """(parity row ST7) stat gives an older time during the whole run: the run still removes the
+    marker it made, and gives one it took over the time it had on the server"""
+    csv, marker = _marker_scene(tmp_path)
+    if there:
+        Path(marker).touch()
+        os.utime(marker, (3000, 3000))
+    _cached_stat(monkeypatch, marker, 1000 * 10**9)
+    frames.action = _refuse(marker)
+    with pytest.raises(V.StitchVolumeError, match="refused"):
+        stitch(tmp_path, csv)
+    assert os.path.exists(marker) == there
+    if there:
+        assert _server_time(marker) == 3000 * 10**9
+
+
+def test_a_stitch_that_the_user_stops_leaves_no_marker(tmp_path, frames):
+    csv, marker = _marker_scene(tmp_path)
+
+    def stop(_kw):
+        assert os.path.isfile(marker)
+        raise KeyboardInterrupt
+
+    frames.action = stop
+    with pytest.raises(KeyboardInterrupt):
+        stitch(tmp_path, csv)
+    assert not os.path.exists(marker)
+
+
+@pytest.mark.parametrize(
+    "error",
+    [
+        V.StitchVolumeError("a damaged tile"),
+        V.StitchVolumeError("a damaged tile", "MATLAB:imagesci:h5read:libraryError"),
+        OSError("a damaged tile"),
+    ],
+    ids=["no_identifier", "matlab_s", "system"],
+)
+def test_other_runs_go_on_after_a_volume_that_failed(tmp_path, frames, monkeypatch, error):
+    """(parity row ST7) after an error that is no refusal the marker stays, as MATLAB's: another
+    local run of the dataset makes the other volumes first and comes to the failed one last"""
+    data, csv, res = two_volumes(tmp_path, 4)
+    marker = f"{data}/matlab_stitch/{NAME}.tmp"
+
+    def frame(kw):
+        if os.path.normpath(kw["result_path"]) == os.path.normpath(res[0]):
+            raise error
+        os.makedirs(kw["result_path"])
+
+    waits = []
+
+    def wait(groups, t):
+        # (the marker is old after the first wait)
+        waits.append([os.path.isdir(r) for r in res])
+        os.utime(marker, (1, 1))
+        return False
+
+    monkeypatch.setattr(jfiles, "wait_for_files", wait)
+    frames.action = frame
+    with pytest.raises(type(error), match="a damaged tile"):
+        stitch(data, csv, xcorr_mode="all")
+    assert os.path.isfile(marker) and len(frames.calls) == 1
+    with pytest.raises(type(error), match="a damaged tile"):
+        stitch(data, csv, xcorr_mode="all")
+    assert waits == [[False, True, True, True]]
+    assert len(frames.calls) == 5 and os.path.isfile(marker)
 
 
 def test_missing_processed_tiles_count_as_tries(tmp_path, frames, pauses):
@@ -2249,6 +2450,31 @@ def test_the_primary_first_primary_is_stitched_by_the_master(tmp_path, fake_slur
 
 
 @POSIX
+@pytest.mark.parametrize("job", ["none", "running"])
+def test_cluster_mode_a_refused_primary_leaves_no_marker(tmp_path, fake_slurm, pauses, frames,
+                                                         monkeypatch, job):  # fmt: skip
+    """(parity row ST7, cluster mode) the master's own stitch of the registered primary ends
+    with an error: its marker is removed, but not while a job of the volume is there"""
+    data, csv, _ = two_volumes(tmp_path, 3)
+    marker = f"{data}/matlab_stitch/{NAME}.tmp"
+    refuse = _refuse(marker)
+    if job == "running":
+        rounds = SD._Loop._rounds
+
+        def with_job(self):
+            try:
+                rounds(self)
+            finally:
+                self.active[0, 0, 0, 0, 0] = True
+
+        monkeypatch.setattr(SD._Loop, "_rounds", with_job)
+    frames.action = refuse
+    with pytest.raises(V.StitchVolumeError, match="refused"):
+        cluster(data, csv, tmp_path / "logs", master_compute=True, xcorr_shift=True)
+    assert os.path.exists(marker) == (job == "running")
+
+
+@POSIX
 def test_multi_loc_volumes_get_their_own_jobs(tmp_path, fake_slurm, pauses, frames):
     """(StitchingTest/multiLocVolumesGetTheirOwnJobs) with multi_loc the tile loops have their
     own index: a volume's job array index is its number (until 60740c5 MATLAB's loops reused
@@ -2908,6 +3134,117 @@ def _tree_files(root: Path) -> dict[str, Path]:
             if not f.startswith("parameters."):
                 out[f"{rel}/{f}"] = Path(d, f)
     return out
+
+
+# ---------------------------------------------------------------------------------------------
+# the volumes' rows of the image list
+# ---------------------------------------------------------------------------------------------
+
+
+def _list_loop(n: int, seed: int, zlayer: bool):
+    """a _Loop of an image list of n tiles in random order (volumes of 0 to several tiles, rows
+    that are there twice, NaN stacks), without its other settings"""
+    from petakit5d.stitch.imagelist import Table
+
+    r = CounterRNG(seed, "rows")
+
+    def pick(values):
+        return [values[int(i)] for i in r.integers(0, len(values) - 1, n)]
+
+    iters = [f"{i:04d}_0000" for i in range(4)]
+    tab = Table(
+        {
+            "Filename": [f"t{i // 2}.tif" for i in range(n)],
+            "ch": pick([0.0, 1.0, 2.0]),
+            "camera": np.array(pick(["A", "B"])),
+            "fullIter": pick(iters),
+            "stack": pick([0.0, 1.0, math.nan]),
+            "z": pick([0.0, 1.0, 2.0]),
+        }
+    )
+    loop = SD._Loop.__new__(SD._Loop)
+    loop.info = SimpleNamespace(
+        tab=tab, ch=np.array([1.0, 0.0, 2.0, 7.0]), cam="BA", full_iter=[*iters, "0009_0000"],
+        stackn=np.array([0.0, 1.0, math.nan]), nz=np.array([0.0, 1.0, 2.0]), zlayer_stitch=zlayer,
+    )  # fmt: skip
+    loop.dims = (5, 2, 3, 4, 3 if zlayer else 1)
+    loop._index, loop._index_of = {}, ()
+    return loop
+
+
+def _rows_by_comparison(info, sub):
+    """the reference: the whole list compared with the volume's values (the port before)"""
+    tab = info.tab
+    n, ncam, st, c, z = sub
+    mask = (
+        (tab["ch"] == info.ch[c])
+        & (tab["camera"] == info.cam[ncam])
+        & (tab["fullIter"] == info.full_iter[n])
+        & (tab["stack"] == info.stackn[st])
+    )
+    if info.zlayer_stitch:
+        mask &= tab["z"] == info.nz[z]
+    return tab[np.asarray(mask, dtype=bool)]
+
+
+def _same_rows(loop) -> int:
+    most = 0
+    for sub in np.ndindex(*loop.dims):
+        got, want = loop._rows(sub), _rows_by_comparison(loop.info, sub)
+        assert got.names == want.names and got.height == want.height
+        for k in want.names:
+            assert got[k].dtype == want[k].dtype
+            assert got[k].tolist() == want[k].tolist()
+        most = max(most, want.height)
+    return most
+
+
+@pytest.mark.parametrize("zlayer", [False, True])
+@pytest.mark.parametrize("n", [0, 1, 400])
+def test_the_index_of_the_image_list_gives_the_rows_of_a_comparison(n, zlayer):
+    """same rows in the same order: rows there twice, volumes without tiles, a value not in the
+    list, NaN (equal to nothing), and after the list's columns or the list were replaced"""
+    loop = _list_loop(n, 1, zlayer)
+    if n == 0:
+        loop.info.tab["camera"] = np.empty(0, dtype="<U1")
+        loop.info.tab["fullIter"] = np.empty(0, dtype=object)
+    most = _same_rows(loop)
+    assert most > 1 or n < 2
+    if n > 1:
+        loop.info.tab["ch"] = loop.info.tab["ch"][::-1]
+        _same_rows(loop)
+        loop.info.tab = _list_loop(n + 50, 2, zlayer).info.tab
+        _same_rows(loop)
+
+
+def test_the_rows_with_and_without_the_z_layer_are_indexed_apart():
+    loop = _list_loop(200, 3, True)
+    info = loop.info
+    key = (info.ch[0], info.cam[0], info.full_iter[1], info.stackn[0])
+    parts = [loop._tiles(*key, z).height for z in info.nz]
+    assert loop._tiles(*key).height == sum(parts) > max(parts)
+    assert [loop._tiles(*key, z).height for z in info.nz] == parts
+
+
+def test_the_image_list_is_indexed_once_a_round(tmp_path, frames, pauses, monkeypatch):
+    data, csv, res = two_volumes(tmp_path, 4)
+    made = []
+    tiles = SD._Loop._tiles
+
+    def spy(self, *key):
+        r = tiles(self, *key)
+        made.append(self._index[False])
+        return r
+
+    monkeypatch.setattr(SD._Loop, "_tiles", spy)
+    # the last volume needs a second round
+    frames.action = lambda kw: len(frames.calls) != 4 and os.makedirs(kw["result_path"])
+    stitch(data, csv, xcorr_mode="all", unit_wait_time=0)
+    assert len(frames.calls) == 5 and len(made) >= 5
+    ids = [id(m) for m in made]
+    assert ids[0] != ids[-1] and ids == [ids[0]] * ids.count(ids[0]) + [ids[-1]] * ids.count(
+        ids[-1]
+    )
 
 
 @pytest.mark.cluster

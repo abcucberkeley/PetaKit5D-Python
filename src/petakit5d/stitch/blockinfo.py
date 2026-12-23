@@ -793,6 +793,23 @@ def _listdir(path: str) -> list[str]:
         return []
 
 
+def _remove_info_file(path: str) -> None:
+    """remove a per-block information file or flag (one that is gone is fine)"""
+    try:
+        os.remove(path)
+    except FileNotFoundError:
+        pass
+    except OSError as e:
+        raise BlockInfoError(
+            f"The per-block information file {path} is outdated and cannot be removed "
+            f"({e.strerror or e}). Either another process has it open (a stitch that blends "
+            f"with it): stitch again when it has finished. Or its folder does not let you "
+            f"delete files (another user made it): get write permission there, then stitch "
+            f"again.",
+            "petakit5d:stitch:perBlockInfoInUse",
+        ) from e
+
+
 def _clear_per_block_info(per_block_info_path: str, task_size: int) -> None:
     """remove the layout stamps, the organizing tasks' flags and the per-block files of this
     task size, with their temporary files (``<name>_<uuid>``), in this stitch's own per-block
@@ -822,17 +839,7 @@ def _clear_per_block_info(per_block_info_path: str, task_size: int) -> None:
             flush=True,
         )
     for p in stamps + flags + jsons:
-        try:
-            os.remove(p)
-        except FileNotFoundError:
-            pass
-        except PermissionError as e:
-            raise BlockInfoError(
-                f"The per-block information file {p} cannot be removed ({e.strerror}): another "
-                f"process has it open (a stitch that blends with it). Stitch again when it has "
-                f"finished.",
-                "petakit5d:stitch:perBlockInfoInUse",
-            ) from e
+        _remove_info_file(p)
 
 
 def _drop_flags_without_files(
@@ -858,10 +865,7 @@ def _drop_flags_without_files(
             continue
         first, last = t * blk, min((t + 1) * blk, num_blocks) - 1
         if not all(there(per_block_fullpaths[k]) for k in range(first // ts, last // ts + 1)):
-            try:
-                os.remove(flag)
-            except FileNotFoundError:
-                pass
+            _remove_info_file(flag)
 
 
 def process_block_info(

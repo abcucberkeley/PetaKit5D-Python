@@ -21,6 +21,7 @@ flag without its files is redone (parity row ST2).
 
 from __future__ import annotations
 
+import errno
 import json
 import math
 import os
@@ -799,6 +800,43 @@ def test_a_flag_whose_files_are_missing_is_redone(tmp_path, capsys):
     run_block_info(L, si)
     assert _texts(paths) == want
     assert "for another layout" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("code", [errno.EACCES, errno.EBUSY], ids=["permission", "busy"])
+@pytest.mark.parametrize("what", ["flag", "file"])
+def test_an_outdated_file_that_cannot_be_removed_is_named(tmp_path, monkeypatch, what, code):
+    """a flag whose per-block files are missing, or a file of another layout, that cannot be
+    removed (another user's folder, a file in use): the error says which file and why (the
+    port before: the bare error of the system for the flag, and for a busy file)"""
+    L = LAYOUTS["folders"]
+    si = str(tmp_path / "si")
+    os.makedirs(si)
+    _, paths, _ = run_block_info(L, si)
+    ending = ".mat" if what == "flag" else ".json"
+    if what == "flag":
+        os.remove(paths[-1])
+    else:
+        L = _moved(L)
+    refused = []
+    remove = os.remove
+
+    def no(path, *a, **kw):
+        if "task_size" in str(path) and str(path).endswith(ending):
+            refused.append(path)
+            raise OSError(code, os.strerror(code), path)
+        remove(path, *a, **kw)
+
+    with monkeypatch.context() as m:
+        m.setattr(os, "remove", no)
+        with pytest.raises(B.BlockInfoError) as e:
+            run_block_info(L, si)
+    assert e.value.identifier == "petakit5d:stitch:perBlockInfoInUse"
+    assert len(refused) == 1 and refused[0] in str(e.value) and os.path.exists(refused[0])
+    assert os.strerror(code) in str(e.value)
+    assert isinstance(e.value.__cause__, OSError) and e.value.__cause__.errno == code
+    # once it can be removed the stitch goes on
+    run_block_info(L, si)
+    assert _texts(paths) == _fresh(L, tmp_path, "fresh")
 
 
 def test_a_damaged_block_info_file_is_replaced_and_the_files_kept(tmp_path):

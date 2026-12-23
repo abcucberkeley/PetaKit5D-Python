@@ -23,7 +23,8 @@ The steps, in MATLAB's order:
    the primary's per-block information at another batch size, or whose per-block files are
    incomplete, is refused before its block information and stitched result are made (after the
    tile preparation; ``petakit5d:stitch:batchSizeMismatch``, ``blockInfoIncomplete``, parity
-   row ST1), where MATLAB publishes an empty or wrong result. A primary stitched again with
+   row ST1), where MATLAB publishes an empty or wrong result; so is one whose primary's
+   distance maps are gone (``distanceMapsMissing``, ST6). A primary stitched again with
    another layout organizes its per-block information again, and a blending task whose
    per-block file is missing fails the stitch (``petakit5d:stitch:perBlockInfoMissing``)
    instead of leaving its batches empty (parity row ST2);
@@ -260,6 +261,7 @@ _MISMATCH = "petakit5d:stitch:batchSizeMismatch"
 _INCOMPLETE = "petakit5d:stitch:blockInfoIncomplete"
 _PBI_MISSING = "petakit5d:stitch:perBlockInfoMissing"
 _OTHER_COPY = "petakit5d:stitch:otherCopyFailed"
+_MAPS_MISSING = "petakit5d:stitch:distanceMapsMissing"
 
 
 def _batch_text(batch_size: Sequence[int], bsz: Sequence[int]) -> str:
@@ -273,6 +275,29 @@ def _batch_text(batch_size: Sequence[int], bsz: Sequence[int]) -> str:
         f"The batch size {_size_text(given)} (in effect {_size_text(bsz)}, after the stitched "
         f"size, the tile sizes and the block size)"
     )
+
+
+def _check_distance_maps(stitch_info_fullpath: str) -> None:
+    """The primary's distance maps, which a feather stitch of the same tile sizes blends with,
+    must be there: the stitch information file has their absolute paths, so after the dataset's
+    folder was moved every blending task would fail on them, each with its retries (MATLAB;
+    parity row ST6)"""
+    from petakit5d.jobs.files import batch_file_exist
+
+    maps = read_stitch_info(stitch_info_fullpath, ["imdistFullpaths"])["imdistFullpaths"]
+    there = batch_file_exist(maps) if maps else []
+    missing = [p for p, t in zip(maps, there, strict=True) if not t]
+    if missing:
+        raise StitchVolumeError(
+            f"{len(missing)} of the {len(maps)} distance maps of the primary channel, with which "
+            f"this stitch blends, are not there, e.g. {missing[0]}. Their full paths are in the "
+            f"stitch information file {stitch_info_fullpath}: the folder of the primary's "
+            f"results was probably moved or renamed after it was stitched (or the maps in "
+            f"imdist/ were deleted). Move the folder back or make a link to it at the old path, "
+            f"or stitch the primary channel again where it is now (delete its stitched result "
+            f"first; its registration in xcorr/ is used again), then this volume.",
+            _MAPS_MISSING,
+        )
 
 
 def _check_primary_block_info(
@@ -1324,6 +1349,13 @@ def stitch_volume(
                 "XR_stitching_frame_zarr_dev_v1:stitchedSize",
             )
         own_block_info = bool(diff_tiles) or list(sv) != list(p_im_sz)
+        # (tiles of other sizes get distance maps of their own)
+        if (
+            blend_method.lower() == "feather"
+            and np.array_equal(im_sizes, p_tile_sizes)
+            and _mat_has(stitch_info_fullpath, "imdistFullpaths")
+        ):
+            _check_distance_maps(stitch_info_fullpath)
         if own_block_info and _mat_has(stitch_info_fullpath, "xyz_orig"):
             xyz_override = read_stitch_info(stitch_info_fullpath, ["xyz_orig"])["xyz_orig"]
             coord_sizes = p_tile_sizes

@@ -1467,6 +1467,216 @@ def test_kept_batch_tiles_are_zero_where_the_tiles_do_not_go():
     bufs.release()
 
 
+def _map_reads(monkeypatch) -> list[tuple]:
+    """the boxes read of the distance maps' files, as they are read"""
+    reads: list[tuple] = []
+    read = SB._read
+
+    def spy(path, box, buf=None, nt=None):
+        if "imdist" in str(path):
+            reads.append((os.path.basename(path), *box))
+        return read(path, box, buf, nt)
+
+    monkeypatch.setattr(SB, "_read", spy)
+    return reads
+
+
+def _regions_from_the_file(self, tile, box, nt):
+    """the reference: every region of a map read from its file (the port before)"""
+    return SB._read(self.paths[self.index(tile)], box, self.buf, nt), None
+
+
+@pytest.mark.parametrize(
+    "b",
+    [
+        Blend(SCENES["grid2x2"], "feather", "uint16", "uint16"),
+        Blend(SCENES["grid2x2"], "feather", "single", "single", task_size=36),
+        Blend(SCENES["grid2x2"], "feather", "uint8", "uint8", border=(1, 1, 1), task_size=36),
+        Blend(SCENES["row3_batches"], "feather", "single", "single"),
+        Blend(SCENES["two_d"], "feather", "uint16", "uint16", task_size=16),
+    ],
+    ids=["shared", "one_task", "border", "per_tile", "two_d"],
+)
+def test_kept_distance_maps_give_the_same_volume(tmp_path, monkeypatch, b):
+    """the part of a distance map that a task reads more than once is read once and kept: the
+    volume and MIP of a task that reads each region from the file, with fewer reads"""
+    # (tasks of these tiny batches keep a few KB; here as much as they can use)
+    monkeypatch.setattr(SB, "_map_memory", lambda *a: math.inf)
+    with monkeypatch.context() as m:
+        m.setattr(SB._Maps, "region", _regions_from_the_file)
+        before = _map_reads(m)
+        want = _blend_in(tmp_path / "file", b, m)
+    with monkeypatch.context() as m:
+        after = _map_reads(m)
+        got = _blend_in(tmp_path / "kept", b, m)
+    assert want[0].any()
+    assert got[0].dtype == want[0].dtype and got[0].tobytes() == want[0].tobytes()
+    assert got[1].tobytes() == want[1].tobytes()
+    assert 0 < len(after) < len(before)
+
+
+def test_without_room_the_distance_maps_are_read_region_by_region(tmp_path, monkeypatch):
+    b = Blend(SCENES["grid2x2"], "feather", "uint16", "uint16", task_size=36)
+    with monkeypatch.context() as m:
+        m.setattr(SB._Maps, "region", _regions_from_the_file)
+        before = _map_reads(m)
+        want = _blend_in(tmp_path / "file", b, m)
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_map_memory", lambda *a: 0)
+        after = _map_reads(m)
+        got = _blend_in(tmp_path / "none", b, m)
+    assert got[0].tobytes() == want[0].tobytes()
+    assert after == before
+
+
+def _two_maps(tmp_path):
+    """two maps of 16 x 32 x 32 in chunks of 8, and a _Maps of them (tiles 0 and 1)"""
+    maps = []
+    for k in range(2):
+        a = np.arange(16 * 32 * 32, dtype=np.float32).reshape(16, 32, 32) + 1e5 * k
+        maps.append(a)
+        write_zarr(tmp_path / f"d{k}.zarr", a, (8, 8, 8), "native")
+    return maps, SB._Maps([str(tmp_path / f"d{k}.zarr") for k in range(2)], [0, 1], None)
+
+
+def test_the_plan_keeps_what_saves_reading_within_its_memory(tmp_path):
+    maps, _ = _two_maps(tmp_path)
+    paths = [str(tmp_path / f"d{k}.zarr") for k in range(2)]
+    whole = (0, 0, 0, 16, 32, 32)
+    part = (0, 0, 0, 8, 16, 16)
+    regions = [(0, part), (0, part), (1, whole), (1, whole), (1, whole)]
+    nbytes = {0: 4 * 8 * 16 * 16, 1: 4 * 16 * 32 * 32}
+
+    def kept(regions, limit):
+        m = SB._Maps(paths, [0, 1], None)
+        m.plan(regions, lambda: limit)
+        return {d: tuple(u) for d, u in m.kept.items()}
+
+    assert kept(regions, sum(nbytes.values())) == {0: part, 1: whole}
+    # the largest saving first, then what still fits; never more than the limit
+    assert kept(regions, sum(nbytes.values()) - 1) == {1: whole}
+    assert kept(regions, nbytes[1] - 1) == {0: part}
+    assert kept(regions, nbytes[0] - 1) == {}
+    # read once, or two far corners (the box around them has more chunks than they have)
+    assert kept([(0, whole)], math.inf) == {}
+    assert kept([(0, (0, 0, 0, 8, 8, 8)), (0, (8, 24, 24, 16, 32, 32))], math.inf) == {}
+    # two regions in the same chunk: it would be decoded twice
+    assert kept([(0, (0, 0, 0, 2, 2, 2)), (0, (4, 4, 4, 8, 8, 8))], math.inf) == {
+        0: (0, 0, 0, 8, 8, 8)
+    }
+    # empty and improper regions, and a tile without a map, are left to the batches
+    odd = [(0, (0, 0, 0, 0, 4, 4))] * 3 + [(0, (0, 0, 0, 99, 4, 4))] * 3 + [(7, part)] * 3
+    assert kept(odd, math.inf) == {}
+
+
+def test_the_plan_asks_for_the_memory_only_when_it_can_save_reads(tmp_path):
+    _, m = _two_maps(tmp_path)
+    m.plan([(0, (0, 0, 0, 8, 8, 8))], lambda: pytest.fail("The memory was read for nothing."))
+
+
+def test_regions_come_from_the_kept_box_or_the_file(tmp_path, monkeypatch):
+    maps, m = _two_maps(tmp_path)
+    box = (0, 0, 0, 8, 16, 16)
+    m.plan([(1, box), (1, box)], lambda: math.inf)
+    assert m.kept == {1: list(box)}
+
+    def values(tile, b):
+        a, inner = m.region(tile, b, 1)
+        if inner is not None:
+            a = a[inner[0] : inner[3], inner[1] : inner[4], inner[2] : inner[5]]
+        return inner is not None, np.array(a)
+
+    def want(tile, b):
+        return maps[tile][b[0] : b[3], b[1] : b[4], b[2] : b[5]]
+
+    for tile, b, kept in [
+        (1, (2, 3, 4, 8, 16, 15), True),
+        (1, (2, 3, 4, 9, 16, 15), False),  # one slice beyond the kept box
+        (0, (2, 3, 4, 8, 16, 15), False),
+    ]:
+        got = values(tile, b)
+        assert got[0] is kept
+        np.testing.assert_array_equal(got[1], want(tile, b))
+
+    # no memory for the kept box when it is read: region by region
+    m = SB._Maps(m.paths, [0, 1], None)
+    m.plan([(1, box), (1, box)], lambda: math.inf)
+    read = SB._read
+
+    def no_memory(path, b, buf=None, nt=None):
+        if buf is None:
+            raise MemoryError
+        return read(path, b, buf, nt)
+
+    monkeypatch.setattr(SB, "_read", no_memory)
+    b = (2, 3, 4, 8, 16, 15)
+    got = values(1, b)
+    assert got[0] is False and m.kept == {}
+    np.testing.assert_array_equal(got[1], want(1, b))
+
+
+def test_the_memory_for_distance_maps_is_bounded(monkeypatch):
+    from petakit5d.core import memory
+    from petakit5d.jobs import slots
+
+    gb = 2**30
+    monkeypatch.setattr(memory, "cgroup_memory_limit", lambda: math.nan)
+    monkeypatch.setattr(slots, "job_share", lambda: 1)
+
+    def limit(mem, bs=(512, 512, 512), dtype="uint16"):
+        monkeypatch.setattr(memory, "get_system_memory", lambda: mem)
+        return SB._map_memory(bs, dtype) / gb
+
+    # as much as the task asks for (5 GB), and a quarter of what it leaves
+    assert limit(500.0) == 5
+    assert limit(500.0, dtype="uint8") == 2.5
+    assert limit(21.0) == 4
+    assert limit(9.0) == 1
+    assert limit(5.0) == limit(2.0) == 0
+    assert limit(math.nan) == 0
+    # a container's limit, and the share of a job that several processes use
+    monkeypatch.setattr(memory, "cgroup_memory_limit", lambda: 21.0)
+    assert limit(500.0) == limit(math.nan) == 4
+    monkeypatch.setattr(slots, "job_share", lambda: 3)
+    assert limit(500.0) == 0.5
+
+
+@pytest.mark.parametrize(
+    "dtype", ["float32", np.float32, "int16"], ids=["float32", "type", "int16"]
+)
+def test_a_direct_call_takes_numpy_s_type_names(tmp_path, monkeypatch, dtype):
+    """process_stitch_block's dtype is MATLAB's class name or its NumPy type, also where the
+    memory for the distance maps is worked out from it"""
+    from petakit5d.io import create_zarr, read_zarr
+
+    cls = "uint16" if dtype == "int16" else "single"
+    b = Blend(SCENES["grid2x2"], "feather", cls, cls, task_size=36)
+    want = _blend_in(tmp_path / "matlab_name", b, monkeypatch)[0]
+    limits = []
+    memory_for = SB._map_memory
+    monkeypatch.setattr(SB, "_map_memory", lambda *a: limits.append(memory_for(*a)) or limits[-1])
+    L = b.layout
+    d = tmp_path / "numpy_type"
+    d.mkdir()
+    make_root(b.scene, b.cls)(d / "root")
+    monkeypatch.chdir(d)
+    os.makedirs("stitchInfo")
+    os.makedirs("flags")
+    bf, pf, _ = TB.run_block_info(L, "stitchInfo", tile_prefix="root/tiles/")
+    create_zarr("vol.zarr", data_size=L.nv_size, block_size=b.scene.chunk, dtype=cls)
+    maps, idx = _imdist(b)
+    assert len(pf) == 1 and len(maps) == 1
+    SB.process_stitch_block(
+        list(range(_num_batches(L))), bf, pf[0], "flags/blocks.mat", "vol.zarr",
+        im_size=list(L.nv_size), batch_size=list(L.batch_size), dtype=dtype,
+        blend_method="feather", imdist_fullpaths=maps, imdist_file_idx=[0],
+    )  # fmt: skip
+    assert len(limits) == 1
+    got = np.asarray(read_zarr("vol.zarr"))
+    assert want.any() and want.max() < 32768
+    np.testing.assert_array_equal(got, want)
+
+
 def test_results_do_not_depend_on_the_thread_count(tmp_path, monkeypatch):
     out = []
     for nt in (1, 3):

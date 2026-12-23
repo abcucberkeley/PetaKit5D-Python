@@ -42,3 +42,20 @@ reads the result, as `XR_MIP_zarr` does: in cluster mode it then submits a round
 read the whole result, and with the merge it submits none. The same reading happens when the
 blending tasks' MIPs can't be merged (a stitch resumed with the flags of an earlier run that saved
 none). The blending tasks' MIPs run on the task's threads, as its other kernels.
+
+# Stitching: memory for the distance maps
+
+With `blend_method='feather'` each blending task reads the parts of the tiles' distance maps where
+its batches' tiles overlap. The part that a task would read more than once is read once and kept in
+memory while the task runs; the results are the same. It takes at most as much memory again as the
+task asks for (20 bytes per voxel of a batch and per byte of the data type: 5 GB for `uint16`
+batches of 512 x 512 x 512), and at most a quarter of what the task leaves of the process's memory.
+What does not fit is read from the files batch by batch.
+
+# Stitching: a dataset that was moved
+
+The stitch information file `stitchInfo/<name>.mat` has the full paths of the distance maps in
+`imdist/`, as MATLAB writes them. To reuse a registration after its folder was moved or renamed, make a
+link to the folder at its old path, or stitch the primary channel again at the new place (delete
+its stitched result first; its registration in `xcorr/` is used again). Otherwise a feather stitch
+ends with `petakit5d:stitch:distanceMapsMissing` (parity row ST6).

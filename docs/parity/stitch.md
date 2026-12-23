@@ -129,9 +129,10 @@ flag whose per-block files are not all there (removed by hand, or laid out for a
 `max_file_num_per_folder`) is removed as well, and its task runs again. A run with the same
 layout (a resumed or repeated run) keeps the flags and files and skips the organizing, as MATLAB
 does. Folders without a stamp (made by MATLAB, 1.0.0rc2 or an earlier development version) are
-organized again once, on their first stitch with the port, then kept. On Windows, a per-block
-file another process has open cannot be removed: the stitch then fails with
-`petakit5d:stitch:perBlockInfoInUse`, naming the file.
+organized again once, on their first stitch with the port, then kept. An outdated flag or
+per-block file that cannot be removed (on Windows, a file another process has open; a folder of
+another user) fails the stitch with `petakit5d:stitch:perBlockInfoInUse`, naming the file and the
+cause.
 
 **Results published before.** A result that 1.0.0rc2 or MATLAB published wrong this way is an
 existing result, which a later run skips. Before stitching such a dataset again, delete the
@@ -331,3 +332,69 @@ Tests, in `tests/stitch/test_dataset.py`:
 - `test_online_stitch_skips_a_volume_with_fewer_tiles_than_the_primary`;
 - `test_online_stitch_names_each_stack_s_stitch_info_by_its_tile_count` (two stacks of 4 and 3
   tiles).
+
+## A moved folder's distance maps (ST6; proposed)
+
+With `blend_method='feather'`, a volume that reuses a primary's registration blends with the
+primary's distance maps, whose absolute paths are in the primary's stitch information file
+(`imdistFullpaths`, MATLAB's variable). After the folder of the primary's results was moved or
+renamed, nothing is at these paths.
+
+**What MATLAB does.** The frame passes the paths on as they are, so the block information and
+the empty stitched volume are made and every blending task fails, in cluster mode as jobs with
+their retries.
+
+**What the port does.** The frame looks for the maps once, when it knows the tiles' sizes (after
+the tile preparation, before this volume's block information), and refuses the stitch with
+`petakit5d:stitch:distanceMapsMissing`. Nothing is published. The error names a missing map and the
+stitch information file, and the ways out:
+- move the folder back, or make a link to it at its old path;
+- or stitch the primary again where it is now: delete its stitched result first; its registration
+  (`xcorr/<name>.mat`) is used again, its maps and stitch information are made anew. Then stitch
+  the other volumes.
+
+The paths in the file stay MATLAB's. A volume whose tiles have other sizes than the primary's
+makes maps of its own and is not refused, nor are the other blend methods. In cluster mode each
+volume's job is refused by itself, with the error in its log.
+
+Tests, in `tests/stitch/test_volume.py`:
+- `test_a_moved_folder_s_distance_maps_are_missed_before_the_blending`, both ways out;
+- `test_a_volume_with_distance_maps_of_its_own_does_not_need_the_primary_s`;
+- `test_stitch_information_without_distance_maps_is_not_refused`.
+
+## The marker of a stitch that is refused, stopped or given up (ST7; proposed)
+
+In local mode a run makes the marker `<result name>.tmp` before it stitches a volume; another run
+that finds one younger than `unit_wait_time` minutes per tile waits for the volume's result. (In
+cluster mode the master makes one for a registered primary it stitches itself.)
+
+**What MATLAB does.** The marker is removed when the result is there. When the stitch ends with
+an error (for example refused for its batch size, ST1), it stays, so the corrected call waits
+until the marker is old enough.
+
+**What the port does.** When the run ends without an error, is refused (an error of the port's
+own, `petakit5d:stitch:<name>`) or is stopped by the user, it removes the markers it made of
+volumes that are not done. After any other error, such as a damaged tile, they stay, as in MATLAB:
+other local runs of the dataset then make the volumes after it first, instead of ending at the
+same volume. It leaves alone what is not its own:
+- an old marker that it took over from another process gets its earlier time back, so it holds up
+  no run, as before;
+- a marker written by another process since (another modification time than this run gave it, read
+  from the opened file, since a network file system can show an earlier one for a minute), or
+  made by it just before this run made its own, stays;
+- so does the marker of a volume whose job is still running or pending.
+
+A run that is killed leaves its marker, as MATLAB does.
+
+Tests, in `tests/stitch/test_dataset.py`:
+- `test_a_refused_stitch_leaves_no_marker`;
+- `test_a_refused_stitch_gives_back_a_marker_it_took_over`;
+- `test_a_marker_of_an_earlier_try_is_this_run_s`;
+- `test_given_up_volumes_leave_no_marker`;
+- `test_a_marker_another_process_wrote_since_stays`;
+- `test_a_marker_that_comes_in_the_meantime_is_not_this_run_s`;
+- `test_a_marker_another_machine_wrote_stays_though_stat_does_not_show_it`;
+- `test_a_run_s_own_marker_is_known_though_stat_is_late`;
+- `test_a_stitch_that_the_user_stops_leaves_no_marker`;
+- `test_other_runs_go_on_after_a_volume_that_failed`;
+- `test_cluster_mode_a_refused_primary_leaves_no_marker`.

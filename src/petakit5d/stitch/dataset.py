@@ -60,7 +60,11 @@ jobs.
   ``master_compute`` in ``'masterCompute',false``.
 - **Local mode** (no Slurm, or ``parse_cluster`` False): each volume in turn, here, with
   MATLAB's ``.tmp`` markers (a marker younger than ``unit_wait_time`` minutes per tile is
-  another process's volume), up to ``max_trial_num`` tries. ``local_worker_num`` None: 1, or
+  another process's volume), up to ``max_trial_num`` tries. The run removes the markers it made
+  of volumes that are not done when it ends without an error, when a stitch is refused (an
+  error ``petakit5d:stitch:<name>``) or when the user stops it; after another error, such as a
+  damaged tile, they stay, as MATLAB's (parity row ST7).
+  ``local_worker_num`` None: 1, or
   for datasets with 32 or more tiles per volume to register or 32 G voxels in all, up to 8 local
   workers (one per 3 CPUs of this process) for the frame's tasks; a given number also sets the
   workers of the frame's tile preparation, which otherwise sizes its own
@@ -447,6 +451,18 @@ def _touch(path: str) -> None:
         ) from None
 
 
+def _make_marker(path: str) -> bool:
+    """``_touch`` of a marker that was not there; whether this call made it (not another process
+    in the meantime)"""
+    try:
+        os.close(os.open(path, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o666))
+    except OSError:
+        # (there now; or it can't be made, MATLAB's error)
+        _touch(path)
+        return False
+    return True
+
+
 def _delete(path: str) -> None:
     try:
         os.remove(path)
@@ -477,6 +493,22 @@ def _file_identity(path: str) -> int | None:
         return os.stat(path).st_mtime_ns
     except OSError:
         return None
+
+
+def _marker_time(path: str) -> int | None:
+    """a marker's ``_file_identity`` as the file server has it: on NFS another machine's write
+    can stay hidden from ``stat`` for a minute, but not once the file is opened (on Windows an
+    open file could not be removed by its run)"""
+    if os.name == "nt":
+        return _file_identity(path)
+    try:
+        fd = os.open(path, os.O_RDONLY)
+    except OSError:
+        return None
+    try:
+        return os.fstat(fd).st_mtime_ns
+    finally:
+        os.close(fd)
 
 
 def _wait(groups: list[list[str]], wait_time: float) -> None:
@@ -1008,6 +1040,12 @@ class _Loop:
         # each primary stitch information file before the primary's first try (its modification
         # time; None: not there), recorded at the primary's first visit or a secondary's first look
         self._first_info: dict[str, int | None] = {}
+        # the image list's rows by volume (_tiles), made anew each round
+        self._index: dict[bool, dict[tuple, list[int]]] = {}
+        self._index_of: tuple = ()
+        # the .tmp markers this run made or took over, by volume: the path, its modification
+        # time since, and for one taken over the time before
+        self._markers: dict[tuple[int, ...], tuple[str, int | None, int | None]] = {}
 
     def _big_stitch_data(self) -> bool:
         s, info = self.s, self.info
@@ -1056,13 +1094,39 @@ class _Loop:
             self.nice = coordinator_nice()
             # the pools of task runners that the call's single jobs make end with the call
             mark = single.mark()
+        release = True
         try:
             self._rounds()
+        except Exception as e:
+            # (another error than a refusal, such as a damaged tile: the marker stays, as
+            # MATLAB's, and other runs of the dataset go on with the volumes after this one)
+            release = str(getattr(e, "identifier", "")).startswith("petakit5d:stitch:")
+            raise
         finally:
+            if release:
+                self._release_markers()
             if mark is not None:
                 from petakit5d.jobs import single
 
                 single.end(mark)
+
+    def _release_markers(self) -> None:
+        """at the end of the run, unless by an error that is no refusal: a volume that was not
+        made (refused, stopped by the user or given up) leaves no ``.tmp`` marker of this run,
+        with which a run started again would wait for a process that is gone (parity row ST7). A
+        marker that was there before gets its earlier time back; one that another process has
+        written since stays, as does that of a volume whose job is still there."""
+        for sub, (path, made, before) in self._markers.items():
+            if self.done[sub] or self.active[sub] or made is None or _marker_time(path) != made:
+                continue
+            try:
+                if before is None:
+                    os.remove(path)
+                else:
+                    os.utime(path, ns=(before, before))
+            except OSError:
+                # (gone, or not ours to change: the run's own error is the one to see)
+                pass
 
     # -- one round ---------------------------------------------------------------------------
     def _rounds(self) -> None:
@@ -1079,6 +1143,7 @@ class _Loop:
             results: list[str] = []
             self._known = {}
             self._known_time = -math.inf
+            self._index = {}
             nn, ncam, ns, nc, nzz = self.dims
             for n in range(nn):
                 for cam in range(ncam):
@@ -1109,7 +1174,6 @@ class _Loop:
             self.done[sub] = True
             return
         f = self._f(sub)
-        tab = info.tab
         cam = info.cam[ncam]
         zlayer = _mtrue(info.zlayer_stitch)
         cur = self._rows(sub)
@@ -1218,13 +1282,7 @@ class _Loop:
             stitch_info_fullpath = self._own_names(sub)[0]
         if xcorr_mode.lower() == "primary" and not (ncam == 0 and c == 0):
             is_primary = False
-            pmask = (
-                (tab["ch"] == info.ch[0])
-                & (tab["camera"] == info.cam[0])
-                & (tab["fullIter"] == fi)
-                & (tab["stack"] == info.stackn[st])
-            )
-            ptab = tab[np.asarray(pmask, dtype=bool)]
+            ptab = self._tiles(info.ch[0], info.cam[0], fi, info.stackn[st])
             if ptab.height == 0:
                 raise StitchDatasetError(
                     "Index exceeds the number of array elements. Index must not exceed 0.",
@@ -1241,9 +1299,7 @@ class _Loop:
                 # the frame names the file by the result, with the tile count of the file's
                 # volume (parity row ST4)
                 pst = info.stackn[st] if specify_cam else info.stackn[0]
-                pm = (tab["ch"] == info.ch[0]) & (tab["camera"] == info.cam[0])
-                pm = pm & (tab["fullIter"] == fi) & (tab["stack"] == pst)
-                ntile = int(np.sum(np.asarray(pm, dtype=bool)))
+                ntile = self._tiles(info.ch[0], info.cam[0], fi, pst).height
                 pz_str = _sprintf("%s_%03dntile", pz_str, ntile)
             if specify_cam:
                 stitch_info_fullpath = _sprintf(
@@ -1329,9 +1385,15 @@ class _Loop:
                     # (another process stitches it)
                     results.append(save_fname)
                     return
+                before = _marker_time(tmp_fname)
                 _touch(tmp_fname)
-        else:
-            _touch(tmp_fname)
+                own = self._markers.get(sub)
+                if own is not None and own[1] == before:
+                    # (this run's own marker, of an earlier try)
+                    before = own[2]
+                self._markers[sub] = (tmp_fname, _marker_time(tmp_fname), before)
+        elif _make_marker(tmp_fname):
+            self._markers[sub] = (tmp_fname, _marker_time(tmp_fname), None)
 
         # the master takes over the last unfinished volume, unless its job runs (it would
         # write the same files at the same time; a pending job of it was cancelled)
@@ -1492,17 +1554,32 @@ class _Loop:
     def _rows(self, sub):
         """the image list's rows (tiles) of a volume"""
         info = self.info
-        tab = info.tab
         n, ncam, st, c, z = sub
-        mask = (
-            (tab["ch"] == info.ch[c])
-            & (tab["camera"] == info.cam[ncam])
-            & (tab["fullIter"] == info.full_iter[n])
-            & (tab["stack"] == info.stackn[st])
-        )
-        if _mtrue(info.zlayer_stitch):
-            mask &= tab["z"] == info.nz[z]
-        return tab[np.asarray(mask, dtype=bool)]
+        key = (info.ch[c], info.cam[ncam], info.full_iter[n], info.stackn[st])
+        return self._tiles(*key, *((info.nz[z],) if _mtrue(info.zlayer_stitch) else ()))
+
+    def _tiles(self, *key):
+        """the image list's rows of a channel, camera, fullIter and stack (and z layer), in the
+        list's order: from an index of the list, which is read once a round, or again when its
+        columns were replaced (a comparison with the whole list for every volume grows with the
+        square of their number)"""
+        tab = self.info.tab
+        names = ("ch", "camera", "fullIter", "stack", "z")
+        cols = tuple(tab[c] for c in names[: len(key)])
+        # (the columns are kept with the index: an id alone may come again)
+        if len(self._index_of) < len(cols) or any(
+            a is not b for a, b in zip(cols, self._index_of, strict=False)
+        ):
+            self._index, self._index_of = {}, cols
+        with_z = len(key) == len(names)
+        index = self._index.get(with_z)
+        if index is None:
+            index = self._index[with_z] = {}
+            for i, k in enumerate(zip(*(c.tolist() for c in cols), strict=True)):
+                # (NaN equals nothing)
+                if all(v == v for v in k):
+                    index.setdefault(k, []).append(i)
+        return tab[np.asarray(index.get(key, ()), dtype=np.intp)]
 
     def _name_parts(self, sub, cur):
         """a volume's laser, msec and fpga times and z-layer part of its names"""

@@ -1018,6 +1018,92 @@ def test_feather_frame_under_the_windows_rule(tmp_path, monkeypatch, single_map)
     assert got[True][2] == got[False][2]
 
 
+@pytest.mark.parametrize("way", ["link", "again"])
+def test_a_moved_folder_s_distance_maps_are_missed_before_the_blending(tmp_path, monkeypatch, way):
+    """(parity row ST6) the stitch information has the full paths of the primary's distance
+    maps: once the folder was moved, a feather stitch with it is refused before its block
+    information and result are made, with what to do (MATLAB, and the port before: every
+    blending task fails, with its retries); both ways out give the right volume"""
+    if way == "link" and os.name == "nt":
+        pytest.skip("A link to a folder needs a privilege on Windows.")
+    sc = _grid()
+    old, new = str(tmp_path / "old"), str(tmp_path / "new")
+    os.makedirs(old)
+    fa, ca, ta = _write(sc, old, "A")
+    kw = {"blend_method": "feather", "batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    _stitch(old, fa, ca, ta, **kw)
+    os.rename(old, new)
+    (fa, ca, ta), (fb, cb, tb) = _write(sc, new, "A"), _write(sc, new, "B")
+    si = f"{new}/matlab_stitch/stitchInfo/{NAME}.mat"
+    second = {"is_primary_ch": False, "stitch_info_fullpath": si}
+    name_b = NAME.replace("CamA", "CamB")
+    before = sorted(os.listdir(f"{new}/matlab_stitch/stitchInfo"))
+    from petakit5d.stitch import block as SB
+
+    with monkeypatch.context() as m:
+        m.setattr(SB, "process_stitch_block", lambda *a, **k: pytest.fail("A task was started."))
+        with pytest.raises(V.StitchVolumeError) as e:
+            _stitch(new, fb, cb, tb, **kw, **second)
+    assert e.value.identifier == "petakit5d:stitch:distanceMapsMissing"
+    text = str(e.value)
+    assert text.startswith("1 of the 1 distance maps of the primary channel")
+    assert slash_path(old) in text and si in text and "moved or renamed" in text
+    assert "make a link" in text and "stitch the primary channel again" in text
+    assert not any(f.startswith(name_b) for f in os.listdir(f"{new}/matlab_stitch"))
+    assert sorted(os.listdir(f"{new}/matlab_stitch/stitchInfo")) == before
+    # a method without distance maps doesn't need them
+    _stitch(new, fb, cb, tb, **{**kw, "blend_method": "none"}, **second)
+    np.testing.assert_array_equal(_result(new, name_b)[:32, :100, :120], _gt(sc, "B"))
+    shutil.rmtree(f"{new}/matlab_stitch/{name_b}.zarr")
+
+    if way == "link":
+        os.symlink(new, old)
+    else:
+        shutil.rmtree(f"{new}/matlab_stitch/{NAME}.zarr")
+        _stitch(new, fa, ca, ta, **kw)
+    _stitch(new, fb, cb, tb, **kw, **second)
+    np.testing.assert_array_equal(_result(new, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+def test_a_volume_with_distance_maps_of_its_own_does_not_need_the_primary_s(tmp_path):
+    # (a tile of another size: its maps and block information are made for it)
+    sc = _grid(BlendMethod="feather")
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    _stitch(root, fa, ca, ta, blend_method="feather")
+    shutil.rmtree(f"{root}/matlab_stitch/imdist")
+    sc.short_tile = 1
+    fb, cb, tb = _write(sc, root, "B")
+    si = f"{root}/matlab_stitch/stitchInfo/{NAME}.mat"
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")
+        _stitch(root, fb, cb, tb, is_primary_ch=False, stitch_info_fullpath=si,
+                blend_method="feather")  # fmt: skip
+    out = _result(root, NAME.replace("CamA", "CamB"))
+    np.testing.assert_array_equal(out[:28, :100, :120], _gt(sc, "B")[:28])
+
+
+def test_stitch_information_without_distance_maps_is_not_refused(tmp_path):
+    """a stitch information file without the variable imdistFullpaths: a feather stitch with it
+    whose batches have one tile each needs no map and is made, as before the check (row ST6)"""
+    from petakit5d.io import read_mat, write_mat
+
+    sc = Scene((32, 64, 128), [(0, 0, 0), (0, 0, 64)], (32, 64, 64), {})
+    root = str(tmp_path)
+    kw = {"blend_method": "feather", "batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    _stitch(root, *_write(sc, root, "A"), **kw)
+    si = f"{root}/matlab_stitch/stitchInfo/{NAME}.mat"
+    info = read_mat(si)
+    del info["imdistFullpaths"], info["imdistFileIdx"]
+    write_mat(si, info)
+    assert not V._mat_has(si, "imdistFullpaths") and V._mat_has(si, "xyz_orig")
+    with warnings.catch_warnings():
+        warnings.simplefilter("ignore")  # (a variable the file lacks, as MATLAB's load warns)
+        _stitch(root, *_write(sc, root, "B"), is_primary_ch=False, stitch_info_fullpath=si, **kw)
+    out = _result(root, NAME.replace("CamA", "CamB"))
+    np.testing.assert_array_equal(out[:32, :64, :128], _gt(sc, "B"))
+
+
 def test_secondary_with_a_short_tile_gets_its_own_block_info(tmp_path):
     sc = _grid(BlendMethod="feather")
     sc.short_tile = 1
