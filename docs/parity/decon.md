@@ -774,7 +774,7 @@ one, and the wrapper warns (DC6). No file mixes the two: the temporary result an
 call belong to its settings, also when it names the `uuid` of an earlier call (J7), and a retry of
 the same call makes the same batches.
 
-## Files that wait for a mask that never comes (DC7; bug fix, proposed)
+## Files that wait for a mask that never comes (DC7; bug fix)
 
 With `edge_erosion` above 0 and `erode_by_ftp`, the first time point's file of each dataset saves
 the mask of its edges, and the dataset's other files wait for it.
@@ -797,7 +797,7 @@ own job is still queued or runs. A first file that another process or call makes
 this run has tries left for it, and for the 120 s after that; MATLAB waits for it without an end.
 Locally, a file whose tries are used up is not run again while others still wait.
 
-A raw file that is not there (also without a mask; proposed): MATLAB counts it as done at the first
+A raw file that is not there (also without a mask): MATLAB counts it as done at the first
 look that misses it, and says nothing, so a look that fails for a moment loses the file's result.
 The port counts it as done at once only if its result is there. Otherwise it is given up once it has
 been away for 120 s and no job of it is left, with one warning per dataset that names such files.
@@ -806,7 +806,7 @@ Tests, in `tests/decon/test_dataset.py`: each of the ways above in cluster mode,
 refusal and the tiff result in local mode; a mask seen 60 s late, a mask that goes while a waiting
 file's own job runs, a first file missed by one look, and an earlier try's late result.
 
-## A finished first time point without its mask (DC9; bug fix, proposed)
+## A finished first time point without its mask (DC9; bug fix)
 
 **What MATLAB does.** With `edge_erosion` above 0 and `erode_by_ftp`, a first time point's file that
 has its result but not its mask (an earlier call without erosion, or a mask that was removed) loses
@@ -829,7 +829,7 @@ each first result for which it makes only the mask. To have it made again, remov
 Tests: `tests/decon/test_dataset.py` (tiff and zarr, local and with jobs, the job failing, the raw
 file going) and `tests/decon/test_direct_gpu.py` (real job commands, direct GPU jobs on and off).
 
-## An older mask of the first time point (DC8; bug fix, proposed)
+## An older mask of the first time point (DC8; bug fix)
 
 **What MATLAB does.** The files that need the first time point's mask start once a mask is there.
 After a run that was stopped and started again with another `edge_erosion`, that is the older one:
@@ -914,7 +914,7 @@ again on it without naming the method deconvolves the files left with OMW and 2 
 new generated PSF, `psfgen/<psf>_omw.tif`), so the result folder mixes the two methods, and its
 `parameters.json` then names OMW. Name the method (and the iterations) the run started with to
 resume it. A call that keeps results in a folder whose last call had other settings warns once
-(DC6, proposed; `petakit5d:decon:resumedWithOtherSettings`): it names the folder, how many results
+(DC6; `petakit5d:decon:resumedWithOtherSettings`): it names the folder, how many results
 it keeps, and each setting that differs with its old and new value. It compares the settings that
 the results depend on in the folder's `parameters.json` (the method, the iterations, the PSFs, the
 background, the steps and pixel size, the erosion and masks, the output class, scale, offset and

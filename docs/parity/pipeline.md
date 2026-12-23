@@ -133,7 +133,7 @@ in `tests/pipeline/test_automatic.py`
 `test_streaming_a_raw_tile_that_stat_shows_old_waits` and
 `test_streaming_takes_processed_tiles_at_once`.
 
-## A deskewed tile that is gone before its stitching (PL3; bug fix, proposed)
+## A deskewed tile that is gone before its stitching (PL3; bug fix)
 
 Without jobs (`parse_cluster=False`) the pipeline stitches a file's volume once its deskewed tile
 is there.
@@ -153,7 +153,7 @@ this warning. In every case the end of the run names the results not made ("The 
 Test: `test_local_run_ends_when_a_deskewed_tile_is_removed` in `tests/pipeline/test_automatic.py`,
 also with tiles that are there again after 60 s.
 
-**A raw file that is not there** (with and without jobs; proposed). MATLAB counts it as done at the
+**A raw file that is not there** (with and without jobs). MATLAB counts it as done at the
 first look that misses it, and says nothing. The port does so at once only if its results are there
 (the stitched one, or the deskewed one where nothing is stitched). Otherwise the file is given up
 once it has been away for 120 s and no job of it is left, with one warning per data folder that

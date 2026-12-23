@@ -103,7 +103,7 @@ makes them, and the port with it: the correction refuses modes other than `'vali
 the others cropped against the offsets), and a nonzero `padValue` for large zarr
 files, which are cropped in batches and padded with 0.
 
-## Cropping a folder that doesn't exist (`tools.crop`, CR1; proposed)
+## Cropping a folder that doesn't exist (`tools.crop`, CR1)
 
 `XR_crop_dataset` makes each result folder first, which makes a data folder that isn't there (a
 mistyped path, say) too, saves `parameters.mat` in it and then fails on the empty file list with
@@ -230,7 +230,7 @@ gives the same warning, skips the dataset and converts the others. A MATLAB bug.
 and `timepoints.txt` lists `Folder Names: <a>/,<b>/,/`. The port gives the folders as they are;
 the case `conv.two_folders` masks the `,/` and is otherwise equal.
 
-**I7** (proposed). With a box, the files of a dataset may differ in size. For TIFF files that
+**I7**. With a box, the files of a dataset may differ in size. For TIFF files that
 differ in height or width, `convert_to_ims` of 1.2.0 to 1.4.0 reads the files that differ from the
 first one wrong and reports success, and so did the port until 1.0.0rc3. The port now converts such
 a dataset through the writer's cluster steps (`cluster_plan`, one `cluster_task` after another,

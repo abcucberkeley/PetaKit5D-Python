@@ -271,7 +271,7 @@ with that file.
 A primary whose result is there but whose stitch information file was deleted is not stitched
 again, so nothing makes the file. MATLAB's secondary waits for it for ever; the port's waits
 until the file has been away for 120 s (shared storage can show it late) and is then given up, with a
-message that names the file and the result (amendment, proposed). A job of the secondary's own that
+message that names the file and the result (amendment of 2026-12-23). A job of the secondary's own that
 is still queued or runs is waited for first. Delete the primary's result too, so that it is
 stitched again and writes the file.
 
@@ -344,7 +344,7 @@ Tests, in `tests/stitch/test_dataset.py`:
 - `test_online_stitch_names_each_stack_s_stitch_info_by_its_tile_count` (two stacks of 4 and 3
   tiles).
 
-## Tile matches that contradict each other (ST5; proposed)
+## Tile matches that contradict each other (ST5)
 
 **What MATLAB does.** `stitch_shift_assignment` fits the tiles' positions to the measured shifts of
 all pairs at or above `xcorrThresh`, and never looks at how well they fit together. One wrong
@@ -388,7 +388,7 @@ grids, 1,000 random graphs whose parts stay connected, the shifts and solver inp
 methods with and without the check, a series with one wrong pair (one warning, the same files), and
 the warning at the end of a cluster run.
 
-## A moved folder's distance maps (ST6; proposed)
+## A moved folder's distance maps (ST6)
 
 With `blend_method='feather'`, a volume that reuses a primary's registration blends with the
 primary's distance maps, whose absolute paths are in the primary's stitch information file
@@ -424,7 +424,7 @@ Tests, in `tests/stitch/test_volume.py`:
 - `test_a_feather_stitch_needs_a_primary_stitched_with_feather` and
   `test_a_feather_stitch_of_one_tile_needs_no_distance_maps`.
 
-## The marker of a stitch that is refused, stopped or given up (ST7; proposed)
+## The marker of a stitch that is refused, stopped or given up (ST7)
 
 In local mode a run makes the marker `<result name>.tmp` before it stitches a volume; another run
 that finds one younger than `unit_wait_time` minutes per tile waits for the volume's result. (In
