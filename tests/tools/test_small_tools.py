@@ -282,6 +282,7 @@ def test_framework_gets_the_wrappers_settings(tmp_path, fake_rsync, spy):
     src = tmp_path / "src"
     make_files(src, ["a.txt"])
     cfg = str(tmp_path / "cfg.json")
+    Path(cfg).write_text('{"maxJobNum": 5000, "BashLaunchStr": "module load rsync"}')
     rsync.parallel_rsync(
         str(src),
         str(tmp_path / "d"),
@@ -297,7 +298,8 @@ def test_framework_gets_the_wrappers_settings(tmp_path, fake_rsync, spy):
     assert c["slurm_param"] == "-p compute --nice=5"
     assert c["cpus_per_task"] == 2 and c["max_job_num"] == 7
     assert c["master_compute"] is True and c["parse_cluster"] is True
-    assert c["config_file"] == cfg
+    # (the file's values are applied: its maxJobNum doesn't raise the number of jobs)
+    assert not c.get("config_file") and c["bash_launch_str"] == "module load rsync"
     assert re.fullmatch(rf"{tmp_path}/d/src//tmp/[0-9a-f-]+/", c["tmp_dir"])
     assert not os.path.exists(c["tmp_dir"]), "The call's temporary folder was not removed."
     rsync.parallel_rsync(str(src), str(tmp_path / "e"))
@@ -686,11 +688,15 @@ def test_the_environment_s_config_file_is_for_calls_without_options(tmp_path, fa
     # (the framework saw the --nice that the wrapper always adds, and took the options as given)
     make_files(tmp_path / "src", ["a.txt"])
     env = tmp_path / "env.json"
-    env.write_text("{}")
     monkeypatch.setenv(config.CONFIG_FILE_VARIABLE, str(env))
-    for n, kw in enumerate(({}, {"slurm_param": "-p own"}, {"config_file": "own.json"})):
+    env.write_text('{"SlurmParam": "-p env", "maxJobNum": 5000}')
+    own = tmp_path / "own.json"
+    own.write_text('{"SlurmParam": "-p file", "maxJobNum": 5}')
+    for n, kw in enumerate(({}, {"slurm_param": "-p own"}, {"config_file": str(own)})):
         rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / f"d{n}"), **kw)
-    assert [c["config_file"] for c in spy] == [str(env), "", "own.json"]
+    got = [(c["slurm_param"], c["max_job_num"]) for c in spy]
+    # (CP2) at most 32 at once, whatever a file allows
+    assert got == [("-p env", 32), ("-p own --nice=0", 32), ("-p file", 5)]
 
 
 @needs_bash

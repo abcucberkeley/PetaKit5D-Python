@@ -122,8 +122,8 @@ can't be looked at, goes through the one rsync too.
 
 **CP2.** `numStream` is empty by default: at most 32 jobs at once. With MATLAB's `Inf` every job is
 submitted at once (1,000 files: 500 jobs; 100,000: 10,000), which fills the queue for everybody, while the
-copies share one file server. A number given wins, `Inf` too; `maxJobNum` of the config file wins over
-both, as in MATLAB.
+copies share one file server. A number given wins, `Inf` too; `maxJobNum` of the config file (or the
+environment's) lowers it, but doesn't raise it (MATLAB: it wins over both).
 
 ## Cropping a folder that doesn't exist (`tools.crop`, CR1)
 

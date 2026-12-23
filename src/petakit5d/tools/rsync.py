@@ -32,6 +32,7 @@ import time
 import warnings
 from collections import deque
 from collections.abc import Sequence
+from typing import Any
 
 from petakit5d.params import Param, register
 
@@ -300,7 +301,7 @@ def parallel_rsync(
     from petakit5d.core.text import sprintf
     from petakit5d.jobs.config import default_config_file
     from petakit5d.jobs.files import batch_file_exist
-    from petakit5d.jobs.framework import run_tasks
+    from petakit5d.jobs.framework import apply_config, run_tasks
     from petakit5d.jobs.slurm import Slurm
 
     num_stream = DEFAULT_STREAMS if num_stream is None or np.size(num_stream) == 0 else num_stream
@@ -377,20 +378,27 @@ def parallel_rsync(
         # each batch is checked by its last file, which the batch copies last: the framework
         # counts a batch as done once its checked file exists
         last = [min((i + 1) * batch_size, n_files) - 1 for i in range(num_batch)]
+        call: dict[str, Any] = {
+            "tmp_dir": tmp_dir,
+            "language": "bash",
+            "slurm_param": slurm_param,
+            "cpus_per_task": cpus_per_task,
+            "max_job_num": num_stream,
+            "max_trial_num": 1,  # (what is missing then is the next round's)
+            "master_compute": master_compute,
+            "parse_cluster": parse_cluster,
+        }
+        if config_file:
+            # (its maxJobNum lowers the number of jobs at once, but doesn't raise it; a blank
+            # SlurmParam: without any run_tasks takes the environment's file)
+            call = apply_config(call, config_file)
+            call["max_job_num"] = min(num_stream, call["max_job_num"])
+            call["slurm_param"] = call["slurm_param"] or " "
         run_tasks(
             [inputs[i] for i in last],
             [outputs[i] for i in last],
             commands,
-            tmp_dir=tmp_dir,
-            language="bash",
-            slurm_param=slurm_param,
-            cpus_per_task=cpus_per_task,
-            max_job_num=num_stream,
-            max_trial_num=1,  # (what is missing then is the next round's)
-            master_compute=master_compute,
-            parse_cluster=parse_cluster,
-            mcc_mode=mcc_mode,
-            config_file=config_file,
+            **{**call, "mcc_mode": mcc_mode},
         )
 
     # final check with one rsync of the whole folder
