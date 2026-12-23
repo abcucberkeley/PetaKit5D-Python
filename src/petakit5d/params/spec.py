@@ -898,7 +898,10 @@ class ParamSpec(_Record):
 
     def outcome(self, value: Any) -> tuple[bool, str | None]:
         """(taken, identifier): whether the check takes ``value``; the identifier of MATLAB's
-        error where its check raises one of its own for it, else None"""
+        error where its check raises one of its own for it, else None. ``[]`` is the port's
+        default where that decides by itself (None, declared with ``differs``)"""
+        if self.default is None and self.differs and _is_empty(value):
+            return True, None
         if self.condition is not None:
             return self.condition.outcome(value)
         if self.alternatives is None:
@@ -978,6 +981,12 @@ def _kind_of(d: Param, where: str) -> Any:
         return get_kind(d.convert)
     except ValueError as err:
         raise RegistryError(f"{where}: {d.matlab}: {err}") from None
+
+
+def _is_empty(value: Any) -> bool:
+    import numpy as np
+
+    return value is None or (not isinstance(value, str) and np.size(value) == 0)
 
 
 def _passes(p: ParamSpec, value: Any) -> bool:

@@ -192,7 +192,9 @@ MATLAB does.
   direction (`parse_setting_file`). `dz`: no voxel, as the tiles are deskewed and rotated.
 
 How to find out whether an old result has this fault: [guide/stitching.md](../guide/stitching.md),
-"Stitching in the microscope pipeline".
+"Stitching in the microscope pipeline". A run that finds volumes placed with another voxel size
+(`xp`, `yp`, `zp` of the first stitch information file) warns (`petakit5d:stitch:otherVoxelSize`): it
+keeps them, and with 'primaryFirst' its new volumes take their places of the tiles.
 
 Not passed on, because it would be wrong: `objective_scan` (the deskewed and rotated tiles are in stage
 coordinates; the stitching's option of that name is for tiles that are not) and `input_bbox` (the
@@ -202,3 +204,46 @@ Tests, in `tests/pipeline/test_automatic.py`:
 `test_the_stitching_gets_the_pixel_size_the_z_step_and_the_angle` (0.0855, 0.108 and 0.216 um, against
 a call of `stitch_dataset`), `test_every_stitching_gets_the_deskews_values` and
 `test_the_stitching_gets_the_axis_order_of_the_deskewed_tiles`.
+
+## The format of the raw files (PL5)
+
+**What MATLAB does.** `zarrFile` is false unless it is given. On a folder of zarr files the decon prints
+two warnings, then "All output files (0 / 0) are finished!", and returns, as does the pipeline; the
+deskew ends with "Index exceeds the number of array elements", the stitching with "The tiles do not
+exist!". The same happens with tiffs and `zarrFile` true, and with channel patterns that match no file.
+
+**What the port does.** `zarr_file` is None by default (`[]` in the MATLAB-name layer):
+- Only zarr files match the channel patterns: they are taken, with one line. Otherwise tiff, as in
+  MATLAB; one line if zarr files match too.
+- `stitch_dataset` with `processed_dir_str` goes by the processed tiles, or by the raw ones while none
+  is there.
+- An explicit true or false always wins. If only the other format is there, the error says so.
+- No folder has a file to work on: an error (`petakit5d:pipeline:noInputFiles`), before any folder is
+  made or, with `overwrite`, removed. One folder among several: a warning, and the others are done.
+  The pipeline and the decon end as MATLAB's, with its warnings, where results of an earlier run are
+  there (a finished run again, its raw files moved away) and `overwrite` doesn't ask for them anew.
+- With `streaming` the files may come later: no error, and the format is that of the first files seen.
+  Tiffs that come after zarr files are taken from then on.
+
+The results' format is `save_zarr`'s, whatever the input's.
+
+Tests: `test_the_format_of_the_raw_files_is_found`, `test_both_formats_are_there`,
+`test_no_file_to_work_on` and `test_streaming_takes_the_format_that_comes` in
+`tests/pipeline/test_automatic.py`, `test_zarr_files_are_found_without_zarr_file` in
+`tests/decon/test_dataset.py`, `test_the_format_of_the_tiles_is_found` in `tests/stitch/test_dataset.py`.
+
+## A setting file that contradicts the call (PL6)
+
+A wrong `dz` or a missed flip gives a wrong volume without a message. The microscope's setting file
+beside a stage scan holds the stage interval. The port reads the one of each folder's first file and
+warns when the interval is more than 1 % off `dz`, or when its sign isn't `flip_zstack`'s (a negative
+interval is a flipped stack, the rule of `parse_setting_file`). It changes nothing. It isn't done for
+`objective_scan` and `z_stage_scan`, and `stitch_dataset` doesn't do it: `dz` moves no tile that is
+deskewed and rotated.
+
+Test: `test_a_setting_file_that_contradicts_the_call`.
+
+## The job options of the pipeline's stitching (PL7)
+
+`master_compute` and `job_log_dir` reach the jobs of the pipeline's stitching, as they reach its deskew
+jobs. Test: `test_the_stitching_gets_the_job_options`.

@@ -29,6 +29,10 @@ the functions that are not ported, each with its reason. Names: the `XR_` prefix
 `Frame` functions are `*_file`, wrappers `*_dataset`, and parameters are MATLAB's names in
 snake_case (`xyPixelSize` is `xy_pixel_size`, `DSRDirName` is `dsr_dir_name`).
 
+Without `zarrFile` (`zarr_file`) the dataset functions take the raw files' format that is there, and a
+call without any file to work on raises an error instead of returning as if done
+([parity/pipeline.md](parity/pipeline.md), PL5). `false` and `true` mean what they do in MATLAB.
+
 A MATLAB call carries over as it is through the MATLAB-name layer:
 
 ```python

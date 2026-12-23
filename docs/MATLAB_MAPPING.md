@@ -1838,7 +1838,7 @@ Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isnumeric` | Chunk size (z, y, x) of zarr results. |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Deconvolve the files as large files. |
 | `largeMethod` | `large_method` | par |  | `'inmemory'` | `'inmemory'` | `@ischar` | Large-file method: 'inmemory' or 'inplace'. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr ([]: the format that is there). (default differs from MATLAB: the format that is there (parity row PL5)) |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr. |
 | `dampFactor` | `damp_factor` | par |  | `1` | `1` | `@isnumeric` | Damp factor of the results. |
 | `scaleFactor` | `scale_factor` | par |  | `[]` | `None` | `@isnumeric` | Scale factor, or one per channel ([]: 1). |
@@ -1896,7 +1896,7 @@ Deskew and/or rotate the files of the datasets ``data_paths`` that match a chann
 | `save3DStack` | `save_3d_stack` | par |  | `true` | `True` | `@islogical` | Save the volumes (else empty result files). |
 | `saveMIP` | `save_mip` | par |  | `true` | `True` | `@islogical` | Save the MIPs of the results. |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Large zarr files: deskew and rotate in blocks. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr ([]: the format that is there). (default differs from MATLAB: the format that is there (parity row PL5)) |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr. |
 | `batchSize` | `batch_size` | par | size_yxz | `[1024,1024,1024]` | `(1024, 1024, 1024)` | `@isvector` | Batch size (z, y, x) of large files. |
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isvector` | Chunk size (z, y, x) of zarr results. |
@@ -2494,7 +2494,7 @@ Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the 
 | `dataOrder` | `data_order` | par | data_order | `'y,x,z'` | `'z,y,x'` | `@ischar` | Axes of the tile arrays ('z,y,x'). |
 | `objectiveScan` | `objective_scan` | par |  | `false` | `False` | `@islogical` | Objective scan (DS space). |
 | `IOScan` | `io_scan` | par |  | `false` | `False` | `@islogical` | Inverted objective scan (stage coordinates, DSR space). |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | Tiles are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | Tiles are zarr ([]: the format that is there). (default differs from MATLAB: the format that is there (parity row PL5)) |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Large tiles (registration and maps on MIP slabs). |
 | `poolSize` | `pool_size` | par | size_yxz | `[]` | `None` | `@isnumeric` | Pooling of the MIP slabs (z, y, x) for large files. |
 | `batchSize` | `batch_size` | par | size_yxz | `[512,512,512]` | `(512, 512, 512)` | `@isnumeric` | Batch size (z, y, x) of the blending tasks. |
@@ -2557,7 +2557,7 @@ Deskew/rotate and stitch the datasets' files (XR_microscopeAutomaticProcessing):
 | `zStageScan` | `z_stage_scan` | par |  | `false` | `False` | `@islogical` | Z stage scan. |
 | `save16bit` | `save_16bit` | par | same | `[true,true]` | `(True, True)` | `@(x) (numel(x) == 1 \|\| numel(x) == 2) && islogical(x)` | uint16 results of deskew/rotation and of stitching. |
 | `dzFromEncoder` | `dz_from_encoder` | par |  | `false` | `False` | `@islogical` | Estimate dz from the encoder positions. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr ([]: the format that is there). (default differs from MATLAB: the format that is there (parity row PL5)) |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr. |
 | `save3DStack` | `save_3d_stack` | par |  | `true` | `True` | `@islogical` | Save the DS and DSR volumes. |
 | `deskew` | `deskew` | par |  | `true` | `True` | `@islogical` | Deskew the files. |

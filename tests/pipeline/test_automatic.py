@@ -30,6 +30,7 @@ import re
 import shutil
 import struct
 import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 from unittest import mock
@@ -38,7 +39,7 @@ import numpy as np
 import pytest
 
 from petakit5d.core.paths import slash_path
-from petakit5d.io import read_tiff, read_zarr
+from petakit5d.io import read_tiff, read_zarr, write_zarr
 from petakit5d.jobs import files as jfiles
 from petakit5d.jobs import single
 from petakit5d.pipeline import automatic as A
@@ -164,11 +165,25 @@ def matlabs_dz_recorded():
         yield
 
 
+def matlabs_tiles_of_processed(data_path, processed_dir_str, ext):
+    """MATLAB's names of a list's tiles where the processed ones are ``ext`` and the raw ones
+    aren't: the processed ones that are there at the start, in local mode the first tile only
+    (parity row ST8; the port's stitched volume with all the tiles is checked by
+    test_tiles_of_the_other_format_are_all_stitched)"""
+    from petakit5d.core.paths import matlab_dir
+
+    return [e.name for e in matlab_dir(f"{data_path}{processed_dir_str}/*{ext}")], []
+
+
 def p_pipeline(sub, d, args):
     from petakit5d import matlab
+    from petakit5d.stitch import imagelist as IL
 
     paths = [d + s for s in (sub if isinstance(sub, list) else [sub])]
-    with matlabs_dz_recorded():
+    with (
+        matlabs_dz_recorded(),
+        mock.patch.object(IL, "_tiles_of_processed", matlabs_tiles_of_processed),
+    ):
         matlab.XR_microscopeAutomaticProcessing(paths, *[_expand(a, d) for a in args])
     return []
 
@@ -1033,15 +1048,15 @@ def tiles_at(root: Path, px: float, dz: float, flipped=(), dy: int = 20) -> tupl
     return dp(data), csv
 
 
-def stitch_directly(data: str, csv: str, **kw) -> np.ndarray:
-    """the pipeline's stitching of the deskewed tiles, called by itself"""
+def stitch_directly(data: str, csv: str, it: int = 0, **kw) -> np.ndarray:
+    """the pipeline's stitching of the deskewed tiles, called by itself; time point ``it``"""
     from petakit5d.stitch import stitch_dataset
 
     stitch_dataset(data, csv, result_dir_name="direct", processed_dir_str="DSR", dsr=True,
                    channel_patterns=("CamA_ch0",), reverse=True, resample_type="isotropic",
                    axis_order="-x,y,z", blend_method="none", xcorr_shift=False, edge_artifacts=2,
                    parse_cluster=False, **kw)  # fmt: skip
-    return read_zarr(stitched(data, folder="direct"))
+    return read_zarr(stitched(data, it, folder="direct"))
 
 
 @pytest.mark.parametrize("dz, angle", [(0.5, 32.45), (0.3, 31.5)])
@@ -1127,6 +1142,271 @@ def test_the_stitching_gets_the_axis_order_of_the_deskewed_tiles(tmp_path, order
             output_axis_order=o, resample_factor=(1, 1, 1.5), dsr_combined=combined)  # fmt: skip
         out[o] = read_zarr(stitched(data))
     same(out[order], out["zyx"].transpose(["zyx".index(c) for c in order]))
+
+
+def as_zarr(data: str) -> None:
+    """a folder's raw tiffs as zarr"""
+    for fn in list(Path(data).glob("*.tif")):
+        write_zarr(read_tiff(str(fn)), str(fn.with_suffix(".zarr")))
+        fn.unlink()
+
+
+@pytest.mark.parametrize("raw, save_zarr", [("tif", True), ("zarr", False), ("zarr", True)])
+def test_tiles_of_the_other_format_are_all_stitched(tmp_path, raw, save_zarr):
+    """(parity row ST8) with deskewed tiles of another format than the raw files, MATLAB's
+    stitching starts with the first tile's result, finds no other tile and stitches that one alone;
+    here every combination of formats gives the volume of tiffs throughout"""
+    out = []
+    for k, (r, z) in enumerate([("tif", False), (raw, save_zarr)]):
+        data, csv = tiles_at(tmp_path / str(k), PX, DZ)
+        if r == "zarr":
+            as_zarr(data)
+        run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", save_zarr=z)
+        out.append(read_zarr(stitched(data)))
+    same(out[1], out[0])
+
+
+@POSIX
+@pytest.mark.parametrize("raw, save_zarr", [("tif", True), ("zarr", False)])
+def test_streaming_finds_raw_tiles_of_the_other_format(tmp_path, monkeypatch, raw, save_zarr):
+    """(parity row ST8) the stitching's streaming waits for the raw and the deskewed tiles, each in
+    its own format (MATLAB looks for the raw ones in the deskewed ones' format, until its limit)"""
+    from petakit5d.stitch import dataset as SD
+    from petakit5d.stitch import stitch_dataset
+
+    data, csv = tiles_at(tmp_path, PX, DZ)
+    if raw == "zarr":
+        as_zarr(data)
+    run(data, save_zarr=save_zarr, resample_factor=1)
+    monkeypatch.setattr(SD, "_wait", lambda *a: None)
+    stitch_dataset(data, csv, result_dir_name="direct", processed_dir_str="DSR", dsr=True,
+                   channel_patterns=("CamA_ch0",), axis_order="-x,y,z", blend_method="none",
+                   xcorr_shift=False, parse_cluster=False, streaming=True,
+                   zarr_file=save_zarr)  # fmt: skip
+    assert os.path.isdir(stitched(data, folder="direct"))
+
+
+@pytest.mark.parametrize("raw", ["tif", "zarr"])
+def test_the_format_of_the_raw_files_is_found(tmp_path, capsys, raw):
+    """(parity row PL5) without zarr_file the files that are there are taken; the results keep
+    save_zarr's format; an explicit value wins, and its error names the other format"""
+    from petakit5d.pipeline import MatlabError
+
+    data, csv = tiles_at(tmp_path, PX, DZ)
+    if raw == "zarr":
+        as_zarr(data)
+    given = raw != "zarr"
+    with pytest.raises(MatlabError, match=rf"2 \.{raw} that match.*zarr_file={not given} takes"):
+        run(data, zarr_file=given)
+    assert not os.path.isdir(f"{data}DSR")
+    capsys.readouterr()
+    run(data)
+    assert capsys.readouterr().out.count("The input files are zarr") == (raw == "zarr")
+    assert len(list(Path(f"{data}DSR").glob("*.tif"))) == 2
+
+
+@pytest.mark.parametrize("n_zarr", [1, 2])
+@pytest.mark.parametrize("zarr_file, save_zarr", [(None, True), (True, False)])
+def test_a_half_converted_folder_is_stitched_with_all_tiles(tmp_path, zarr_file, save_zarr, n_zarr):
+    """(parity row ST8) raw files in both formats: the tiles whose raw file has not the deskewed
+    tiles' format aren't left out"""
+    right, csv = tiles_at(tmp_path / "right", PX, DZ)
+    run(right, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z")
+    data, csv = tiles_at(tmp_path / "data", PX, DZ)
+    tiffs = sorted(Path(data).glob("*.tif"))
+    for fn in tiffs if zarr_file else tiffs[:n_zarr]:
+        write_zarr(read_tiff(str(fn)), str(fn.with_suffix(".zarr")))
+    if zarr_file:
+        for fn in tiffs[n_zarr:]:
+            fn.unlink()
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", zarr_file=zarr_file,
+        save_zarr=save_zarr)  # fmt: skip
+    same(read_zarr(stitched(data)), read_zarr(stitched(right)))
+
+
+def test_volumes_without_a_deskewed_tile_are_left_out(tmp_path):
+    """(parity row ST8) stitch_dataset with raw tiffs and zarr tiles of the second time point only:
+    that one is stitched, as MATLAB does; a volume with some of its tiles waits for the others"""
+    data, csv = tiles_at(tmp_path / "data", PX, DZ)
+    first = sorted(Path(data).glob("*.tif"))
+    late = [fn.with_name(fn.name.replace("Iter_0000", "Iter_0001")) for fn in first]
+    for a, b in zip(first, late, strict=True):
+        shutil.copy(a, b)
+    lines = Path(csv).read_text().splitlines()
+    more = [x.replace("Iter_0000", "Iter_0001") for x in lines[1:]]
+    Path(csv).write_text("\n".join([*lines, *more]) + "\n")
+    run(data, save_zarr=True)
+    for fn in first:
+        shutil.rmtree(f"{data}DSR/{fn.stem}.zarr")
+    stitch_directly(data, csv, zarr_file=True, it=1)
+    assert not os.path.exists(stitched(data, folder="direct"))
+    shutil.rmtree(f"{data}direct")
+    shutil.rmtree(f"{data}DSR/{late[1].stem}.zarr")
+    with pytest.raises(FileNotFoundError):
+        stitch_directly(data, csv, zarr_file=True, max_trial_num=1, it=1)
+
+
+@pytest.mark.parametrize("stitch", [False, True])
+def test_a_finished_run_again_without_its_raw_files(tmp_path, stitch):
+    """(parity row PL5) the raw files were moved away since: MATLAB's warnings, no error, and
+    nothing is removed; with overwrite an error, before anything is removed"""
+    from petakit5d.pipeline import MatlabError
+
+    data, csv = tiles_at(tmp_path, PX, DZ)
+    kw = {"stitch": stitch, "image_list_fullpaths": [csv], "axis_order": "-x,y,z"}
+    run(data, **kw)
+    for fn in Path(data).glob("*.tif"):
+        fn.unlink()
+    with pytest.warns(UserWarning, match="No Tiff format"):
+        run(data, **kw)
+    with pytest.raises(MatlabError, match="There is no .tif or .zarr file"):
+        run(data, overwrite=True, **kw)
+    assert len(list(Path(f"{data}DSR").glob("*.tif"))) == 2
+    assert os.path.isdir(stitched(data)) is stitch
+
+
+def test_volumes_of_another_voxel_size_are_named(tmp_path):
+    """(parity row PL4) volumes that MATLAB's pipeline, or the port's before, placed with 0.108 um
+    are kept, and later ones would take their places: a warning says so"""
+    data, csv = tiles_at(tmp_path, 0.216, DZ)
+    kw = {"stitch": True, "image_list_fullpaths": [csv], "axis_order": "-x,y,z"}
+    run(data, **kw)
+    shutil.rmtree(stitched(data))
+    with pytest.warns(UserWarning, match="another voxel size.*0.108 x 0.108 x 0.108 and 0.216 x"):
+        run(data, xy_pixel_size=0.216, **kw)
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        run(data, xy_pixel_size=0.216, overwrite=(False, False, True), **kw)
+    assert not [w for w in rec if "another voxel size" in str(w.message)]
+
+
+def test_both_formats_are_there(tmp_path, capsys):
+    data, _ = tiles_at(tmp_path, PX, DZ)
+    first = min(Path(data).glob("*.tif"))
+    write_zarr(np.zeros((24, TILE_Y, 40), np.uint16), str(first.with_suffix(".zarr")))
+    run(data)
+    assert capsys.readouterr().out.count("Both .tif (2) and .zarr files (1) match") == 1
+    assert len(list(Path(f"{data}DSR").glob("*.tif"))) == 2
+
+
+def test_no_file_to_work_on(tmp_path):
+    """(parity row PL5) an error for the call, a warning for one folder among several"""
+    from petakit5d.pipeline import MatlabError
+
+    data, _ = tiles_at(tmp_path / "a", PX, DZ)
+    empty = tmp_path / "b"
+    empty.mkdir()
+    with pytest.raises(MatlabError, match="no such folder") as e:
+        run([dp(empty), dp(tmp_path / "c")])
+    assert "no .tif or .zarr" in str(e.value) and "\n" not in str(e.value)
+    assert e.value.identifier == "petakit5d:pipeline:noInputFiles"
+    with pytest.raises(MatlabError, match=r"'CamZ'.*2 \.tif that don't match"):
+        run(data, channel_patterns=("CamZ",))
+    with pytest.warns(UserWarning, match="1 of the 2 folders, which are left out"):
+        run([data, dp(empty)])
+    assert len(list(Path(f"{data}DSR").glob("*.tif"))) == 2
+
+
+def test_streaming_takes_the_format_that_comes(tmp_path, pauses, monkeypatch):
+    """(parity row PL5) with streaming no error while the folder is empty; the format is that of
+    the first files"""
+    raw, _ = tiles_at(tmp_path / "raw", PX, DZ)
+    as_zarr(raw)
+    data = tmp_path / "data"
+    data.mkdir()
+
+    def pause(t):
+        pauses.append(t)
+        if len(pauses) == 2:
+            for fn in Path(raw).glob("*.zarr"):
+                shutil.copytree(fn, data / fn.name)
+                os.utime(data / fn.name, (1e9, 1e9))
+
+    monkeypatch.setattr(A, "_pause", pause)
+    run(dp(data), streaming=True, max_wait_loop_num=4, max_modify_time=0)
+    assert len(list((data / "DSR").glob("*.tif"))) == 2
+
+
+def test_streaming_takes_tiffs_that_come_after_zarr_files(tmp_path, pauses, monkeypatch, capsys):
+    """(parity row PL5) zarr files that are there at the start (converted time points) don't keep
+    the tiffs of the acquisition out"""
+    hold, _ = tiles_at(tmp_path / "hold", PX, DZ)
+    data, _ = tiles_at(tmp_path / "data", PX, DZ)
+    as_zarr(data)
+    for fn in Path(data).glob("*.zarr"):
+        os.utime(fn, (1e9, 1e9))
+
+    def pause(t):
+        pauses.append(t)
+        if len(pauses) == 2:
+            for fn in Path(hold).glob("*.tif"):
+                new = Path(data) / fn.name.replace("Iter_0000", "Iter_0001")
+                shutil.copy(fn, new)
+                os.utime(new, (1e9, 1e9))
+
+    monkeypatch.setattr(A, "_pause", pause)
+    run(data, streaming=True, max_wait_loop_num=4, max_modify_time=0)
+    done = sorted(p.name[10:14] for p in Path(f"{data}DSR").glob("*.tif"))
+    assert done == ["0000", "0000", "0001", "0001"]
+    assert capsys.readouterr().out.count("Tiff files came") == 1
+
+
+def said_of_steps(record) -> list[str]:
+    return [str(w.message) for w in record if "contradicts the call" in str(w.message)]
+
+
+@pytest.mark.parametrize(
+    "step, kw, said",
+    [
+        (0.3, {}, None),
+        (0.301, {}, None),
+        (0.25, {}, "stage interval is 0.25 um, and dz is 0.3"),
+        (-0.3, {}, "interval is negative, and flip_zstack is False"),
+        (-0.3, {"flip_zstack": True}, None),
+        (0.3, {"flip_zstack": True}, "interval is positive, and flip_zstack is True"),
+        (-0.3, {"parse_setting_file": True}, None),
+        (-0.25, {"parse_setting_file": True}, "stage interval is 0.25 um"),
+        (0.25, {"objective_scan": True}, None),
+        (0.25, {"z_stage_scan": True}, None),
+        ("damaged", {}, None),
+        (None, {}, None),
+    ],
+)
+def test_a_setting_file_that_contradicts_the_call(tmp_path, step, kw, said):
+    """(parity row PL6) one warning per data path, by the pipeline and the deskew"""
+    from petakit5d.deskew_rotate import deskew_rotate_dataset
+
+    data, _ = tiles_at(tmp_path, PX, step if isinstance(step, float) else 1.0)
+    for fn in Path(data).glob("*_Settings.txt"):
+        if step is None:
+            fn.unlink()
+        elif step == "damaged":
+            fn.write_text("nothing")
+    calls = [lambda: run(data, dz=0.3, **kw)]
+    calls.append(lambda: deskew_rotate_dataset(data, dz=0.3, channel_patterns=("CamA_ch0",),
+                 parse_cluster=False, dsr_dir_name="DSR2/", **kw))  # fmt: skip
+    for call in calls:
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            call()
+        got = said_of_steps(rec)
+        assert len(got) == (said is not None)
+        assert said is None or (said in got[0] and "\n" not in got[0])
+
+
+def test_the_stitching_gets_the_job_options(tmp_path, monkeypatch):
+    """(parity row PL7) master_compute and job_log_dir reach the stitching, whose jobs MATLAB
+    makes with the defaults"""
+    data, csv = tiles_at(tmp_path, PX, DZ)
+    seen = []
+    real = A._State._stitch_string
+    monkeypatch.setattr(
+        A._State, "_stitch_string", lambda s, fd: seen.append(real(s, fd)) or seen[-1]
+    )
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", master_compute=False,
+        job_log_dir=dp(tmp_path / "my logs"))  # fmt: skip
+    kw = A.task_of(seen[0]).kwargs
+    assert kw["master_compute"] is False and kw["job_log_dir"] == dp(tmp_path / "my logs")
 
 
 def test_the_input_box_reaches_the_deskew_as_a_python_box(tmp_path, strings):

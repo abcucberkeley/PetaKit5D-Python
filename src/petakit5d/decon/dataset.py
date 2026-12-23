@@ -103,6 +103,7 @@ from petakit5d.decon.edges import EDGE_FILL_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.params import Param, register
+from petakit5d.pipeline.filenames import ZARR_FILE_DIFFERS
 
 __all__ = [
     "FRAME_FORMAT",
@@ -622,6 +623,19 @@ def _setting_text(v: Any) -> str:
     return json.dumps(v)
 
 
+def _files_are_zarr(
+    data_paths: Any, channel_patterns: Any, zarr_file: Any, result_dir: str, overwrite: Any
+) -> bool:
+    """whether the files are zarr (``pipeline.filenames.input_is_zarr``; parity row PL5): no
+    files at all are an error, unless results of an earlier call are there and kept"""
+    from petakit5d.pipeline.filenames import input_is_zarr, results_there
+
+    paths = _as_list(data_paths)
+    kept = not np.any(overwrite) and results_there([f"{p}/{result_dir}" for p in paths])
+    channels = [str(c) for c in _as_list(channel_patterns)]
+    return bool(input_is_zarr(paths, channels, zarr_file, needed=not kept))
+
+
 def _other_settings(
     before: Sequence[dict[str, Any] | None],
     paths: Sequence[str],
@@ -821,7 +835,13 @@ def _direct_resources(size, kw, block_mem, gpu: dict[str, Any]) -> tuple[float, 
     Param("blockSize", "@isnumeric", "Chunk size (z, y, x) of zarr results.", convert="size_yxz"),
     Param("largeFile", "@islogical", "Deconvolve the files as large files."),
     Param("largeMethod", "@ischar", "Large-file method: 'inmemory' or 'inplace'."),
-    Param("zarrFile", "@islogical", "The files are zarr."),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "The files are zarr ([]: the format that is there).",
+        matlab_default="false",
+        differs=ZARR_FILE_DIFFERS,
+    ),
     Param("saveZarr", "@islogical", "Save the results as zarr."),
     Param("dampFactor", "@isnumeric", "Damp factor of the results."),
     Param("scaleFactor", "@isnumeric", "Scale factor, or one per channel ([]: 1)."),
@@ -887,7 +907,7 @@ def decon_dataset(
     block_size=(256, 256, 256),
     large_file=False,
     large_method="inmemory",
-    zarr_file=False,
+    zarr_file=None,
     save_zarr=False,
     damp_factor=1,
     scale_factor=None,
@@ -914,6 +934,9 @@ def decon_dataset(
     (z, y, x)."""
     # (the method's default and its iterations, DC3: resolved before the parameters are recorded)
     rl_method, decon_iter = resolve_method(rl_method, decon_iter)
+    zarr_file = _files_are_zarr(
+        data_paths, channel_patterns, zarr_file, result_dir_name or "matlab_decon", overwrite
+    )
     values = dict(locals())
     from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import check_fft_padding
@@ -932,6 +955,7 @@ def decon_dataset(
     from petakit5d.params import matlab_results
     from petakit5d.params.values import to_plain
     from petakit5d.pipeline.filenames import parse_dataset_filenames
+    from petakit5d.pipeline.settings import warn_of_stage_step
 
     pr = {k: to_plain(v) for k, v in matlab_results(decon_dataset, values).items()}
     own = _own_settings(str(rl_method), bool(gpu_job), fft_padding, gpu_spectra, edge_fill)
@@ -995,6 +1019,7 @@ def decon_dataset(
             raw = paths[d] + parsed.fnames[first]
             ext = ".zarr" if save_zarr else ".tif"
             _remove_older_mask(there[d], before[d], pr, raw, decon_paths[d], ext)
+            warn_of_stage_step(raw, dz, flip_zstack, parse_setting_file)
         _save_parameters(decon_paths[d], pr, own)
 
     fnames = list(parsed.fnames)

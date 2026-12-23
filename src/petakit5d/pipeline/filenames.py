@@ -3,6 +3,7 @@
 =======================================  ===================================================
 ``parse_image_filenames``                parseImageFilenames (utils)
 ``parse_dataset_filenames``              XR_parseImageFilenames (the pipeline's file list)
+``input_is_zarr``                        the format of the raw files (not MATLAB's; row PL5)
 ``group_image_filenames_by_channels``    groupImageFilenamesByChannels
 ``matches_channel_pattern``              the channel pattern test (channel_regexp_pattern)
 ``matlab_regex``                         a MATLAB regular expression as a compiled ``re``
@@ -44,7 +45,7 @@ import time
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -58,12 +59,14 @@ __all__ = [
     "ImageFilenames",
     "MatlabError",
     "contains_text",
+    "input_is_zarr",
     "group_image_filenames_by_channels",
     "matches_channel_pattern",
     "matlab_regex",
     "parse_dataset_filenames",
     "parse_filename_fields",
     "parse_image_filenames",
+    "results_there",
 ]
 
 
@@ -638,6 +641,115 @@ def group_image_filenames_by_channels(
     if not rows:
         return np.zeros((0, 0), np.int64)
     return np.array(rows, np.int64) - 1
+
+
+# ---------------------------------------------------------------------------------------------
+# the format of a call's raw files (parity row PL5)
+# ---------------------------------------------------------------------------------------------
+
+ZARR_FILE_DIFFERS = "the format that is there (parity row PL5)"
+
+
+def _formats_there(
+    folder: str, channel_patterns: Sequence[str]
+) -> tuple[dict[str, int], dict[str, int]]:
+    """how many .tif and .zarr names of a folder match a channel pattern, and how many don't"""
+    base = folder if folder.endswith(("/", os.sep)) else folder + "/"
+    match, other = {}, {}
+    try:
+        there = os.listdir(base)
+    except OSError:
+        there = []
+    for ext in (".tif", ".zarr"):
+        # (as MATLAB's listing: the extension in lower case)
+        names = [base + x for x in there if x.endswith(ext)]
+        keep = [False] * len(names)
+        for p in channel_patterns:
+            keep = [a or b for a, b in zip(keep, matches_channel_pattern(names, p), strict=True)]
+        match[ext] = sum(keep)
+        other[ext] = len(names) - match[ext]
+    return match, other
+
+
+def results_there(folders: Sequence[str]) -> bool:
+    """whether one of the result folders holds a .tif or .zarr: a call whose raw files were moved
+    away since then ends as MATLAB's, with its warnings, instead of with an error (row PL5)"""
+    for f in folders:
+        try:
+            if any(x.endswith((".tif", ".zarr")) for x in os.listdir(f)):
+                return True
+        except OSError:
+            pass
+    return False
+
+
+def input_is_zarr(
+    folders: Sequence[str],
+    channel_patterns: Sequence[str],
+    zarr_file: Any = None,
+    *,
+    needed: bool = True,
+    left_out: bool = True,
+    said: bool = True,
+) -> bool | None:
+    """Whether a call's input files are zarr: ``zarr_file`` as given, or for None (MATLAB's
+    ``[]``) the format that is there: zarr where only zarr files match the channel patterns, else
+    tiff, with a line that says so when it is zarr or both are there (not MATLAB's, whose default
+    is tiff; parity row PL5).
+
+    needed: raise if no folder has a file to work on, with the folders, the patterns and what is
+    there; without it None is returned when zarr_file is None and nothing is there yet.
+    left_out: warn of the folders without a file among several. said: print the lines.
+    """
+    from petakit5d.jobs.files import name_some
+
+    folders = [os.fspath(f) for f in folders]
+    given = None if zarr_file is None or np.size(zarr_file) == 0 else bool(np.all(zarr_file))
+    if given is not None and not needed and not left_out:
+        return given
+    there = [_formats_there(f, channel_patterns) for f in folders]
+    n = {ext: sum(match[ext] for match, _ in there) for ext in (".tif", ".zarr")}
+    is_zarr = n[".tif"] == 0 and n[".zarr"] > 0 if given is None else given
+    ext, other = (".zarr", ".tif") if is_zarr else (".tif", ".zarr")
+    patterns = ", ".join(repr(str(p)) for p in channel_patterns)
+    if n[ext] == 0:
+        if not needed:
+            return given
+        found = []
+        for f, (match, rest) in zip(folders, there, strict=True):
+            what = [f"{match[e]} {e} that match" for e in (".tif", ".zarr") if match[e]]
+            what += [f"{rest[e]} {e} that don't match" for e in (".tif", ".zarr") if rest[e]]
+            if not what:
+                what = ["no .tif or .zarr" if os.path.isdir(f) else "no such folder"]
+            found.append(f"{f} ({', '.join(what)})")
+        kind = ext if given is not None else ".tif or .zarr"
+        hint = ""
+        if n[other]:
+            hint = (
+                f" zarr_file={given} was given: zarr_file={not given} takes the {other} files, and "
+                "without it the format that is there is taken."
+            )
+        raise MatlabError(
+            f"There is no {kind} file to work on: none matches channel_patterns ({patterns}) in "
+            f"{name_some(found)}.{hint}",
+            "petakit5d:pipeline:noInputFiles",
+        )
+    if given is None and said and is_zarr:
+        print("The input files are zarr (no .tif matches; zarr_file sets the format).", flush=True)
+    elif given is None and said and n[other]:
+        print(
+            f"Both .tif ({n[ext]}) and .zarr files ({n[other]}) match: the .tif files are taken "
+            "(zarr_file=True takes the .zarr files).",
+            flush=True,
+        )
+    empty = [f for f, (match, _) in zip(folders, there, strict=True) if not match[ext]]
+    if left_out and empty:
+        _warn(
+            f"No {ext} file matches channel_patterns ({patterns}) in {len(empty)} of the "
+            f"{len(folders)} folders, which are left out: {name_some(empty)}.",
+            "petakit5d:pipeline:folderWithoutFiles",
+        )
+    return is_zarr
 
 
 # ---------------------------------------------------------------------------------------------

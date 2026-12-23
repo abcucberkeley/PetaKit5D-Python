@@ -1720,6 +1720,34 @@ def test_cluster_mode_checks_few_jobs_soon(tmp_path, fake_slurm, monkeypatch):
     assert waits == [3.0, 3.0]
 
 
+def test_zarr_files_are_found_without_zarr_file(tmp_path, capsys):
+    """(pipeline's parity row PL5) MATLAB's decon of a zarr folder without zarrFile, of a folder
+    without a match and of an empty one ends as if done"""
+    from petakit5d.pipeline import MatlabError
+
+    d = DS(tmp_path / "z", zarr=True)
+    run_wrapper(d)
+    assert os.path.isfile(d.out(d.fsns[0])), "the results keep save_zarr's format"
+    assert capsys.readouterr().out.count("The input files are zarr") == 1
+    pr = json.loads(Path(f"{d.data}matlab_decon/parameters.json").read_text())
+    assert pr["zarrFile"] is True
+    with pytest.raises(MatlabError, match="zarr_file=False was given"):
+        run_wrapper(d, zarr_file=False, result_dir_name="other")
+    with pytest.raises(MatlabError, match="There is no .tif or .zarr file to work on"):
+        run_wrapper(d, channel_patterns=["CamZ"], result_dir_name="other")
+    assert not os.path.exists(f"{d.data}other")
+    # (finished, and the raw files moved away since: MATLAB's warnings, as before)
+    for fsn in d.fsns:
+        shutil.rmtree(f"{d.data}{fsn}.zarr")
+    # (run_wrapper hides the warnings)
+    with pytest.warns(UserWarning, match="No Tiff format"):
+        D.decon_dataset([d.data], channel_patterns=d.channels, psf_fullpaths=d.psfs, dz=DZ,
+                        dz_psf=DZ, parse_cluster=False)  # fmt: skip
+    with pytest.raises(MatlabError, match="There is no .tif or .zarr file to work on"):
+        run_wrapper(d, overwrite=True)
+    assert os.path.isfile(d.out(d.fsns[0]))
+
+
 @POSIX
 def test_cluster_mode_ends_soon_after_the_last_result(
     tmp_path, fake_slurm, pauses, monkeypatch, submitted

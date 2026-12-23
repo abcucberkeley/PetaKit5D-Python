@@ -50,6 +50,7 @@ from typing import Any
 import numpy as np
 
 from petakit5d.params import Param, register
+from petakit5d.pipeline.filenames import ZARR_FILE_DIFFERS
 
 __all__ = ["DeskewRotateDatasetError", "controller_resources", "deskew_rotate_dataset"]
 
@@ -255,7 +256,13 @@ def controller_resources(
     Param("save3DStack", "@islogical", "Save the volumes (else empty result files)."),
     Param("saveMIP", "@islogical", "Save the MIPs of the results."),
     Param("largeFile", "@islogical", "Large zarr files: deskew and rotate in blocks."),
-    Param("zarrFile", "@islogical", "The files are zarr."),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "The files are zarr ([]: the format that is there).",
+        matlab_default="false",
+        differs=ZARR_FILE_DIFFERS,
+    ),
     Param("saveZarr", "@islogical", "Save the results as zarr."),
     Param("batchSize", "@isvector", "Batch size (z, y, x) of large files.", convert="size_yxz"),
     Param("blockSize", "@isvector", "Chunk size (z, y, x) of zarr results.", convert="size_yxz"),
@@ -337,7 +344,7 @@ def deskew_rotate_dataset(
     save_3d_stack: bool = True,
     save_mip: bool = True,
     large_file: bool = False,
-    zarr_file: bool = False,
+    zarr_file: bool | None = None,
     save_zarr: bool = False,
     batch_size: Sequence[int] = (1024, 1024, 1024),
     block_size: Sequence[int] = (256, 256, 256),
@@ -375,7 +382,8 @@ def deskew_rotate_dataset(
     from petakit5d.jobs.coordinator import coordinator_computes, coordinator_nice
     from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
     from petakit5d.jobs.tasks import Task
-    from petakit5d.pipeline.filenames import parse_dataset_filenames
+    from petakit5d.pipeline.filenames import input_is_zarr, parse_dataset_filenames
+    from petakit5d.pipeline.settings import warn_of_stage_step
 
     paths = [data_paths] if isinstance(data_paths, str | os.PathLike) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
@@ -414,6 +422,8 @@ def deskew_rotate_dataset(
     if not save_ds and not rotate:
         print("Both deskew and rotation are disabled, skip the processing!", flush=True)
         return
+    zarr_file = input_is_zarr(paths, list(channel_patterns), zarr_file)
+    values["zarr_file"] = zarr_file
 
     ds_paths: list[str] = []
     dsr_paths: list[str] = []
@@ -445,9 +455,14 @@ def deskew_rotate_dataset(
         [],
         False,
         1,
-        _logical(zarr_file),
+        zarr_file,
     )
     n_files = len(names.fnames)
+    if not objective_scan and not _logical(z_stage_scan):
+        for d, first in enumerate(names.ftp_inds):
+            if first >= 0:
+                raw = f"{paths[d]}{names.fnames[first]}"
+                warn_of_stage_step(raw, dz, flip_zstack, parse_setting_file)
 
     px = _first(xy_pixel_size)
     from petakit5d.core.bbox import refuse_nan_end

@@ -109,20 +109,49 @@ ends with `petakit5d:stitch:distanceMapsMissing` (parity row ST6).
 `automatic_processing` with `stitch=True` deskews and rotates the tiles, then stitches them with
 `stitch_dataset`, with the same pixel size, z step and angle.
 
+**It is the quick look during acquisition:** by default it neither registers nor blends the tiles
+(`xcorr_shift=False`, `blend_method="none"`, `edge_artifacts=2`), while `stitch_dataset` does both
+(`xcorr_shift=True`, `blend_method="feather"`, `edge_artifacts=0`). For the final volume call
+`stitch_dataset` on the deskewed tiles, with a `result_dir_name` of its own, with
+`processed_dir_str="DSR"`, `dsr=True`, the pipeline's `xy_pixel_size`, `dz`, `skew_angle` and
+`axis_order`, and `resample_type="isotropic"`: its default, `"xy_isotropic"`, takes the deskewed
+tiles for ones with another voxel size in z, and places tiles at different z wrongly. (If the pipeline
+got a `resample_factor`, give that instead.)
+
+**For data that is complete, give `streaming=False`.** The default, `streaming=True`, waits for files of
+an acquisition that still runs: on a finished folder it takes about 5 minutes longer.
+
 **Check older results.** Up to 1.0.0rc3, and in MATLAB, the pipeline didn't tell its stitching the pixel
 size, so it placed the tiles as if a pixel were 0.108 um (parity row PL4,
 [parity/pipeline.md](../parity/pipeline.md)). A volume stitched by `stitch_dataset` itself with the right
 `xy_pixel_size` doesn't have this fault. In the folder of a stitched volume (`matlab_stitch/` or
 `matlab_stitch_<blend method>/`):
 
-- `parameters.json` has the pixel size the stitching used as `"xyPixelSize"`. **If it says 0.108 and the
-  camera's pixels are another size, the tiles are in the wrong places.** The empty file
-  `px<x>_py<y>_pz<z>` beside it names the voxel size of the volume (the pixel size times the resample
-  factor), and `stitchInfo/<volume>.mat` holds it as `xp`, `yp` and `zp`.
+- `stitchInfo/<volume>.mat` holds the voxel size the volume was placed with as `xp`, `yp` and `zp` (the
+  pixel size times the resample factor). **If they come from 0.108 and the camera's pixels are another
+  size, the tiles are in the wrong places**, also those of the volumes without a file of their own: by
+  default only the first volume has one, and the others take the tiles' places from it.
+- `parameters.json` (`"xyPixelSize"`) and the empty file `px<x>_py<y>_pz<z>` say the same, but only of
+  the last run: a run that went on with this version writes them again and keeps the older volumes.
+  Such a run warns (`petakit5d:stitch:otherVoxelSize`; on a cluster in the stitching job's log), and
+  with the default `xcorr_mode="primaryFirst"` the volumes that it adds are wrong too.
 - `"skewAngle"` there matters only for datasets whose tiles were scanned in both directions
   (`parse_setting_file`), and `"dataOrder"` only with an `output_axis_order` of your own: it must name
   the same axes (MATLAB's `y,x,z` is the default).
 - `"dz"` may be wrong too, but it changes no voxel of these volumes.
 
-To repair such a dataset, run the pipeline again with `overwrite=(False, False, True)`: it stitches
-again and keeps the deskewed tiles. Without `overwrite` the finished volumes are kept as they are.
+To repair such a dataset, make the same pipeline call again (`stitch=True`, the image lists and all other
+options as before) with `streaming=False` and `overwrite=(False, False, True)`: it stitches again and
+keeps the deskewed tiles. **It first removes the whole folder of the stitched volumes, with everything
+in it:** a deconvolution, Imaris files or notes in there are gone. Rename the folder before, if you want
+to compare or keep something. Without the image lists nothing is stitched, but the folder is removed all
+the same. Without `overwrite` the finished volumes are kept as they are. What was made from the wrong
+volumes (deconvolved, cropped, converted) has to be made again.
+
+**A volume without some of its tiles.** Up to 1.0.0rc3, and in MATLAB, the pipeline left out the tiles
+that weren't deskewed yet when the stitching started, if the deskewed tiles' format wasn't the raw files'
+(`save_zarr=True` with raw tiffs): without jobs all but the first one, so that the volume is as small as
+one tile; with jobs any of them, so that the volume can have its full size and an empty place. For a
+volume with a stitch information file of its own, the number of rows of `overlap_matrix` in it is the
+number of tiles that were stitched; look at the others for empty places. The same repair helps (parity
+row ST8, [parity/stitch.md](../parity/stitch.md)).
