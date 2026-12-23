@@ -150,7 +150,7 @@ def test_a_call_without_files_is_an_error_that_names_them(tmp_path, func):
         func(str(tmp_path))
     assert e.value.identifier.endswith(":noInputFiles")
     text = str(e.value)
-    assert str(tmp_path) in text and "Cam" in text and "\n" not in text
+    assert tmp_path.as_posix() in text and "Cam" in text and "\n" not in text
     assert "1 .tif, 0 of them with a pattern" in text
     assert "only names that end with .tif are read" in text
     assert sorted(os.listdir(tmp_path)) == before
@@ -170,7 +170,7 @@ def test_a_folder_without_files_among_others_is_a_warning(tmp_path):
     for func in (crop, mips, resample):
         got = recorded(func, [str(tmp_path / "a"), str(tmp_path / "b")])
         assert [i.split(":")[1] for i in ids(got)] == ["folderWithoutFiles"]
-        assert str(tmp_path / "b") in str(got[0].message)
+        assert (tmp_path / "b").as_posix() in str(got[0].message)
         assert len(list((tmp_path / "a" / RESULTS[func]).glob("*.tif"))) >= 2
 
 
@@ -331,7 +331,7 @@ def test_the_blocks_of_large_files_get_the_calls_job_options(tmp_path, monkeypat
         return run(inputs, outputs, tasks, **kw)
 
     monkeypatch.setattr(framework, "run_tasks", spy)
-    logs = f"{tmp_path}/logs/"
+    logs = f"{tmp_path.as_posix()}/logs/"
     kw = {} if cpus is None else {"cpus_per_task": cpus}
     small = {"batch_size": (4, 8, 8), "block_size": (4, 8, 8)}
     if func is mips:
@@ -377,7 +377,7 @@ def test_kept_results_of_other_settings_are_warned_of(tmp_path, func, other, nam
     got = recorded(call, path, **other)
     assert [i.split(":")[1] for i in ids(got)] == ["resumedWithOtherSettings"]
     text = str(got[0].message)
-    assert "\n" not in text and str(folder) in text
+    assert "\n" not in text and folder.as_posix() in text
     if name:
         assert name in text
     assert {p.name: p.read_bytes() for p in folder.glob("*.tif")} == first
@@ -438,7 +438,7 @@ def test_the_failed_tasks_of_jobs_name_the_log_folder(tmp_path):
             job_log_dir=str(tmp_path / "none"),
         )  # fmt: skip
     assert n == 1
-    assert f"{tmp_path}/job_logs" in str(got[0].message)
+    assert f"{tmp_path.as_posix()}/job_logs" in str(got[0].message)
 
 
 def test_a_result_that_is_there_did_not_fail(tmp_path):

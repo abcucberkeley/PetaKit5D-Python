@@ -45,12 +45,13 @@ def driver(processes, load=0, unlisted=0):
     ("others", "want"),
     [
         ([], (0, 0)),
-        ([(7, 5 * MIB), (8, 6 * MIB)], (2, 11 * MIB)),
-        ([(7, usage._NO_VALUE)], (1, None)),
+        ([(1, 5 * MIB), (2, 6 * MIB)], (2, 11 * MIB)),
+        ([(1, usage._NO_VALUE)], (1, None)),
     ],
 )
 def test_the_others_are_all_but_this_process(monkeypatch, others, want):
-    lib = driver([(os.getpid(), 100 * MIB), *others], 60)
+    pid = os.getpid()  # (Windows gives numbers as small as 8, so the others count from it)
+    lib = driver([(pid, 100 * MIB), *((pid + k, held) for k, held in others)], 60)
     monkeypatch.setattr(ctypes, "CDLL", lambda name: lib)
     assert usage.of_others("0000:01:00.0") == usage.Usage(*want, 60)
 

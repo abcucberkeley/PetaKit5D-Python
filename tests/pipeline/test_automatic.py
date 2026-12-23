@@ -1574,7 +1574,8 @@ def test_the_stitching_gets_the_job_options(tmp_path, monkeypatch):
     run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", master_compute=False,
         job_log_dir=dp(tmp_path / "my logs"))  # fmt: skip
     kw = A.task_of(seen[0]).kwargs
-    assert kw["master_compute"] is False and kw["job_log_dir"] == dp(tmp_path / "my logs")
+    assert kw["master_compute"] is False
+    assert kw["job_log_dir"].replace("\\", "/") == dp(tmp_path / "my logs").replace("\\", "/")
 
 
 def test_the_input_box_reaches_the_deskew_as_a_python_box(tmp_path, strings):

@@ -2487,6 +2487,8 @@ def test_volumes_are_tasks_by_default_on_a_cluster(tmp_path, fake_steps, on_a_cl
 def test_what_can_not_be_split_goes_as_one_task(
     tmp_path, fake_steps, on_a_cluster, monkeypatch, capsys, why, says
 ):
+    if os.name == "nt":
+        says = ""  # (one task per dataset, whatever the volumes are)
     cls = why if why in ("single", "uint32") else "uint16"
     one = why == "one volume"
     path = dataset(tmp_path, series("tif", nt=1 if one else 2, cls=cls, tag="ws"))

@@ -279,7 +279,8 @@ def test_half_made_datasets_of_both_devices_in_one_call_are_named(two, machine):
     machine.used.clear()
     (text,) = messages([a, b])
     assert machine.used == [True] * 2
-    assert f"those that exist are the CPU's in {b}/matlab_decon/: " in text
+    folder = str(b).replace("\\", "/")
+    assert f"those that exist are the CPU's in {folder}/matlab_decon/: " in text
     assert text.endswith("gpu_job=False.")
 
 
