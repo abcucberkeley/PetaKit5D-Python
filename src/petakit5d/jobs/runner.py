@@ -87,6 +87,8 @@ TIME_LEFT_FACTOR = 2.0
 TIME_LEFT_MARGIN = 60.0
 # failed claims of other batches' tasks in a row before the claims are listed again
 RELIST_MISSES = 32
+# s without an answer to squeue --me until the job limit goes by the loop's own count
+NO_VIEW_TIME = 300.0
 
 _GB_KB = 1048576.0
 
@@ -638,6 +640,7 @@ class ClusterRunners:
         self._view: dict[str, tuple[str, str]] | None | bool = False  # False: not asked
         self._live: dict[str, bool] = {}  # (this round) job key: running or pending
         self._approved = 0
+        self._no_view = [0.0, 0.0]  # since when squeue --me doesn't answer, and that it was said
         self.cancelled: list[str] = []
 
     # -- the protocol of the cluster loop ------------------------------------------------------
@@ -832,7 +835,9 @@ class ClusterRunners:
         as long as Slurm has it. The loop counts a job until its batch is done, but the job may go
         on with other batches' tasks then, and its mark that it does can come after this round's
         look at the marks. Asked only when a batch is to be submitted: one ``squeue --me`` a round
-        (none where every batch may have a job, until a runner takes other batches' tasks)"""
+        (none where every batch may have a job, until a runner takes other batches' tasks). If it
+        doesn't answer, nothing is submitted for NO_VIEW_TIME; after that the loop's own count is
+        the limit, and a line says so"""
         if not math.isfinite(self.max_job):
             return False
         if self.max_job >= -(-self.call.n // self.bs) and not any(
@@ -841,7 +846,19 @@ class ClusterRunners:
             return False
         jobs = self._call_jobs()
         if jobs is None:
-            return True
+            now = time.monotonic()
+            self._no_view[0] = self._no_view[0] or now
+            if now - self._no_view[0] < NO_VIEW_TIME:
+                return True
+            if not self._no_view[1]:
+                self._no_view[1] = 1.0
+                print(
+                    f"squeue --me hasn't answered for {NO_VIEW_TIME / 60:.0f} minutes: maxJobNum "
+                    "is kept by this call's own count of its jobs, so a few more may run.",
+                    flush=True,
+                )
+            return False
+        self._no_view = [0.0, 0.0]
         return len(jobs) + self._approved >= self.max_job
 
     def _cancel_covered(self) -> None:

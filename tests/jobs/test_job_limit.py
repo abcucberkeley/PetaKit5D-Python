@@ -284,3 +284,28 @@ def test_the_limit_of_a_config_file(tmp_path):
         fn.write_text(text)
         assert config.job_limit(str(fn)) == want
     assert config.job_limit("") == math.inf
+
+
+def test_a_silent_squeue_holds_the_submissions_back_for_minutes_only(monkeypatch, capsys):
+    """the limit goes by the loop's own count after NO_VIEW_TIME, with one line; an answer starts
+    anew"""
+    from types import SimpleNamespace
+
+    from petakit5d.jobs import runner
+
+    clock, answer = [1000.0], [None]
+    monkeypatch.setattr(runner.time, "monotonic", lambda: clock[0])
+    r = runner.ClusterRunners.__new__(runner.ClusterRunners)
+    r.max_job, r.bs, r.call, r._approved, r._no_view = 2, 1, SimpleNamespace(n=9), 0, [0.0, 0.0]
+    monkeypatch.setattr(r, "_call_jobs", lambda: answer[0])
+    monkeypatch.setattr(r, "names", lambda: set())
+    assert r._at_job_limit()
+    clock[0] += runner.NO_VIEW_TIME - 1
+    assert r._at_job_limit() and capsys.readouterr().out == ""
+    clock[0] += 2
+    assert not r._at_job_limit() and not r._at_job_limit()
+    assert capsys.readouterr().out.count("squeue --me hasn't answered for 5 minutes") == 1
+    answer[0] = {"1": ("R", 1), "2": ("PD", 2)}
+    assert r._at_job_limit()
+    answer[0] = None
+    assert r._at_job_limit(), "The time starts again after an answer."

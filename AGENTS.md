@@ -87,7 +87,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 |---|---|
 | `PETAKIT5D_FFT` | CPU FFT backend: `permissive` (default, built in), `exact` (FFTW libraries you supply) or `auto` |
 | `PETAKIT5D_FFTW` | the folder (or the two paths) of the FFTW libraries for `exact` (`docs/guide/install.md`) |
-| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution and large-file deskew/rotation: `auto` (default; the decon writes from GPU memory where its timings say it is faster, and in block tasks of 3 or more batches on compute capability 7.0 or 8.0), `on` (wherever the write can run), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
+| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution and large-file deskew/rotation: `auto` (default; the decon writes from GPU memory where that is faster), `on` (wherever the write can run), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
 | `PETAKIT5D_CACHE_DIR` | where the CUDA kernels compiled at run time are cached |
 | `CUDA_VISIBLE_DEVICES` | the GPUs that may be used; empty: none |
 
@@ -123,8 +123,8 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
   tile preparation may still start a pool of local processes; `local_worker_num=1` keeps them in this one.
 - **`automatic_processing` waits for new files by default** (`streaming=True`): it ends once none has come for 10
   minutes (`max_modify_time`; more for a slower acquisition). For data that are complete pass `streaming=False`.
-- A cluster's settings: configuration files (`config_file`, `gpu_config_file`; else those of `PETAKIT5D_CONFIG_FILE`
-  and `PETAKIT5D_GPU_CONFIG_FILE`): `docs/guide/cluster.md`.
+- A cluster's settings: `config_file`, `gpu_config_file`, else the files of `PETAKIT5D_CONFIG_FILE`,
+  `PETAKIT5D_GPU_CONFIG_FILE`: `docs/guide/cluster.md`.
 
 ### Limits and pitfalls
 
