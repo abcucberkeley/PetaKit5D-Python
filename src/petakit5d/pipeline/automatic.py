@@ -59,8 +59,10 @@ no longer a step of it: ``decon.dataset.decon_dataset`` is its own wrapper):
   stitching.
 
 The data paths are sorted (unique) and the image lists follow them; a new file is one with no
-listed file of its name in its data folder; the stitching gets the deskew's resample factor in
-the tiles' axis order (``[y x z]``); one ``save_16bit`` value is for both steps; in local mode a
+listed file of its name in its data folder; the stitching gets the pixel size, the z step (the
+encoder's with ``dz_from_encoder``) and the skew angle of the deskew, the axis order of its results
+(``output_axis_order``) and its resample factor in that order (parity row PL4: MATLAB leaves the
+first four at the stitching's defaults); one ``save_16bit`` value is for both steps; in local mode a
 dataset's stitching try counts once its files are deskewed or given up, and a file whose deskew is
 given up gives up its stitching; a two-value ``xy_max_offset`` (y, x) reaches the stitching as
 MATLAB's ``[x, y]``.
@@ -119,8 +121,9 @@ DESKEW_FORMAT = (
 )
 STITCH_FORMAT = (
     "XR_matlab_stitching_wrapper('%s','%s','ResultDir','%s',"
-    "'streaming',%s,'DS',%s,'DSR',%s,'channelPatterns',%s,'ProcessedDirStr','%s',"
-    "'axisOrder','%s','resampleType','%s','resampleFactor',[%s],'reverse',%s,"
+    "'streaming',%s,'DS',%s,'DSR',%s,'xyPixelSize',%.20d,'dz',%.20d,'skewAngle',%.20d,"
+    "'channelPatterns',%s,'ProcessedDirStr','%s',"
+    "'axisOrder','%s','dataOrder','%s','resampleType','%s','resampleFactor',[%s],'reverse',%s,"
     "'parseSettingFile',%s,'xcorrShift',%s,'xcorrMode','%s','xyMaxOffset',%s,"
     "'zMaxOffset',%.10f,'edgeArtifacts',%d,'blendMethod','%s',"
     "'outBbox',[%s],'save16bit',%s,'primaryCh','%s','stitchMIP',%s,'onlineStitch',%s,"
@@ -1309,9 +1312,13 @@ class _State:
             _string(self.parse_cluster and self.streaming),
             _string(False),
             _string(True),
+            _number(m["xyPixelSize"]),
+            _number(self.dz_all[fd]),
+            _number(m["skewAngle"]),
             _cell_text(self.channels),
             "DSR",
             self.axis_order,
+            ",".join(self._tile_axes()),
             "isotropic",
             _num2str(self._stitch_resample(), "%.10d,").replace(" ", ""),
             _string(m["reverse"]),
@@ -1335,13 +1342,18 @@ class _State:
             m["uuid"],
         )
 
+    def _tile_axes(self) -> str:
+        """the axes of the deskewed tiles' arrays, as MATLAB names them (``outputAxisOrder``, by
+        default 'yxz')"""
+        return "".join(c for c in self.m["outputAxisOrder"].lower() if c in "xyz")
+
     def _stitch_resample(self) -> Any:
-        """the deskew's factor ([x y z]) in the tiles' axis order ([y x z]), as the stitching
-        reads it"""
+        """the deskew's factor ([x y z]) in the tiles' axis order (by default [y x z]), as the
+        stitching reads it"""
         r = self.resample
         if r is not None and np.size(r) == 3:
             v = np.asarray(r, dtype=np.float64).ravel()
-            return [float(v[1]), float(v[0]), float(v[2])]
+            return [float(v["xyz".index(c)]) for c in self._tile_axes()]
         return r
 
     def _run_here(self, func_str: str) -> None:

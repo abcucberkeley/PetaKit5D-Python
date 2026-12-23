@@ -1,4 +1,4 @@
-# Stitching: MIPs, the check of the tile matches, distance maps
+# Stitching: MIPs, the check of the tile matches, distance maps, the pipeline
 
 ## The MIPs of the result
 
@@ -103,3 +103,26 @@ The stitch information file `stitchInfo/<name>.mat` has the full paths of the di
 link to the folder at its old path, or stitch the primary channel again at the new place (delete
 its stitched result first; its registration in `xcorr/` is used again). Otherwise a feather stitch
 ends with `petakit5d:stitch:distanceMapsMissing` (parity row ST6).
+
+## Stitching in the microscope pipeline
+
+`automatic_processing` with `stitch=True` deskews and rotates the tiles, then stitches them with
+`stitch_dataset`, with the same pixel size, z step and angle.
+
+**Check older results.** Up to 1.0.0rc3, and in MATLAB, the pipeline didn't tell its stitching the pixel
+size, so it placed the tiles as if a pixel were 0.108 um (parity row PL4,
+[parity/pipeline.md](../parity/pipeline.md)). A volume stitched by `stitch_dataset` itself with the right
+`xy_pixel_size` doesn't have this fault. In the folder of a stitched volume (`matlab_stitch/` or
+`matlab_stitch_<blend method>/`):
+
+- `parameters.json` has the pixel size the stitching used as `"xyPixelSize"`. **If it says 0.108 and the
+  camera's pixels are another size, the tiles are in the wrong places.** The empty file
+  `px<x>_py<y>_pz<z>` beside it names the voxel size of the volume (the pixel size times the resample
+  factor), and `stitchInfo/<volume>.mat` holds it as `xp`, `yp` and `zp`.
+- `"skewAngle"` there matters only for datasets whose tiles were scanned in both directions
+  (`parse_setting_file`), and `"dataOrder"` only with an `output_axis_order` of your own: it must name
+  the same axes (MATLAB's `y,x,z` is the default).
+- `"dz"` may be wrong too, but it changes no voxel of these volumes.
+
+To repair such a dataset, run the pipeline again with `overwrite=(False, False, True)`: it stitches
+again and keeps the deskewed tiles. Without `overwrite` the finished volumes are kept as they are.

@@ -167,3 +167,38 @@ once it has been away for 120 s and no job of it is left, with one warning per d
 names such files.
 
 Test: `test_a_raw_file_that_is_not_there`.
+
+## The values the stitching gets from the pipeline (PL4; bug fix)
+
+**What MATLAB does.** With `stitch` the pipeline deskews with the call's `xyPixelSize`, `dz` and
+`skewAngle`, but calls its stitching without them (`XR_microscopeAutomaticProcessing.m`, the
+function string of `XR_matlab_stitching_wrapper`). The stitching then uses its own defaults, 0.108 um,
+0.5 um and 32.45 degrees. It places the tiles at their stage positions divided by the pixel size, so
+at another pixel size every tile is in the wrong place, without a message. With pixels of 0.0855 um a
+step of 200 um puts the next tile 1852 voxels away instead of 2339. The pipeline doesn't register
+the tiles by default, and 487 voxels are more than the registration may move them. `outputAxisOrder`
+isn't passed either: tiles saved in another axis order than `yxz` are placed along the wrong axes.
+
+**What the port does.** The stitching gets all four, in every way it is run (in the process, as a job,
+with `streaming`, with `online_stitch`): `dz` as the deskew has it (the encoder's with
+`dz_from_encoder`), and the resample factor in the tiles' axis order. 1.0.0rc3 and earlier did as
+MATLAB does.
+
+**What changes.**
+- Nothing at 0.108 um and 32.45 degrees with the default axis order, but the `dz` recorded in the
+  stitching's `parameters.json` and `parameters.mat`.
+- At another pixel size: the size of the stitched volume and the place of every tile.
+- `skew_angle`: only the place of tiles whose setting file says that they were scanned in the other
+  direction (`parse_setting_file`). `dz`: no voxel, as the tiles are deskewed and rotated.
+
+How to find out whether an old result has this fault: [guide/stitching.md](../guide/stitching.md),
+"Stitching in the microscope pipeline".
+
+Not passed on, because it would be wrong: `objective_scan` (the deskewed and rotated tiles are in stage
+coordinates; the stitching's option of that name is for tiles that are not) and `input_bbox` (the
+deskew has cut the tiles already).
+
+Tests, in `tests/pipeline/test_automatic.py`:
+`test_the_stitching_gets_the_pixel_size_the_z_step_and_the_angle` (0.0855, 0.108 and 0.216 um, against
+a call of `stitch_dataset`), `test_every_stitching_gets_the_deskews_values` and
+`test_the_stitching_gets_the_axis_order_of_the_deskewed_tiles`.
