@@ -86,8 +86,9 @@ In the port:
   `max_wait_loop_num` or the stitching's limit of rounds without new tiles;
 - a time that can't be right doesn't count: a file dated ahead of this machine's clock, or one that
   came or changed after the look before and is dated earlier than that look (the file server's clock
-  is behind, or a copy gave it its old time), counts from the first look that saw this time and
-  size;
+  is behind, or a copy gave it its old time), counts from the first look that saw this time, this
+  size and the storage's own time of the last change (`ctime`; NTFS's change time on Windows), which
+  a write moves also where it leaves the size and the time is set back;
 - a file just begun, whose header can't be read yet, is left for later; it ended the run before;
 - a zarr folder's time is that of the last change of its own entries (the chunk files directly
   in it, or their first folders), also in MATLAB: it says nothing about deeper folders, and
@@ -103,8 +104,9 @@ What the port can't see, so that a file still being written is taken:
 - **a writer that pauses** for longer than `min_modify_time` (a slow scan that writes each slice when
   it comes, a copy that stalls). Give a `min_modify_time` longer than the longest pause;
   `stitch.dataset`'s minute is fixed: for a slower writer stitch when the tiles are complete;
-- **a writer that shows neither in the file's time nor in its size:** the file has its whole size
-  and an old time from the start, and is filled in after. It waits `min_modify_time`, not longer;
+- **a writer that shows in none of the file's times nor in its size:** the file has its whole size
+  and an old time from the start, is filled in after, and is on a file system without change times
+  (FAT, some network shares). It waits `min_modify_time`, not longer;
 - **a file that is there at the start of the run and is dated old while it is still written:** the
   file server's clock is behind this machine's (a microscope's own computer that shares its disk,
   for example), or a copy gave the file its old time first. Such a run is started before the first
@@ -124,7 +126,8 @@ in `tests/pipeline/test_automatic.py`
 `test_streaming_takes_every_file_and_none_too_young`,
 `test_streaming_waits_for_a_file_still_written_though_stat_shows_it_old`,
 `test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came` and
-`test_streaming_opens_each_file_once`; in `tests/sim/test_sim_recon.py`
+`test_streaming_opens_each_file_once`; in `tests/jobs/test_files.py`
+`test_a_write_that_leaves_an_old_time_and_the_size_is_seen`; in `tests/sim/test_sim_recon.py`
 `test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came`,
 `test_streaming_takes_no_file_too_young_and_ends_with_every_file`,
 `test_streaming_leaves_a_file_still_written_though_stat_shows_it_old` and

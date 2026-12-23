@@ -319,7 +319,8 @@ def _plain(v: Any) -> Any:
     if isinstance(v, os.PathLike):
         v = os.fspath(v)
     if isinstance(v, str):
-        if not os.path.isabs(v):
+        # (from Python 3.13 on, '/d' is no absolute path on Windows)
+        if not (v.startswith("/") or os.path.isabs(v)):
             return v
         # (a path with '//' or '/' at its end is the same path)
         from petakit5d.jobs.writers import normalize_result_path

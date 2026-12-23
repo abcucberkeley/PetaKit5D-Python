@@ -566,3 +566,52 @@ def test_a_file_that_is_gone_when_it_is_opened_is_not_finished(tmp_path):
     assert looks.taken == {paths[0]}
     assert files.finished_files(paths, 0, files.Looks()) == ([paths[0]], False)
     assert files.finished_files(paths, 5, files.Looks()) == ([], True)
+
+
+def _write_again(path, data, mtime):
+    """other contents under a set time, once the storage's clock (ticks of some ms) went on"""
+    before, end = files.change_time_ns(path), time.monotonic() + 10
+    while files.change_time_ns(path) == before:
+        assert time.monotonic() < end, "the change time stays"
+        time.sleep(0.005)
+        Path(path).write_bytes(data)
+        os.utime(path, (mtime, mtime))
+
+
+def test_the_change_time_shows_a_write_that_the_time_hides(tmp_path):
+    f = tmp_path / "a.tif"
+    f.write_bytes(b"12")
+    os.utime(f, (3000, 3000))
+    before = files.change_time_ns(f)
+    assert abs(before / 1e9 - time.time()) < 3600 and files.change_time_ns(tmp_path) > 0
+    f.read_bytes()
+    assert files.change_time_ns(f) == before
+    _write_again(f, b"34", 3000)
+    assert files.change_time_ns(f) > before and os.stat(f).st_mtime == 3000
+    with pytest.raises(FileNotFoundError):
+        files.change_time_ns(tmp_path / "b.tif")
+
+
+def test_a_write_that_leaves_an_old_time_and_the_size_is_seen(tmp_path, monkeypatch):
+    """(parity row PL2) a file comes dated two days back and is written once more, with the same
+    size and time again: it is taken a minute after that, not after it came"""
+    f = tmp_path / "a.tif"
+    now = [time.time()]
+    monkeypatch.setattr(time, "time", lambda: now[0])
+    old, looks = now[0] - 2 * 86400, files.Looks()
+
+    def look(after):
+        now[0] += after
+        looks.begin()
+        return files.finished_files([str(f)] if f.exists() else [], 1, looks)
+
+    assert look(0) == ([], False)
+    f.write_bytes(b"12")
+    os.utime(f, (old, old))
+    assert [look(30), look(30)] == [([], True)] * 2
+    _write_again(f, b"34", old)
+    assert [look(30), look(30)] == [([], True)] * 2
+    assert look(30) == ([str(f)], False)
+    # once it is taken it isn't asked for again
+    monkeypatch.setattr(files, "change_time_ns", lambda p: pytest.fail("asked again"))
+    assert look(30) == ([str(f)], False)

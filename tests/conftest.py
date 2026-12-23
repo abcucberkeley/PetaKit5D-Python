@@ -95,8 +95,9 @@ def stat_shows(monkeypatch):
             t, size = shown.get(os.path.normpath(os.fspath(path)), (None, None))
             if t is not None:
                 size = st.st_size if size is None else size
+                ns = int(t * 1e9)  # (the change time is as late as the others)
                 return SimpleNamespace(
-                    st_mode=st.st_mode, st_size=size, st_mtime=t, st_mtime_ns=int(t * 1e9)
+                    st_mode=st.st_mode, st_size=size, st_mtime=t, st_mtime_ns=ns, st_ctime_ns=ns
                 )
         return st
 

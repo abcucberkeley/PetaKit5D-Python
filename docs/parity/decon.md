@@ -842,7 +842,8 @@ that has no result yet if
   `parse_setting_file`;
 - there is no such record, it can't be read, or that call was for other channels: a wrong mask would
   not be noticed, and a right one is made again in the time of one file;
-- or the raw file was written after the mask.
+- or the raw file was written after the mask, by the storage's own time of the last change (`ctime`;
+  NTFS's change time on Windows): a copy put in its place can have an older modification time.
 
 The log names the mask and the reason, and the other files wait for the new one. With the same
 settings the mask is kept, as jobs may be reading it. So is one that another process of the same

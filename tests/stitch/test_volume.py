@@ -1048,7 +1048,7 @@ def test_a_moved_folder_s_distance_maps_are_missed_before_the_blending(tmp_path,
     assert e.value.identifier == "petakit5d:stitch:distanceMapsMissing"
     text = str(e.value)
     assert text.startswith("1 of the 1 distance maps of the primary channel")
-    assert slash_path(old) in text and si in text and "moved or renamed" in text
+    assert slash_path(old) in text and slash_path(si) in text and "moved or renamed" in text
     assert "make a link" in text and "stitch the primary channel again" in text
     assert not any(f.startswith(name_b) for f in os.listdir(f"{new}/matlab_stitch"))
     assert sorted(os.listdir(f"{new}/matlab_stitch/stitchInfo")) == before
@@ -1084,7 +1084,8 @@ def test_a_feather_stitch_needs_a_primary_stitched_with_feather(tmp_path, monkey
         m.setattr(SB, "process_stitch_block", lambda *a, **k: pytest.fail("A task was started."))
         with pytest.raises(V.StitchVolumeError, match="lists no distance maps") as e:
             _stitch(root, fb, cb, tb, blend_method="feather", **kw, **second)
-    assert e.value.identifier == "petakit5d:stitch:distanceMapsMissing" and si in str(e.value)
+    assert e.value.identifier == "petakit5d:stitch:distanceMapsMissing"
+    assert slash_path(si) in str(e.value)
     assert sorted(os.listdir(f"{root}/matlab_stitch/stitchInfo")) == before
     # what the error says: the primary again with feather, then this volume
     shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")

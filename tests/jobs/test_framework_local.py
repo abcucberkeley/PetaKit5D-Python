@@ -21,6 +21,7 @@ from pathlib import Path
 import pytest
 
 import petakit5d
+from petakit5d.core.paths import slash_path
 from petakit5d.jobs import framework, tasks
 from petakit5d.jobs.framework import RUN_TASKS_PARAMS, run_tasks
 from petakit5d.jobs.tasks import Call, CallFolder, Task, read_call, task_record, write_call
@@ -236,7 +237,7 @@ def test_inputs_that_are_gone_are_looked_for_once_and_named(tmp_path, late, caps
     assert late.now == 120, "all missing inputs share one wait"
     lines = [x for x in capsys.readouterr().err.splitlines() if "not run" in x]
     assert len(lines) == 1 and lines[0].startswith("Warning: 2 tasks are not run")
-    assert in_fns[0] in lines[0] and in_fns[1] in lines[0] and in_fns[2] not in lines[0]
+    assert [slash_path(p) in lines[0] for p in in_fns[:3]] == [True, True, False]
 
 
 def test_inputs_removed_after_their_results_are_not_waited_for(tmp_path, late, capsys):

@@ -14,6 +14,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.jobs import resume as R
 
 SIZE, DTYPE = (4, 5, 6), "uint16"
@@ -105,6 +106,11 @@ def test_equal_settings_give_the_same_id(tmp_path, monkeypatch):
     rel = _call(inputs=[("in.zarr", SIZE, DTYPE)])
     assert rel.id == _call(inputs=[(f"{tmp_path}/in.zarr", SIZE, DTYPE)]).id
     assert _call({"p": "/d//psfs/"}).id == _call({"p": "/d/psfs"}).id
+    # (Windows' rule from Python 3.13 on: a path without a drive is not absolute)
+    with monkeypatch.context() as m:
+        m.setattr(os.path, "isabs", lambda p: p[1:3] == ":/" or p[:2] == "//")
+        same = [_call({"p": p}).id for p in ("/d//psfs/", "/d/psfs", "C:/d//psfs/", "C:/d/psfs")]
+    assert same[0] == same[1] and same[2] == same[3] and same[1] != same[2]
     assert _call(uuid="u2").digest == _call().digest
 
 
@@ -193,7 +199,7 @@ def test_an_older_versions_work_is_named_and_left(tmp_path, capsys):
     made, _, flags = _start(_call(), tmp_path)
     assert made and not list(flags.glob("*.mat"))
     assert (old / "blocks_1_5.mat").exists() and (tmp_path / "r.zarr_u1").is_dir()
-    assert f"{old} " in capsys.readouterr().out
+    assert f"({slash_path(old)} and" in slash_path(capsys.readouterr().out)
 
 
 def test_flags_without_a_result_are_removed(tmp_path):
@@ -251,7 +257,8 @@ def test_an_input_that_is_gone(tmp_path, monkeypatch):
     # (one that is there again, after its task was given up)
     from petakit5d.jobs import framework
 
-    monkeypatch.setattr(framework, "inputs_given_up", {there})
+    # (run_tasks has every path with '/')
+    monkeypatch.setattr(framework, "inputs_given_up", {slash_path(there)})
     with pytest.raises(R.ResumeError, match="Nothing is published"):
         call.refuse_missing([there], [str(tmp_path / "b.mat")], res)
     call.refuse_missing([there], [str(flag)], res)

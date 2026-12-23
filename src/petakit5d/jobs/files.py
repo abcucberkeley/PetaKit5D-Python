@@ -133,6 +133,51 @@ def opened_stat(path: str | os.PathLike) -> os.stat_result:
     return os.stat(path)
 
 
+def change_time_ns(path: str | os.PathLike, follow: bool = True) -> int:
+    """When a file or folder was last changed (ns), by the clock of its storage: ``st_ctime``, or
+    on Windows, where that is the time it was made, NTFS's change time. A copy that sets the
+    modification time back changes it. ``follow`` False: of a link itself. The modification time
+    on a Windows file system without change times"""
+    if os.name == "nt":
+        ticks = _windows_change_time(os.fspath(path), follow)
+        if ticks:
+            return ticks
+        return os.stat(path, follow_symlinks=follow).st_mtime_ns
+    return os.stat(path, follow_symlinks=follow).st_ctime_ns
+
+
+def _windows_change_time(path: str, follow: bool) -> int:
+    # FILE_BASIC_INFO's ChangeTime in ns since 1970; 0 if there is none or it can't be read. The
+    # handle reads attributes only and shares everything: it is in no other process's way
+    import ctypes
+    from ctypes import wintypes
+
+    k = ctypes.WinDLL("kernel32", use_last_error=True)  # type: ignore[attr-defined]
+    k.CreateFileW.argtypes = [
+        wintypes.LPCWSTR, wintypes.DWORD, wintypes.DWORD, wintypes.LPVOID, wintypes.DWORD,
+        wintypes.DWORD, wintypes.HANDLE,
+    ]  # fmt: skip
+    k.CreateFileW.restype = wintypes.HANDLE
+    k.GetFileInformationByHandleEx.argtypes = [
+        wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD,
+    ]  # fmt: skip
+    k.CloseHandle.argtypes = [wintypes.HANDLE]
+    # (FILE_READ_ATTRIBUTES; share read, write, delete; OPEN_EXISTING; FILE_FLAG_BACKUP_SEMANTICS,
+    # for folders, and FILE_FLAG_OPEN_REPARSE_POINT)
+    flags = 0x02000000 | (0 if follow else 0x00200000)
+    handle = k.CreateFileW(path, 0x80, 7, None, 3, flags, None)
+    if handle is None or handle == wintypes.HANDLE(-1).value:
+        return 0
+    try:
+        # (creation, last access, last write, change: 100 ns since 1601; then the attributes)
+        info = (ctypes.c_int64 * 5)()
+        if not k.GetFileInformationByHandleEx(handle, 0, info, ctypes.sizeof(info)):
+            return 0
+        return (info[3] - 116444736000000000) * 100 if info[3] > 0 else 0
+    finally:
+        k.CloseHandle(handle)
+
+
 def marker_time(path: str | os.PathLike) -> int:
     """The modification time (ns) of a marker or lock file as the file server has it
     (``opened_stat``)"""
@@ -160,22 +205,31 @@ class Looks:
         self.taken: set[str] = set()
         self.times: dict[str, tuple[float, float]] = {}
         self._before = self._start = -math.inf
-        self._since: dict[str, dict[tuple[float, float], float]] = {}
+        # by path, then time and size: since when, and the change time if that time can't be right
+        self._since: dict[str, dict[tuple[float, float], tuple[float, int | None]]] = {}
 
     def begin(self) -> None:
         self._before, self._start = self._start, time.time()
 
     def age(self, path: str, mtime: float, size: float, now: float) -> float:
-        """The minutes since a file was changed, by its time; from the first look that saw this
-        time and size where that time can't be right: one ahead of this machine's clock, or, of a
-        file that is new or other than at the look before, one older than that look (the file
-        server's clock is behind, or a copy gave the file its old time)"""
+        """The minutes since a file was changed, by its time; from the first look that saw it as it
+        is where that time can't be right: one ahead of this machine's clock, or, of a file that is
+        new or other than at the look before, one older than that look (the file server's clock is
+        behind, or a copy gave the file its old time). Such a file is as it was only if its change
+        time is, too: a write can leave its size, and the time be set back again"""
         if math.isnan(mtime):
             return math.nan
         states = self._since.setdefault(path, {})
-        since = states.get((mtime, size))
-        if since is None:
-            since = states[mtime, size] = mtime if self._before <= mtime <= now else now
+        since, changed = states.get((mtime, size), (None, None))
+        if since is None and self._before <= mtime <= now:
+            since, _ = states[mtime, size] = mtime, None
+        elif since is None or (changed is not None and path not in self.taken):
+            try:
+                new = change_time_ns(path)
+            except OSError:
+                return math.nan
+            if since is None or new != changed:
+                since, _ = states[mtime, size] = now, new
         return (now - since) / 60
 
 
