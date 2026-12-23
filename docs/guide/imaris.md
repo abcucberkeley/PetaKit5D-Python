@@ -86,10 +86,35 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
   `truncate=True`, any stack) is converted with all its slices. Parallel_Imaris_Writer 1.3.1 and
   earlier converted its first slice only, with no error, so `.ims` files made from such stacks
   before 1.4.0 (with an earlier PetaKit5D-Python or Parallel_Imaris_Writer) hold one slice:
-  convert them again.
+  remove them and convert again (an existing result is kept).
 - **Types:** uint8, uint16, uint32 and single (float32). Other types raise before anything is
   written: convert them to uint16 or single first.
-- **A box** (`input_bbox`) crops every time point and channel, TIFF and zarr alike.
+- **A box** (`input_bbox`) crops every time point and channel, TIFF and zarr alike. The files may
+  then differ in size, as long as each contains the box.
+- **TIFF files of different heights or widths, with a box:** Parallel_Imaris_Writer's conversion
+  (1.2.0 to 1.4.0) scrambles every file whose height or width differs from the first file's, with
+  no error. PetaKit5D-Python goes around it: such a dataset is converted volume by volume through
+  the writer's cluster steps, within its one task, and the result is right. This takes uint8 and
+  uint16 data on Linux and macOS; other types, and Windows, are refused
+  (`petakit5d:imaris:boxOfDifferentSizes`): crop the files first (`petakit5d.tools.crop_dataset`)
+  and convert the cropped ones without a box. The result folder must then be on storage as
+  "One task per volume" describes, a killed conversion can leave the same files, and the job needs
+  the memory of a volume's task (beside the volume, its compressed part).
+  Not affected: zarr arrays, files that differ in planes only, 2D files that differ in width only,
+  `task_per_volume`.
+- **`.ims` files made by PetaKit5D-Python 1.0.0rc3 or earlier** from TIFF files with a box are wrong
+  if the files differ in height or width: the volumes of the files that differ from the first one
+  (the first channel's first time point) are scrambled, the others are right. To find them: in the
+  result folder, `parameters.json` has an `inputBbox` and `zarrFile` false, and `timepoints.txt`
+  lists the files whose sizes to compare. Convert those datasets again with this version, after
+  removing the old `.ims` (or with `overwrite=True`, which removes the whole result folder): a
+  result that exists is kept, without a message that it is wrong. With 1.0.0rc3 itself, which has
+  no `task_per_volume`, crop the files first and convert the cropped ones without a box.
+- **Known limits of Parallel_Imaris_Writer 1.4.0 and earlier** (a later version fixes both):
+  - In rare cases Imaris and h5py misread a chunk of the `.ims` file, with no error.
+  - The conversion of single or uint32 data can run without end if the data hold infinities or
+    values around 1e30 and more, or are 1.0 almost everywhere with a few values just below it
+    (masks, ratios). Cancel it and convert to uint16 first.
 
 ## Memory, threads and the cluster
 
@@ -104,6 +129,10 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
   (TIFF files only along z), for data whose time points do not fit the job's memory.
 - By default one job converts the whole time series of a dataset. `task_per_volume=True` splits it
   into one task per time point and channel (next section).
+- Calls from several threads of one process are safe: the port lets one conversion (a dataset's, or
+  a volume's) run at a time in a process, since in Parallel_Imaris_Writer 1.4.0 the volume tasks of
+  two datasets in two threads can swap their data. To convert datasets side by side, use processes
+  or jobs. Your own direct calls of `parallel_imaris_writer.cluster_task` are not covered.
 
 ## One task per volume
 
@@ -171,6 +200,7 @@ of them:
 | `petakit5d:imaris:mixedLayouts` | a dataset has zarr arrays of both layouts |
 | `petakit5d:imaris:unsupportedLayout` | a Zarr v3 array whose axes the port does not tell (a transpose codec other than the identity and the reversal, or one cpp-zarr does not read) |
 | `petakit5d:imaris:badBbox` | a box the writer cannot crop to (a start below 0, an end not after its start, an open end, a single file smaller than the box) |
+| `petakit5d:imaris:boxOfDifferentSizes` | TIFF files of different heights or widths with a box, of a type other than uint8 and uint16, or on Windows ("The call" above) |
 | `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers, `block_size` or `process_block_size` not three whole numbers of at least 1, `local_worker_num` not a number, or given without `task_per_volume` (through `petakit5d.matlab` it is then ignored, as MATLAB ignores names it does not know) |
 | `petakit5d:imaris:taskPerVolume` | `task_per_volume` with data that are not uint8 or uint16, or on Windows |
 | `petakit5d:imaris:inputFiles` | the writer's rules for the file set: a pattern without files, a file of two patterns, channels with different numbers of files |

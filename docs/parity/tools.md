@@ -230,6 +230,19 @@ gives the same warning, skips the dataset and converts the others. A MATLAB bug.
 and `timepoints.txt` lists `Folder Names: <a>/,<b>/,/`. The port gives the folders as they are;
 the case `conv.two_folders` masks the `,/` and is otherwise equal.
 
+**I7** (proposed). With a box, the files of a dataset may differ in size. For TIFF files that
+differ in height or width, `convert_to_ims` of 1.2.0 to 1.4.0 reads the files that differ from the
+first one wrong and reports success, and so did the port until 1.0.0rc3. The port now converts such
+a dataset through the writer's cluster steps (`cluster_plan`, one `cluster_task` after another,
+`cluster_finish`), all within the dataset's task; the names, `timepoints.txt` and the publication
+are the same. The voxels are the inputs' in the box, and the file (attributes, histograms, display
+range, thumbnail, compressed chunks) equals `convert_to_ims`' of the same files cropped to the box
+before (`test_a_box_of_tiff_files_of_different_sizes_gives_the_cropped_files_result`). single data,
+whose histograms the steps do not reproduce exactly, uint32 data and Windows, which they do not
+take, are refused (`petakit5d:imaris:boxOfDifferentSizes`). Zarr input, files that differ in planes
+only, and `task_per_volume` were right before. The way around ends with the writer's release that
+has the fix (`PIW_BOX_FIXED` in `tools/imaris.py`).
+
 **Zarr v3 arrays in MATLAB's layout** (shape `[ny nx nz]` with a `transpose` codec reversing the
 axes, at the top or inside the sharding codec: MATLAB writes them only with `'zarr_format', 3` or
 `convertZarrToV3`, cpp-zarr with `write_zarr(order='F', zarr_format=3)`) are converted as MATLAB's

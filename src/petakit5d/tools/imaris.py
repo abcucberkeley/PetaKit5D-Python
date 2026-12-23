@@ -31,6 +31,9 @@ failed conversion raises (MATLAB's bash task ignores the converter's exit status
 steps instead: ``cluster_plan`` in this process, one framework task per time point and channel
 (``cluster_task``), which writes its compressed chunks straight into the one file, and
 ``cluster_finish`` in this process. The file is the one-process conversion's.
+
+TIFF files of different heights or widths with a box take those steps too, one volume after
+another in the dataset's task: ``convert_to_ims`` scrambles them (``PIW_BOX_FIXED``).
 """
 
 from __future__ import annotations
@@ -41,10 +44,12 @@ import os
 import re
 import secrets
 import sys
+import threading
 import warnings
 from collections.abc import Sequence
 from typing import Any
 
+from petakit5d.core.forks import renew_in_child
 from petakit5d.core.paths import join_path, slash_path
 from petakit5d.params import Param, register
 
@@ -65,6 +70,17 @@ __all__ = [
 # TIFF directory (1.3.1 and earlier converted its first slice only) and the libgomp of cpp-tiff and
 # cpp-zarr 1.9 (one OpenMP runtime in the process)
 MIN_PIW_VERSION = (1, 4, 0)
+# the first release whose convert_to_ims crops TIFF files of different heights or widths right
+# (None: none yet). 1.2.0 to 1.4.0 scramble, with a box, every file whose height or width differs
+# from the first file's, without an error, and their own verify passes; their cluster steps are
+# right. When a release has the fix: set this to it (as (1, 5, 0)); once MIN_PIW_VERSION and the
+# extra's floor in pyproject.toml reach it, remove this, _box_fault, _refuse_box_fault and
+# _convert_by_steps
+PIW_BOX_FIXED: tuple[int, ...] | None = None
+# one cluster_task or convert_to_ims at a time in a process: in PIW 1.4.0, cluster_task calls of two
+# plans in two threads can write one plan's volume into the other's file, without an error
+_PIW_LOCK = threading.Lock()
+renew_in_child(globals(), _PIW_LOCK=threading.Lock)
 _INSTALL = 'pip install "petakit5d[imaris]"'
 _SIZE_MISMATCH = "XR_imaris_conversion_data_wrapper:sizeMismatch"
 # the classes PIW converts (MATLAB's names)
@@ -314,14 +330,24 @@ def _size_yxz(path: str) -> list[int]:
     return [*s, 1] if len(s) == 2 else [s[0], 1, 1]
 
 
-def check_image_sizes(files: Sequence[str], box: tuple | None) -> None:
+def _tiff_size_yxz(path: str) -> list[int]:
+    """``_size_yxz`` of a TIFF file, whatever its name ends in: PIW takes .TIF and .TIFF too,
+    which MATLAB's list of the files leaves out"""
+    from petakit5d.io.imagesize import _tiff_size
+
+    z, y, x = _tiff_size(_expand_home(path))[:3]
+    return [int(y), int(x), int(z)]
+
+
+def check_image_sizes(files: Sequence[str], box: tuple | None) -> list[list[int]]:
     """MATLAB's check_image_sizes: the files of a dataset have one size, or each contains the
-    box (the converter takes the first file's size for every time point and channel)"""
+    box (the converter takes the first file's size for every time point and channel). Returns the
+    sizes [ny nx nz] of several files (of one file, which is not read: none)"""
     from petakit5d.core.bbox import box_to_matlab
     from petakit5d.core.text import mat2str
 
     if len(files) < 2:
-        return
+        return []
     sz = [_size_yxz(f) for f in files]
     if box is None:
         k = next((i for i, s in enumerate(sz) if s != sz[0]), None)
@@ -333,7 +359,7 @@ def check_image_sizes(files: Sequence[str], box: tuple | None) -> None:
                 "convert them apart.",
                 _SIZE_MISMATCH,
             )
-        return
+        return sz
     mbox = list(box_to_matlab(box))
     ends = mbox[3:]
     # any(sz < inputBbox(4 : 6), 2): an Inf end is past every file, NaN past none
@@ -346,6 +372,35 @@ def check_image_sizes(files: Sequence[str], box: tuple | None) -> None:
             "the converter crops every time point and channel.",
             _SIZE_MISMATCH,
         )
+    return sz
+
+
+def _box_fault(piw, zarr_file: bool, box: Sequence[Any] | None, sizes: Sequence[list[int]]) -> bool:
+    """whether this PIW's convert_to_ims would scramble files of these sizes [ny nx nz]
+    (``PIW_BOX_FIXED``)"""
+    if zarr_file or box is None or all(s[:2] == sizes[0][:2] for s in sizes):
+        return False
+    return PIW_BOX_FIXED is None or _version(piw.__version__) < PIW_BOX_FIXED
+
+
+def _refuse_box_fault(files: Sequence[str], sizes: Sequence[list[int]]) -> None:
+    """refuse a dataset with the fault of ``_box_fault`` that PIW's cluster steps don't take"""
+    from petakit5d.core.text import mat2str
+    from petakit5d.io.imagesize import _tiff_class, _tiff_header
+
+    c = _tiff_class(_tiff_header(_expand_home(files[0])))
+    if c in _VOLUME_TASK_TYPES and not _WINDOWS:
+        return
+    k = next(i for i, s in enumerate(sizes) if s[:2] != sizes[0][:2])
+    raise _err(
+        "petakit5d:imaris:boxOfDifferentSizes",
+        f"The TIFF files to convert differ in height or width ({files[0]}: {mat2str(sizes[0])}, "
+        f"{files[k]}: {mat2str(sizes[k])}). The installed Parallel_Imaris_Writer crops such files "
+        "wrong, and the way around it takes only uint8 and uint16 data on Linux and macOS (these "
+        f"are {c}{', on Windows' if _WINDOWS else ''}). Crop the files to the box first "
+        "(XR_crop_dataset, crop_dataset) and convert the cropped files without it, or convert "
+        "zarr arrays.",
+    )
 
 
 _LAYOUT = "petakit5d:imaris:unsupportedLayout"
@@ -551,12 +606,43 @@ def _convert(
         process_block_size=process_block_size,
     )
     files = _input_files(piw, options)
-    piw.convert_to_ims(tmp_fullpath, **options, num_threads=resolve_threads())
+    flat = [] if zarr_file else [f for ch in files for f in ch]
+    sizes = [_tiff_size_yxz(f) for f in flat]
+    if _box_fault(piw, zarr_file, input_bbox, sizes):
+        _refuse_box_fault(flat, sizes)
+        _convert_by_steps(tmp_fullpath, out_fullpath, options)
+        return
+    with _PIW_LOCK:
+        piw.convert_to_ims(tmp_fullpath, **options, num_threads=resolve_threads())
+    # (the writer checks the sizes at its start and reads the files one after another with the first
+    # one's: a TIFF file replaced meanwhile by one of another size is scrambled without an error)
+    for f, s in zip(flat, sizes, strict=True):
+        if os.path.exists(f) and _tiff_size_yxz(f) != s:
+            raise RuntimeError(f"{f} was replaced by a file of another size during the conversion")
     # (written once the file is complete, so that a failed try leaves no lines)
     write_timepoints(
         os.path.dirname(out_fullpath), options["folders"], options["channel_patterns"], files
     )
     publish_result(tmp_fullpath, out_fullpath)
+
+
+def _convert_by_steps(tmp_fullpath: str, out_fullpath: str, options: dict[str, Any]) -> None:
+    """the dataset through PIW's cluster steps in this process, one volume after another, and
+    published: the file of ``convert_to_ims``"""
+    # (names of its own: another try or call with the same uuid finds nothing of this one)
+    tmp = f"{tmp_fullpath[: -len('.ims')]}_{secrets.token_hex(4)}.ims"
+    d = _VolumeDataset(tmp, out_fullpath, options)
+    try:
+        d.plan()
+        for i, done in enumerate(d.done):
+            convert_volume_to_ims(d.workdir, i, done)
+            if not os.path.exists(done):
+                break
+        d.finish()
+    finally:
+        d.clean("")
+    if d.error:
+        raise RuntimeError(d.error)
 
 
 def _piw_options(
@@ -614,7 +700,9 @@ def convert_volume_to_ims(workdir: str, index: int, done_fullpath: str) -> None:
         return
     error = _done_error_file(done_fullpath)
     try:
-        r = _piw().cluster_task(workdir, _STAGE, int(index), num_threads=resolve_threads())
+        piw = _piw()
+        with _PIW_LOCK:
+            r = piw.cluster_task(workdir, _STAGE, int(index), num_threads=resolve_threads())
         # (the framework counts the task as done once this exists: its last step)
         tmp = f"{done_fullpath}_{os.getpid()}"
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
@@ -1003,14 +1091,17 @@ def imaris_conversion_dataset(
         if zarr_file:
             _check_layouts(files)
         try:
-            check_image_sizes(files, box)
+            sizes = check_image_sizes(files, box)
             axes = _types_and_axes(files, zarr_file, box)
         except ZarrLayoutError as e:
             # (a file that _check_layouts passed and that changed since)
             raise _err(_LAYOUT, str(e)) from e
         if task_per_volume:
             _check_volume_tasks(files[0], zarr_file)
-            memory = max(memory, _volume_task_memory(files[0], zarr_file, box, process, block))
+            # (with a box the files can differ in size)
+            by_size = {tuple(s): f for s, f in zip(sizes, files, strict=False)}
+            for f in by_size.values() or files[:1]:
+                memory = max(memory, _volume_task_memory(f, zarr_file, box, process, block))
         if piw is None:
             piw = _piw()
         try:
@@ -1019,6 +1110,8 @@ def imaris_conversion_dataset(
             raise _err(
                 "petakit5d:imaris:inputFiles", f"{e} (folders {folders}, patterns {patterns})"
             ) from e
+        if not task_per_volume and _box_fault(piw, zarr_file, box, sizes):
+            _refuse_box_fault(files, sizes)
         plans.append((folders, names[0], axes))
 
     inputs, outputs, tasks, errors = [], [], [], []
