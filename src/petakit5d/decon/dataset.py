@@ -510,6 +510,7 @@ def _remove_older_mask(
     erodes = any(float(v) > 0 for v in _items(new["edgeErosion"]))
     if st is None or not erodes or fsname + ext in _listing(decon_path):
         return
+    mask = f"{decon_path}Masks/{fsname}_eroded.zarr"
     if old is None:
         why = "the settings it was made with are not known"
     elif not any(_channel_hits(raw, [str(c) for c in _items(old.get("channelPatterns"))])):
@@ -521,11 +522,10 @@ def _remove_older_mask(
         if k not in old or _one_form(k, old[k]) != _one_form(k, new[k])
     ]:
         why = "the last call had other settings: " + ", ".join(other)
-    elif _newer_raw(raw, st):
+    elif _newer_raw(raw, mask, st):
         why = "its raw file has changed since"
     else:
         return
-    mask = f"{decon_path}Masks/{fsname}_eroded.zarr"
     # (renamed away first, so that no reader sees a part of it)
     away = f"{mask}_{_uuid.uuid4().hex[:8]}"
     try:
@@ -544,16 +544,17 @@ def _remove_older_mask(
     print(f"The mask {mask} is removed{again}, since {why}.", flush=True)
 
 
-def _newer_raw(raw: str, mask: os.stat_result) -> bool:
-    """whether a raw file was written after its mask, by the time of the storage (the modification
-    time that a copy keeps can be older)"""
+def _newer_raw(raw: str, mask: str, st: os.stat_result) -> bool:
+    """whether a raw file was written after its mask (``st``: as it was found), by the time of the
+    storage (the modification time that a copy keeps can be older)"""
+    from petakit5d.jobs.files import change_time_ns
+
     try:
-        st = os.stat(raw)
+        # (Windows' stat has no change time; a mask replaced since is newer than the one found)
+        made = change_time_ns(mask, follow=False) if os.name == "nt" else st.st_ctime_ns
+        return change_time_ns(raw) > made
     except OSError:
         return False
-    if os.name == "nt":
-        return st.st_mtime_ns > mask.st_mtime_ns
-    return st.st_ctime_ns > mask.st_ctime_ns
 
 
 def _items(v: Any) -> list[Any]:

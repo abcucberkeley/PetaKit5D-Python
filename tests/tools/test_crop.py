@@ -1323,7 +1323,8 @@ def test_a_folder_that_does_not_exist_is_an_error_and_nothing_is_made(tmp_path):
         with pytest.raises(crop.CropError, match="not a folder") as e:
             crop.crop_dataset(paths, (0, 0, 0, 2, 4, 4), parse_cluster=False)
         assert e.value.identifier == "petakit5d:crop:folderNotFound"
-        assert all(str(b) in str(e.value) for b in bad) and f"{data}/" not in str(e.value)
+        text = slash_path(str(e.value))
+        assert all(slash_path(b) in text for b in bad) and slash_path(f"{data}/") not in text
         assert sorted(tmp_path.rglob("*")) == before
 
 

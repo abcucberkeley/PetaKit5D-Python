@@ -33,6 +33,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d.core.paths import slash_path
 from petakit5d.io import read_tiff, read_zarr
 from petakit5d.jobs import files as jfiles
 from petakit5d.jobs import single
@@ -1743,7 +1744,7 @@ def test_two_missed_looks_apart_do_not_give_a_raw_file_up(tmp_path, monkeypatch,
     waits, failed, real = [], [], A._exist
 
     def exist(path):
-        if path == fn and (not failed or (sum(waits) >= 150 and len(failed) < 2)):
+        if path == slash_path(fn) and (not failed or (sum(waits) >= 150 and len(failed) < 2)):
             failed.append(sum(waits))
             return False
         return real(path)

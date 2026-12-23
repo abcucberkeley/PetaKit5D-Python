@@ -1499,7 +1499,7 @@ def test_a_resumed_dataset_names_the_older_mask_that_is_used(tmp_path):
     assert "older mask" not in call_on_results(d, made=False, edge_erosion=3)[0]
     os.remove(d.out(d.fsns[1]))
     (text,) = call_on_results(d, made=False, edge_erosion=6)
-    assert f"the missing ones are eroded with the older mask {d.data}" in text
+    assert f"the missing ones are eroded with the older mask {slash_path(d.data)}" in text
     from petakit5d.decon.erosion import decon_mask_edge_erosion
 
     out = _read(d.out(d.fsns[1]))
@@ -1614,7 +1614,8 @@ def test_iterations_are_compared_per_dataset(tmp_path):
     assert call_on_results(b, decon_iter=5, psf_fullpaths=a.psfs) == []
     call_on_results(a, b, decon_iter=[2, 5])
     (text,) = call_on_results(a, b, decon_iter=[2, 7])
-    assert "deconIter 5 (now 7)" in text and b.data in text and a.data not in text
+    assert "deconIter 5 (now 7)" in text
+    assert slash_path(b.data) in text and slash_path(a.data) not in text
 
 
 def test_no_warning_where_nothing_is_kept(tmp_path):
@@ -1623,7 +1624,7 @@ def test_no_warning_where_nothing_is_kept(tmp_path):
     params = Path(a.data + "matlab_decon/parameters.json")
     # (one warning for the call, with both folders)
     (text,) = call_on_results(a, b)
-    assert a.data in text and b.data in text
+    assert slash_path(a.data) in text and slash_path(b.data) in text
     # no result of this call's files, a folder overwritten, a file that is no JSON or not there
     call_on_results(a, **RL15)
     os.remove(a.out(a.fsns[0]))
@@ -1972,6 +1973,7 @@ def missed_looks(monkeypatch, path: str, misses) -> list[float]:
     """looks at a raw file fail while misses(time, number of the look) says so; the times of the
     failed ones"""
     real, looks, failed = D._exist, [], []
+    path = slash_path(path)
 
     def exist(p):
         if p == path:
