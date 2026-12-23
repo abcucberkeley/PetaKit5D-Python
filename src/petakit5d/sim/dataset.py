@@ -24,8 +24,10 @@ named in one warning after each pattern (``petakit5d:sim:chunksFailed``), from t
 
 MATLAB's three wrappers fail in today's MATLAB tree, because they still pass ``cpuOnlyNodes``,
 which the job framework no longer takes (``MATLAB:InputParser:UnmatchedParameter``); the port
-runs them as they were written, GPU tasks as GPU jobs (MATLAB's site-specific ``SlurmParam``
-comes from the cluster configuration).
+runs them as they were written, GPU tasks as GPU jobs. What a job asks Slurm for (MATLAB's
+site-specific ``SlurmParam``) comes from the cluster configuration files, which are the port's
+parameters here: ``config_file``, and for the GPU jobs ``gpu_config_file`` (``_job_config``; parity
+row R9). The files of a call share the OTF of the last PSF (``sim._call``).
 """
 
 from __future__ import annotations
@@ -159,6 +161,20 @@ def _f10(v: float) -> float:
     return float(through_text(float(v), "%.10f"))
 
 
+def _job_config(use_gpu: Any, parse_cluster: Any, config_file: Any, gpu_config_file: Any) -> str:
+    """The config file of the reconstructions' jobs. GPU jobs: ``decon_dataset``'s choice
+    (``jobs.config.gpu_config``: gpu_config_file, the environment's GPU file, config_file if it asks
+    for a GPU); where that is none, the CPU jobs' file all the same: its partition and memory are
+    right for jobs that then run on the CPU, and a site can add a GPU by itself. The framework warns
+    of GPU jobs that ask for no GPU (``petakit5d:jobs:noGPURequest``)."""
+    config_file = os.fspath(config_file) if config_file else ""
+    if not (use_gpu and parse_cluster):
+        return config_file
+    from petakit5d.jobs.config import default_config_file, gpu_config
+
+    return gpu_config(gpu_config_file, config_file) or config_file or default_config_file()
+
+
 def _run(
     inputs,
     outputs,
@@ -170,8 +186,12 @@ def _run(
     master_compute: bool,
     parse_cluster: bool,
     job_log_dir: str | None = None,
+    config_file: str = "",
+    said: list[bool] | None = None,
 ) -> list[bool]:
+    """the tasks of one pattern, tried again once; ``said``: ``sim._call.one_call``'s"""
     from petakit5d.jobs import framework
+    from petakit5d.sim._call import one_call
 
     kw: dict[str, Any] = {
         "cpus_per_task": cpus_per_task,
@@ -181,15 +201,35 @@ def _run(
         "parse_cluster": parse_cluster,
         "gpu_job": bool(use_gpu),
         "gpu_num": 1 if use_gpu else 0,
+        "config_file": os.fspath(config_file) if config_file else "",
     }
     if job_log_dir is not None:
         kw["job_log_dir"] = job_log_dir
     if not inputs:
         return []
-    done = framework.run_tasks(inputs, outputs, tasks, **kw)
-    if not all(done):
+    with one_call(said):
         done = framework.run_tasks(inputs, outputs, tasks, **kw)
+        if not all(done):
+            done = framework.run_tasks(inputs, outputs, tasks, **kw)
     return list(done)
+
+
+def _warn_failed(func: str, ran: Sequence[tuple], parse_cluster: Any, config_file: str) -> None:
+    """The tasks of a call that made no result: the tools' warning (``datasets.warn_failed``, parity
+    row TL1), with which ``pk5d`` ends with exit status 1. ``ran``: the inputs, outputs and done
+    flags of each pattern's tasks"""
+    from petakit5d.jobs.slurm import Slurm
+    from petakit5d.pipeline import datasets
+
+    inputs, outputs, done = ([x for r in ran for x in r[k]] for k in range(3))
+    if all(done):
+        return
+    datasets.warn_failed(
+        func, inputs, outputs, done,
+        parse_cluster=bool(parse_cluster) and Slurm().available() is not False,
+        data_path=os.path.dirname(inputs[done.index(False)]), config_file=config_file,
+        stacklevel=4,
+    )  # fmt: skip
 
 
 # the parameters each wrapper does not pass on to its tasks and that change the files it
@@ -291,6 +331,13 @@ _WARNED = ("cpus_per_task", "job_log_dir")
     Param("uuid", "@ischar", "Not used (a job setting)."),
     Param("maxTrialNum", "@isnumeric", "Not used (a job setting)."),
     Param("unitWaitTime", "@isnumeric", "Not used (a job setting)."),
+    Param("configFile", "@ischar", "Cluster configuration file of the jobs.", python_only=True),
+    Param(
+        "GPUConfigFile",
+        "@ischar",
+        "Cluster configuration file of the GPU jobs (empty: config_file).",
+        python_only=True,
+    ),
     task="C06",
 )
 def sim_recon_dataset(
@@ -347,6 +394,8 @@ def sim_recon_dataset(
     uuid: str = "",
     max_trial_num: float = 3,
     unit_wait_time: float = 2,
+    config_file: str = "",
+    gpu_config_file: str = "",
 ) -> list[bool]:
     """SIM reconstructions (``sim_recon_file``) of every ``*<pattern>*.tif`` of the datasets
     with the pattern's PSF, into ``<path>/sim_recon/`` (``simRecon_data_wrapper``); returns the
@@ -360,8 +409,11 @@ def sim_recon_dataset(
         sim_recon_dataset, locals(), _NOT_PASSED_RECON, ("sim_recon_file", _RECON_FILE_TAKES)
     )
     warn_not_used(sim_recon_dataset, locals(), _WARNED)
+    config = _job_config(use_gpu, parse_cluster, config_file, gpu_config_file)
+    said = [False]
     psf_list = _paths(psfs)
     done: list[bool] = []
+    ran = []
     cs = [_f10(v) for v in chunk_size]
     kw = {
         "lattice_period": _f10(lattice_period),
@@ -393,9 +445,11 @@ def sim_recon_dataset(
             done = _run(
                 inputs, outputs, tasks, use_gpu=use_gpu, cpus_per_task=5 if use_gpu else 24,
                 task_batch_num=5 if use_gpu else 1, master_compute=master_compute,
-                parse_cluster=parse_cluster,
+                parse_cluster=parse_cluster, config_file=config, said=said,
             )  # fmt: skip
             _warn_failed_chunks(d, patt, outputs)
+            ran.append((inputs, outputs, done))
+    _warn_failed("sim_recon_dataset", ran, parse_cluster, config)
     return done
 
 
@@ -460,6 +514,7 @@ def _warn_failed_chunks(folder: str, pattern: str, outputs: Sequence[str]) -> No
     Param("uuid", "@ischar", "Not used (a job setting)."),
     Param("maxTrialNum", "@isnumeric", "Not used (a job setting)."),
     Param("unitWaitTime", "@isnumeric", "Not used (a job setting)."),
+    Param("configFile", "@ischar", "Cluster configuration file of the jobs.", python_only=True),
     task="C06",
 )
 def deskew_phases_dataset(
@@ -497,6 +552,7 @@ def deskew_phases_dataset(
     uuid: str = "",
     max_trial_num: float = 3,
     unit_wait_time: float = 2,
+    config_file: str = "",
 ) -> list[bool]:
     """Deskew every ``*<pattern>*.tif`` of the datasets phase by phase (``deskew_phases_file``)
     into ``<path>/DS/`` (``DSR`` with ``rotate``; ``deskewPhases_data_wrapper``); returns the
@@ -513,6 +569,7 @@ def deskew_phases_dataset(
     warn_not_used(deskew_phases_dataset, locals(), _WARNED)
     fol = "DSR" if rotate else "DS"
     done: list[bool] = []
+    ran = []
     kw = {
         "skew_angle": _f10(skew_angle),
         "reverse": bool(reverse),
@@ -533,8 +590,10 @@ def deskew_phases_dataset(
                 tasks.append(Task.of(deskew_phases_file, full, _f10(xy_pixel_size), _f10(dz), **kw))
             done = _run(
                 inputs, outputs, tasks, use_gpu=False, cpus_per_task=24, task_batch_num=1,
-                master_compute=master_compute, parse_cluster=parse_cluster,
+                master_compute=master_compute, parse_cluster=parse_cluster, config_file=config_file,
             )  # fmt: skip
+            ran.append((inputs, outputs, done))
+    _warn_failed("deskew_phases_dataset", ran, parse_cluster, config_file)
     return done
 
 
@@ -569,6 +628,7 @@ def deskew_phases_dataset(
     Param("uuid", "@ischar", "Not used (a job setting)."),
     Param("maxTrialNum", "@isnumeric", "Not used (a job setting)."),
     Param("unitWaitTime", "@isnumeric", "Not used (a job setting)."),
+    Param("configFile", "@ischar", "Cluster configuration file of the jobs.", python_only=True),
     task="C06",
 )
 def rotate_3d_dataset(
@@ -598,6 +658,7 @@ def rotate_3d_dataset(
     uuid: str = "",
     max_trial_num: float = 3,
     unit_wait_time: float = 2,
+    config_file: str = "",
 ) -> list[bool]:
     """Rotate every ``*<pattern>*.tif`` of the datasets (``rotate_file``, MATLAB's
     ``XR_RotateFrame3D``) into ``<path>/Rotated/`` (``Rotate3D_data_wrapper``); returns the
@@ -613,6 +674,7 @@ def rotate_3d_dataset(
     )  # fmt: skip
     warn_not_used(rotate_3d_dataset, locals(), _WARNED)
     done: list[bool] = []
+    ran = []
     kw = {
         "skew_angle": _f10(skew_angle),
         "reverse": bool(reverse),
@@ -633,6 +695,8 @@ def rotate_3d_dataset(
                 tasks.append(Task.of(rotate_file, full, _f10(xy_pixel_size), _f10(dz), **kw))
             done = _run(
                 inputs, outputs, tasks, use_gpu=False, cpus_per_task=24, task_batch_num=1,
-                master_compute=master_compute, parse_cluster=parse_cluster,
+                master_compute=master_compute, parse_cluster=parse_cluster, config_file=config_file,
             )  # fmt: skip
+            ran.append((inputs, outputs, done))
+    _warn_failed("rotate_3d_dataset", ran, parse_cluster, config_file)
     return done

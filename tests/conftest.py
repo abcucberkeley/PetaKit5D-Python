@@ -30,6 +30,10 @@ os.environ.setdefault(
     os.path.join(os.path.dirname(os.path.abspath(__file__)), "oracle_matlab"),
 )
 
+# (a user's own config files are not the tests')
+for _name in ("PETAKIT5D_CONFIG_FILE", "PETAKIT5D_GPU_CONFIG_FILE"):
+    os.environ.pop(_name, None)
+
 SITE_VARIABLES = (
     "PETAKIT5D_ORACLE_DIR",
     "PETAKIT5D_GOLDEN_DIR",

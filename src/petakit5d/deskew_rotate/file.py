@@ -907,7 +907,7 @@ def deskew_rotate_file(
             if save_zarr:
                 tmp = whole_temporary(tmp)
             if save_3d_stack:
-                with own_write(tmp if save_zarr else ""):
+                with own_write(tmp):  # (a failed tiff leaves no partial file either)
                     _write(_to_output_class(ds, save_16bit, n), tmp, save_zarr, block, private, n)
             else:
                 _empty_file(tmp)
@@ -1000,7 +1000,7 @@ def deskew_rotate_file(
             tmp = whole_temporary(f"{final}_{uuid}")
         else:
             tmp = f"{mip_path}{fsname}_MIP_z.tiff_{uuid}"
-        with own_write(tmp if save_zarr else ""):
+        with own_write(tmp):
             _write(mip, tmp, save_zarr, (500, 500, 500), False, n)
         if save_zarr:
             _publish(tmp, final)
@@ -1027,7 +1027,7 @@ def deskew_rotate_file(
     if ml_layout:
         dsr = dsr.transpose(0, 2, 1)  # the (z, y, x) view of MATLAB's layout
     if save_3d_stack:
-        with own_write(tmp if save_zarr else ""):
+        with own_write(tmp):
             _write(dsr, tmp, save_zarr, block, private, n, not _logical(save_zero_chunks))
     else:
         _empty_file(tmp)

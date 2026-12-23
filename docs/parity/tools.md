@@ -103,14 +103,150 @@ makes them, and the port with it: the correction refuses modes other than `'vali
 the others cropped against the offsets), and a nonzero `padValue` for large zarr
 files, which are cropped in batches and padded with 0.
 
+## Copying a folder (`tools.rsync`, CP1 and CP2)
+
+**CP1.** `XR_parallel_rsync_wrapper` copies the files in batches, each a task of the job framework, in up
+to five rounds, then runs one `rsync -avP` of the whole folder, whose exit status it ignores. Without
+Slurm the batches run one after another, so they only cost time, and a file that can't be copied makes
+the call wait three minutes before each further try. `parallel_rsync` then runs that last rsync alone
+(also with `parse_cluster=False`): the same files, and no `tmp` folder in the destination. In both ways an
+rsync that leaves something out raises `RsyncError` (`petakit5d:rsync:incomplete`) with its exit status
+and last messages; MATLAB returns as if the copy were complete. What was copied stays, and the next call
+goes on from there. Not an error but a warning (`petakit5d:rsync:onlyAttributes`): statuses 23 and 24 where
+every message is about times, permissions or owners that couldn't be set (the destination is somebody
+else's folder; the contents are all there) or about files that vanished from the source meanwhile. On Slurm
+a batch has one job a round (MATLAB: up to three), and the rounds end once one has copied nothing, so a
+file that can't be copied is mostly tried in two jobs (MATLAB: fifteen, minutes apart), then by the last
+rsync. A folder on another machine (`host:/folder`), whose files
+can't be looked at, goes through the one rsync too.
+
+**CP2.** `numStream` is empty by default: at most 32 jobs at once. With MATLAB's `Inf` every job is
+submitted at once (1,000 files: 500 jobs; 100,000: 10,000), which fills the queue for everybody, while the
+copies share one file server. A number given wins, `Inf` too; `maxJobNum` of the config file wins over
+both, as in MATLAB.
+
 ## Cropping a folder that doesn't exist (`tools.crop`, CR1)
 
 `XR_crop_dataset` makes each result folder first, which makes a data folder that isn't there (a
 mistyped path, say) too, saves `parameters.mat` in it and then fails on the empty file list with
 "Index exceeds the number of array elements". The next call finds a folder, and fails the same
 way. `crop_dataset` looks at all the data paths before it makes anything and raises a `CropError`
-(`petakit5d:crop:folderNotFound`) that names those that are not folders. A folder without TIFF
-(or zarr) files ends with MATLAB's error, as before.
+(`petakit5d:crop:folderNotFound`) that names those that are not folders. For folders without files
+to crop see TL3 below.
+
+## What the dataset functions say (`pipeline.datasets`, TL1 to TL6)
+
+MATLAB's wrappers end the same way whether all their files were made, some failed, or none was
+found. The port's dataset functions (`crop_dataset`, `mip_dataset`, `generate_mip_masks`,
+`resample_dataset`, `unmix_channels_dataset`, `resave_zarr_dataset`, `tiff_to_zarr_dataset`,
+`zarr_to_tiff_dataset`, `fsc_analysis_dataset`, `fft_spectrum_dataset`, `psf_analysis_dataset`,
+`psf_detection_and_analysis_dataset`, `chromatic_shift_correction_dataset`,
+`flatfield_background_dataset`) say it, in one line a call, as far as it applies to each.
+The voxels and files don't change. TL1, TL2, TL3, TL5 and TL6 are proposed; TL4 is a bug fix, 2026-12-23
+(standing permission of 2026-12-21 for reviewed fixes).
+
+- **Failed tasks (TL1).** A warning at the end names the first files that were not made in all
+  tries and the folder of the job logs. The function returns as before; `pk5d` ends with exit
+  status 1. `pk5d-master` keeps the exit status of MATLAB's master.
+- **Results of other settings (TL2).** A result that exists is kept, whatever made it. The warning
+  compares the call with the `parameters.mat` or `.json` of the last call in that result folder and
+  names the settings that differ (paths, patterns, job options and the input's format don't count).
+  It is given only if results of this call exist, and only once: this call's settings are then the
+  last ones there. `unmix_channels_dataset` writes no such file, as
+  in MATLAB: it prints how many results are kept.
+- **The input's format (TL3).** `zarr_file=None`, the default of crop, MIPs, MIP masks, resampling,
+  unmixing and the flat-field estimation, takes the files that are there, by the rule of the
+  pipeline (PL5): if tiff and zarr files match the channel patterns, tiff is taken as before; a line
+  says so and names the option. Resampling and unmixing with `large_file` can't take tiffs, so they
+  take the zarr files then. The patterns are looked for as the function's own listing does it: in
+  the whole path for the flat-field estimation, in the name alone, in any case, for the others. A
+  folder whose name ends with `.tif` (RS1) is no tiff file. `True` or `False` is taken as given; if only the other format is there, the
+  error says it. The error of a call without files names the folders, the patterns and what the
+  folders hold, `.tiff` files too (only `.tif` is read). Files that the default patterns leave out
+  are warned of; patterns of your own are taken as a choice.
+- **The jobs of large files (TL6).** The blocks' jobs of crop, resampling and resaving log to the
+  call's `job_log_dir`, and `cpus_per_task`, where it is given, reaches the blocks of large crops and
+  MIPs. MATLAB's wrappers drop both: the blocks log to `../job_logs` and ask for 1 CPU, which is still
+  the default.
+- **One MIP (TL4).** A folder with one MIP of an axis gets its mask.
+- **The local pool (TL5).** With `parse_parfor` the workers follow the CPUs of the process and the
+  memory of a task.
+- **The disk.** Crop, resampling, unmixing and resaving warn if the results to make, without
+  compression, are larger than the free space (`petakit5d:datasets:diskNearlyFull`).
+- **Default geometry.** The PSF and FSC analyses and `load_condition_data` print which of the pixel
+  size, dz and angle are their defaults, since these differ from function to function (as in MATLAB)
+  and nothing in the data confirms them.
+
+`tests/pipeline/test_datasets.py` covers each of them.
+
+## Unmixing large files (`tools.unmix`, UM1)
+
+Bug fix, 2026-12-23 (standing permission of 2026-12-21 for reviewed fixes). `unmix_channels_dataset` unmixes a frame in memory
+(`unmix_channels_file`) or, with `large_file`, in blocks (`unmix_channels_zarr`). MATLAB's two ways
+give different voxels for one call, without a word:
+
+| | MATLAB's blocks | The port's blocks |
+|---|---|---|
+| `constBackground`, `constOffset`, `FFCorrection` with its images and `lowerLimit` | not passed to the tasks | applied as in memory; the flat fields are prepared for the whole plane and cut to each box |
+| `save16bit` | not used: the class of the channel `channelInd` | uint16 or single where it is given; without it the class of the channel, as MATLAB's |
+| `borderSize` in 'gaussian' mode | `[0 0 0]`: the filter ends at each batch's side | None: the filter's reach, `ceil(2 sigma)` voxels of the widest filter used. A smaller one that is given is taken, with a warning |
+| channels of factor 0 | read and multiplied | left out |
+
+`tests/tools/test_unmix.py` compares both ways voxel for voxel, for uint8, uint16 and single data,
+both result classes, linear and gaussian mode (three sigmas of its own for a channel, too), with
+batches of 8 x 16 x 24 voxels. MATLAB's `imfilter` adds the products along y in an order that depends
+on the row's place in the column, so the blocks filter their rows in the frame's order
+(`imgaussfilt3_box`). One exception remains: `imfilter` filters an array with fewer than a tenth of
+its voxels other than 0 another way, which a block can't know of its frame; the results of such
+frames, filtered, differ in the last bits of single, a uint16 voxel now and then by 1. The oracle cases `ds.large_file`, `zarr.gaussian_no_border` and
+`zarr.save16bit_false_ignored` hold MATLAB's results: the port gives them bit for bit when it is
+called without the options that MATLAB ignores, or with a border of 0 (which isn't so for every
+batch size: the order of the rows changes the last bits of single there too, at most 4e-7 of the
+frame's highest value in 168 random cases, and one uint16 voxel in about 90,000 by 1); those with a border
+(`zarr.gaussian_aniso_border`, `zarr.single_channels_gaussian`) when each block is filtered as an
+array of its own, as MATLAB does. `large_file` with tiff input
+is an error before anything is made (`petakit5d:unmix:largeFileNeedsZarr`). Results of large files
+made before 2026-12-23 with any of these options, or with a gaussian filter, are MATLAB's: unmix
+them again under another `result_dir_name`, since existing results are kept. `save_16bit` is true by
+default, so large files of single channels, which kept their class, are now rounded to uint16 as
+frames in memory are: `save_16bit=False` keeps them single.
+
+## Resampling datasets (`tools.resample`, RS1 and RS2)
+
+Bug fix, 2026-12-23 (standing permission of 2026-12-21 for reviewed fixes). `XR_resample_dataset` with `largeFile` and without
+`saveZarr` writes zarr folders named `<name>.tif`, which no tiff reader opens and which a later
+search for `.zarr` files misses. The port names them `<name>.zarr` (RS1). A folder with the old name
+is neither taken for the result nor removed; the call names it in one line, and renaming it to
+`.zarr` makes it the result. The case `ds.large.tif_names` compares the voxels with MATLAB's.
+Large files keep the class of their data, as in MATLAB, whatever `save_16bit` says: a line says so
+where it matters.
+
+MATLAB's wrapper doesn't pass `blockSize` to the tasks of files that are read whole, whose zarr
+results have chunks of 256 whatever is asked for; the port passes it (RS2). The case
+`ds.tif.cubic.zarr_out` compares the voxels and files with MATLAB's chunks.
+
+## PSF detection and analysis in one call (`tools.psf_analysis`, PS1)
+
+Bug fix, 2026-12-23 (standing permission of 2026-12-21 for reviewed fixes). `XR_psf_detection_and_analysis_wrapper` runs its
+detection without `parseCluster` (whose default is true) and its analysis without `xyPixelSize`
+(0.108). The port passes both. For data with another pixel the figures and info files made before
+2026-12-23 by this function have wrong lateral axes, widths and OTFs; `psf_analysis_dataset` called
+by itself was right.
+
+## Deskew and rotation of files too large for one job (`deskew_rotate.dataset`, DR1)
+
+A file in one piece asks for the memory of `estimate_deskew_rotate_memory`. A stitched volume can need
+more than a job may have; the framework then cuts the request to `maxCPUNum` x `memPerCPU`, as
+MATLAB does, and every try is killed. `large_file=True` does such zarr files in blocks. With
+`save_zarr=True` the port does it by itself where the largest file doesn't fit, or without jobs where
+it doesn't fit the machine (or the container, or the Slurm job, that it runs in), and prints the
+estimate, the limit and the choice in one line. The decision is made once for the call, from the
+largest file, so that the files of one call are done in one way.
+
+Everything else stays in one piece, with a warning before the first job goes out: `large_file`
+gives zarr results only, and takes no tiff file, separate deskew and rotation, rotation left out,
+objective or z-stage scan, flat field, background or mask, other axis order or partial file. An option
+given in the call is never changed: `large_file=True` is as before.
 
 ## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 

@@ -817,6 +817,59 @@ def test_erode_by_first_time_point_applies_its_mask_to_all_files(tmp_path):
         assert np.count_nonzero(out[mask]) > 0
 
 
+@POSIX
+@pytest.mark.parametrize("when", ["job", "look"])
+def test_a_job_whose_mask_is_gone_is_tried_again(tmp_path, fake_slurm, monkeypatch, capsys, when):
+    """(parity row DC12) another call removes the mask as the second file's job starts, or between
+    the run's look for it and its reading: the job fails, the first file's job makes the mask
+    again, and the result is that of a run left alone. It was eroded by its own edges"""
+    from petakit5d import io
+    from petakit5d.jobs import tasks
+
+    kw = {"decon_iter": 2, "edge_erosion": 3, "max_trial_num": 3}
+    ref, d = (DS(tmp_path / x, n_t=2, zero_cols=True) for x in ("ref", "d"))
+    for x in (ref, d):
+        # (the second file's empty columns are others)
+        write_tiff(x.raws[1], np.roll(_read(x.raws[1]), 5, axis=2))
+    run_wrapper(ref, **kw)
+    mask, removed, ran = d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr", [], []
+
+    def remove():
+        if not removed:
+            removed.append(mask)
+            shutil.rmtree(mask)
+
+    def submit(task, job_id, task_id, *, output=None, **kws):
+        r = task.record()
+        ran.append(r["kwargs"]["save_maskfile"])
+        if when == "job" and not ran[-1]:
+            remove()
+        try:
+            tasks.run_record(r)
+        except Exception as e:  # (a failed job)
+            print(f"the job failed: {e}")
+        return 1000 + len(ran), -1, 1
+
+    monkeypatch.setattr(single, "submit_single_job", submit)
+    monkeypatch.setattr(single, "check_single_job_status", lambda *a, **k: -1)
+    monkeypatch.setattr(single, "job_states", lambda ids, *a, **k: [-1] * len(ids))
+    monkeypatch.setattr(jfiles, "_pause", lambda t: None)
+    if when == "look":
+        real = io.get_image_size
+
+        def size(fn, *a, **k):
+            if os.path.normpath(fn) == os.path.normpath(mask):
+                remove()
+            return real(fn, *a, **k)
+
+        monkeypatch.setattr(io, "get_image_size", size)
+    cluster(d, **kw)
+    assert removed and ran == ([True, False, True, False] if when == "job" else [True, True, False])
+    assert ("the job failed" in capsys.readouterr().out) == (when == "job")
+    for a, b in zip(ref.fsns, d.fsns, strict=True):
+        np.testing.assert_array_equal(_read(d.out(b)), _read(ref.out(a)))
+
+
 def test_a_mask_of_another_size_is_not_used(tmp_path):
     """(the first time point is narrower) MATLAB's warning, and the file's own erosion"""
     d = DS(tmp_path, n_t=2)
@@ -828,6 +881,7 @@ def test_a_mask_of_another_size_is_not_used(tmp_path):
         D.decon_dataset(
             [d.data], channel_patterns=d.channels, psf_fullpaths=d.psfs, xy_pixel_size=XY, dz=DZ,
             dz_psf=DZ, background=BG, edge_erosion=2, parse_cluster=False, decon_iter=2,
+            gpu_job=False,
         )  # fmt: skip
     assert os.path.isfile(d.out(d.fsns[1]))
 
@@ -1427,7 +1481,7 @@ def call_on_results(*ds: DS, made=True, **kw) -> list[str]:
             Path(d.out(f)).touch()
     args = {
         "channel_patterns": ds[0].channels, "psf_fullpaths": ds[0].psfs, "xy_pixel_size": XY,
-        "dz": DZ, "dz_psf": DZ, "parse_cluster": False,
+        "dz": DZ, "dz_psf": DZ, "parse_cluster": False, "gpu_job": False,
     }  # fmt: skip
     args.update(kw)
     with warnings.catch_warnings(record=True) as w:
@@ -1521,7 +1575,7 @@ def test_a_call_that_ends_without_its_psf_has_named_the_other_settings(tmp_path)
     with pytest.warns(UserWarning, match="deconIter 15"), pytest.raises(D.DeconDatasetError):
         D.decon_dataset(
             [d.data], channel_patterns=d.channels, psf_fullpaths=[str(tmp_path / "none.tif")],
-            xy_pixel_size=XY, dz=DZ, dz_psf=DZ, parse_cluster=False,
+            xy_pixel_size=XY, dz=DZ, dz_psf=DZ, parse_cluster=False, gpu_job=False,
         )  # fmt: skip
 
 
@@ -2627,7 +2681,7 @@ def test_the_job_log_names_come_from_the_last_dataset(tmp_path, fake_slurm, paus
         D.decon_dataset(
             [d.data, d2.data], channel_patterns=d.channels, psf_fullpaths=d.psfs,
             xy_pixel_size=XY, dz=DZ, dz_psf=DZ, background=BG, parse_cluster=True,
-            max_trial_num=1, job_log_dir=str(tmp_path / "none"),
+            max_trial_num=1, job_log_dir=str(tmp_path / "none"), gpu_job=False,
         )  # fmt: skip
     cmds = fake_slurm.calls("sbatch")
     assert len(cmds) == 2
@@ -2644,7 +2698,7 @@ def test_each_dataset_erodes_by_its_own_first_time_point(tmp_path):
         D.decon_dataset(
             data, channel_patterns=["CamA_ch0"], psf_fullpaths=[str(tmp_path / "psf/PSF_CamA.tif")],
             xy_pixel_size=XY, dz=DZ, dz_psf=DZ, background=BG, parse_cluster=False, decon_iter=2,
-            edge_erosion=2,
+            edge_erosion=2, gpu_job=False,
         )  # fmt: skip
     for p in data:
         mask = _read(p + f"matlab_decon/Masks/{fsn('A', 0)}_eroded.zarr") > 0
@@ -2824,7 +2878,7 @@ def test_cluster_mode_without_slurm_runs_here(tmp_path):
     with pytest.warns(UserWarning, match="slurm-based computing cluster is not exist"):
         D.decon_dataset(
             [d.data], channel_patterns=d.channels, psf_fullpaths=d.psfs, xy_pixel_size=XY, dz=DZ,
-            dz_psf=DZ, background=BG, decon_iter=1, parse_cluster=True,
+            dz_psf=DZ, background=BG, decon_iter=1, parse_cluster=True, gpu_job=False,
         )  # fmt: skip
     assert os.path.isfile(d.out(d.fsns[0]))
 

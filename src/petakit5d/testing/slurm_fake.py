@@ -79,6 +79,19 @@ SLURM_JOB_VARIABLES = (
     "SLURM_JOB_START_TIME",
     "SLURM_JOB_END_TIME",
 )
+# the variables that set the options of jobs whose call gives none
+OPTION_VARIABLES = (
+    "PETAKIT5D_CONFIG_FILE",
+    "PETAKIT5D_GPU_CONFIG_FILE",
+    "SBATCH_GRES",
+    "SBATCH_GPUS",
+    "SBATCH_GPUS_PER_NODE",
+    "SBATCH_GPUS_PER_TASK",
+    "SBATCH_TRES_PER_TASK",
+    "SBATCH_MEM_PER_CPU",
+    "SBATCH_MEM_PER_NODE",
+    "SBATCH_MEM_PER_GPU",
+)
 STUBS_VARIABLE = "PETAKIT5D_TEST_SLURM_STUBS"
 
 _STUBS: dict[str, tuple[str, ...]] = {
@@ -656,14 +669,15 @@ def _install_failing_stubs(folder: Path) -> None:
 
 def hide_slurm(mp: pytest.MonkeyPatch, folder: Path) -> None:
     """NoSlurmFixture: failing sinfo, sbatch, squeue and scancel first on the PATH (in folder,
-    named by PETAKIT5D_TEST_SLURM_STUBS), and the variables of the tests' own Slurm job unset,
+    named by PETAKIT5D_TEST_SLURM_STUBS), and the variables of the tests' own Slurm job (and those
+    that set the options of jobs: OPTION_VARIABLES) unset,
     so that code under test runs locally and as outside a job. Nothing changes on Windows."""
     if os.name == "nt":
         return
     _install_failing_stubs(folder)
     mp.setenv("PATH", f"{folder}{os.pathsep}{os.environ.get('PATH', '')}")
     mp.setenv(STUBS_VARIABLE, str(folder))
-    for name in SLURM_JOB_VARIABLES:
+    for name in (*SLURM_JOB_VARIABLES, *OPTION_VARIABLES):
         mp.delenv(name, raising=False)
 
 

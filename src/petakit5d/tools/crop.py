@@ -41,8 +41,8 @@ MATLAB quirks kept (each has a test):
 
 - ``crop_zarr`` refuses a box past the image's end without ``pad``, but pads a box that starts
   before the image (its blocks always pad);
-- ``crop_dataset`` passes neither ``cpus_per_task`` nor ``job_log_dir`` to the file tasks (the
-  blocks of large crops ask for 1 CPU and log to ``../job_logs``);
+- the blocks of large crops ask for 1 CPU unless ``cpus_per_task`` is given (MATLAB's
+  ``XR_crop_dataset`` passes neither it nor ``jobLogDir`` on: parity row TL6);
 - ``trim_border`` takes a scalar border only for ``'post'``, as MATLAB indexes ``s(2)`` of a
   scalar otherwise.
 
@@ -342,6 +342,7 @@ def _padded(im: np.ndarray, box: list[int], im_size: list[int], pad_value: float
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param("jobLogDir", None, "Folder of the job logs.", python_only=True),
     task="T03",
 )
 def crop_file(
@@ -363,6 +364,7 @@ def crop_file(
     cpus_per_task: float = 1,
     mcc_mode: bool = False,
     config_file: str = "",
+    job_log_dir: str = "../job_logs",
 ) -> None:
     """Crop a tiff or zarr file with a box (``XR_crop_frame``) into ``save_fullpath`` (tiff, or
     zarr with ``save_zarr``, chunks ``block_size``). Without ``pad`` the box's end is cut at
@@ -411,6 +413,7 @@ def crop_file(
             cpus_per_task=cpus_per_task,
             mcc_mode=mcc_mode,
             config_file=config_file,
+            job_log_dir=job_log_dir,
         )
         return
     im = _read_box(data_fullpath, box_1, zarr_file)
@@ -650,7 +653,8 @@ def crop_zarr(
     tmp_path = f"{crop_fullpath}_{uuid}"
     # a writer of another call that may still make the crop: wait for it; the record is
     # marked ended when this call ends but by publishing (its blocks are skipped then)
-    with writers.recorded_writer(crop_fullpath, uuid, flag_path):
+    done: list[bool] | None = None
+    with writers.recorded_writer(crop_fullpath, uuid, flag_path, tmp_path):
         if writers.wait(crop_fullpath, uuid):
             keep_other_result(crop_fullpath, tmp_path, flag_path)
             return None
@@ -723,7 +727,7 @@ def crop_zarr(
         if parse_cluster or not parse_parfor:
             # (the blocks stop once the result exists: another writer made it)
             mem = block_memory(batch, dtype)
-            done: list[bool] = []
+            done = []
             for k in range(2):
                 done = framework.run_tasks(
                     inputs,
@@ -750,7 +754,7 @@ def crop_zarr(
                 cluster_type="parfor",
                 task_batch_num=1,
                 gpu_job=False,
-                local_worker_num=12,
+                mem_allocate=block_memory(batch, dtype),
                 uuid=uuid,
             )
         if not all(done):
@@ -774,6 +778,7 @@ def crop_zarr(
                 mcc_mode=mcc_mode,
                 config_file=config_file,
                 block_flag_fullpaths=outputs,
+                cpus_per_task=cpus_per_task,
             )
         # (one may also have published it during the MIPs)
         publish_result(tmp_path, crop_fullpath, flag_path)
@@ -793,6 +798,9 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
 
     pr = {k: to_plain(v) for k, v in matlab_results(crop_dataset, values).items()}
     write_mat(result_path + "/parameters.mat", {"pr": pr})
+
+
+_PATTERNS = ("CamA_ch0", "CamB_ch0")
 
 
 def _list_files(data_path: str, zarr_file: bool) -> list[str]:
@@ -820,7 +828,13 @@ def _list_files(data_path: str, zarr_file: bool) -> list[str]:
         convert="point1_yxz",
     ),
     Param("channelPatterns", "@iscell", "Channel identifiers of the files to crop."),
-    Param("zarrFile", "@islogical", "The files are zarr."),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "The files are zarr (None: the format that is there, tiff if both are).",
+        matlab_default="false",
+        differs="MATLAB takes tiff files only, unless it is told (parity row TL3)",
+    ),
     Param("largeFile", "@islogical", "Large zarr files: crop in blocks (crop_zarr)."),
     Param("saveZarr", "@islogical", "Save the results as zarr."),
     Param("batchSize", "@isnumeric", "Batch size (z, y, x) of large files.", convert="size_yxz"),
@@ -829,7 +843,13 @@ def _list_files(data_path: str, zarr_file: bool) -> list[str]:
     Param("parseCluster", "@islogical", "Run the files as Slurm jobs."),
     Param("masterCompute", "@islogical", "This process computes tasks too."),
     Param("jobLogDir", "@ischar", "Folder of the job logs."),
-    Param("cpusPerTask", "@isnumeric", "CPUs of a task's job."),
+    Param(
+        "cpusPerTask",
+        "@isnumeric",
+        "CPUs of a task's job, and of the blocks' jobs of large files (None: 2, and 1 of these).",
+        matlab_default="2",
+        differs="MATLAB's 2 don't reach the blocks' jobs, which get 1 (parity row TL6)",
+    ),
     Param("uuid", "@ischar", "Id of the call (empty: a new one)."),
     Param(
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
@@ -845,8 +865,8 @@ def crop_dataset(
     crop_type: str = "fixed",
     pad: bool = False,
     last_start_coords: Sequence[int] | None = None,
-    channel_patterns: Sequence[str] = ("CamA_ch0", "CamB_ch0"),
-    zarr_file: bool = False,
+    channel_patterns: Sequence[str] = _PATTERNS,
+    zarr_file: bool | None = None,
     large_file: bool = False,
     save_zarr: bool = False,
     batch_size: Sequence[int] = (1024, 1024, 1024),
@@ -855,7 +875,7 @@ def crop_dataset(
     parse_cluster: bool = True,
     master_compute: bool = True,
     job_log_dir: str = "../job_logs",
-    cpus_per_task: float = 2,
+    cpus_per_task: float | None = None,
     uuid: str = "",
     mcc_mode: bool = False,
     config_file: str = "",
@@ -867,9 +887,12 @@ def crop_dataset(
     start at the first time point to ``last_start_coords`` at the last (per dataset and
     channel, rounded as MATLAB rounds; a single time point is cropped with the box);
     ``'center'`` crops a box of its size at each image's center.
+    ``zarr_file`` None takes the format that is there. Files that no pattern takes, kept results of
+    a call with other settings and failed tasks are warned of (``pipeline.datasets``).
     parameters.mat of the call goes into each result folder. A data path that is not a folder is
     an error before anything is made (parity row CR1)."""
     values = {k: v for k, v in locals().items() if k in _DATASET_ARGS}
+    from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.dtypes import mround
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, simplify_path
@@ -882,6 +905,7 @@ def crop_dataset(
         coordinator_resources,
     )
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import matches_channel_pattern
     from petakit5d.tools.mip import merge_memory
 
@@ -898,12 +922,20 @@ def crop_dataset(
             + ", ".join(missing),
             "petakit5d:crop:folderNotFound",
         )
+    zarr_file = datasets.input_format(
+        "crop_dataset", CropError, paths, zarr_file, channel_patterns,
+        default_patterns=_PATTERNS,
+    )  # fmt: skip
+    values["zarr_file"] = zarr_file
+    block_cpus = 1 if cpus_per_task is None else cpus_per_task
+    values["cpus_per_task"] = cpus_per_task = 2 if cpus_per_task is None else cpus_per_task
     if large_file:
         save_zarr = True
     box = _box_open(input_bbox)
     # MATLAB's extent bbox(4 : 6) - bbox(1 : 3) (Inf for an open end, NaN for a NaN end)
     ext = [_m_end(box[q + 3]) - box[q] for q in range(3)]
 
+    before = datasets.read_records([f"{p}/{result_dir_name}/" for p in paths])
     result_paths = []
     for d, data_path in enumerate(paths):
         result_path = f"{data_path}/{result_dir_name}/"
@@ -922,11 +954,9 @@ def crop_dataset(
     sz: list[int] = []
     for d, data_path in enumerate(paths):
         names = _list_files(data_path, zarr_file)
-        if not names:
-            raise CropError(
-                "Index exceeds the number of array elements. Index must not exceed 0.",
-                _BADSUBSCRIPT,
-            )
+        if not names:  # (another folder has files: warned of)
+            max_tps.append(0)
+            continue
         sz = _image_size(f"{data_path}/{names[0]}")
         names = sorted(names)
         ch = [
@@ -1009,11 +1039,23 @@ def crop_dataset(
             "mcc_mode": bool(mcc_mode),
             "config_file": config_file,
         }
-        # (only then, as the default of crop_file is true)
-        if zarr_file and large_file and not master_compute:
-            kw["master_compute"] = False
+        if zarr_file and large_file:
+            kw["job_log_dir"] = job_log_dir
+            # (only then, as the defaults of crop_file are true and 1)
+            if not master_compute:
+                kw["master_compute"] = False
+            if block_cpus != 1:
+                kw["cpus_per_task"] = block_cpus
         tasks.append(Task.of(crop_file, frame, crop, box_f, **kw))
 
+    datasets.warn_kept(
+        "crop_dataset",
+        result_paths,
+        before,
+        fd_inds,
+        crop_fullpaths,
+        ignore=("largeFile", "save16bit"),
+    )
     coord_nice = 0
     if zarr_file and large_file:
         err = _large_box_error(box, sz, pad)
@@ -1041,7 +1083,13 @@ def crop_dataset(
     else:
         # (MATLAB's 32 bytes per voxel of the last dataset's first file)
         mem_allocate = float(np.prod(sz, dtype=np.float64)) * 4 / 1024**3 * 8
-    framework.run_tasks(
+    voxels = math.prod(e if math.isfinite(e) else n for e, n in zip(ext, sz, strict=True))
+    datasets.warn_space(
+        "crop_dataset",
+        crop_fullpaths,
+        voxels * data_type_to_byte_number(get_image_dtype(frame_fullpaths[0])),
+    )
+    done = framework.run_tasks(
         frame_fullpaths,
         crop_fullpaths,
         tasks,
@@ -1053,6 +1101,16 @@ def crop_dataset(
         mcc_mode=mcc_mode,
         config_file=config_file,
         nice=coord_nice,
+    )
+    datasets.warn_failed(
+        "crop_dataset",
+        frame_fullpaths,
+        crop_fullpaths,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        job_log_dir=job_log_dir,
+        config_file=config_file,
     )
 
 

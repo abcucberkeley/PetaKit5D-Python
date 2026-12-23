@@ -5,7 +5,8 @@ tile list, channel unmixing (tiff and zarr) and the resaving of zarr files.
 The demo's Phase 2 steps (the FFT spectra, the PSF and FSC analyses, the Imaris converter, the
 chromatic shift correction and the Bio-Formats converter) are
 ``examples/phase2/demo_useful_tools.py``, to run after this one. The steps that MATLAB runs with
-``parseCluster=true`` run on this machine when there is no Slurm, as in MATLAB.
+``parseCluster=true`` run on this machine when there is no Slurm, as in MATLAB; on a machine with
+Slurm they submit real jobs to its queue (``parse_cluster=False`` there keeps them here).
 Results: in the dataset folder (``resampled/``, ``Cropped/``, ``MIPs/``, ``tiff_to_zarr/``,
 ``Unmixed/``, ...).
 """

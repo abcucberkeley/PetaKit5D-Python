@@ -60,6 +60,10 @@ LATE_FILE_TIME = 120.0
 # the most that the time between two looks counts for it: a round that makes files itself can take
 # hours, and two failed looks that far apart don't say that the file was away between them
 LOOK_GAP = 60.0
+# a file that a streaming run holds back, since something keeps changing it, is named once after
+# this many times the minutes it must stay the same, and at least this many minutes
+HELD_TIMES = 10
+HELD_MINUTES = 10.0
 
 
 def overdue(since: dict[Any, tuple[float, float]], key: Any) -> bool:
@@ -199,7 +203,8 @@ def marker_age_minutes(path: str | os.PathLike, limit: float = -math.inf) -> flo
 class Looks:
     """What the looks of one run for files that another machine writes have found: ``taken``, the
     files taken (not opened again), ``times``, the file server's times and sizes of the files
-    opened, and since when each file is as it is (``age``). ``begin`` starts each look of a run"""
+    opened, and since when each file is as it is (``age``). ``begin`` starts each look of a run,
+    and ``warn_held`` names, once, the files that something keeps changing"""
 
     def __init__(self) -> None:
         self.taken: set[str] = set()
@@ -207,6 +212,10 @@ class Looks:
         self._before = self._start = -math.inf
         # by path, then time and size: since when, and the change time if that time can't be right
         self._since: dict[str, dict[tuple[float, float], tuple[float, int | None]]] = {}
+        # by path, of the files not taken: the first look that saw it, its last state, how often it
+        # had changed since the look before, and what changed last
+        self._held: dict[str, tuple[float, tuple, int, list[str]]] = {}
+        self._held_said: set[str] = set()
 
     def begin(self) -> None:
         self._before, self._start = self._start, time.time()
@@ -231,6 +240,53 @@ class Looks:
             if since is None or new != changed:
                 since, _ = states[mtime, size] = now, new
         return (now - since) / 60
+
+    def warn_held(
+        self, paths: Sequence[str], stats: Sequence[tuple[float, float]], minutes: float, now: float
+    ) -> None:
+        """At the end of a look: a warning that names each file that has been held back for
+        HELD_TIMES x ``minutes`` (at least HELD_MINUTES), as it keeps changing: once per file and
+        run, those of a look together. It changes nothing: the file is taken once it has stayed the
+        same for ``minutes``"""
+        long: dict[tuple[str, ...], list[tuple[str, float]]] = {}  # (by what keeps changing)
+        for p, (mtime, size) in zip(paths, stats, strict=True):
+            if p in self._held_said:
+                continue
+            since, changed = self._since.get(p, {}).get((mtime, size), (math.nan, None))
+            if p in self.taken or math.isnan(since):
+                self._held.pop(p, None)
+                continue
+            state = (mtime, size, changed)
+            first, before, n, what = self._held.get(p, (now, state, 0, []))
+            if state != before:
+                n += 1
+                pairs = (("its size", size, before[1]), ("its time", mtime, before[0]))
+                what = [name for name, a, b in pairs if a != b] or ["its change time"]
+            self._held[p] = first, state, n, what
+            held = (now - first) / 60
+            # (two changes at least: one can be the end of a write between two looks far apart)
+            if n < 2 or held < max(HELD_TIMES * minutes, HELD_MINUTES):
+                continue
+            if (now - since) / 60 >= minutes:
+                continue
+            self._held_said.add(p)
+            long.setdefault(tuple(what), []).append((p, held))
+        for changing, files in long.items():
+            _warn_held([p for p, _ in files], min(h for _, h in files), minutes, changing)
+
+
+def _warn_held(paths: list[str], held: float, minutes: float, what: Sequence[str]) -> None:
+    import warnings
+
+    keeps = f"{what[0]} keeps" if len(what) == 1 else f"{' and '.join(what)} keep"
+    has = "has" if len(paths) == 1 else f"({len(paths)} files) have"
+    w = UserWarning(
+        f"{name_some(paths)} {has} been held back for {held:.0f} minutes, since {keeps} changing: "
+        f"a file is taken once it has stayed the same for {minutes:g} minutes, and the run does "
+        "not end before. If nothing writes it any more, stop the program that changes it."
+    )
+    w.identifier = "petakit5d:jobs:fileHeldBack"  # type: ignore[attr-defined]
+    warnings.warn(w, stacklevel=4)
 
 
 def _time_and_size(st: os.stat_result) -> tuple[float, float]:
@@ -281,6 +337,7 @@ def finished_files(paths: Sequence[str], minutes: float, looks: Looks) -> tuple[
         return [i for i, p in enumerate(paths) if looks.age(p, *stats[i], now) >= minutes]
 
     chosen = take_finished(paths, stats, old_enough, looks)
+    looks.warn_held(paths, stats, minutes, now)
     there = sum(t == t for t, _ in stats)
     return [paths[i] for i in chosen], len(chosen) < there
 

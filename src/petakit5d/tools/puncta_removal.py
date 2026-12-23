@@ -1971,7 +1971,11 @@ def puncta_removal_zarr(
         # done once it exists); MATLAB makes them from the result after the move
         if os.path.isdir(tmp_path) and not os.path.isdir(out_fullpath):
             mip_zarr(
-                tmp_path, parse_cluster=parse_cluster, mcc_mode=mcc_mode, config_file=config_file
+                tmp_path,
+                parse_cluster=parse_cluster,
+                master_compute=master_compute,
+                mcc_mode=mcc_mode,
+                config_file=config_file,
             )
         publish_result(tmp_path, out_fullpath, flag_path)
     print(f"Elapsed time is {time.perf_counter() - t_start:.6f} seconds.", flush=True)

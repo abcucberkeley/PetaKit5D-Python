@@ -1036,6 +1036,13 @@ def large_file_geometry(
     )
 
 
+# (MATLAB says of a tiff file that the zarr file doesn't exist)
+NOT_ZARR = (
+    "{} is not a zarr file: large_file takes zarr files; convert the tiff files with "
+    "petakit5d.io.tiff_to_zarr_dataset."
+)
+
+
 def _gpu_blocks_in_jobs(settings: dict[str, Any]) -> dict[str, Any]:
     """``run_tasks``' settings for the GPU blocks of a file on a cluster: where the config file sets
     ``masterCompute`` to true but this process has no usable GPU (as the job of a file in a CPU
@@ -1207,6 +1214,8 @@ def deskew_rotate_zarr(
         frame_fullpath = list(frame_fullpath)[0]
     frame_fullpath = os.fspath(frame_fullpath)
     if not os.path.isdir(frame_fullpath):
+        if frame_fullpath.lower().endswith((".tif", ".tiff")):
+            raise DeskewRotateZarrError(NOT_ZARR.format(frame_fullpath))
         raise DeskewRotateZarrError(f"The input zarr file {frame_fullpath} does not exist!")
     save_16bit = _logical(save_16bit)
     save_mip = _logical(save_mip)
@@ -1234,6 +1243,10 @@ def deskew_rotate_zarr(
     dtype = "uint16" if save_16bit else "single"
     if parse_cluster:
         parse_cluster = bool(check_slurm_cluster(data_path, job_log_dir).parse_cluster)
+    if parse_cluster and gpu_job:
+        from petakit5d.jobs.config import gpu_config
+
+        gpu_config_file = gpu_config(gpu_config_file, config_file)
 
     t_start = time.perf_counter()
     flag_path = f"{dsr_path}/zarr_flag/{fsname}_{uuid}/"
@@ -1241,7 +1254,8 @@ def deskew_rotate_zarr(
     os.makedirs(flag_path, exist_ok=True)
     # a writer of another call that may still make the result: wait for it; the record is
     # marked ended when this call ends but by publishing (its blocks are skipped then)
-    with writers.recorded_writer(dsr_fullpath, uuid, flag_path):
+    done: list[bool] | None = None
+    with writers.recorded_writer(dsr_fullpath, uuid, flag_path, dsr_tmp):
         if writers.wait(dsr_fullpath, uuid):
             keep_other_result(dsr_fullpath, dsr_tmp, flag_path)
             return None
@@ -1430,7 +1444,7 @@ def deskew_rotate_zarr(
             }
             if gpu_job and parse_cluster:
                 settings = _gpu_blocks_in_jobs(settings)
-            done: list[bool] = []
+            done = []
             for _ in range(2):
                 # (the blocks stop once the result exists: another writer made it)
                 try:

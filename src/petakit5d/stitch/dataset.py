@@ -619,6 +619,13 @@ def _sprintf(fmt: str, *args: Any) -> str:
         "Flip tiles whose setting files have a negative stage interval.",
     ),
     Param(
+        "flipZstack",
+        "@islogical",
+        "(with parseSettingFile) Flip the tiles without a setting file whose direction those of "
+        "the other tiles of the time point and channel don't tell.",
+        python_only=True,
+    ),
+    Param(
         "axisOrder",
         "@ischar",
         "Axis order of the stage coordinates ('x,y,z', '-x,y,z', ...).",
@@ -785,6 +792,7 @@ def stitch_dataset(
     skew_angle=32.45,
     reverse=False,
     parse_setting_file=False,
+    flip_zstack=False,
     axis_order="x,y,z",
     data_order="z,y,x",
     objective_scan=False,
@@ -910,6 +918,10 @@ def stitch_dataset(
         check = check_slurm_cluster(paths[0] if multi_loc else data_path_1, job_log_dir)
         parse_cluster = bool(check.parse_cluster)
         job_log_fname, job_error_fname = check.job_log_fname, check.job_log_error_fname
+    if parse_cluster and not config_file:
+        from petakit5d.jobs.config import default_config_file
+
+        config_file = default_config_file()
 
     if not uuid:
         uuid = get_uuid()
@@ -958,6 +970,7 @@ def stitch_dataset(
         "streaming": bool(streaming),
         "online_stitch": bool(online_stitch),
         "parse_setting_file": bool(parse_setting_file),
+        "flip_zstack": bool(flip_zstack),
         "channels": channels,
         "fun_rows": fun_rows,
         "parse_cluster": parse_cluster,
@@ -1184,6 +1197,8 @@ class _Loop:
 
         self.looks = Looks()
         self.too_young = False
+        self.flips_said: set[str] = set()  # (the tiles named since they have no setting file)
+        self._scanned: dict | None = None  # (_directions of this round)
         tab = info.tab
         if s["online_stitch"]:
             self.stream_max = 5
@@ -1193,6 +1208,7 @@ class _Loop:
         self.nice = 0
         self.job_mem_per_cpu = 20.9
         self.job_max_cpu_num = 24.0
+        self.max_jobs = math.inf  # the most volumes with a job at once (maxJobNum)
         self.master_mem: float | None = None
         self._known: dict[tuple[int, ...], tuple[int, int]] = {}
         self._known_time = -math.inf
@@ -1244,9 +1260,10 @@ class _Loop:
         mark = None
         if self.cluster:
             from petakit5d.jobs import single
-            from petakit5d.jobs.config import cluster_config_value
+            from petakit5d.jobs.config import cluster_config_value, job_limit
 
             cfg = s["config_file"]
+            self.max_jobs = job_limit(cfg)
             self.job_mem_per_cpu = float(cluster_config_value(cfg, "memPerCPU", 20.9))
             self.job_max_cpu_num = float(cluster_config_value(cfg, "maxCPUNum", 24))
             if s["master_compute"] and os.environ.get("SLURM_JOB_ID"):
@@ -1311,6 +1328,7 @@ class _Loop:
             self._known = {}
             self._known_time = -math.inf
             self._index = {}
+            self._scanned = None
             nn, ncam, ns, nc, nzz = self.dims
             for n in range(nn):
                 for cam in range(ncam):
@@ -1391,10 +1409,14 @@ class _Loop:
 
         flipped: np.ndarray | None = None
         if s["parse_setting_file"]:
-            from petakit5d.pipeline.settings import parse_image_setting_files
+            from petakit5d.pipeline.settings import scan_flips
 
-            setting = parse_image_setting_files(tile_fullpaths)
-            flipped = np.array([float(x["StageInterval"]) < 0 for x in setting], dtype=bool)
+            if _caller_names.get():
+                # (here in the pipeline's process, whose deskew has named them)
+                self.flips_said.update(tile_fullpaths)
+            flipped = scan_flips(
+                tile_fullpaths, s["flip_zstack"], self.flips_said, dataset=self._directions
+            )
 
         # streaming: the tiles must be there; processed tiles must be there
         counter = self.stream_counter
@@ -1548,6 +1570,19 @@ class _Loop:
             master_compute_f, stitch_cpus, stitch_mem = self._job_size(
                 tile_fullpaths, tile_processed, xyz, tile_idx, flipped
             )
+            # at most maxJobNum volumes with a job at once (their block jobs are counted in their
+            # own processes, so none waits for a place that volumes have); the others wait for a
+            # later round, but for the ones that this process stitches itself
+            here = master_compute_f and (
+                f == last_f
+                or (s["xcorr_shift"] and xcorr_mode.lower() == "primaryfirst" and is_primary)
+            )
+            if (
+                self.job_ids[sub] <= 0
+                and not here
+                and np.count_nonzero(self.active & ~self.done) >= self.max_jobs
+            ):
+                return
         primary_first_master = (
             master_compute_f and s["xcorr_shift"] and xcorr_mode.lower() == "primaryfirst"
             and is_primary
@@ -1730,13 +1765,16 @@ class _Loop:
         names = [fileparts(r)[1] for r, t in zip(results, there, strict=True) if not t]
         if names:
             more = f" and {len(names) - 20} more" if len(names) > 20 else ""
-            _print(f"{ends}: {len(names)} result{'s' if len(names) > 1 else ''} not made: "
-                   f"{', '.join(names[:20])}{more}")  # fmt: skip
-            if self.cluster:
-                from petakit5d.jobs.single import DEFAULT_JOB_ERROR_FNAME
+            from petakit5d.jobs.single import DEFAULT_JOB_ERROR_FNAME, warn_not_made
 
+            line = (f"{ends}: {len(names)} result{'s' if len(names) > 1 else ''} not made: "
+                    f"{', '.join(names[:20])}{more}")  # fmt: skip
+            _print(line)
+            logs = ""
+            if self.cluster:
                 logs = fileparts(self.s["job_error_fname"] or DEFAULT_JOB_ERROR_FNAME)[0]
                 _print(f"    The errors of failed jobs are in the job logs (.err): {logs}")
+            warn_not_made(line, logs)
 
     def _report_pair_checks(self) -> None:
         """at the end of a cluster run: the warnings of the pair check (``pair_check``) of the
@@ -1826,6 +1864,19 @@ class _Loop:
             own = (si, res)
         self._own[sub] = own
         return own
+
+    def _directions(self) -> dict:
+        """the scan directions that the setting files of all tiles of the image list give, read once
+        a round, for a volume without any setting file"""
+        if self._scanned is None:
+            from petakit5d.pipeline.settings import scan_directions
+
+            tab, paths = self.info.tab, self.s["paths"]
+            did = tab["did"] if self.s["multi_loc"] else [1] * tab.height
+            self._scanned = scan_directions(
+                [f"{paths[int(d) - 1]}/{x}" for d, x in zip(did, tab["Filename"], strict=True)]
+            )
+        return self._scanned
 
     def _rows(self, sub):
         """the image list's rows (tiles) of a volume"""
@@ -2023,7 +2074,7 @@ class _Loop:
             "parse_cluster": self.cluster,
             "uuid": s["uuid"],
             "mcc_mode": pr["mccMode"],
-            "config_file": pr["configFile"],
+            "config_file": s["config_file"],
         }
         func_str = frame_task_string(v)
         # (the Python-only mipAxis, MATLAB's [y x z], only when it asks for more than z)

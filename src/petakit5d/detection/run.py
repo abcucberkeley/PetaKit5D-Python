@@ -1073,8 +1073,10 @@ def _read_frame_entry(path: str) -> dict:
     Param(
         "DetectionMethod",
         None,
-        "'speedup' or 'lowSNR' (the default 'update_1' runs XR_pointSourceDetection3D_1: not "
-        "ported).",
+        "'speedup' or 'lowSNR'.",
+        matlab_default="'update_1'",
+        differs="'update_1' runs XR_pointSourceDetection3D_1, which is not ported (detection.md "
+        "W31)",
     ),
     Param("WriteAmira", None, "Amira files (MATLAB's writer fails: an empty folder stays)."),
     Param("BackgroundCorrection", None, "Correct the background before the detection."),
@@ -1119,7 +1121,7 @@ def run_detection_frame_parallel(
     file_name: str = "Detection3D.mat",
     window_size=None,
     results_path=None,
-    detection_method: str = "update_1",
+    detection_method: str = "lowSNR",
     write_amira: bool = True,
     background_correction: bool = False,
     filter_by_residual_sigma: bool = True,
@@ -1166,8 +1168,9 @@ def run_detection_frame_parallel(
     (MATLAB's frame-parallel runner passes NaN and finds nothing, or stops with the camera
     search's error).
 
-    ``detection_method`` 'lowSNR' (what ``XR_runDetTrack3d`` passes) or 'speedup'; MATLAB's
-    default 'update_1' runs ``XR_pointSourceDetection3D_1``, which is not ported. The other
+    ``detection_method`` 'lowSNR' (the default, and what ``XR_runDetTrack3d`` passes) or
+    'speedup'; MATLAB's default 'update_1' runs ``XR_pointSourceDetection3D_1``, which is not
+    ported (parity row W31). The other
     options as ``run_detection``'s (its parameters, in MATLAB's order; ``sigma`` and the rest
     by name). The job framework's (the port's): ``parse_cluster`` (MATLAB's runner computes in
     its session: False), ``local_worker_num`` (a pool of that many processes), ``job_log_dir``,
@@ -1177,7 +1180,7 @@ def run_detection_frame_parallel(
     ``frameInfo`` entries."""
     if detection_method == "update_1":
         raise NotImplementedError(
-            "run_detection_frame_parallel: MATLAB's default DetectionMethod 'update_1' runs "
+            "run_detection_frame_parallel: DetectionMethod 'update_1' (MATLAB's default) runs "
             "XR_pointSourceDetection3D_1, which is not ported; give 'lowSNR' or 'speedup'"
         )
     if sigma is None or np.size(sigma) == 0:

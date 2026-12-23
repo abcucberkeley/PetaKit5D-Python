@@ -340,6 +340,25 @@ def test_resave_keeps_result_of_another_copy(tmp_path, framework_spy):
     assert os.path.isdir(out), "the result of the other copy was deleted"
 
 
+@pytest.mark.parametrize("master", [False, True])
+def test_both_rounds_of_a_resave_get_master_compute(tmp_path, framework_spy, monkeypatch, master):
+    # (MATLAB leaves masterCompute out of the first round, whose default is true)
+    path, _, names = write_dataset(tmp_path / "d")
+    from petakit5d.jobs import framework
+
+    fake = framework.run_tasks
+
+    def first_round_fails(inputs, outputs, tasks, **kw):
+        n = len(fake(inputs, outputs, tasks, **kw))
+        return [len(framework_spy["calls"]) > 1] * n
+
+    monkeypatch.setattr(framework, "run_tasks", first_round_fails)
+    resave.resave_zarr(
+        f"{path}{names[0]}.zarr", f"{path}resaved.zarr", parse_cluster=False, master_compute=master
+    )
+    assert [c.get("master_compute") for c in framework_spy["calls"]] == [master, master]
+
+
 def test_resave_keeps_result_of_another_run(tmp_path, framework_spy):
     # a copy of another run (its own uuid) that finds the result published keeps it
     path, ims, names = write_dataset(tmp_path / "d")
@@ -529,7 +548,7 @@ def test_resave_grouped_batches_write_the_same_chunks(tmp_path, monkeypatch):
 
 def test_cluster_batches_keep_matlabs_flag_names(tmp_path, framework_spy):
     # one batch per read and write, tasks of five batches, flags named by MATLAB's 1-based
-    # batch numbers; 1.5 times a batch per task, then master compute for the second call
+    # batch numbers; 1.5 times a batch per task
     path, _, names = write_dataset(tmp_path / "d")
     resave.resave_zarr(
         f"{path}{names[0]}.zarr",
@@ -549,7 +568,6 @@ def test_cluster_batches_keep_matlabs_flag_names(tmp_path, framework_spy):
     assert c["final_out_fullpath"] == slash_path(f"{path}c.zarr")
     assert c["cpus_per_task"] == 2
     assert c["mem_allocate"] == pytest.approx(4 * 8 * 8 * 2 / 2**30 * 1.5)
-    assert "master_compute" not in c
 
 
 def test_grouped_flags_name_matlabs_group_size(tmp_path, framework_spy, monkeypatch):

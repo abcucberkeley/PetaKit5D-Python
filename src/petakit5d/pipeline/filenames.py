@@ -650,37 +650,64 @@ def group_image_filenames_by_channels(
 ZARR_FILE_DIFFERS = "the format that is there (parity row PL5)"
 
 
+def names_there(folder: str) -> dict[str, list[str]]:
+    """the names of a folder that end with .tif and with .zarr (lower case, as MATLAB's listing),
+    and under "folders" those of folders named .tif, which are no tiff files: MATLAB, and versions
+    before 2026-12-23, named the zarr results of resampled large files so (parity row RS1)"""
+    out: dict[str, list[str]] = {".tif": [], ".zarr": [], "folders": []}
+    try:
+        with os.scandir(folder or ".") as entries:
+            for e in entries:
+                if e.name.endswith(".zarr"):
+                    out[".zarr"].append(e.name)
+                elif e.name.endswith(".tif"):
+                    out["folders" if e.is_dir() else ".tif"].append(e.name)
+    except OSError:
+        pass
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def names_matching(
+    folder: str, names: Sequence[str], channel_patterns: Sequence[str], whole_path: bool = True
+) -> list[bool]:
+    """which names of a folder the listing of a call takes. MATLAB's functions have two rules: that
+    of parse_dataset_filenames (the pipeline's; whole_path) looks for the patterns in the whole
+    path, in their case; that of parse_image_filenames (the tools') in the name alone, in any
+    case"""
+    base = folder if folder.endswith(("/", os.sep)) else folder + "/"
+    texts = [base + x for x in names] if whole_path else list(names)
+    keep = [False] * len(texts)
+    for p in channel_patterns:
+        hits = matches_channel_pattern(texts, str(p), not whole_path)
+        keep = [a or b for a, b in zip(keep, hits, strict=True)]
+    return keep
+
+
+def tif_folders_text(folders: Sequence[str]) -> str:
+    """for the errors: the folders named .tif, and how to use them"""
+    n = len(folders)
+    return (
+        f"{n} .tif that {'is a folder' if n == 1 else 'are folders'} (such as {folders[0]}): zarr "
+        "files that the resampling of large files named .tif, rename them to .zarr"
+    )
+
+
 def _formats_there(
     folder: str, channel_patterns: Sequence[str]
 ) -> tuple[dict[str, int], dict[str, int]]:
     """how many .tif and .zarr names of a folder match a channel pattern, and how many don't"""
-    base = folder if folder.endswith(("/", os.sep)) else folder + "/"
+    names = names_there(folder)
     match, other = {}, {}
-    try:
-        there = os.listdir(base)
-    except OSError:
-        there = []
     for ext in (".tif", ".zarr"):
-        # (as MATLAB's listing: the extension in lower case)
-        names = [base + x for x in there if x.endswith(ext)]
-        keep = [False] * len(names)
-        for p in channel_patterns:
-            keep = [a or b for a, b in zip(keep, matches_channel_pattern(names, p), strict=True)]
-        match[ext] = sum(keep)
-        other[ext] = len(names) - match[ext]
+        match[ext] = sum(names_matching(folder, names[ext], channel_patterns))
+        other[ext] = len(names[ext]) - match[ext]
     return match, other
 
 
 def results_there(folders: Sequence[str]) -> bool:
     """whether one of the result folders holds a .tif or .zarr: a call whose raw files were moved
     away since then ends as MATLAB's, with its warnings, instead of with an error (row PL5)"""
-    for f in folders:
-        try:
-            if any(x.endswith((".tif", ".zarr")) for x in os.listdir(f)):
-                return True
-        except OSError:
-            pass
-    return False
+    return any(names[".tif"] or names[".zarr"] for names in map(names_there, folders))
 
 
 def input_is_zarr(
@@ -719,6 +746,8 @@ def input_is_zarr(
         for f, (match, rest) in zip(folders, there, strict=True):
             what = [f"{match[e]} {e} that match" for e in (".tif", ".zarr") if match[e]]
             what += [f"{rest[e]} {e} that don't match" for e in (".tif", ".zarr") if rest[e]]
+            named_tif = names_there(f)["folders"]
+            what += [tif_folders_text(named_tif)] if named_tif else []
             if not what:
                 what = ["no .tif or .zarr" if os.path.isdir(f) else "no such folder"]
             found.append(f"{f} ({', '.join(what)})")
@@ -921,6 +950,7 @@ def _streaming_choice(
         return [i for m, k in zip(members, keep, strict=True) if k for i in m]
 
     take_finished(paths, looked, choose, looks)
+    looks.warn_held(paths, looked, min_modify_time, now)
     # (the first and last file count with their image's size, not their bytes)
     grown = [v[1] for v, x in zip(looked[1:-1], names[1:-1], strict=True) if v[1] != stats[x][1]]
     young = any(a == a and not k for a, k in zip(ages, keep, strict=True))
@@ -939,6 +969,8 @@ def parse_dataset_filenames(
     zarr_file: bool = False,
     *,
     looks: Looks | None = None,
+    said: set[str] | None = None,
+    known: dict[str, float] | None = None,
 ) -> DatasetFilenames:
     """The files the pipeline processes (XR_parseImageFilenames).
 
@@ -950,8 +982,12 @@ def parse_dataset_filenames(
     also over the looks of a run, which give the same ``looks``. data_paths end with a
     separator (names are appended as they are). With
     parse_setting_file, a file's z stack is flipped where its setting file gives a negative
-    stage interval. Each folder's first file of the first matching channel pattern is its first
-    time point (ftp_inds), with its eroded mask path in the decon folder when decon is set.
+    stage interval; a file without one goes as the others of its time point and channel, else as
+    flip_zstack or, if that is off, flipped where all others of its channel are, with one warning
+    (``settings.scan_flips``; parity row PL8; ``said`` and ``known``: the files already named and
+    the stage intervals read, over the looks of a run).
+    Each folder's first file of the first matching channel pattern is its first time point
+    (ftp_inds), with its eroded mask path in the decon folder when decon is set.
     """
     from petakit5d.jobs.files import Looks
 
@@ -1045,17 +1081,13 @@ def parse_dataset_filenames(
 
     flip = np.full(nf, bool(flip_zstack))
     if parse_setting_file:
-        from petakit5d.pipeline.settings import parse_image_setting_files
+        from petakit5d.pipeline.settings import scan_flips
 
         frame_fullpaths = [data_paths[fd_inds[i]] + fnames[i] for i in range(nf)]
-        info = parse_image_setting_files(frame_fullpaths)
-        if not info:
+        flip = scan_flips(frame_fullpaths, bool(flip_zstack), said, known=known)
+        if not flip.size:
             # struct() without fields: no images, or only partial volume files
             raise MatlabError('Unrecognized field name "StageInterval".', "MATLAB:nonExistentField")
-        # [settingInfo.StageInterval] < 0; an image without a setting file (NaN) keeps
-        # flip_zstack (M02's rule, ahead of the oracle tree, which gives not flipped)
-        vals = [s["StageInterval"] for s in info if s.get("StageInterval") is not None]
-        flip = np.array([bool(flip_zstack) if math.isnan(v) else v < 0 for v in vals], bool)
 
     ftp_inds = np.full(nd, -1, np.int64)
     mask_fullpaths: list[str | None] = [None] * nd

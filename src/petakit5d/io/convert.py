@@ -1176,6 +1176,8 @@ def tiff_to_zarr_dataset(
     if not big_data:
         mem_allocate *= 2
 
+    from petakit5d.pipeline import datasets
+
     common = {
         "parse_cluster": parse_cluster,
         "master_compute": master_compute,
@@ -1202,7 +1204,7 @@ def tiff_to_zarr_dataset(
             **common,
         )
         if not all(done):
-            framework.run_tasks(
+            done = framework.run_tasks(
                 tiffs,
                 zarr_fullpaths,
                 tasks,
@@ -1210,6 +1212,16 @@ def tiff_to_zarr_dataset(
                 mem_allocate=mem_allocate * 2,
                 **common,
             )
+    datasets.warn_failed(
+        "tiff_to_zarr_dataset",
+        tiffs,
+        zarr_fullpaths,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=os.path.dirname(tiffs[0]),
+        job_log_dir=job_log_dir,
+        config_file=config_file,
+    )
 
 
 _T2Z_ARGS = (
@@ -1342,11 +1354,13 @@ def zarr_to_tiff_dataset(
 ) -> None:
     """Convert the zarr files of datasets (``<data path>/*.zarr`` that contain a channel
     pattern) to ``<data path>/<result_dir_name>/<name>.tif`` (``XR_zarrToTiff_wrapper``), one
-    ``zarr_to_tiff`` task per file through the job framework."""
+    ``zarr_to_tiff`` task per file through the job framework. A call without a file to convert is an
+    error; files left out and failed tasks are warned of (``pipeline.datasets``)."""
     from petakit5d.core.paths import matlab_dir
     from petakit5d.io import get_image_size
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import matches_channel_pattern
 
     paths = [os.fspath(p) for p in _list(data_paths)]
@@ -1361,10 +1375,20 @@ def zarr_to_tiff_dataset(
     keep = [False] * len(zarrs)
     for p in channel_patterns:
         keep = [a or b for a, b in zip(keep, matches_channel_pattern(zarrs, str(p)), strict=True)]
+    left = [z for z, k in zip(zarrs, keep, strict=True) if not k]
     zarrs = [z for z, k in zip(zarrs, keep, strict=True) if k]
     tiffs = [t for t, k in zip(tiffs, keep, strict=True) if k]
     if not zarrs:
-        return
+        raise datasets.no_input(
+            "zarr_to_tiff_dataset", ConvertError, paths, channel_patterns, "zarr"
+        )
+    datasets.warn_left_out(
+        "zarr_to_tiff_dataset",
+        [os.path.basename(z) for z in left],
+        len(left) + len(zarrs),
+        channel_patterns,
+        ("CamA_ch0", "CamB_ch0"),
+    )
     fcn = usr_fcn if isinstance(usr_fcn, str) else _function_text(usr_fcn)
     tasks = [Task.of(zarr_to_tiff, z, t, usr_fcn=fcn) for z, t in zip(zarrs, tiffs, strict=True)]
 
@@ -1381,4 +1405,14 @@ def zarr_to_tiff_dataset(
     }
     done = framework.run_tasks(zarrs, tiffs, tasks, max_trial_num=2, **common)
     if not all(done):
-        framework.run_tasks(zarrs, tiffs, tasks, max_trial_num=1, **common)
+        done = framework.run_tasks(zarrs, tiffs, tasks, max_trial_num=1, **common)
+    datasets.warn_failed(
+        "zarr_to_tiff_dataset",
+        zarrs,
+        tiffs,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        job_log_dir=job_log_dir,
+        config_file=config_file,
+    )

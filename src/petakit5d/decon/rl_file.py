@@ -32,9 +32,10 @@ decon.
 - **The decon**, for at least one iteration and data with a nonzero voxel: the PSF normalized by
   its fixed-order double sum, then 'simplified' (``decon.rl.decon_lucy``) or 'omw'
   (``decon_lucy_omw``) with ``use_gpu`` (R04's GPU path where it runs), the options passed on
-  (``edge_erosion`` 0 where an existing eroded mask file is used: the result is then multiplied
-  by ``mask > 0`` of that zarr); otherwise the data itself, cropped to ``decon_bbox``. With the
-  decon result on disk and DS or DSR to make, the result is read instead.
+  (``edge_erosion`` 0 where an eroded mask file is named: the result is then multiplied by ``mask
+  > 0`` of that zarr; one that isn't there is waited for, then an error, where MATLAB erodes the
+  file by its own edges: parity row DC12); otherwise the data itself, cropped to
+  ``decon_bbox``. With the decon result on disk and DS or DSR to make, the result is read instead.
 - **After the decon**: the separate deskew (``deskew_volume`` of the single result, the DS MIP,
   the DS file) and rotation (``rotate_volume``), the combined deskew and rotation
   (``deskew_rotate_volume`` with ``resample``, ``interp_method``, ``x_step_thresh``,
@@ -915,11 +916,13 @@ def _scale(dec: np.ndarray, scale: float) -> np.ndarray:
     return np.asarray(dtypes.times(dec, scale))
 
 
-def _apply_mask_file(dec: np.ndarray, mask_fn: str, threads: int) -> np.ndarray:
-    """``deconvolved .* cast(mask > 0, class(deconvolved))`` of the eroded-mask zarr"""
+def _apply_mask_file(dec: np.ndarray, mask_fn: str, threads: int, file: str = "") -> np.ndarray:
+    """``deconvolved .* cast(mask > 0, class(deconvolved))`` of the eroded-mask zarr (``file``: the
+    deconvolved file, for the error when the mask is gone)"""
     from petakit5d import io
+    from petakit5d.decon.erosion import read_mask
 
-    m = io.read_zarr(mask_fn, num_threads=threads)
+    m = read_mask(mask_fn, file, lambda fn: io.read_zarr(fn, num_threads=threads))
     if m.shape != dec.shape and m.squeeze().shape != dec.squeeze().shape:
         from petakit5d.decon.rl import DeconError
 
@@ -1315,9 +1318,8 @@ def rl_decon_file(
     if method not in ("omw", "simplified"):
         raw = _subtract_background(raw, background, t)
 
-    use_mask_file = (
-        _scalar(edge_erosion, 0) > 0 and bool(erode_maskfile) and _exist(str(erode_maskfile))
-    )
+    # (a mask that is named but gone is waited for, then an error; DC12)
+    use_mask_file = _scalar(edge_erosion, 0) > 0 and bool(erode_maskfile)
     decon = ds = dsr = None
     err_mat = None
     iterations = None
@@ -1325,6 +1327,10 @@ def rl_decon_file(
     deconvolved = True  # (False: the result is the raw data, not timed for the write rule)
     if not exists[0]:
         if n_iter > 0 and _any_nonzero(raw):
+            if use_mask_file:
+                from petakit5d.decon.erosion import wait_for_mask
+
+                wait_for_mask(str(erode_maskfile), input_fn or output_fn)
             print(f"Deconvolution for frame {input_fn} with {method} Method ...", flush=True)
             sf = 1.0 if scale_factor is None or np.size(scale_factor) == 0 else scale_factor
             if psf is None:
@@ -1386,7 +1392,7 @@ def rl_decon_file(
             if method not in ("simplified", "omw") and _scalar(sf, 1) != 1:
                 decon = _scale(decon, sf)
             if use_mask_file:
-                decon = _apply_mask_file(decon, str(erode_maskfile), t)
+                decon = _apply_mask_file(decon, str(erode_maskfile), t, input_fn or output_fn)
         else:
             deconvolved = False
             decon = raw.to_host() if is_tile(raw) else raw

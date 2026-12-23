@@ -22,8 +22,10 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d import matlab
 from petakit5d.core import axes
-from petakit5d.jobs import framework
+from petakit5d.jobs import config, framework
+from petakit5d.jobs.slurm import Slurm
 from petakit5d.params.registry import REGISTRY
 from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, File, InPath, PerAxis, Tree, Work
@@ -94,7 +96,18 @@ def spy(monkeypatch):
         return [True] * len(tasks)
 
     monkeypatch.setattr(framework, "run_tasks", fake)
+    monkeypatch.setattr(Slurm, "available", lambda self: True)
     return calls
+
+
+@pytest.fixture
+def batches_run(monkeypatch):
+    """The way of a cluster, whose framework runs the batches here."""
+    real = framework.run_tasks
+    monkeypatch.setattr(
+        framework, "run_tasks", lambda *a, **kw: real(*a, **{**kw, "parse_cluster": False})
+    )
+    monkeypatch.setattr(Slurm, "available", lambda self: True)
 
 
 def make_files(folder: Path, names) -> list[str]:
@@ -125,7 +138,7 @@ def test_batch_script_is_found_whichever_setup_is_first(tmp_path, fake_rsync, sp
     src = tmp_path / "src"
     make_files(src, [f"f{i}.txt" for i in range(1, 5)])
     dest = tmp_path / "dest"
-    rsync.parallel_rsync(str(src), str(dest), parse_cluster=False)
+    rsync.parallel_rsync(str(src), str(dest))
     assert spy, "The job framework was not called."
     other = tmp_path / "elsewhere"
     other.mkdir()
@@ -143,7 +156,7 @@ def test_each_batch_is_checked_by_its_last_file(tmp_path, fake_rsync, spy):
     src = tmp_path / "src"
     make_files(src, [f"f{i:04d}.txt" for i in range(1, 1253)])
     dest = tmp_path / "dest"
-    rsync.parallel_rsync(str(src), str(dest), parse_cluster=False)
+    rsync.parallel_rsync(str(src), str(dest))
     c = spy[0]
     assert len(c["tasks"]) == math.ceil(1252 / 3) == len(c["inputs"]) == len(c["outputs"])
     for cmd, inp, out in zip(c["tasks"], c["inputs"], c["outputs"], strict=True):
@@ -163,7 +176,7 @@ def test_shuffles_with_rng1_and_leaves_the_global_random_numbers(tmp_path, fake_
     np.random.seed(7)  # noqa: NPY002 (the global state the wrapper must leave alone)
     random.seed(7)
     before = (np.random.get_state()[1].copy(), random.getstate())  # noqa: NPY002
-    rsync.parallel_rsync(str(src), str(tmp_path / "dest"), parse_cluster=False)
+    rsync.parallel_rsync(str(src), str(tmp_path / "dest"))
     assert np.array_equal(np.random.get_state()[1], before[0])  # noqa: NPY002
     assert random.getstate() == before[1]
     files = [batch_args(t)[0] for t in spy[0]["tasks"]]
@@ -210,15 +223,16 @@ def test_batch_size(n, size):
 
 
 @needs_bash
-def test_local_mode_copies_every_file_with_its_batches(tmp_path, fake_rsync):
-    # the whole path with the real framework in local mode: the batches copy the files (names
+def test_the_batches_copy_every_file(tmp_path, fake_rsync, batches_run):
+    # the whole path with the real framework (its tasks run here, not as jobs): the batches copy
+    # the files (names
     # with spaces and commas, subfolders), the final rsync runs once, the temporary folder of
     # the call is removed and the source is left as it was
     src = tmp_path / "data set"
     names = ["a.txt", "b c.txt", "d,e.txt", "sub/f.txt", "sub/deeper/g h.txt", "z.tif"]
     make_files(src, names)
     dest = tmp_path / "out"
-    rsync.parallel_rsync(str(src), str(dest), parse_cluster=False, master_compute=True)
+    rsync.parallel_rsync(str(src), str(dest), master_compute=True)
     calls = fake_rsync()
     batch = [c for c in calls if c[0] == ["-aP"]]
     assert sorted(c[1] for c in batch) == sorted(f"{src}/{n}" for n in names)
@@ -233,12 +247,12 @@ def test_local_mode_copies_every_file_with_its_batches(tmp_path, fake_rsync):
 
 
 @needs_bash
-def test_existing_files_are_not_copied_again(tmp_path, fake_rsync):
+def test_existing_files_are_not_copied_again(tmp_path, fake_rsync, batches_run):
     src = tmp_path / "src"
     make_files(src, ["a.txt", "b.txt", "c.txt"])
     dest = tmp_path / "dest"
     make_files(dest / "src", ["a.txt", "c.txt"])
-    rsync.parallel_rsync(str(src), str(dest), parse_cluster=False)
+    rsync.parallel_rsync(str(src), str(dest))
     batch = [c[1] for c in fake_rsync() if c[0] == ["-aP"]]
     assert batch == [f"{src}/b.txt"]
 
@@ -248,7 +262,7 @@ def test_source_with_trailing_separator_copies_its_contents(tmp_path, fake_rsync
     src = tmp_path / "src"
     make_files(src, ["a.txt", "s/b.txt"])
     dest = tmp_path / "dest"
-    rsync.parallel_rsync(f"{src}/", str(dest), parse_cluster=False)
+    rsync.parallel_rsync(f"{src}/", str(dest))
     assert sorted(spy[0]["outputs"]) == [f"{dest}/a.txt", f"{dest}/s/b.txt"]
     folders = sorted(batch_args(t)[1] for t in spy[0]["tasks"])
     assert folders == [str(dest), f"{dest}/s"]
@@ -259,7 +273,7 @@ def test_source_with_trailing_separator_copies_its_contents(tmp_path, fake_rsync
 def test_without_subfolders_only_the_top_files_are_batched(tmp_path, fake_rsync, spy):
     src = tmp_path / "src"
     make_files(src, ["a.txt", "B.txt", ".hidden", "s/b.txt"])
-    rsync.parallel_rsync(str(src), str(tmp_path / "d"), include_subdir=False, parse_cluster=False)
+    rsync.parallel_rsync(str(src), str(tmp_path / "d"), include_subdir=False)
     files = sorted(batch_args(t)[0] for t in spy[0]["tasks"])
     assert files == sorted(f"{src}/{n}" for n in ["a.txt", "B.txt", ".hidden"])
 
@@ -275,7 +289,6 @@ def test_framework_gets_the_wrappers_settings(tmp_path, fake_rsync, spy):
         num_stream=7,
         slurm_param="-p compute",
         nice_factor=5,
-        parse_cluster=False,
         master_compute=True,
         config_file=cfg,
     )
@@ -283,19 +296,19 @@ def test_framework_gets_the_wrappers_settings(tmp_path, fake_rsync, spy):
     assert c["language"] == "bash"
     assert c["slurm_param"] == "-p compute --nice=5"
     assert c["cpus_per_task"] == 2 and c["max_job_num"] == 7
-    assert c["master_compute"] is True and c["parse_cluster"] is False
+    assert c["master_compute"] is True and c["parse_cluster"] is True
     assert c["config_file"] == cfg
     assert re.fullmatch(rf"{tmp_path}/d/src//tmp/[0-9a-f-]+/", c["tmp_dir"])
     assert not os.path.exists(c["tmp_dir"]), "The call's temporary folder was not removed."
-    rsync.parallel_rsync(str(src), str(tmp_path / "e"), parse_cluster=False)
-    assert spy[5]["slurm_param"] == " --nice=0" and spy[5]["max_job_num"] == math.inf
+    rsync.parallel_rsync(str(src), str(tmp_path / "e"))
+    assert spy[1]["slurm_param"] == " --nice=0" and spy[1]["max_job_num"] == 32
 
 
 def test_source_folder_name_keeps_its_extension(tmp_path, fake_rsync, spy):
     src = tmp_path / "run.v2"
     make_files(src, ["a.txt"])
     dest = tmp_path / "d"
-    rsync.parallel_rsync(str(src), f"{dest}//", parse_cluster=False)
+    rsync.parallel_rsync(str(src), f"{dest}//")
     assert spy[0]["outputs"] == [f"{dest}/run.v2/a.txt"]
 
 
@@ -307,7 +320,7 @@ def test_batch_runs_in_a_job_from_its_call_folder(tmp_path, fake_rsync, spy):
     src = tmp_path / "src"
     make_files(src, ["a b.txt", "c,d.txt"])
     dest = tmp_path / "dest"
-    rsync.parallel_rsync(str(src), str(dest), parse_cluster=False)
+    rsync.parallel_rsync(str(src), str(dest))
     c = spy[0]
     recs = [{"bash": t} for t in c["tasks"]]
     folder = write_call(
@@ -327,12 +340,24 @@ def test_batch_runs_in_a_job_from_its_call_folder(tmp_path, fake_rsync, spy):
     assert all(os.path.exists(o) for o in c["outputs"])
 
 
-def test_up_to_five_rounds_copy_what_is_missing(tmp_path, fake_rsync, spy):
-    # the spy copies nothing: five rounds of the same batch, then the final rsync
-    src = tmp_path / "src"
-    make_files(src, ["a.txt"])
-    rsync.parallel_rsync(str(src), str(tmp_path / "d"), parse_cluster=False)
-    assert len(spy) == 5
+@pytest.mark.parametrize(("copied", "rounds"), [(1, 5), (0, 1)])
+def test_up_to_five_rounds_copy_what_is_missing(tmp_path, fake_rsync, monkeypatch, copied, rounds):
+    # a round (one job a batch) that copies one file, or none (then the last: a file that can't be
+    # copied cost MATLAB's five rounds of three jobs), then the final rsync
+    seen = []
+
+    def fake(inputs, outputs, tasks, **kw):
+        seen.append(len(outputs))
+        assert kw["max_trial_num"] == 1
+        for o in outputs[:copied]:
+            make_files(Path(o).parent, [Path(o).name])
+        return [True] * len(tasks)
+
+    monkeypatch.setattr(framework, "run_tasks", fake)
+    monkeypatch.setattr(Slurm, "available", lambda self: True)
+    make_files(tmp_path / "src", [f"{i}.txt" for i in range(8)])
+    rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / "d"))
+    assert seen == [8, 7, 6, 5, 4][:rounds]
     assert len([c for c in fake_rsync() if c[0] == ["-avP"]]) == 1
 
 
@@ -351,10 +376,10 @@ def test_large_copies_pass_their_settings_to_the_cluster_check(
         return [True] * len(paths)
 
     monkeypatch.setattr(rsync, "batch_file_exist_cluster", check)
-    rsync.parallel_rsync(str(src), str(tmp_path / "d"), parse_cluster=False, config_file="c.json")
+    rsync.parallel_rsync(str(src), str(tmp_path / "d"), config_file="c.json")
     assert len(seen) == 1 and len(seen[0][0]) == 3
     assert re.search(r"/tmp/[0-9a-f-]+//\d{14}/$", seen[0][1])
-    assert seen[0][2] == {"parse_cluster": False, "mcc_mode": False, "config_file": "c.json"}
+    assert seen[0][2] == {"parse_cluster": True, "mcc_mode": False, "config_file": "c.json"}
     assert spy == [], "The files were copied again."
 
 
@@ -472,7 +497,7 @@ def test_names_with_spaces_commas_and_quotes_are_copied(tmp_path, fake_rsync, sp
     make_files(src, names)
     dest = tmp_path / "out dir"
     copy = dest / "my src"
-    rsync.parallel_rsync(str(src), str(dest), parse_cluster=False)
+    rsync.parallel_rsync(str(src), str(dest))
     c = spy[0]
     assert all(os.path.isfile(p) for p in c["inputs"]), "A batch is checked by a missing file."
     assert sorted(os.path.relpath(p, copy) for p in c["outputs"]) == sorted(
@@ -527,12 +552,154 @@ def test_shell_quote_is_matlabs(monkeypatch):
 
 
 @needs_bash
+@pytest.mark.parametrize("slurm", ["not asked for", "not there"])
+def test_without_slurm_one_rsync_copies_the_folder(tmp_path, fake_rsync, monkeypatch, slurm):
+    # (CP1) no batches, no job framework, no file check, no temporary folder in the destination
+    def never(*a, **kw):
+        raise AssertionError("the job framework was called")
+
+    monkeypatch.setattr(framework, "run_tasks", never)
+    monkeypatch.setattr(Slurm, "available", lambda self: slurm != "not there")
+    names = ["a.txt", "b c.txt", "sub/deeper/g h.txt"]
+    make_files(tmp_path / "data set", names)
+    dest = tmp_path / "new" / "out"
+    kw = {"parse_cluster": False} if slurm == "not asked for" else {}
+    rsync.parallel_rsync(str(tmp_path / "data set"), str(dest), **kw)
+    assert fake_rsync() == [[["-avP"], f"{tmp_path}/data set/", f"{dest}/data set/"]]
+    assert sorted(os.listdir(dest / "data set")) == ["a.txt", "b c.txt", "sub"]
+    assert all((dest / "data set" / n).read_text() == n for n in names)
+
+
+UNREADABLE = 'rsync: [sender] send_files failed to open "b.txt": Permission denied (13)'
+
+
+def failing_rsync(tmp_path, status: int, *lines: str) -> None:
+    """the fake rsync copies, then fails with status as for a file it can't read (or ``lines``)"""
+    exe = tmp_path / "fakebin" / "rsync"
+    text = "\n".join(lines or [UNREADABLE])
+    exe.write_text(
+        f"{exe.read_text()}\nif opts == ['-avP']:\n"
+        f"    print({text!r}, file=sys.stderr)\n    sys.exit({status})\n"
+    )
+
+
+@needs_bash
+def test_a_failed_copy_without_slurm_raises_at_once(tmp_path, fake_rsync, capfd):
+    # (CP1) one unreadable file made the call wait for 3 minutes before each further try
+    make_files(tmp_path / "src", ["a.txt", "b.txt"])
+    failing_rsync(tmp_path, 23)
+    with pytest.raises(rsync.RsyncError, match=r"exit status is 23: .*Permission denied") as err:
+        rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / "d"), parse_cluster=False)
+    assert err.value.identifier == "petakit5d:rsync:incomplete" and err.value.status == 23
+    assert len(fake_rsync()) == 1 and "Permission denied" in capfd.readouterr().err
+
+
+@needs_bash
+def test_the_last_rsync_s_status_counts_on_slurm_too(tmp_path, fake_rsync, batches_run):
+    make_files(tmp_path / "src", ["a.txt", "b.txt"])
+    failing_rsync(tmp_path, 11)
+    with pytest.raises(rsync.RsyncError, match="exit status is 11"):
+        rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / "d"))
+    assert [c[0] for c in fake_rsync()] == [["-aP"], ["-aP"], ["-avP"]]
+    assert os.listdir(tmp_path / "d" / "src" / "tmp") == []
+
+
+TIMES = 'rsync: [generator] failed to set times on "/shared/.": Operation not permitted (1)'
+MODES = 'rsync: failed to set permissions on "/shared/.": Operation not permitted (1)'
+GROUP = 'rsync: [receiver] chgrp "/shared/.a.txt.k3xT5q" failed: Operation not permitted (1)'
+GONE = 'file has vanished: "/data/c.txt"'
+SOME = (
+    "rsync error: some files/attrs were not transferred (see previous errors) (code 23) at "
+    "main.c(1338) [sender=3.2.7]"
+)
+GONE_END = (
+    "rsync warning: some files vanished before they could be transferred (code 24) at "
+    "main.c(1338) [sender=3.2.7]"
+)
+
+
+@needs_bash
+@pytest.mark.parametrize(
+    ("status", "lines", "complete"),
+    [
+        # a destination folder of somebody else, storage that keeps no owners, a folder in use
+        (23, [TIMES, MODES, "", SOME], True), (23, [GROUP] * 9 + [SOME], True),
+        (24, [GONE, GONE_END], True), (23, [GONE, TIMES, SOME], True),
+        # one other message among many is enough; so is a status without one that is known
+        (23, [UNREADABLE] + [TIMES] * 9 + [SOME], False), (23, [""], False), (23, [SOME], False),
+        (24, [GONE, UNREADABLE, GONE_END], False), (11, [TIMES], False), (30, [GONE], False),
+        (23, ["ERROR: a.txt failed verification -- update discarded.", SOME], False),
+    ],
+)  # fmt: skip
+def test_which_of_rsync_s_failures_leave_the_copy_incomplete(tmp_path, fake_rsync, status, lines,
+                                                             complete):  # fmt: skip
+    make_files(tmp_path / "src", ["a.txt"])
+    failing_rsync(tmp_path, status, *lines)
+    args = str(tmp_path / "src"), str(tmp_path / "d")
+    if complete:
+        with pytest.warns(rsync.RsyncWarning, match=f"exit status is {status}: ") as rec:
+            rsync.parallel_rsync(*args, parse_cluster=False)
+        assert [w.message.identifier for w in rec] == ["petakit5d:rsync:onlyAttributes"]
+    else:
+        with pytest.raises(rsync.RsyncError, match=f"exit status is {status}: "):
+            rsync.parallel_rsync(*args, parse_cluster=False)
+
+
+@pytest.mark.parametrize("which", ["source", "dest"])
+def test_a_folder_on_another_machine_goes_through_one_rsync(tmp_path, fake_rsync, spy, which):
+    # (its files can't be looked at here: on Slurm every file would be tried in all rounds)
+    make_files(tmp_path / "src", ["a.txt"])
+    make_files(tmp_path / "cwd/here/host:/src", ["a.txt"])
+    here, there = str(tmp_path / "src"), "host:/src"
+    rsync.parallel_rsync(*((there, str(tmp_path / "d")) if which == "source" else (here, there)))
+    assert spy == [] and [c[0] for c in fake_rsync()] == [["-avP"]]
+
+
+def test_no_rsync_at_all_is_an_error(tmp_path, monkeypatch):
+    make_files(tmp_path / "src", ["a.txt"])
+    monkeypatch.setenv("PATH", str(tmp_path))
+    with pytest.raises(rsync.RsyncError, match="rsync didn't start") as err:
+        rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / "d"), parse_cluster=False)
+    assert err.value.status is None
+
+
+@pytest.mark.parametrize(
+    ("given", "most"), [({}, 32), ({"num_stream": 500}, 500), ({"num_stream": math.inf}, math.inf)]
+)
+def test_the_jobs_at_once(tmp_path, fake_rsync, spy, given, most):
+    # (CP2) MATLAB's default submits every job at once: 10,000 files are 2,000 jobs
+    make_files(tmp_path / "src", ["a.txt"])
+    rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / "d"), **given)
+    assert spy[0]["max_job_num"] == most
+
+
+def test_the_jobs_at_once_with_matlab_s_names(tmp_path, fake_rsync, spy):
+    make_files(tmp_path / "src", ["a.txt"])
+    src, dest = str(tmp_path / "src"), str(tmp_path / "d")
+    matlab.XR_parallel_rsync_wrapper(src, dest, "numStream", [])
+    matlab.XR_parallel_rsync_wrapper(src, f"{dest}2", "numStream", 4)
+    assert [c["max_job_num"] for c in spy] == [32, 4]
+
+
+def test_the_environment_s_config_file_is_for_calls_without_options(tmp_path, fake_rsync, spy,
+                                                                    monkeypatch):  # fmt: skip
+    # (the framework saw the --nice that the wrapper always adds, and took the options as given)
+    make_files(tmp_path / "src", ["a.txt"])
+    env = tmp_path / "env.json"
+    env.write_text("{}")
+    monkeypatch.setenv(config.CONFIG_FILE_VARIABLE, str(env))
+    for n, kw in enumerate(({}, {"slurm_param": "-p own"}, {"config_file": "own.json"})):
+        rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / f"d{n}"), **kw)
+    assert [c["config_file"] for c in spy] == [str(env), "", "own.json"]
+
+
+@needs_bash
 def test_source_under_home_is_listed_and_copied(tmp_path, fake_rsync, spy, monkeypatch):
     # MATLAB's dir and shell_quote expand a leading ~; the checked paths keep it
     home = tmp_path / "home"
     monkeypatch.setenv("HOME", str(home))
     make_files(home / "src", ["a.txt"])
-    rsync.parallel_rsync("~/src", "~/out", parse_cluster=False)
+    rsync.parallel_rsync("~/src", "~/out")
     c = spy[0]
     assert c["inputs"] == ["~/src/a.txt"] and c["outputs"] == ["~/out/src/a.txt"]
     assert batch_args(c["tasks"][0]) == [f"{home}/src/a.txt", f"{home}/out/src"]

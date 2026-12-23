@@ -52,11 +52,14 @@ of its line; isolated peaks (no other within ``dist_thresh``) away from the bord
 ``pr``), saved under a temporary name and renamed: the task's result.
 
 Kept from MATLAB: the analysis wrapper's ``objective_scan`` only sets the z pixel size (the
-deskew does not get it); the detection wrapper runs its tasks with the framework's default
-``parse_cluster`` (True) and the analysis without its ``xy_pixel_size``; a channel other than
+deskew does not get it, and its shear is the same for both scans); a channel other than
 488, 560 and 642 nm keeps the wavelengths of the channel before it (an error if it is the
 first); a file that matches a channel pattern only as a regular expression gets no task call
 (the framework retries it and gives up).
+
+Not kept (parity row PS1): MATLAB's detection wrapper leaves out two of its options, so its
+detection tasks go to the cluster with ``parseCluster`` false too, and its analysis takes a pixel of
+0.108 um whatever ``xyPixelSize`` says, which gives wrong lateral widths.
 
 Not ported: a PSF without a positive value after the background is removed (MATLAB divides by
 a zero maximum and plots NaN), and OTF regions that would not fit on the grid
@@ -1059,6 +1062,9 @@ def _txt(v: float) -> float:
     return float(through_text(float(v), "%.20f"))
 
 
+_PATTERNS = ("CamA_ch0", "CamB_ch0")
+
+
 @register(
     "XR_psf_analysis_wrapper",
     Param("dataPaths", "@(x) ischar(x) || iscell(x)", "Dataset folders with the PSFs."),
@@ -1093,7 +1099,7 @@ def psf_analysis_dataset(
     flip_zstack: bool = False,
     objective_scan: bool = False,
     z_stage_scan: bool = False,
-    channel_patterns: Sequence[str] = ("CamA_ch0", "CamB_ch0"),
+    channel_patterns: Sequence[str] = _PATTERNS,
     channels: Sequence[float] = (488, 560),
     save_16bit: bool = True,
     bg_factor: float = 1.5,
@@ -1115,8 +1121,15 @@ def psf_analysis_dataset(
     from petakit5d.io import get_image_size, write_mat
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import contains_text, matches_channel_pattern
 
+    datasets.print_defaults(
+        "psf_analysis_dataset",
+        xy_pixel_size=(xy_pixel_size, 0.108, " um"),
+        dz=(dz, 0.1, " um"),
+        skew_angle=(skew_angle, 32.45, " degrees"),
+    )
     paths = _paths(data_paths)
     exps = [f"{p}/" for p in paths]
     print(exps, flush=True)
@@ -1185,7 +1198,7 @@ def psf_analysis_dataset(
     sub = through_mat2str(np.asarray([psf_subpix[1], psf_subpix[2], psf_subpix[0]], np.float64))
     sub_py = [int(sub[2]), int(sub[0]), int(sub[1])]
 
-    frames, figs, tasks = [], [], []
+    frames, figs, tasks, left = [], [], [], []
     for d, rtd in enumerate(exps):
         result_dir = f"{rtd}PSFAnalysis/"
         fsn = [e.name for e in matlab_dir(f"{rtd}*.tif")]
@@ -1193,6 +1206,7 @@ def psf_analysis_dataset(
         keep = [False] * len(fn)
         for p in channel_patterns:
             keep = [a or b for a, b in zip(keep, matches_channel_pattern(fn, p), strict=True)]
+        left += [x for x, k in zip(fsn, keep, strict=True) if not k]
         fn = [x for x, k in zip(fn, keep, strict=True) if k]
         fsn = [x for x, k in zip(fsn, keep, strict=True) if k]
         for f, name in zip(fn, fsn, strict=True):
@@ -1229,10 +1243,12 @@ def psf_analysis_dataset(
                 )
             )
     if not frames:
-        raise PsfAnalysisError(
-            "Index exceeds the number of array elements. Index must not exceed 0.",
-            "MATLAB:badsubscript",
+        raise datasets.no_input(
+            "psf_analysis_dataset", PsfAnalysisError, exps, channel_patterns, "tiff"
         )
+    datasets.warn_left_out(
+        "psf_analysis_dataset", left, len(left) + len(frames), channel_patterns, _PATTERNS
+    )
     mem = float(np.prod(get_image_size(frames[0]), dtype=np.float64)) * 4 / 1024**3 * 100
     done = [False]
     for i in range(1, 4):
@@ -1250,6 +1266,15 @@ def psf_analysis_dataset(
             mcc_mode=mcc_mode,
             config_file=config_file,
         )
+    datasets.warn_failed(
+        "psf_analysis_dataset",
+        frames,
+        figs,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        config_file=config_file,
+    )
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1531,7 +1556,7 @@ _PART_RX = re.compile(r"^(?!.*_part[0-9]*.tif).*$")
     Param("RWFn", "@iscell", "Richards & Wolf widefield PSF of each channel.", py="rw_fn"),
     Param("sourceStr", "@ischar", "Source of the PSF shown in the titles of the plots."),
     Param("visible", "@islogical", "Show the figures."),
-    Param("parseCluster", "@islogical", "Use the Slurm cluster for the analysis."),
+    Param("parseCluster", "@islogical", "Use the Slurm cluster for the processing."),
     Param("masterCompute", "@islogical", "This process computes tasks of the analysis too."),
     Param("cpusPerTask", "@isscalar", "CPUs per task."),
     Param("mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only)."),
@@ -1547,7 +1572,7 @@ def psf_detection_and_analysis_dataset(
     crop_size: Sequence[float] = (201, 256, 128),
     flip_zstack: bool = False,
     dist_thresh: Sequence[float] = (201, 256, 128),
-    channel_patterns: Sequence[str] = ("CamA_ch0", "CamB_ch0"),
+    channel_patterns: Sequence[str] = _PATTERNS,
     channels: Sequence[float] = (488, 560),
     rw_fn: Sequence[str] = ("", ""),
     source_str: str = "test",
@@ -1568,6 +1593,7 @@ def psf_detection_and_analysis_dataset(
     from petakit5d.io import get_image_size
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import contains_text
 
     paths = _paths(data_paths)
@@ -1581,6 +1607,7 @@ def psf_detection_and_analysis_dataset(
     keep = [False] * len(fns)
     for c in channel_patterns:
         keep = [a or b for a, b in zip(keep, contains_text(fns, str(c)), strict=True)]
+    left = [os.path.basename(f) for f, k in zip(fns, keep, strict=True) if not k]
     fns = [f for f, k in zip(fns, keep, strict=True) if k]
 
     def ten(v):
@@ -1610,24 +1637,46 @@ def psf_detection_and_analysis_dataset(
             )
         )
     if not frames:
-        raise PsfAnalysisError(
-            "Index exceeds the number of array elements. Index must not exceed 0.",
-            "MATLAB:badsubscript",
+        raise datasets.no_input(
+            "psf_detection_and_analysis_dataset",
+            PsfAnalysisError,
+            paths,
+            channel_patterns,
+            "tiff",
         )
+    datasets.warn_left_out(
+        "psf_detection_and_analysis_dataset",
+        left,
+        len(left) + len(fns),
+        channel_patterns,
+        _PATTERNS,
+    )
     mem = float(np.prod(get_image_size(frames[0]), dtype=np.float64)) * 4 / 1024**3 * 100
-    # (MATLAB's call: the framework's default parseCluster)
+    # (MATLAB leaves parseCluster here and xyPixelSize below out: parity row PS1)
     opts = {
+        "parse_cluster": parse_cluster,
         "master_compute": True,
         "cpus_per_task": cpus_per_task,
         "mem_allocate": mem,
         "mcc_mode": mcc_mode,
         "config_file": config_file,
     }
-    if not all(framework.run_tasks(frames, outs, tasks, **opts)):
-        framework.run_tasks(frames, outs, tasks, **opts)
+    done = framework.run_tasks(frames, outs, tasks, **opts)
+    if not all(done):
+        done = framework.run_tasks(frames, outs, tasks, **opts)
+    datasets.warn_failed(
+        "psf_detection_and_analysis_dataset",
+        frames,
+        outs,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        config_file=config_file,
+    )
 
     psf_analysis_dataset(
         [f"{p}/Cropped/" for p in paths],
+        xy_pixel_size=xy_pixel_size,
         dz=dz,
         skew_angle=skew_angle,
         channel_patterns=channel_patterns,

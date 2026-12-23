@@ -14,8 +14,11 @@ no longer a step of it: ``decon.dataset.decon_dataset`` is its own wrapper):
   While streaming, data folders that don't exist yet are made.
 - **Files**: XR_parseImageFilenames (``pipeline.filenames.parse_dataset_filenames``): the files of
   the channel patterns with their partial files, sizes and z flips (setting files with
-  ``parse_setting_file``); in streaming mode files changed in the last ``min_modify_time``
-  minutes are left for a later round (by the file server's times: parity row PL2).
+  ``parse_setting_file``; a file without one goes as the other tiles of its time point and channel,
+  else as ``flip_zstack`` or, if that is off, flipped where all others of its channel are, here and
+  in the stitching: parity row PL8); in streaming mode files
+  changed in the last ``min_modify_time`` minutes are left for a later round (by the file server's
+  times: parity row PL2).
 - **Values in transit**: MATLAB hands each file to XR_deskewRotateFrame and each dataset to
   XR_matlab_stitching_wrapper as a function string that it evaluates, here and in its jobs,
   so every value goes through ``sprintf`` (``%.20d`` for the pixel size, z step, angle and
@@ -71,9 +74,8 @@ MATLAB's ``[x, y]``.
 The MATLAB function's quirks are kept (each has a test): the axis-order check never raises;
 the stitching folders are made (and deskew and rotation forced on) even when a missing image
 list turns the stitching off; local stitching sets ``max_trial_num`` to 1 for the rest of the
-call (the deskew tries too); a file's z flip becomes the default flip of files found later
-while streaming; the job log folder is checked with the last data path; the stitched result's
-``.tmp`` marker is ``<name>..tmp``.
+call (the deskew tries too); the job log folder is checked with the last data path; the stitched
+result's ``.tmp`` marker is ``<name>..tmp``.
 """
 
 from __future__ import annotations
@@ -631,6 +633,8 @@ class _State:
         self.stitch = bool(m["stitch"])
         self.dsr_combined = bool(m["DSRCombined"])
         self.flip_zstack = bool(m["flipZstack"])
+        self.flips_said: set[str] = set()  # (the files named since they have no setting file)
+        self.flips_known: dict[str, float] = {}  # (the stage intervals of earlier looks)
         self.parse_cluster = bool(m["parseCluster"])
         self.max_trial = float(_number(m["maxTrialNum"]))
         self.mcc_mode = m["mccMode"]
@@ -675,6 +679,10 @@ class _State:
             self.parse_cluster = bool(chk.parse_cluster)
             self.job_log_fname = chk.job_log_fname
             self.job_error_fname = chk.job_log_error_fname
+        if self.parse_cluster and not m["configFile"]:
+            from petakit5d.jobs.config import default_config_file
+
+            m["configFile"] = default_config_file()
 
         if self.stitch:
             if not self.streaming:
@@ -693,6 +701,13 @@ class _State:
                             )
                             self.stitch = False
                             break
+            if self.stitch and not m["save3DStack"] and not self._volumes_saved():
+                # (the stitching stopped at the first tile, an empty file: PL9)
+                raise AutomaticProcessingError(
+                    "With save_3d_stack=False there are no deskewed volumes to stitch (an earlier "
+                    "run didn't save them all): set save_3d_stack=True, or stitch=False.",
+                    "petakit5d:pipeline:noVolumesToStitch",
+                )
             self.deskew = True
             self.rotate = True
             for d in range(nd):
@@ -781,6 +796,31 @@ class _State:
             [f"{p}{name}" for p in self.paths for name in names]
         )
 
+    def _volumes_saved(self) -> bool:
+        """whether an earlier run saved the deskewed volume of every file that is there now, and
+        this one keeps them: they can be stitched with ``save_3d_stack`` off, too (row PL9)"""
+        from petakit5d.core.paths import fileparts
+        from petakit5d.pipeline.filenames import parse_dataset_filenames
+
+        zarr = self.zarr_file
+        if zarr is None:
+            zarr = input_is_zarr(
+                self.paths, self.channels, needed=False, left_out=False, said=False
+            )
+        if self.overwrite[1] or zarr is None:
+            return False
+        r = parse_dataset_filenames(
+            self.paths, self.channels, False, False, False, [], False, 0, bool(zarr)
+        )
+        volumes = [
+            f"{self.paths[d]}/DSR/{fileparts(x)[1]}{self.ext}"
+            for d, x in zip(r.fd_inds, r.fnames, strict=True)
+        ]
+        # (one that isn't saved is an empty file, for zarr too)
+        return bool(volumes) and all(
+            os.path.isdir(p) or (os.path.isfile(p) and os.path.getsize(p) > 0) for p in volumes
+        )
+
     def _parse(self):
         from petakit5d.pipeline.filenames import parse_dataset_filenames
 
@@ -813,6 +853,8 @@ class _State:
             float(_number(self.m["minModifyTime"])),
             bool(self.zarr_file),
             looks=self.looks,
+            said=self.flips_said,
+            known=self.flips_known,
         )
         self._compare_steps(parsed)
         return parsed
@@ -857,6 +899,13 @@ class _State:
         self.active = [[False, False] for _ in range(n)]
         self.job_ids = [[-1, -1] for _ in range(n)]
         self.wait_loop = 0
+        # the most jobs in the queue at once (maxJobNum), and whether steps wait for a place
+        self.max_jobs = math.inf
+        self.held = False
+        if self.parse_cluster:
+            from petakit5d.jobs.config import job_limit
+
+            self.max_jobs = job_limit(self.m["configFile"])
         if not self.streaming and not self.stitch:
             for f in range(n):
                 self.done[f][1] = True
@@ -930,6 +979,7 @@ class _State:
             if self.markers:
                 update_deskew_markers(self.markers, self.fd_inds, self._deskewing())
                 marker_time = time.perf_counter() - ts
+            self.held = False
             for f in range(len(self.fnames)):
                 if self.markers and time.perf_counter() - ts - marker_time >= 60:
                     update_deskew_markers(self.markers, self.fd_inds, self._deskewing())
@@ -954,7 +1004,9 @@ class _State:
                 if self.parse_cluster:
                     left = sum(not all(x) for x in self.done)
                     wait_time = min(30.0, max(3.0, 0.3 * left))
-                _wait_for_files([self._awaited()], wait_time)
+                # (while steps wait for a place: on as soon as the result of one job is there)
+                running = self._running() if self.held else []
+                _wait_for_files([self._awaited(), *running], wait_time)
                 if not self.streaming:
                     continue
             elif self.streaming:
@@ -1008,6 +1060,35 @@ class _State:
             self._volume_files.setdefault(p, []).append(i)
         return all(self.done[i][0] for i in self._volume_files[self._pattern_of[f]])
 
+    def _place(self, deskew: bool) -> bool:
+        """whether another job may go out under maxJobNum: the files' deskew jobs and the datasets'
+        stitching jobs in the queue are fewer. While streaming, a stitching job waits for tiles
+        whose deskew has no job yet, so that one deskew job may go out in any case."""
+        if math.isinf(self.max_jobs):
+            return True
+        n = sum(a[0] and not d[0] for a, d in zip(self.active, self.done, strict=True))
+        jobs = zip(self.active, self.done, self.fd_inds, strict=True)
+        stitching = {fd for a, d, fd in jobs if a[1] and not d[1]}
+        free = n + len(stitching) < self.max_jobs or (deskew and self.streaming and n == 0)
+        self.held = self.held or not free
+        return free
+
+    def _running(self) -> list[list[str]]:
+        """the results of each step that has a job"""
+        from petakit5d.core.paths import fileparts
+
+        out = []
+        for f in range(len(self.fnames)):
+            name = f"{fileparts(self.fnames[f])[1]}{self.ext}"
+            fd = self.fd_inds[f]
+            if self.active[f][0] and not self.done[f][0]:
+                folders = [] if self.dsr_combined else [self.ds_paths[fd]]
+                folders += [self.dsr_paths[fd]] if self.rotate else []
+                out.append([p + name for p in folders])
+            if self.active[f][1] and not self.done[f][1]:
+                out.append([self._stitch_pattern(f)])
+        return out
+
     def _awaited(self) -> list[str]:
         """the results of the steps still to come, as a round looks for them"""
         from petakit5d.core.paths import fileparts
@@ -1042,6 +1123,7 @@ class _State:
         new = [(x, int(fd)) not in listed for x, fd in zip(new_names, parsed.fd_inds, strict=True)]
         coming = {int(fd) for fd, k in zip(parsed.fd_inds, new, strict=True) if k}
         coming.update(int(d) for d in np.flatnonzero(parsed.left_out))
+        self._compare_flips(parsed)
         now = _minutes()
         for d in coming:
             self.last_new[d] = now
@@ -1061,6 +1143,35 @@ class _State:
             self.trials.append([0, 0])
             self.active.append([False, False])
             self.job_ids.append([-1, -1])
+
+    def _compare_flips(self, parsed) -> None:
+        """(streaming, parse_setting_file) files that came without a setting file and are now known
+        to be scanned the other way, by their own late setting file or by the other tiles: flipped
+        so if they are not deskewed yet, else named once (parity row PL8)"""
+        if not self.m["parseSettingFile"]:
+            return
+        now = {
+            (x, int(fd)): bool(v)
+            for x, fd, v in zip(parsed.fnames, parsed.fd_inds, parsed.flip_zstack, strict=False)
+        }
+        wrong: list[str] = []
+        for f, key in enumerate(zip(self.fnames, self.fd_inds, strict=True)):
+            if now.get(key, self.flips[f]) == self.flips[f]:
+                continue
+            started = self.done[f][0] or self.trials[f][0] > 0
+            if started and self.deskew:
+                wrong.append(self.paths[key[1]] + key[0])
+            # (also if it is deskewed: named once)
+            self.flips[f] = now[key]
+        if wrong:
+            from petakit5d.jobs.files import name_some
+
+            _warn(
+                f"The setting files that came later give {name_some(wrong)} another scan direction "
+                "than its deskew took, so its results are wrong if they are right. Process it "
+                "again when the acquisition is done (overwrite=True, streaming=False).",
+                "petakit5d:pipeline:lateSettingFile",
+            )
 
     # -- one file --------------------------------------------------------------------------
     def _file(self, f: int) -> None:
@@ -1176,6 +1287,8 @@ class _State:
             if any(not self.done[i][0] and self.trials[i][0] == 0 for i in ds_inds):
                 return
             first = ds_inds[0]
+            if self.job_ids[first][1] <= 0 and not self._place(False):
+                return
             mem_factor = 2 if _any_true(m["stitchMIP"]) else 20
             est = self.data_sizes[f] / 2**30 * 2 * mem_factor
             job_id, job_status, submit_status = self._submit(
@@ -1280,8 +1393,6 @@ class _State:
                 )
             ff_image = m["FFImagePaths"][sel[0]]
             bg_image = m["backgroundPaths"][sel[0]]
-        # (MATLAB's flipZstack: also the default flip of the files found later)
-        self.flip_zstack = self.flips[f]
         inputs = [frame]
         if self.partialvols[f]:
             inputs = [data_path + x for x in self.gfnames[f]]
@@ -1306,7 +1417,7 @@ class _State:
             _mat2str_comma(self.resample),
             _string(self.dsr_combined),
             _mat2str_comma(m["inputBbox"]),
-            _string(self.flip_zstack),
+            _string(self.flips[f]),
             _string(self.save16[0]),
             _string(m["save3DStack"]),
             _string(m["saveZarr"]),
@@ -1314,6 +1425,9 @@ class _State:
         )
         if os.path.exists(tmp) or self.parse_cluster:
             if self.parse_cluster:
+                if self.job_ids[f][0] <= 0 and not self._place(True):
+                    # (its stitching waits too: it has had no try)
+                    return True
                 if not self.dsr_combined:
                     from petakit5d.tools.memory_estimate import estimate_computing_memory
 
@@ -1364,7 +1478,7 @@ class _State:
                 "MATLAB:badsubscript",
             )
         mip = m["stitchMIP"]
-        return task_string(
+        func_str = task_string(
             STITCH_FORMAT,
             self.paths[fd],
             self.lists[fd],
@@ -1403,6 +1517,11 @@ class _State:
             m["configFile"],
             m["uuid"],
         )
+        if m["parseSettingFile"] and self.flip_zstack:
+            # (the port's, after MATLAB's string: the direction the deskew gave the tiles whose
+            # setting files don't say it, PL8)
+            func_str = func_str[:-1] + ",'flipZstack',true)"
+        return func_str
 
     def _tile_axes(self) -> str:
         """the axes of the deskewed tiles' arrays, as MATLAB names them (``outputAxisOrder``, by

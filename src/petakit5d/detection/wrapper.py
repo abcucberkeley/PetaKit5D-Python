@@ -26,11 +26,12 @@ black-box probes).
 
 ``matlab_quirks=True`` gives MATLAB's output for both slips (reversed scans deskewed as forward
 ones, the tracking stages given the folders of all movies), and the rotation stage's for a
-reversed scan (rotateTracks3D rotates it by the forward angle, W20).
+reversed scan (rotateTracks3D rotates it by the forward angle, W20), and its deskew by 31.5 degrees
+where ``skew_angle`` is left out (W30).
 
 ``overwrite`` is one flag for all stages or four (deskew and offsets, detection, tracking, track
 processing and rotation). Unknown MATLAB options are dropped, as MATLAB's parser keeps them
-unmatched (the multiple-experiments demo's ``'zoffsetCorrection'`` does nothing). MATLAB's
+unmatched, with a warning (the multiple-experiments demo's ``'zoffsetCorrection'``). MATLAB's
 interactive branches (no ``data``, an empty ``sigma``) are errors here.
 
 The stages of steps 4 and 5 are other tasks' (detection C02, tracking C03, track processing and
@@ -46,8 +47,9 @@ it): for each movie, unless channel 1's DS folder already holds as many ``*.tif*
 movie has frames and ``overwrite`` is off (then the movie is left as it is, without writing
 anything), it writes ``<source><aname>/settings.mat`` (``dz``, ``xyPixelSize``,
 ``objectiveScan``, ``reversed`` of the movie), each frame of each channel deskewed
-(``deskew_rotate.deskew_volume`` of the frame as double with ``skew_angle``, the movie's ``dz``
-and pixel size and the scan direction; an objective scan's frames as they are) as single into
+(``deskew_rotate.deskew_volume`` of the frame as double with ``skew_angle``, by default the
+movie's ``angle`` (MATLAB: 31.5 for every movie, W30), the movie's ``dz`` and pixel size and the
+scan direction; an objective scan's frames as they are) as single into
 ``<channel>DS/<name>``, and ``<source><aname>/dynRange.mat`` (``dRange``: frames x [min max] x
 channels of the deskewed doubles). The direction: ``reverse`` None takes each
 movie's ``reversed`` (what the wrapper passes); True or False is deskewData's ``'Reverse'``
@@ -76,6 +78,7 @@ defaults only. The wrapper deskews through its implementation (``_deskew_movies`
 from __future__ import annotations
 
 import os
+import warnings
 from collections.abc import Callable, Sequence
 from typing import Any
 
@@ -329,11 +332,15 @@ def _results_name(aname: Any) -> str:
     )
 
 
+def _number(value: Any) -> float:
+    return float(np.asarray(value, dtype=np.float64).reshape(-1)[0])
+
+
 def _deskew_movies(
     data: Sequence[Any],
     *,
     overwrite: bool = False,
-    skew_angle: float = 31.5,
+    skew_angle: float | None = None,
     aname: Any = None,
     rotate: bool = False,
     s_cmos_camera_flip: bool = False,
@@ -350,7 +357,8 @@ def _deskew_movies(
     available) are shared among the frames deskewed at once, as many as fit in half the memory
     (``_deskew_workers``). With ``overwrite`` each channel's ``xz_offset.mat`` (the channel
     offsets' flag) is removed before its frames are deskewed again (MATLAB keeps it; parity
-    W21)."""
+    W21). ``skew_angle`` None: each movie's ``angle``; one that is given is taken, with one warning
+    if a movie has another (W30)."""
     ow = _logical(overwrite, "Overwrite")
     rev = None if reverse is None else _logical(reverse, "Reverse")
     for flag, name in ((rotate, "Rotate"), (crop, "Crop"), (llff_correction, "LLFFCorrection")):
@@ -361,6 +369,18 @@ def _deskew_movies(
     flip = _logical(s_cmos_camera_flip, "sCMOSCameraFlip")
     from concurrent.futures import ThreadPoolExecutor
 
+    given = None if skew_angle is None or np.size(skew_angle) == 0 else _number(skew_angle)
+    # (an objective scan's frames don't depend on the angle)
+    scans = [m for m in data if not bool(np.asarray(m.objective_scan).reshape(-1)[0])]
+    other = [m for m in scans if given is not None and _number(m.angle) != given]
+    if other:
+        w = UserWarning(
+            f"The frames are deskewed with skew_angle {given:g}, but {len(other)} movie(s) were "
+            f"loaded with another angle ({_number(other[0].angle):g}: {other[0].source}), which "
+            "their z spacing and the rotation take: leave skew_angle out for each movie's own."
+        )
+        w.identifier = "petakit5d:detection:otherSkewAngle"  # type: ignore[attr-defined]
+        warnings.warn(w, stacklevel=3)
     for movie in data:
         out = movie.source + _results_name(aname) + "/"
         os.makedirs(out, exist_ok=True)
@@ -373,6 +393,7 @@ def _deskew_movies(
                 flag = join_path(os.path.dirname(col[0]), "xz_offset.mat")
                 if os.path.lexists(flag):
                     os.remove(flag)
+        angle = _number(movie.angle) if given is None else given
         r = bool(np.asarray(movie.reversed).reshape(-1)[0]) if rev is None else rev
         _save_settings(join_path(out, "settings.mat"), movie)
         n_f = len(movie.frame_paths[0])
@@ -386,12 +407,12 @@ def _deskew_movies(
                     "MATLAB:UndefinedFunction",
                 )
             jobs = list(zip(movie.frame_paths[c][:n_f], movie.frame_paths_ds[c][:n_f], strict=True))
-            workers, per = _deskew_workers(movie, skew_angle, len(jobs), num_threads)
+            workers, per = _deskew_workers(movie, angle, len(jobs), num_threads)
             with ThreadPoolExecutor(workers) as ex:
                 res = list(
                     ex.map(
-                        lambda j, mv=movie, r=r, per=per: _deskew_frame(
-                            j[0], j[1], mv, skew_angle, r, per
+                        lambda j, mv=movie, a=angle, r=r, per=per: _deskew_frame(
+                            j[0], j[1], mv, a, r, per
                         ),
                         jobs,
                     )
@@ -431,7 +452,14 @@ def _deskew_matlab_in(kwargs: dict[str, Any]) -> dict[str, Any]:
     Param("Overwrite", None, "Deskew the movies whose DS frames exist again.", accepts="logical"),
     Param("MovieSelector", None, "Not ported: the default only.", accepts="char"),
     Param("Crop", None, "Not ported: false only (MATLAB asks for a region).", accepts="logical"),
-    Param("SkewAngle", None, "Skew angle in degrees.", accepts="scalar"),
+    Param(
+        "SkewAngle",
+        None,
+        "Skew angle in degrees (None: each movie's angle).",
+        accepts="scalar",
+        matlab_default="31.5",
+        differs="MATLAB takes 31.5 whatever angle the movies have (detection.md W30)",
+    ),
     Param("Rotate", None, "Not ported: false only (the DSR frames).", accepts="logical"),
     Param("CheckFrameMismatch", None, "Not ported: false only.", accepts="logical"),
     Param("LoadSettings", None, "Not ported: false only.", accepts="logical"),
@@ -473,7 +501,7 @@ def deskew_data(
     overwrite: bool = False,
     movie_selector: str = "cell",
     crop: bool = False,
-    skew_angle: float = 31.5,
+    skew_angle: float | None = None,
     rotate: bool = False,
     check_frame_mismatch: bool = False,
     load_settings: bool = False,
@@ -597,7 +625,13 @@ def _four(overwrite: Any) -> tuple[bool, bool, bool, bool]:
         "Overwrite: one flag, or four (deskew, detection, tracking, processing).",
     ),
     Param("ParallelMethod", "@ischar", "'parfor' or 'lock_distributed' (detection's form)."),
-    Param("SkewAngle", "@isscalar", "Skew angle in degrees."),
+    Param(
+        "SkewAngle",
+        "@isscalar",
+        "Skew angle in degrees of the deskew (None: each movie's angle).",
+        matlab_default="31.5",
+        differs="MATLAB takes 31.5 whatever angle the movies have (detection.md W30)",
+    ),
     Param("Sigma", None, "PSF sigmas, one row [sigma_xy, sigma_z] per channel.", convert="same"),
     Param("WindowSize", None, "Detection window size ([]: from sigma).", convert="same"),
     Param("Mode", "@ischar", "Fitted parameters of the detection."),
@@ -629,8 +663,8 @@ def _four(overwrite: Any) -> tuple[bool, bool, bool, bool]:
         "matlab_quirks",
         None,
         "MATLAB's two slips: reversed scans deskewed as forward ones (W2), the tracking stages "
-        "given the folders of all movies (W3); and its rotation of reversed scans' tracks by the "
-        "forward angle (W20).",
+        "given the folders of all movies (W3); its rotation of reversed scans' tracks by the "
+        "forward angle (W20); and its skew angle of 31.5 for every movie (W30).",
         python_only=True,
     ),
     Param(
@@ -649,7 +683,7 @@ def run_detection_tracking(
     *,
     overwrite: Any = False,
     parallel_method: str = "lock_distributed",
-    skew_angle: float = 31.5,
+    skew_angle: float | None = None,
     sigma: Any = ((1.26, 1.32), (1.41, 1.38), (1.58, 1.608)),
     window_size: Any = None,
     mode: str = "xyzAc",
@@ -683,7 +717,8 @@ def run_detection_tracking(
     """Deskew, channel offsets, detection, tracking, track processing and track rotation of a
     condition (MATLAB's ``XR_runDetTrack3d``; module docstring). ``matlab_quirks``: MATLAB's
     output for its two slips (W2, W3) and for the rotation of reversed scans (W20) instead of
-    the fixed ones. ``num_threads``: the threads of the deskew and of each frame's detection
+    the fixed ones. ``skew_angle`` None: the deskew takes each movie's ``angle``, as the rotation
+    does (W30). ``num_threads``: the threads of the deskew and of each frame's detection
     (None: the CPUs available)."""
     from petakit5d.detection.condition import Condition, short_path
     from petakit5d.detection.offsets import correct_xz_offset_data
@@ -713,7 +748,7 @@ def run_detection_tracking(
         _deskew_movies(
             data,
             overwrite=ow[0],
-            skew_angle=skew_angle,
+            skew_angle=31.5 if matlab_quirks and skew_angle is None else skew_angle,
             aname=aname,
             rotate=rotate,
             s_cmos_camera_flip=s_cmos_camera_flip,

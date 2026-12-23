@@ -990,6 +990,52 @@ def test_a_mask_file_of_one_plane_masks_every_plane(tmp_path, monkeypatch):
     same_bits(read(out_fn), np.broadcast_to(m * np.uint16(7), SMALL).copy())
 
 
+@pytest.mark.parametrize("erosion", [0, 2])
+@pytest.mark.parametrize("comes", [True, False])
+def test_a_named_mask_file_that_is_gone_is_waited_for_then_an_error(
+    tmp_path, monkeypatch, erosion, comes
+):
+    """(parity row DC12) it was eroded by its own edges, or not at all, without a word"""
+    from petakit5d.io import write_tiff
+    from petakit5d.jobs import files as jfiles
+
+    d, fns, psf = dataset(tmp_path)
+    m = np.ones(SMALL, np.uint8)
+    m[:, :5] = 0
+    waited = []
+
+    def pause(t):
+        waited.append(t)
+        if comes and sum(waited) == 50:
+            write_tiff(m, d + "mask.tif")
+
+    monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(
+        L, "_rl_batch",
+        lambda raw, out_fn, psf_fn, xy, dz, dz_psf, box, kw: np.full(
+            tuple(box[q + 3] - box[q] for q in range(3)), 7, np.uint16
+        ),
+    )  # fmt: skip
+
+    def go(**kw):
+        L.decon_large_in_memory(
+            fns[0], psf, d + "x/out.tif", XY, DZ, background=BG, edge_erosion=erosion,
+            batch_size=(16, 24, 24), erode_maskfile=d + "mask.tif", **kw,
+        )  # fmt: skip
+
+    if comes:
+        go()
+        assert 50 <= sum(waited) < 120
+        same_bits(read(d + "x/out.tif"), m * np.uint16(7))
+        return
+    with pytest.raises(ValueError, match="mask.tif"):
+        go()
+    assert sum(waited) == 120 and not os.path.exists(d + "x/out.tif")
+    # (a file that makes and saves its own mask needs no other)
+    go(save_maskfile=True)
+    assert sum(waited) == 120 and os.path.isfile(d + "x/out.tif")
+
+
 @pytest.mark.parametrize("cls", ["uint16", "single"])
 @pytest.mark.parametrize("threads", [1, 3, 16])
 def test_a_mask_files_values_multiply_the_result_as_matlab(cls, threads):

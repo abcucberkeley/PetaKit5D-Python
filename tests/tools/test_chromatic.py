@@ -481,8 +481,9 @@ def test_failed_tasks_are_retried_with_twice_the_memory(tmp_path, monkeypatch):
 
     monkeypatch.setattr(framework, "run_tasks", fake)
     path = write_dataset(tmp_path / "d")
-    with pytest.warns(UserWarning, match="Some files are not processed!"):
+    with pytest.warns(UserWarning) as got:
         run(path, "valid")
+    assert len(got) == 1 and "results were not made" in str(got[0].message)
     assert calls == [pytest.approx(48 * 40 * 24 * 4 * 2.5 / 1024**3), calls[0] * 2]
 
 

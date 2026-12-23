@@ -18,11 +18,16 @@ and integer values give the same masks as the double).
 Masks are ``(z, y, x)`` volumes or ``(y, x)`` images; a volume with one z slice is MATLAB's 2D
 mask (its size has no third dimension). Numeric masks count their positive values. The input is
 never changed.
+
+``wait_for_mask`` and ``read_mask`` are for a mask that another file's task saved (the first time
+point's), which can be gone when a file needs it (parity row DC12).
 """
 
 from __future__ import annotations
 
 import math
+import os
+from collections.abc import Callable
 from typing import Any
 
 import numpy as np
@@ -182,3 +187,58 @@ def decon_mask_edge_erosion(mask: Any, edge_erosion: Any, *, threads: int | None
         rz = int(e) - 1 if ndims == 3 else 0
         return mask_edge_erosion(a, nhoods, pad_ul, pad_lr, rz, True, threads=threads)
     return _imerode_code(a, e, ndims, threads)
+
+
+def wait_for_mask(mask: str, file: str) -> None:
+    """Waits up to ``files.LATE_FILE_TIME`` for the eroded mask that ``file`` is to be eroded with
+    (another call can be making it again), then raises (parity row DC12): MATLAB erodes the file by
+    its own edges then, without a word"""
+    from petakit5d.jobs import files
+
+    if files.batch_file_exist([mask])[0]:
+        return
+    print(f"The eroded mask {mask} is not there, wait for it...", flush=True)
+    files.wait_for_files([[mask]], files.LATE_FILE_TIME)
+    if not files.batch_file_exist([mask])[0]:
+        raise _mask_gone(mask, file)
+
+
+def _mask_gone(mask: str, file: str) -> Exception:
+    from petakit5d.decon.rl import DeconError
+    from petakit5d.jobs.files import LATE_FILE_TIME
+
+    return DeconError(
+        "petakit5d:decon:maskGone",
+        f"The eroded mask {mask} is not there (waited {LATE_FILE_TIME:.0f} s for it), so {file} is "
+        "not deconvolved: it would be eroded by its own edges instead. Try it again once the mask "
+        "is there.",
+    )
+
+
+def _identity(path: str) -> tuple[int, ...] | None:
+    from petakit5d.jobs.files import _open_folder, fileparts
+
+    # (on network storage stat alone can give what was there before another machine replaced it)
+    _open_folder(fileparts(path)[0])
+    try:
+        st = os.stat(path)
+    except OSError:
+        return None
+    return st.st_dev, st.st_ino, st.st_mtime_ns
+
+
+def read_mask(mask: str, file: str, read: Callable[[str], np.ndarray]) -> np.ndarray:
+    """``read(mask)`` of a mask that another call can remove or replace: read again if that
+    happened meanwhile, as the chunks of a zarr that are gone read as zeros"""
+    for _ in range(3):
+        wait_for_mask(mask, file)
+        before = _identity(mask)
+        try:
+            out = read(mask)
+        except Exception:
+            if before is not None and _identity(mask) == before:
+                raise
+            continue
+        if before is not None and _identity(mask) == before:
+            return out
+    raise _mask_gone(mask, file)

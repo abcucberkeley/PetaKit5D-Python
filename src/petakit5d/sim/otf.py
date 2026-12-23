@@ -112,7 +112,7 @@ def _otf_to_matlab(o):
     Param("displayFit", "@islogical", "Show the Gaussian fit (MATLAB's figures; not ported)."),
     Param("Save16bit", "@islogical", "Not used."),
     Param("gpuPrecision", "@ischar", "Precision of the phase ramps and GPU arrays."),
-    Param("useGPU", "@islogical", "Run on a GPU if one is usable."),
+    Param("useGPU", "@islogical", "Run on a GPU if one is usable (else a warning)."),
     Param("saveOTF", "@islogical", "Save the OTF (fails, as MATLAB's: see the docstring)."),
     Param("Overwrite", "@islogical", "Not used."),
     Param("num_threads", None, "Threads (None: all available).", python_only=True),
@@ -144,6 +144,7 @@ def sim_psf_to_otf(
     (``sim_PSFtoOTF_gen``). ``save_otf`` fails as MATLAB's does (its file name is taken from the
     image, not the file name)."""
     from petakit5d.core.threads import resolve_threads
+    from petakit5d.sim._call import usable_gpu
     from petakit5d.sim.recon import (
         SimError,
         _div_parts,
@@ -157,11 +158,7 @@ def sim_psf_to_otf(
     )
 
     del save_16bit, overwrite
-    gpu = False
-    if use_gpu:
-        from petakit5d.gpu.device import usable_gpu_count
-
-        gpu = usable_gpu_count()[0] > 0
+    gpu = usable_gpu(use_gpu)
     nt = resolve_threads(num_threads)
     ops = _Ops(gpu, gpu_precision, nt, fft_backend)
     xp, p = ops.xp, ops.p

@@ -605,7 +605,15 @@ def load_condition_data(
     markers, ...)``; module docstring): one ``Movie`` per movie folder, with the frames of each
     channel, the frame rate, the scan step and the z anisotropy of the deskewed frames, and the
     paths of the deskewed (``DS``) and rotated (``DSR``) frames. MATLAB's interactive branches
-    (no folder, channels or markers) are not ported: they are errors."""
+    (no folder, channels or markers) are not ported: they are errors. A line says which of
+    ``angle`` and ``pixel_size`` are the defaults."""
+    from petakit5d.pipeline.datasets import print_defaults
+
+    print_defaults(
+        "load_condition_data",
+        angle=(angle, 31.5, " degrees"),
+        pixel_size=(pixel_size, 0.104, " um"),
+    )
     base = _load_movies(
         cond_dir,
         ch_names,

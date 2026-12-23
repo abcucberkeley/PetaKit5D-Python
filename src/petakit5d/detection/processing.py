@@ -1404,7 +1404,14 @@ def _rotate_v73(src: str, dst: str, T) -> None:
         matlab_default="arrayfun(@(i) [i.source 'Analysis' filesep], data, 'unif', 0)",
         accepts="cell",
     ),
-    Param("Crop", None, "Crop the rotated volume (false only: give it).", accepts="logical"),
+    Param(
+        "Crop",
+        None,
+        "Not ported: false only.",
+        accepts="logical",
+        matlab_default="true",
+        differs="true, MATLAB's default, is not ported and always failed (detection.md W31)",
+    ),
     Param(
         "matlab_quirks",
         None,
@@ -1420,7 +1427,7 @@ def rotate_tracks(
     processed_tracks: str = "ProcessedTracks.mat",
     rotated_tracks_file: str = "RotatedTracks.mat",
     results_path=None,
-    crop: bool = True,
+    crop: bool = False,
     matlab_quirks: bool = False,
 ) -> None:
     """``rotateTracks3D(data, 'Crop', false, ...)``: ``<results>/RotatedTracks.mat`` (v7.3,

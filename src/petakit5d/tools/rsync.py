@@ -1,14 +1,20 @@
 """Parallel rsync: copy a folder with rsync calls run as bash tasks of the job framework.
 
-The port of ``XR_parallel_rsync_wrapper`` (and ``batch_file_exist_cluster``). The files of the
+The port of ``XR_parallel_rsync_wrapper`` (and ``batch_file_exist_cluster``). Without Slurm one
+``rsync -avP`` of the whole folder does it all (parity row CP1); on Slurm the files of the
 source are shuffled (with the permutation of MATLAB's ``rng(1)``; the global random state is
 left alone), split into batches, and each batch is one bash task that rsyncs its files one by
 one; a batch counts as done once its last file exists in the destination. Up to five rounds
-copy what is still missing; a last ``rsync -avP`` of the whole folder finishes the copy.
+copy what is still missing, each batch in one job a round, until a round copies nothing (a file
+that can't be copied is mostly tried twice, by MATLAB 15 times, minutes apart); a last
+``rsync -avP`` of the whole folder finishes the copy. If that rsync fails, the copy is incomplete:
+``RsyncError`` with its status and last messages (CP1). It is complete, with a warning, where only
+times, owners or permissions couldn't be set (a folder of somebody else) or files went away
+meanwhile.
 
 As MATLAB since 03510da: every path is one single-quoted word (``shell_quote``, a leading ``~``
 expanded), the batch script takes pairs of a file and its folder, and the final rsync gets
-its paths unchanged. The one difference: the batch script is part of the task's command
+its paths unchanged. One more difference: the batch script is part of the task's command
 (``bash -c <script> rsync_batch_files <in> <out folder> ...``, the text of MATLAB's
 rsync_batch_files.sh), so the task works from any current folder and install location and
 needs no file next to the module (MATLAB takes it from the wrapper's folder, fix 9047731).
@@ -18,17 +24,20 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 import subprocess
 import sys
 import time
 import warnings
+from collections import deque
 from collections.abc import Sequence
 
 from petakit5d.params import Param, register
 
 __all__ = [
     "BATCH_SCRIPT",
+    "RsyncError",
     "RsyncWarning",
     "batch_file_exist_cluster",
     "batch_size_for",
@@ -55,11 +64,22 @@ done"""
 
 
 class RsyncWarning(UserWarning):
-    """A warning MATLAB gives here; ``identifier`` is MATLAB's warning id."""
+    """A warning MATLAB gives here (``identifier``: MATLAB's id), or of a copy that is complete
+    although rsync's exit status isn't 0 (``petakit5d:rsync:onlyAttributes``)."""
 
     def __init__(self, message: str, identifier: str) -> None:
         super().__init__(message)
         self.identifier = identifier
+
+
+class RsyncError(RuntimeError):
+    """The copy is incomplete; ``identifier`` is the port's error id, ``status`` rsync's exit status
+    (None: rsync didn't start)."""
+
+    def __init__(self, message: str, status: int | None) -> None:
+        super().__init__(message)
+        self.identifier = "petakit5d:rsync:incomplete"
+        self.status = status
 
 
 # file lists of this many files or more are checked by jobs (batch_file_exist_cluster)
@@ -68,6 +88,17 @@ CLUSTER_CHECK_FILES = 100000
 CLUSTER_CHECK_BATCH = 50000
 # rounds of copying before the final rsync
 ROUNDS = 5
+# jobs at once without num_stream (parity row CP2)
+DEFAULT_STREAMS = 32
+# lines of rsync's messages in an error
+ERROR_LINES = 5
+# rsync's messages (statuses 23 and 24) that leave no content out: attributes that can't be set (a
+# folder of somebody else, storage that keeps none), and files gone from the source meanwhile
+_ONLY_ATTRIBUTES = re.compile(
+    r"rsync: (?:\[\w+\] )?(?:failed to set (?:times|permissions) on |ch(?:own|grp) .* failed: )"
+    r"|(?:file|directory) has vanished: "
+)
+_LAST_LINE = re.compile(r"rsync (?:error|warning): some files.* \(code 2[34]\)")
 
 
 def randperm_seed1(n: int) -> list[int]:
@@ -221,7 +252,13 @@ def _flat(v) -> list:
     Param("source", "@(x) ischar(x)", "Source folder (with a trailing / its contents)."),
     Param("dest", "@(x) ischar(x)", "Destination folder."),
     Param("cpusPerTask", "@isnumeric", "CPUs per rsync job."),
-    Param("numStream", "@isnumeric", "Number of jobs at once (streams of the transfer)."),
+    Param(
+        "numStream",
+        "@isnumeric",
+        "Number of jobs at once (streams of the transfer; None: at most 32).",
+        matlab_default="inf",
+        differs="None: at most 32 jobs at once; MATLAB's Inf submits them all (parity row CP2)",
+    ),
     Param(
         "SlurmParam",
         "@ischar",
@@ -241,7 +278,7 @@ def parallel_rsync(
     dest: str,
     *,
     cpus_per_task: float = 1,
-    num_stream: float = math.inf,
+    num_stream: float | None = None,
     slurm_param: str = "",
     nice_factor: float = 0,
     include_subdir: bool = True,
@@ -250,23 +287,30 @@ def parallel_rsync(
     mcc_mode: bool = False,
     config_file: str = "",
 ) -> None:
-    """Copy a folder with many rsync calls run as jobs, then one rsync of the whole folder.
+    """Copy a folder with many rsync calls run as jobs, then one rsync of the whole folder; without
+    Slurm (or with ``parse_cluster=False``) with that one rsync only.
 
-    Without a trailing ``/`` the source folder itself is copied into ``dest``, as rsync does.
+    Without a trailing ``/`` the source folder itself is copied into ``dest``, as rsync does. A copy
+    that rsync couldn't complete raises ``RsyncError``; a further call copies what is missing.
     """
+    import numpy as np
+
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.core.text import sprintf
+    from petakit5d.jobs.config import default_config_file
     from petakit5d.jobs.files import batch_file_exist
     from petakit5d.jobs.framework import run_tasks
+    from petakit5d.jobs.slurm import Slurm
 
+    num_stream = DEFAULT_STREAMS if num_stream is None or np.size(num_stream) == 0 else num_stream
+    options_given = bool(config_file or slurm_param)
     slurm_param = sprintf("%s --nice=%d", slurm_param, nice_factor)
     t0 = time.perf_counter()
     uuid = get_uuid()
 
     source = source.replace("//", "/")
-    inputs = _list_files(source, include_subdir)
-    n_files = len(inputs)
+    top = source
     dest = dest.replace("//", "/")
     if not dest.endswith("/"):
         dest += "/"
@@ -275,6 +319,19 @@ def parallel_rsync(
         source += "/"
         dest = f"{dest}{d}{ext}/"
 
+    # (host:folder is rsync's name of a folder on another machine: its files can't be looked at)
+    remote = [":" in p.split("/", 1)[0] for p in (source, dest)]
+    if any(remote) or not (parse_cluster and Slurm().available() is not False):
+        if not remote[1]:
+            os.makedirs(_expand_home(dest), exist_ok=True)
+        _rsync_folder(source, dest)
+        print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.")
+        return
+    if not options_given:
+        config_file = default_config_file()
+
+    inputs = _list_files(top, include_subdir)
+    n_files = len(inputs)
     outputs = [_strrep(p, source, dest) for p in inputs]
     out_folders = [fileparts(p)[0] for p in outputs]
 
@@ -287,6 +344,7 @@ def parallel_rsync(
     outputs = [outputs[i] for i in perm]
     out_folders = [out_folders[i] for i in perm]
 
+    missing = math.inf
     for _ in range(ROUNDS):
         if len(out_folders) < CLUSTER_CHECK_FILES:
             exist = batch_file_exist(outputs)
@@ -302,6 +360,9 @@ def parallel_rsync(
         if all(exist):
             break
         keep = [i for i, e in enumerate(exist) if not e]
+        if len(keep) >= missing:
+            break  # (the last round copied none of them: the rsync below says why)
+        missing = len(keep)
         inputs = [inputs[i] for i in keep]
         outputs = [outputs[i] for i in keep]
         out_folders = [out_folders[i] for i in keep]
@@ -325,19 +386,51 @@ def parallel_rsync(
             slurm_param=slurm_param,
             cpus_per_task=cpus_per_task,
             max_job_num=num_stream,
+            max_trial_num=1,  # (what is missing then is the next round's)
             master_compute=master_compute,
             parse_cluster=parse_cluster,
             mcc_mode=mcc_mode,
             config_file=config_file,
         )
 
-    # final check with one rsync of the whole folder (its output shown, its status ignored)
+    # final check with one rsync of the whole folder
+    shutil.rmtree(tmp_dir)
+    _rsync_folder(source, dest)
+    print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.")
+
+
+def _rsync_folder(source: str, dest: str) -> None:
+    """``rsync -avP`` of a folder's contents, its output shown; ``RsyncError`` if it fails, an
+    ``RsyncWarning`` if it only couldn't set times, owners or permissions, or files vanished"""
     sys.stdout.flush()
     sys.stderr.flush()
+    said: deque[str] = deque(maxlen=ERROR_LINES)
+    known = other = False  # whether it said any of _ONLY_ATTRIBUTES, and anything else
     try:
-        subprocess.run(["rsync", "-avP", _expand_home(source), _expand_home(dest)], check=False)
+        with subprocess.Popen(
+            ["rsync", "-avP", _expand_home(source), _expand_home(dest)],
+            stderr=subprocess.PIPE, text=True, errors="replace",
+        ) as p:  # fmt: skip
+            for line in p.stderr:
+                print(line, end="", file=sys.stderr, flush=True)
+                said.append(line.strip())
+                if _ONLY_ATTRIBUTES.match(line):
+                    known = True
+                elif line.strip() and not _LAST_LINE.match(line):
+                    other = True
     except OSError as err:
-        print(f"rsync: {err}", file=sys.stderr)
-
-    shutil.rmtree(tmp_dir)
-    print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.")
+        raise RsyncError(f"Nothing was copied, since rsync didn't start: {err}", None) from err
+    if p.returncode == 0:
+        return
+    text = f"rsync's exit status is {p.returncode}: " + " | ".join(x for x in said if x)
+    if p.returncode in (23, 24) and known and not other:
+        warnings.warn(
+            RsyncWarning(
+                f"The files of {source} are all in {dest}, but not all their times, owners or "
+                f"permissions are, or files went away during the copy; {text}",
+                "petakit5d:rsync:onlyAttributes",
+            ),
+            stacklevel=3,
+        )
+        return
+    raise RsyncError(f"The copy of {source} to {dest} is incomplete, {text}", p.returncode)

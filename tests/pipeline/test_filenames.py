@@ -11,6 +11,7 @@ import os
 import re
 import struct
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -947,6 +948,118 @@ def test_a_file_dated_ahead_of_the_clock_is_not_waited_for_until_then(tmp_path, 
     assert [look(31), look(50), look(11), look(40000)] == [[], [], [name], [name]]
 
 
+class _Held:
+    """looks at a folder each 30 s on a clock of their own; the warnings by the minute they came"""
+
+    def __init__(self, folder, monkeypatch, **kw):
+        self.folder, self.kw = folder, kw
+        self.now, self.looks, self.said = [time.time()], Looks(), []
+        self.start = self.now[0]
+        monkeypatch.setattr(time, "time", lambda: self.now[0])
+
+    def until(self, minutes, before=None, step=0.5):
+        got = []
+        while (self.now[0] - self.start) / 60 < minutes:
+            if before is not None:
+                before()
+            self.looks.begin()
+            with warnings.catch_warnings(record=True) as w:
+                warnings.simplefilter("always")
+                got.append(_streaming(self.folder, looks=self.looks, **self.kw).fnames)
+            when = round((self.now[0] - self.start) / 60, 3)
+            self.said += [(when, str(x.message)) for x in w if "held back" in str(x.message)]
+            self.now[0] += 60 * step
+        return got
+
+
+@pytest.mark.parametrize(
+    ("minutes", "after"), [(0.5, 10), (1, 10), (3, 30)], ids=["half", "one", "three"]
+)
+@pytest.mark.parametrize("what", ["size", "time", "change time"])
+def test_a_file_held_back_for_long_is_named_once(tmp_path, monkeypatch, what, minutes, after):
+    """(parity row PL2) something changes a file more often than every min_modify_time minutes:
+    it is not taken, and the run waited for it without a word"""
+    from petakit5d.jobs import files as jfiles
+
+    names = [tile("A", 0, y=i) + ".tif" for i in range(2)]
+    _tiffs(tmp_path, names)
+    _age([tmp_path / names[0]], 60)
+    fn, ctime = tmp_path / names[1], [0]
+    held = _Held(tmp_path, monkeypatch, minutes=minutes)
+    if what != "time":
+        monkeypatch.setattr(jfiles, "change_time_ns", lambda p, follow=True: ctime[0])
+
+    def change():
+        ctime[0] += 1
+        if what == "size":
+            with open(fn, "ab") as f:
+                f.write(b"x")
+        # (a time that stays is one of before the run: its copy sets it back)
+        when = held.now[0] if what == "time" else held.start - 86400
+        os.utime(fn, (when, when))
+
+    held.until(0.2)  # (the first look: a file that comes later)
+    got = held.until(4 * after, change)
+    assert all(x == names[:1] for x in got), "no file is taken earlier"
+    assert len(held.said) == 1, held.said
+    when, text = held.said[0]
+    assert after <= when <= after + 1 and names[1] in text and names[0] not in text
+    parts = {"size": "its size", "time": "its time", "change time": "its change time"}
+    assert [p for p in parts.values() if p in text] == [parts[what]], text
+    # left alone, it is taken as before
+    got = held.until(4 * after + minutes + 1)
+    assert got[-1] == names and len(held.said) == 1
+
+
+def test_files_that_are_written_or_only_young_are_not_named(tmp_path, monkeypatch):
+    """a file written for 8 minutes, files that come one after the other, one that changed twice in
+    a run whose looks are far apart, and one dated ahead"""
+    held = _Held(tmp_path, monkeypatch)
+    n, big = [0], tmp_path / (tile("A", 0, x=9) + ".tif")
+
+    def work():
+        t = (held.now[0] - held.start) / 60
+        _tiffs(tmp_path, [tile("A", 0, y=n[0]) + ".tif"])
+        os.utime(tmp_path / (tile("A", 0, y=n[0]) + ".tif"), (held.now[0],) * 2)
+        n[0] += 1
+        if t <= 8:
+            _tiffs(tmp_path, [big.name])
+            os.utime(big, (held.now[0],) * 2)
+
+    held.until(30, work)
+    assert held.said == []
+    os.utime(big, (held.now[0] + 9000,) * 2)
+    held.looks = Looks()
+    held.until(60)
+    os.utime(big, (held.now[0],) * 2)
+    held.looks = Looks()
+    held.until(60.1)
+    held.now[0] += 3600
+    os.utime(big, (held.now[0],) * 2)
+    held.until(180)
+    assert held.said == []
+
+
+def test_the_part_that_holds_a_volume_back_is_named(tmp_path, monkeypatch):
+    names = [tile("A", 0) + p + ".tif" for p in ("", "_part0001", "_part0002")]
+    _tiffs(tmp_path, names)
+    held = _Held(tmp_path, monkeypatch)
+    held.until(45, lambda: os.utime(tmp_path / names[1], (held.now[0],) * 2))
+    assert len(held.said) == 1
+    assert names[1] in held.said[0][1] and names[0] not in held.said[0][1]
+
+
+def test_files_held_back_together_are_named_in_one_warning(tmp_path, monkeypatch):
+    """a tool that keeps touching a whole folder: one warning, not one a file"""
+    names = [tile("A", 0, y=i) + ".tif" for i in range(40)]
+    _tiffs(tmp_path, names)
+    held = _Held(tmp_path, monkeypatch)
+    held.until(45, lambda: [os.utime(tmp_path / n, (held.now[0],) * 2) for n in names])
+    assert len(held.said) == 1, held.said
+    text = held.said[0][1]
+    assert "(40 files) have been held back" in text and "and 20 more" in text
+
+
 @pytest.mark.parametrize("content", [b"", b"II*\0\0\0\0\0"], ids=["empty", "no_directory"])
 def test_a_file_just_begun_does_not_end_a_streaming_run(tmp_path, content):
     """the last file in name order, whose size is read for the memory requests, has no readable
@@ -1022,7 +1135,7 @@ def test_image_without_a_setting_file_keeps_flip_zstack(tmp_path):
     """SettingFilesTest/imageWithoutASettingFileKeepsFlipZstack: each image starts at
     flip_zstack and its setting file decides; an image without one keeps flip_zstack (it became
     not flipped: NaN < 0), with a warning that names it"""
-    make_flip_settings(tmp_path)
+    make_flip_settings(tmp_path)  # (two time points)
 
     def flips(sub):
         r = parse_dataset_filenames(
@@ -1032,12 +1145,103 @@ def test_image_without_a_setting_file_keeps_flip_zstack(tmp_path):
         return r.flip_zstack.tolist()
 
     with pytest.warns(
-        UserWarning, match=re.escape(SETTINGS_IMAGE.format(1) + ", its setting values are NaN.")
+        UserWarning, match=re.escape(SETTINGS_IMAGE.format(1) + ": flipped, as flip_zstack says.")
     ):
         assert flips("mix") == [False, True]
     # with all setting files: as they say
     assert flips("neg") == [False, True]
     assert flips("pos") == [False, False]
+
+
+GROUP_IMAGE = (
+    "Scan_Iter_{:04d}_Cam{}_ch0_CAM1_stack0000_488nm_0000000msec_0000000000msecAbs_000x_{:03d}y_"
+    "000z_0000t"
+)
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize(
+    ("steps", "want", "by"),
+    [
+        # (stage intervals; None: no setting file. want: None: flip_zstack)
+        (["-0.3", None, "-0.3"], [True, True, True], "others"),
+        (["0.3", None, "0.3"], [False, False, False], "others"),
+        ([None, "-0.3", None], [True, True, True], "others"),
+        (["-0.3", None, "0.3"], [True, None, False], "flip_zstack"),
+        ([None, None, None], [None, None, None], "flip_zstack"),
+    ],
+    ids=["flipped", "not", "one_of_three", "they_differ", "none_there"],
+)
+def test_a_tile_without_a_setting_file_goes_as_the_others_of_its_volume(
+    tmp_path, steps, want, by, flip
+):
+    """(parity row PL8) the tiles of another time point, of another channel and of another folder
+    don't count; one warning names the files"""
+    want = [flip if x is None else x for x in want]
+    folders = [tmp_path / x for x in ("a", "b")]
+    files = {}
+    for d in folders:
+        d.mkdir()
+        for it, cam in ((0, "A"), (0, "B"), (1, "A")):
+            here = d is folders[0] and (it, cam) == (0, "A")
+            for y, step in enumerate(steps):
+                name = GROUP_IMAGE.format(it, cam, y)
+                _tiffs(d, [name + ".tif"], shape=(8, 6, 3))
+                # (the others all have files, of the other direction; a channel that is all flipped
+                # counts where a time point has none)
+                away = "0.3" if want[1] or steps == [None] * 3 else "-0.3"
+                step = step if here else away
+                if step is not None:
+                    write_stage_settings(d / (name + "_Settings.txt"), step)
+                files[d.name, name + ".tif"] = want[y] if here else step.startswith("-")
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        paths = [str(d) + "/" for d in folders]
+        r = parse_dataset_filenames(paths, ["Cam"], True, flip, False, [], False, 1)
+    got = {
+        (folders[d].name, f): bool(x)
+        for d, f, x in zip(r.fd_inds, r.fnames, r.flip_zstack, strict=True)
+    }
+    assert got == files
+    said = [str(x.message) for x in w]
+    missing = [GROUP_IMAGE.format(0, "A", y) + ".tif" for y, s in enumerate(steps) if s is None]
+    assert len(said) == 1, said
+    assert f"{folders[0]}/" in said[0] and f"{folders[1]}/" not in said[0]
+    assert all(f in said[0] for f in missing) and said[0].count(".tif") == len(missing)
+    assert ("the other tiles" in said[0], "flip_zstack" in said[0]) == (
+        by == "others", by == "flip_zstack")  # fmt: skip
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize(
+    ("steps", "want"),
+    [
+        # (one tile a time point; None: no setting file. want: without and with flip_zstack)
+        (["-0.3", None, "-0.3", None], [(1, 1, 1, 1), (1, 1, 1, 1)]),
+        (["0.3", None, "0.3", None], [(0, 0, 0, 0), (0, 1, 0, 1)]),
+        (["-0.3", None, "0.3", None], [(1, 0, 0, 0), (1, 1, 0, 1)]),
+    ],
+    ids=["back", "forward", "both"],
+)
+def test_a_time_point_without_setting_files_goes_as_a_series_scanned_backwards(
+    tmp_path, steps, want, flip
+):
+    """(parity row PL8) MATLAB's streaming rule (new files go as the last one) gave this series its
+    direction; the other channel, scanned forward, doesn't count"""
+    for cam in "AB":
+        for it, step in enumerate(steps):
+            name = GROUP_IMAGE.format(it, cam, 0)
+            _tiffs(tmp_path, [name + ".tif"], shape=(8, 6, 3))
+            step = step if cam == "A" else "0.3"
+            if step is not None:
+                write_stage_settings(tmp_path / (name + "_Settings.txt"), step)
+    with pytest.warns(UserWarning, match="No setting file found") as w:
+        r = parse_dataset_filenames(
+            [str(tmp_path) + "/"], ["CamA"], True, flip, False, [], False, 1
+        )
+    assert r.flip_zstack.tolist() == [bool(x) for x in want[flip]]
+    by_series = steps[0] == steps[2] == "-0.3" and not flip
+    assert len(w) == 1 and ("the other files of the channel" in str(w[0].message)) == by_series
 
 
 def test_dataset_tiffs_are_written_without_the_tiff_library(tmp_path, monkeypatch):

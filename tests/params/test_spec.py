@@ -102,6 +102,86 @@ def test_unknown_and_misspelled_names_are_errors_with_a_suggestion(sample_crop):
     assert "'save16bit', 'saveZarr'" in str(e.value)
 
 
+def _loose(**kw):
+    """a function whose MATLAB parser keeps unknown names (KeepUnmatched)"""
+    from petakit5d.params import Param, Registry
+
+    reg = Registry()
+
+    @reg.register(
+        "XR_loose_fake",
+        Param("x", "@isnumeric"),
+        Param("PixelSize", "@isnumeric"),
+        Param("dz", "@isnumeric"),
+        keep_unmatched=True,
+    )
+    def loose(x, *, pixel_size=0.108, dz=0.5):
+        return pixel_size, dz
+
+    return reg.find("XR_loose_fake")
+
+
+@pytest.mark.parametrize("form", ["pairs", "struct", "keywords", "strings"])
+def test_unknown_names_are_warned_of_where_matlab_ignores_them(form):
+    """(parity row PM1) once a call, with the nearest names; still no error"""
+    spec = _loose()
+    call = {
+        "pairs": lambda: spec.call_matlab(1, "PixleSize", 0.2, "dz", 0.3, "Foo", 1, "Foo", 2),
+        "struct": lambda: spec.call_matlab(1, {"PixleSize": 0.2, "dz": 0.3, "Foo": 1}),
+        "keywords": lambda: spec.call_matlab(1, PixleSize=0.2, dz=0.3, Foo=1),
+        "strings": lambda: spec.call_strings(["1", "PixleSize", "0.2", "dz", "0.3", "Foo", "1"]),
+    }[form]
+    with pytest.warns(UserWarning) as got:
+        assert call() == (0.108, 0.3)
+    (w,) = got
+    assert w.message.identifier == "petakit5d:params:unknownOption"
+    text = "XR_loose_fake has no option 'PixleSize' (nearest: PixelSize), 'Foo': ignored"
+    assert text in str(w.message)
+    if form != "strings":
+        assert w.filename == __file__
+
+
+def test_known_names_and_their_prefixes_are_not_warned_of(recwarn):
+    assert _loose().call_matlab(1, "PixelSiz", 0.2, "DZ", 0.3) == (0.2, 0.3)
+    assert [str(w.message) for w in recwarn.list] == []
+
+
+def test_the_decon_wrapper_warns_of_an_unknown_name():
+    from petakit5d.params import REGISTRY
+
+    spec = REGISTRY.find("XR_decon_data_wrapper")
+    with pytest.warns(UserWarning, match=r"no option 'deconItr' \(nearest: deconIter\)"):
+        spec.bind_matlab(["/data/", "deconItr", 5])
+
+
+def test_a_default_that_decides_itself_can_be_given(sample_crop):
+    """None and [] are the port's default where MATLAB has a value: its check doesn't see them"""
+    import numpy as np
+
+    from petakit5d.params import Param, Registry
+
+    reg = Registry()
+
+    @reg.register(
+        "XR_auto_fake",
+        Param("border", "@isvector", convert="size_yxz", matlab_default="[0,0,0]", differs="x"),
+        Param("flag", "@islogical", matlab_default="true", differs="x"),
+        Param("info", "@isstruct"),
+    )
+    def auto(*, border=None, flag=None, info=None):
+        return border, flag
+
+    spec = reg.find("XR_auto_fake")
+    assert spec.call_python(border=None, flag=None) == (None, None)
+    for empty in ([], np.zeros((0, 0))):
+        assert spec.call_matlab("border", empty, "flag", empty) == (None, None)
+    assert spec.call_strings(["border", "[]", "flag", "[]"]) == (None, None)
+    assert spec.call_matlab("border", [1, 2, 3])[0] == (3, 1, 2)
+    for bad in (("flag", 1), ("flag", ""), ("info", [])):
+        with pytest.raises(MatlabArgumentError):
+            spec.call_matlab(*bad)
+
+
 def test_values_are_checked_as_matlab_checks_them(sample_crop):
     spec = sample_crop.REG.find("XR_crop_dataset")
     for bad in (

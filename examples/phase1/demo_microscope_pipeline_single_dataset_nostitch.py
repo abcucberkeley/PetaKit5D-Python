@@ -1,6 +1,7 @@
 """The automatic processing pipeline on one dataset without stitching (MATLAB:
 ``demos/demo_microscope_pipeline_single_dataset_nostitch.m``): flat-field correction and the
-combined deskew/rotation of every tile. Results: ``DSR/`` in the dataset folder.
+combined deskew/rotation of every tile. Results: ``DSR/`` in the dataset folder. On a machine with
+Slurm this submits real jobs to its queue, as demo_microscope_pipeline_single_dataset does.
 """
 
 from __future__ import annotations

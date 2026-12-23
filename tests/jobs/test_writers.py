@@ -379,17 +379,19 @@ def test_a_failed_squeue_keeps_the_wait_going(tmp_path, fake_slurm, wait_spy):  
 @posix_only
 def test_the_same_tasks_writer_before_is_waited_for(tmp_path, fake_slurm, wait_spy, monkeypatch):  # noqa: F811
     result_fn, flag_root = make_result_folder(tmp_path)
-    assert writers.wait_same(result_fn, flag_root + "result_aaa/") is None
+    assert writers.wait_same(result_fn, "aaa", flag_root + "result_aaa/") is None
     # (while its job runs; it ends without the result)
     flag = write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
     fake_slurm.set_job_states("778_4", ["R"])
     wait_spy.at_call[2] = lambda: fake_slurm.set_job_states("778_4", ["done"])
-    assert writers.wait_same(result_fn, flag) is False
+    assert writers.wait_same(result_fn, "aaa", flag) is False
     assert len(wait_spy.calls) == 2
     # (put back in the queue: it may need this job's GPU to start)
+    write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
     fake_slurm.set_job_states("778_4", ["PD"])
-    assert writers.wait_same(result_fn, flag) is False and len(wait_spy.calls) == 2
+    assert writers.wait_same(result_fn, "aaa", flag) is False and len(wait_spy.calls) == 2
     # (the result comes, and its flag folder goes)
+    write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
     fake_slurm.set_job_states("778_4", ["R"])
 
     def publish():
@@ -397,14 +399,100 @@ def test_the_same_tasks_writer_before_is_waited_for(tmp_path, fake_slurm, wait_s
         os.remove(flag + "writer.txt")
 
     wait_spy.at_call[3] = publish
-    assert writers.wait_same(result_fn, flag) is True
+    assert writers.wait_same(result_fn, "aaa", flag) is True
     os.rmdir(result_fn)
     # (one that has ended, or is this process, isn't)
     write_record(flag_root, result_fn, "aaa", "778_4:node2:12", extra="ended=1")
-    assert writers.wait_same(result_fn, flag) is False
+    assert writers.wait_same(result_fn, "aaa", flag) is False
     writers.register(result_fn, "aaa", flag)
-    assert writers.wait_same(result_fn, flag) is False
+    assert writers.wait_same(result_fn, "aaa", flag) is False
     assert len(wait_spy.calls) == 3
+
+
+@posix_only
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("before", [None, "777_4:node2:11"])
+def test_jobs_of_a_task_that_look_at_once_wait_for_one(
+    tmp_path,
+    fake_slurm,  # noqa: F811
+    wait_spy,
+    monkeypatch,
+    before,
+):
+    """another job's record comes between this one's look and its own record (with ``before``:
+    both take the place of a job that has ended)"""
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag = flag_root + "result_aaa/"
+    if before:
+        write_record(flag_root, result_fn, "aaa", before)
+    else:
+        os.makedirs(flag)
+    fake_slurm.set_job_states("778_4", ["R"])
+    name = "_take_record" if before else "_claim_record"
+    real = getattr(writers, name)
+
+    def late(*args):
+        monkeypatch.setattr(writers, name, real)
+        write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
+        return real(*args)
+
+    monkeypatch.setattr(writers, name, late)
+    wait_spy.at_call[1] = lambda: Path(result_fn).mkdir()
+    assert writers.wait_same(result_fn, "aaa", flag) is True
+    assert len(wait_spy.calls) == 1
+    # (the other one's record is as it was, and nothing else is there)
+    assert os.listdir(flag) == ["writer.txt"]
+    assert "owner=778_4:node2:12\n" in Path(flag, "writer.txt").read_text()
+
+
+@posix_only
+@pytest.mark.timeout(60)
+def test_wait_same_records_this_writer(tmp_path, fake_slurm, wait_spy, monkeypatch):  # noqa: F811
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag = flag_root + "result_aaa/"
+    want = f"result={result_fn}\nuuid=aaa\nowner={writers.my_owner()}\n"
+    for before in (None, "777_4:node2:11"):
+        if before:
+            write_record(flag_root, result_fn, "aaa", before)
+        assert writers.wait_same(result_fn, "aaa", flag) is (False if before else None)
+        assert os.listdir(flag) == ["writer.txt"]
+        assert Path(flag, "writer.txt").read_text() == want
+    # (a record that can't be replaced doesn't hold the job)
+    write_record(flag_root, result_fn, "aaa", "777_4:node2:11")
+
+    def refused(*args):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(writers.os, "rename", refused)
+    assert writers.wait_same(result_fn, "aaa", flag) is False
+    # (the result came, and its flag folder went, just before)
+    monkeypatch.undo()
+    os.remove(flag + "writer.txt")
+    Path(result_fn).mkdir()
+    assert writers.wait_same(result_fn, "aaa", flag) is True
+    assert wait_spy.calls == []
+
+
+def test_an_error_after_another_jobs_result_is_not_one(tmp_path, capsys):
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag, tmp = flag_root + "result_aaa/", f"{result_fn}_aaa"
+
+    def fail(*tmp_path):
+        os.makedirs(flag, exist_ok=True)
+        os.makedirs(tmp, exist_ok=True)
+        with writers.recorded_writer(result_fn, "aaa", flag, *tmp_path):
+            raise FileNotFoundError("no temporary result")
+
+    with pytest.raises(FileNotFoundError):
+        fail(tmp)  # (no result)
+    assert os.path.isdir(tmp) and "ended=1" in Path(flag, "writer.txt").read_text()
+    Path(result_fn).mkdir()
+    with pytest.raises(FileNotFoundError):
+        fail()  # (a task that doesn't name its temporary result)
+    capsys.readouterr()
+    fail(tmp)
+    assert os.path.isdir(result_fn) and not os.path.exists(tmp) and not os.path.exists(flag)
+    assert "stopped at: FileNotFoundError: no temporary result" in capsys.readouterr().out
 
 
 @posix_only
@@ -423,11 +511,11 @@ def test_the_wait_for_the_same_task_ends_without_slurms_answer(
     monkeypatch.setattr(writers.time, "monotonic", lambda: now[0])
     for k in range(1, 100):
         wait_spy.at_call[k] = lambda: now.__setitem__(0, now[0] + 15)
-    assert writers.wait_same(result_fn, flag) is False
+    assert writers.wait_same(result_fn, "aaa", flag) is False
     assert len(wait_spy.calls) == writers.UNKNOWN_WAIT / 15
     # (no squeue at all: as gone)
     monkeypatch.setenv("PATH", str(tmp_path))
-    assert writers.wait_same(result_fn, flag) is False
+    assert writers.wait_same(result_fn, "aaa", flag) is False
     assert len(wait_spy.calls) == writers.UNKNOWN_WAIT / 15
 
 

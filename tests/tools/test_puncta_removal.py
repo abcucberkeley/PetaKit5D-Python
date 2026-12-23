@@ -1215,6 +1215,7 @@ def test_workflow_makes_mips_before_publishing(tmp_path, monkeypatch):
 
     def spy(path, **kw):
         seen.append((path, os.path.isdir(str(tmp_path / "Puncta_Removed" / "expanded.zarr"))))
+        assert kw["master_compute"] is True  # (as given, like the blocks' tasks)
         return orig(path, **kw)
 
     monkeypatch.setattr(mip, "mip_zarr", spy)

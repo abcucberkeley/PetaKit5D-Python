@@ -1112,18 +1112,30 @@ def _sacct_time(s: str) -> float:
         return NAN
 
 
+# a task's job was submitted before the task started (s, with what the nodes' clocks may differ)
+_CLOCK_SLACK = 60.0
+
+
+def _record_of(records: list[tuple[list[float], str]], start: float) -> Any:
+    """the job record of a task that started at ``start``: a cluster's job numbers can start over,
+    so of a number's records it is the newest one submitted before (without a start the newest)"""
+    fits = [x for x in records if math.isnan(start) or not x[0][0] > start + _CLOCK_SLACK]
+    return max(fits, key=lambda x: -math.inf if math.isnan(x[0][0]) else x[0][0], default=None)
+
+
 def _add_slurm_accounting(t: list[dict[str, Any]]) -> None:
     # each task's Slurm job from sacct: submit, start, end, state, queue wait, and the job's
     # time before its first and after its last task
     import subprocess
 
+    from petakit5d.jobs.slurm import accounting_since
+
     for r in t:
         r.update(dict.fromkeys(SACCT_COLUMNS, NAN))
         r["jobState"] = ""
     ids = sorted({r["jobId"] for r in t if r["jobId"]})
-    by_job: dict[str, list[dict[str, Any]]] = {}
-    for r in t:
-        by_job.setdefault(r["jobId"], []).append(r)
+    records: dict[str, list[tuple[list[float], str]]] = {}
+    begun = [r["start"] for r in t if r["jobId"] and not math.isnan(r["start"])]
     for b in range(0, len(ids), 500):
         bids = ids[b : b + 500]
         cmd = [
@@ -1131,6 +1143,9 @@ def _add_slurm_accounting(t: list[dict[str, Any]]) -> None:
             "-n",
             "-P",
             "-X",
+            # (every record of a number, not only the last one submitted, from this run on)
+            "-D",
+            *(accounting_since(min(begun)) if begun else []),
             "--format=JobIDRaw,Submit,Start,End,State",
             "-j",
             ",".join(bids),
@@ -1152,12 +1167,16 @@ def _add_slurm_accounting(t: list[dict[str, Any]]) -> None:
                 continue
             times = [_sacct_time(x) for x in c[1:4]]
             state = c[4].split()[0] if c[4].split() else ""
-            for r in by_job.get(c[0], []):
-                r["jobSubmit"], r["jobStart"], r["jobEnd"] = times
-                r["jobState"] = state
-                r["queueSec"] = times[1] - times[0]
-    for job in ids:
-        rows = by_job[job]
+            records.setdefault(c[0], []).append((times, state))
+    by_job: dict[tuple[str, float], list[dict[str, Any]]] = {}
+    for r in t:
+        if (found := _record_of(records.get(r["jobId"], []), r["start"])) is None:
+            continue
+        times, r["jobState"] = found
+        r["jobSubmit"], r["jobStart"], r["jobEnd"] = times
+        r["queueSec"] = times[1] - times[0]
+        by_job.setdefault((r["jobId"], times[0]), []).append(r)
+    for rows in by_job.values():
         starts = [r["start"] for r in rows if not math.isnan(r["start"])]
         ends = [r["end"] for r in rows if not math.isnan(r["end"])]
         head = (min(starts) if starts else NAN) - rows[0]["jobStart"]

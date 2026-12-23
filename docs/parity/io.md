@@ -66,3 +66,26 @@ order and read as it is (also cpp-zarr's v2 default, order F).
 | Row | Where | MATLAB | The port | Evidence |
 |---|---|---|---|---|
 | A2 | `get_image_size`, `get_zarr_info`, `read_zarr`, `read_zarr_matlab_layout` and region writes on a Zarr v3 array with a transpose codec other than the identity and the reversal | `readzarr` returns the array of its shape (MATLAB takes every shape as `[ny, nx, nz]`; from cpp-zarr's reader code, which is the same in the oracle tree's 1.7.3 and in 1.8.1 to 1.8.4, not from an oracle case); an array cpp-zarr does not read fails, unless Python is loaded in MATLAB, when `readzarr` falls back to zarr-python; `getImageSize` and `getZarrInfo` read `.zarray` only and fail on every v3 array | refused (`petakit5d:io:unsupportedLayout`): which axis is z, y or x is not known, and the port does not guess; `read_zarr(..., axes='zyx')` or `'yxz'` reads it, and the pipelines need it resaved | `tests/io/test_zarr_v3_layout.py`: four other orders refused (sharded and not) where cpp-zarr reads them, ten placements cpp-zarr refuses refused (nested shards included); oracle cases `zarr_v3_*` (MATLAB's `writezarr`, `convertZarrToV3` and `readzarr`, with and without `shardSize`, by boxes) and `zarr_mex_format3_*` (the mex with `'zarr_format', 3`): the port's reads and MATLAB's `zarr.json` text equal |
+
+## Names that MATLAB's parser ignores (PM1)
+
+Bug fix, 2026-12-23 (standing permission of 2026-12-21 for reviewed fixes). Six of the functions have a MATLAB parser with
+`KeepUnmatched`, which ignores a name it doesn't know, so a misspelt option runs with its default:
+`XR_loadConditionData3D(..., 'PixleSize', 0.2)` loads with 0.108 um. The MATLAB-name layer and the
+command line warn once a call (`petakit5d:params:unknownOption`) with the names and, for each, the
+nearest option. It stays a warning. The start of a name that fits one option only (`'PixelSiz'`) is
+taken for it, as in MATLAB. The snake_case functions refuse unknown names, as before.
+
+## The channels of Bio-Formats files (`io.bioformats`, BF1)
+
+Bug fix, 2026-12-23 (standing permission of 2026-12-21 for reviewed fixes). MATLAB's converters deal a file's planes to
+`nChannels` channels, 2 unless it is given, whatever the file has: a file of 3 channels and 4 time
+points gives two files of 6 slices each, `ch0` with channel 0 of the first time point, channel 2 of
+it, channel 1 of the next one, and so on. Only a number of planes that 2 doesn't divide fails. The
+port takes each file's own number (each position's of an ND2 file with several, each scene's of a CZI
+file), read before the voxels. `n_channels` can still be given; a number that isn't the file's is an
+error before anything is read or written: MATLAB's where the planes don't divide
+(`MATLAB:getReshapeDims:notDivisible`), else `petakit5d:bioformats:channelCount`. A result that is
+there with another size than the file's is refused (`petakit5d:bioformats:otherResult`), not
+kept beside the right ones; how to recognise such results:
+[guide/index.md](../guide/index.md#files-converted-from-nd2-and-czi-before).

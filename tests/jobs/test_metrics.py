@@ -923,6 +923,44 @@ def test_reader_adds_slurm_accounting(tmp_path, monkeypatch):
     assert rec[0].message.identifier == "read_task_metrics:sacct"
 
 
+@pytest.mark.skipif(os.name == "nt", reason="the fake sacct is a shell script")
+@pytest.mark.parametrize("new", [True, False], ids=["both", "only the old one yet"])
+def test_accounting_of_a_job_number_that_started_over(tmp_path, monkeypatch, new):
+    """each task gets the record of its own job, not of another one with the same number"""
+
+    def at(text: str) -> float:
+        return time.mktime(time.strptime(text, "%Y-%m-%dT%H:%M:%S"))
+
+    run = tmp_path / "r"
+    run.mkdir()
+    start = at("2026-11-11T10:01:10")
+    task = {"kind": "task", "runId": "r", "task": 1, "jobId": "55"}
+    write_lines(run / "task_x.ndjson", [json.dumps({**task, "start": start, "end": start + 10})])
+    # (a third job got the number after this run)
+    records = [
+        "55|2026-11-11T09:59:00|2026-11-11T10:01:00|2026-11-11T10:01:35|COMPLETED",
+        "55|2027-02-01T09:00:00|2027-02-01T09:00:01|2027-02-01T09:00:02|TIMEOUT",
+    ] * new + ["55|2022-03-01T08:00:00|2022-03-01T08:00:10|2022-03-01T09:00:00|FAILED"]
+    sacct = tmp_path / "bin" / "sacct"
+    sacct.parent.mkdir()
+    # as sacct: with -S only the jobs that were there since then
+    sacct.write_text(
+        '#!/bin/sh\necho "$*" >> "$(dirname "$0")/sacct.log"\n'
+        + ("" if new else 'case "$*" in *"-S "*) exit 0 ;; esac\n')
+        + "".join(f"echo '{x}'\n" for x in records),
+        newline="\n",
+    )
+    sacct.chmod(0o755)
+    monkeypatch.setenv("PATH", f"{sacct.parent}{os.pathsep}{os.environ['PATH']}")
+    ((row,), _) = read_task_metrics(str(run), slurm_accounting=True)
+    assert "-S 2026-11-10T10:01:10 " in (sacct.parent / "sacct.log").read_text()
+    if new:
+        assert (row["queueSec"], row["jobState"]) == (120, "COMPLETED")
+        assert (row["jobHeadSec"], row["jobTailSec"]) == (10, 15)
+    else:
+        assert math.isnan(row["queueSec"]) and row["jobState"] == ""
+
+
 def test_env_numbers_as_matlabs_sscanf(monkeypatch):
     for text, want in (("3", 3.0), (" 2.5x", 2.5), ("1e3", 1000.0), ("x", None), ("", None)):
         monkeypatch.setenv("PK5D_TEST_NUM", text)

@@ -67,6 +67,13 @@ _PENDING_FIELDS = "JobArrayID:|,Partition:|,QOS:|,NumCPUs:|,tres-alloc:|,Reason:
 _ACCOUNTING_FIELDS = ("JobIDRaw", "Submit", "Start", "End", "State")
 
 
+def accounting_since(time: float) -> list[str]:
+    """sacct's options for the jobs of a run that began at ``time`` (seconds since 1970), less
+    a day: a cluster's job numbers can start over, and sacct then also has the older jobs with them
+    (in a job's first seconds only those)"""
+    return ["-S", datetime.fromtimestamp(time - 86400).strftime("%Y-%m-%dT%H:%M:%S")]
+
+
 _REASON = re.compile(r"^\s*(\d+(?:_\d+)?)\s.*\sPD\s.*\((\w+)[^()]*\)\s*$")
 
 
@@ -447,11 +454,16 @@ class Slurm:
     # sacct
 
     def accounting(
-        self, job_ids: Sequence[str | int], fields: Sequence[str] = _ACCOUNTING_FIELDS
+        self,
+        job_ids: Sequence[str | int],
+        fields: Sequence[str] = _ACCOUNTING_FIELDS,
+        *,
+        since: float,
     ) -> list[dict[str, str]] | None:
-        """sacct -n -P -X --format=<fields> -j <ids> (500 ids per call): one dict per line, or
-        None if a call failed"""
-        rows: list[dict[str, str]] = []
+        """sacct -n -P -X --format=<fields> -j <ids> (500 ids per call) for jobs of a run that began
+        at ``since`` (seconds since 1970; ``accounting_since``): one dict per job, its newest record
+        where a number has several, or None if a call failed"""
+        rows: dict[str, tuple[str, dict[str, str]]] = {}
         ids = [str(x) for x in job_ids]
         for b in range(0, len(ids), 500):
             r = self.run(
@@ -460,7 +472,8 @@ class Slurm:
                     "-n",
                     "-P",
                     "-X",
-                    f"--format={','.join(fields)}",
+                    *accounting_since(since),
+                    f"--format={','.join([*fields, 'JobID', 'Submit'])}",
                     "-j",
                     ",".join(ids[b : b + 500]),
                 ]
@@ -469,14 +482,19 @@ class Slurm:
                 return None
             for line in r.stdout.strip().splitlines():
                 cells = line.split("|")
-                if len(cells) >= len(fields):
-                    rows.append(dict(zip(fields, cells, strict=False)))
-        return rows
+                if len(cells) != len(fields) + 2:
+                    continue
+                job, submit = cells[-2:]
+                # (ISO times: in the order of their text)
+                if job not in rows or submit >= rows[job][0]:
+                    rows[job] = (submit, dict(zip(fields, cells, strict=False)))
+        return [row for _, row in rows.values()]
 
-    def accounting_state(self, job_id: str | int) -> str | None:
-        """sacct -j <id> --format=State (chunk_lock_clean): the output, or None unknown"""
-        r = self.run(["sacct", "-j", str(job_id), "--format=State"])
-        return r.output if r.ok else None
+    def accounting_state(self, job_id: str | int, *, since: float) -> str | None:
+        """the state of a job in ``accounting`` (chunk_lock_clean's sacct --format=State): '' where
+        it has no record since then, None unknown"""
+        rows = self.accounting([job_id], ("State",), since=since)
+        return None if rows is None else " ".join(r["State"] for r in rows)
 
 
 def _key_order(key: str) -> tuple[int, ...]:

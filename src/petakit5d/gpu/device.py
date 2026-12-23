@@ -37,6 +37,7 @@ __all__ = [
     "gpu_for",
     "job_gpu_reason",
     "select_device",
+    "started",
     "usable_gpu_count",
     "use_gpu_mode",
 ]
@@ -109,6 +110,12 @@ def gpu_count(*, refresh: bool = False) -> GPUCount:
         if _count is None or refresh:
             _count = _count_gpus(os.environ)
         return _count
+
+
+def started() -> bool:
+    """Whether this process has started CUDA and found a GPU that it may use (asking does not
+    start it): what comes next on it doesn't wait for that, which takes a second or more."""
+    return _count is not None and _count.usable > 0
 
 
 def usable_gpu_count() -> tuple[int, str, int]:

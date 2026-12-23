@@ -18,7 +18,8 @@ with the stage's error or the number of its tasks without a result (``SimWarning
 not read). The parameters it does not pass on and that change its files are refused when they are
 given another value than the default (``petakit5d:sim:parameterNotPassed``, as the dataset
 wrappers'); its job settings are accepted, ``slurm_param`` with a warning
-(``petakit5d:sim:parameterNotUsed``).
+(``petakit5d:sim:parameterNotUsed``). The stages' jobs take the port's ``config_file``, GPU jobs
+``gpu_config_file`` (``dataset._job_config``, parity row R9).
 
 The values reach the tasks as MATLAB's function strings give them (``%.10f`` text). MATLAB's
 own runs of this function fail in today's tree: its framework call passes ``cpuOnlyNodes``,
@@ -51,7 +52,8 @@ def _report(fut: Any, msg: str, outputs: Sequence[str]) -> None:
     whose input went away counts as done); a warning (``petakit5d:sim:chunksFailed``) after
     "Finished ..." for results whose chunks failed and were left 0 (their failed chunks files,
     written in the task's process). Each warning shows each time. MATLAB reports every stage
-    finished (its futures are not read)"""
+    finished (its futures are not read). ``pk5d`` ends with exit status 1 after a failed stage"""
+    from petakit5d.pipeline import datasets
     from petakit5d.sim.recon import SimWarning, warn_every_time
 
     stage = msg.removeprefix("Finished ").strip()
@@ -68,6 +70,7 @@ def _report(fut: Any, msg: str, outputs: Sequence[str]) -> None:
         n_bad = max(done.count(False), len(missing))
         reason = f"{n_bad} of {len(outputs)} tasks have no result"
     print(f"Failed {stage}: {reason}\n", end="", flush=True)
+    datasets.count_failed()
     warn_every_time(SimWarning(f"{stage} failed: {reason}", "petakit5d:sim:stageFailed"))
 
 
@@ -197,6 +200,13 @@ _NOT_PASSED = (
     ),
     Param("intThresh", "@isnumeric", "A chunk is reconstructed if its sum is above this."),
     Param("occThresh", "@isnumeric", "... and its nonzero fraction at least this."),
+    Param("configFile", "@ischar", "Cluster configuration file of the jobs.", python_only=True),
+    Param(
+        "GPUConfigFile",
+        "@ischar",
+        "Cluster configuration file of the GPU jobs (empty: config_file).",
+        python_only=True,
+    ),
     task="C06",
 )
 def sim_recon_automatic_processing(
@@ -274,6 +284,8 @@ def sim_recon_automatic_processing(
     slurm_param: str = "",
     int_thresh: float = 1,
     occ_thresh: float = 0.8,
+    config_file: str = "",
+    gpu_config_file: str = "",
 ) -> None:
     """Deskew and reconstruct the SIM datasets (``simReconAutomaticProcessing``): the stages'
     tasks in background jobs, optionally streaming."""
@@ -287,6 +299,7 @@ def sim_recon_automatic_processing(
     from petakit5d.jobs.tasks import Task
     from petakit5d.sim.dataset import (
         _f10,
+        _job_config,
         _job_log_dir,
         _paths,
         _patterns,
@@ -309,6 +322,8 @@ def sim_recon_automatic_processing(
             "and the run would not end.",
             "petakit5d:sim:badValue",
         )
+    recon_config = _job_config(recon and use_gpu, parse_cluster, config_file, gpu_config_file)
+    said = [False]
     del overwrite, flip_zstack, edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj
     del resize_images, max_sub_volume, cpu_max_mem, split_jobs_by_channel_pattern, large_file
     del master_cpu, uuid, matlab_launch_str, slurm_param
@@ -419,6 +434,7 @@ def sim_recon_automatic_processing(
             _run, inputs, outputs, tasks, use_gpu=gpu, cpus_per_task=cpus_per_task,
             task_batch_num=recon_batch_num if gpu else 1, master_compute=master_compute,
             parse_cluster=parse_cluster, job_log_dir=job_log_dir,
+            config_file=recon_config if gpu else config_file, said=said,
         )  # fmt: skip
         msg = sprintf("Finished %s on %d file(s) for pattern '%s' in folder '%s'\n", label,
                       len(inputs), pattern, folder)  # fmt: skip

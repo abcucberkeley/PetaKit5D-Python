@@ -31,6 +31,7 @@ import functools
 import os
 import re
 import sys
+import warnings
 from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
@@ -604,6 +605,12 @@ def _numel(x: Any) -> int:
     return n
 
 
+def _is_empty(value: Any) -> bool:
+    """whether a value is MATLAB's [] (also None and Python's empty list), not empty text"""
+    v = _v.to_python(normalize(value))
+    return v is None or (not isinstance(v, str | dict) and hasattr(v, "__len__") and len(v) == 0)
+
+
 def normalize(x: Any) -> Any:
     """Values as the snake_case functions receive them: model values to plain Python
     (``values.to_python``), lists to tuples (deeply), path objects (``os.PathLike``) to text;
@@ -889,6 +896,8 @@ class ParamSpec(_Record):
         checked as MATLAB's arguments block does (``params.declarations``: a column made a row,
         numbers made logical values, MATLAB's errors; the conversions that hide mistakes
         refused). ``position``: a positional argument's place, which MATLAB's messages name."""
+        if self.decides_itself(value):
+            return None
         # an int beyond the doubles is MATLAB's Inf: the check sees it and the function gets it
         value = _v.huge_as_inf(value)
         if self.declaration is not None:
@@ -896,12 +905,15 @@ class ParamSpec(_Record):
         self.check(value, fname)
         return value
 
+    def decides_itself(self, value: Any) -> bool:
+        """Whether ``value``, None or MATLAB's [], is the port's default None where MATLAB has a
+        value (``differs``): the function decides then, as when it is left out, and MATLAB's
+        validator, which may refuse [], isn't asked."""
+        return self.default is None and bool(self.differs) and _is_no_value(value)
+
     def outcome(self, value: Any) -> tuple[bool, str | None]:
         """(taken, identifier): whether the check takes ``value``; the identifier of MATLAB's
-        error where its check raises one of its own for it, else None. ``[]`` is the port's
-        default where that decides by itself (None, declared with ``differs``)"""
-        if self.default is None and self.differs and _is_empty(value):
-            return True, None
+        error where its check raises one of its own for it, else None."""
         if self.condition is not None:
             return self.condition.outcome(value)
         if self.alternatives is None:
@@ -972,6 +984,19 @@ class ParamSpec(_Record):
         )
 
 
+def _is_no_value(value: Any) -> bool:
+    """None, or MATLAB's [] in one of its forms (not an empty cell, which a tuple can be, nor empty
+    text or an empty logical array)"""
+    if value is None:
+        return True
+    if isinstance(value, _v.MArray):
+        return value.mclass == "double" and tuple(value.shape) == (0, 0)
+    if isinstance(value, list):
+        return len(value) == 0 and not isinstance(value, _v.Cell)
+    kind = getattr(getattr(value, "dtype", None), "kind", "")
+    return kind == "f" and value.shape in ((0,), (0, 0))
+
+
 def _kind_of(d: Param, where: str) -> Any:
     if d.convert is None:
         return None
@@ -981,12 +1006,6 @@ def _kind_of(d: Param, where: str) -> Any:
         return get_kind(d.convert)
     except ValueError as err:
         raise RegistryError(f"{where}: {d.matlab}: {err}") from None
-
-
-def _is_empty(value: Any) -> bool:
-    import numpy as np
-
-    return value is None or (not isinstance(value, str) and np.size(value) == 0)
 
 
 def _passes(p: ParamSpec, value: Any) -> bool:
@@ -1189,9 +1208,10 @@ class FunctionSpec:
         raise KeyError(name)
 
     # -- name resolution as inputParser does it --------------------------------------------
-    def _resolve_matlab_name(self, name: Any) -> ParamSpec | None:
+    def _resolve_matlab_name(self, name: Any, unknown: list[str]) -> ParamSpec | None:
         """The parameter a name-value name means: exact (any case), else a unique prefix,
-        among all arguments (required and optional ones can be given by name too)."""
+        among all arguments (required and optional ones can be given by name too). ``unknown``
+        gets a name that means none, where MATLAB ignores it (KeepUnmatched)."""
         if isinstance(name, _v.MString):
             name = str(name)
         if not isinstance(name, str):
@@ -1209,18 +1229,19 @@ class FunctionSpec:
                 f"specify the complete name of the parameter.",
                 "MATLAB:InputParser:AmbiguousParameter",
             )
-        return self._unmatched(name)
+        return self._unmatched(name, unknown)
 
-    def _resolve_field(self, name: str) -> ParamSpec | None:
+    def _resolve_field(self, name: str, unknown: list[str]) -> ParamSpec | None:
         """The parameter a struct field means: exact names only (any case)."""
         low = name.lower()
         for p in self.params:
             if p.matlab.lower() == low:
                 return p
-        return self._unmatched(name)
+        return self._unmatched(name, unknown)
 
-    def _unmatched(self, name: str) -> None:
+    def _unmatched(self, name: str, unknown: list[str]) -> None:
         if self.keep_unmatched:
+            unknown.append(name)
             return None
         raise MatlabArgumentError(
             f"'{name}' is not a recognized parameter. For a list of valid name-value pair "
@@ -1228,6 +1249,20 @@ class FunctionSpec:
             + _suggest(name, [p.matlab for p in self.params]),
             "MATLAB:InputParser:UnmatchedParameter",
         )
+
+    def _warn_unknown(self, unknown: list[str]) -> None:
+        """One warning for the names of a call that no parameter has. MATLAB's functions with
+        KeepUnmatched ignore them without a word (parity row PM1)."""
+        if not unknown:
+            return
+        names = [p.matlab for p in self.params]
+        texts = [f"'{n}'{_suggest(n, names, ' (nearest: {})')}" for n in dict.fromkeys(unknown)]
+        w = UserWarning(
+            f"{self.matlab_name} has no option {', '.join(texts)}: ignored, as in MATLAB."
+        )
+        w.identifier = "petakit5d:params:unknownOption"  # type: ignore[attr-defined]
+        # (the caller of call_matlab or call_strings)
+        warnings.warn(w, stacklevel=4)
 
     def _matches(self, name: str) -> list[ParamSpec]:
         low = name.lower()
@@ -1274,6 +1309,9 @@ class FunctionSpec:
         out = {}
         for k, a in given.items():
             p = by_py[k]
+            if p.decides_itself(a):
+                out[k] = None
+                continue
             # (an int beyond the doubles is MATLAB's Inf: the check sees it, the function gets it)
             a = _v.huge_as_inf(text_paths(a))
             p.check(_as_matlab_sees(p, a), self.matlab_name)
@@ -1291,7 +1329,9 @@ class FunctionSpec:
         Values are checked by their validators, and those of an arguments-block declaration
         converted and checked as MATLAB's arguments block does (``ParamSpec.take``).
         Returns {python name: normalized value} of what was given; later values win."""
-        given = self._bind(list(args), dict(kwargs or {}))
+        unknown: list[str] = []
+        given = self._bind(list(args), dict(kwargs or {}), unknown)
+        self._warn_unknown(unknown)
         return self._from_matlab({k: normalize(a) for k, a in given.items()})
 
     def _from_matlab(self, values: dict[str, Any]) -> dict[str, Any]:
@@ -1299,6 +1339,9 @@ class FunctionSpec:
         out = {}
         for k, v in values.items():
             p = by_py[k]
+            if p.decides_itself(v):
+                out[k] = None
+                continue
             v = slash_param(p.matlab, v)
             try:
                 out[k] = p.from_matlab(v)
@@ -1328,8 +1371,9 @@ class FunctionSpec:
         # (the places of the values given by position, which MATLAB's messages name)
         place = {p.py: i + 1 for i, p in enumerate(positional[: len(argv)])}
         rest = argv[len(positional) :]
+        unknown: list[str] = []
         for i in range(0, len(rest), 2):
-            q = self._resolve_matlab_name(rest[i])
+            q = self._resolve_matlab_name(rest[i], unknown)
             if i + 1 >= len(rest):
                 raise MatlabArgumentError(
                     f"No value was given for '{rest[i]}'. Name-value pair arguments require a "
@@ -1339,13 +1383,17 @@ class FunctionSpec:
             if q is not None:
                 raw[q.py] = rest[i + 1]
                 place.pop(q.py, None)
+        self._warn_unknown(unknown)
         given = {}
         by_py = {p.py: p for p in self.params}
         for k, s in raw.items():
             given[k] = by_py[k].take(convert_string(by_py[k], s), self.matlab_name, place.get(k))
         return self._from_matlab({k: normalize(a) for k, a in given.items()})
 
-    def _bind(self, args: list[Any], kwargs: dict[str, Any]) -> dict[str, Any]:
+    def _bind(
+        self, args: list[Any], kwargs: dict[str, Any], unknown: list[str] | None = None
+    ) -> dict[str, Any]:
+        unknown = [] if unknown is None else unknown
         args = [text_paths(a) for a in args]
         params = self.params
         required = [p for p in params if p.kind == "required"]
@@ -1412,12 +1460,12 @@ class FunctionSpec:
             a = rest[i]
             if isinstance(a, Mapping):
                 for k, val in a.items():
-                    q = self._resolve_field(str(k))
+                    q = self._resolve_field(str(k), unknown)
                     if q is not None:
                         put(q, val)
                 i += 1
                 continue
-            q = self._resolve_matlab_name(a)
+            q = self._resolve_matlab_name(a, unknown)
             if i + 1 >= len(rest):
                 raise MatlabArgumentError(
                     f"No value was given for '{a}'. Name-value pair arguments require a name "
@@ -1428,7 +1476,7 @@ class FunctionSpec:
                 put(q, rest[i + 1])
             i += 2
         for k, val in kwargs.items():
-            q = self._resolve_matlab_name(k)
+            q = self._resolve_matlab_name(k, unknown)
             if q is not None:
                 put(q, val)
         return given
@@ -1514,12 +1562,12 @@ def convert_string(p: ParamSpec, s: str) -> Any:
     return s
 
 
-def _suggest(name: str, choices: Sequence[str]) -> str:
+def _suggest(name: str, choices: Sequence[str], text: str = " Did you mean '{}'?") -> str:
     low = {c.lower(): c for c in choices}
     import difflib
 
     m = difflib.get_close_matches(name.lower(), list(low), n=1, cutoff=0.6)
-    return f" Did you mean '{low[m[0]]}'?" if m else ""
+    return text.format(low[m[0]]) if m else ""
 
 
 def make_wrapper(spec: FunctionSpec) -> Callable[..., Any]:

@@ -146,7 +146,9 @@ call folder in `tmp_dir` or the job log folder, and then goes round by round, in
   query is "unknown", never "gone", so nothing is submitted again on it;
 - the outputs looked at with `batch_file_exist`;
 - the batches in order: missing inputs done; `max_job_num` (a batch counts while its job is
-  listed and not all its tasks are done); with `master_compute` the master takes the last
+  listed and not all its tasks are done; before another batch is submitted at a limit below the
+  number of batches, one `squeue --me` counts the call's jobs as long as Slurm has them, since a job
+  whose own tasks are done may go on with other batches'); with `master_compute` the master takes the last
   waiting batch (scancel of its pending job; that try is not counted); running jobs left
   alone; a grace of 45 s (30 s with master compute) after a job left the queue; then one
   `sbatch --array=<b mod 5000> -o <logs>/job_%A_%a.out -e <logs>/job_%A_%a.err
@@ -193,7 +195,11 @@ call folder in `tmp_dir` or the job log folder, and then goes round by round, in
   `InvalidAccount`, `JobHeldAdmin`, ...; read from the same `squeue`) gives one warning per reason
   and call;
 - the master runs its batch with `run_batch_in_process(..., mode="master")` (or in slots in
-  slot mode), after `min(max(30, t1 / 2), 180)` s when no job pends;
+  slot mode), after `min(max(30, t1 / 2), 180)` s when no job pends. After it the master goes on
+  with the next waiting batches until the next query is due (parity row J11; not in slot mode, nor
+  without task runners): from the last one backwards, those that `max_job_num` holds back or whose
+  job the last query found pending, each taken by its claims, so that no job runs it too. MATLAB's
+  runs one batch per round, so one per 3 s however short its tasks are;
 - a pause of `query_interval` minus the round's time (doubled when all jobs pend and the
   master doesn't compute); progress; the final output.
 
@@ -546,7 +552,9 @@ never fails a task: it is one warning per process, and the task has no record.
   status). The hooks are `metrics.task_start(call, indices, mode) -> record` and
   `metrics.task_stop(record, outcome)`, outcome None, the exception or an exit status.
 - Reading: `metrics.read_task_metrics(path, slurm_accounting=False) -> (tasks, runs)`, lists of
-  dicts with MATLAB's columns.
+  dicts with MATLAB's columns. A cluster's job numbers can start over: of the records that sacct has
+  for a number, a task gets the newest one submitted before it started (asked for with `-S`, a day
+  before the first task).
 
 ## Publishing results and duplicate writers
 
@@ -560,8 +568,10 @@ for folders, so that of two writers the first wins and the second keeps the othe
 `petakit5d.jobs.writers` keeps records of who writes a result
 (`zarr_flag/<name>_<uuid>/writer.txt`): `recorded_writer` (a context manager: registered,
 released in `finally`), `wait` (a second writer waits while the first is alive, from squeue
-and the process), and `orphaned` (block jobs of a writer that is gone skip their work). The
-job entry point turns SIGTERM into an exception, so that the record of a cancelled job is
+and the process), `wait_same` (two jobs of one task, as after an sbatch that failed though Slurm
+took the job: one step looks for the other's record and makes this one's, so that one of them
+works and the other waits), and `orphaned` (block jobs of a writer that is gone skip their work).
+The job entry point turns SIGTERM into an exception, so that the record of a cancelled job is
 released at once. The module docstrings hold the rules.
 
 A large result is made in blocks, and a call that is started again with the same `uuid` (a

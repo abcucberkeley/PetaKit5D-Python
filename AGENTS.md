@@ -87,7 +87,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 |---|---|
 | `PETAKIT5D_FFT` | CPU FFT backend: `permissive` (default, built in), `exact` (FFTW libraries you supply) or `auto` |
 | `PETAKIT5D_FFTW` | the folder (or the two paths) of the FFTW libraries for `exact` (`docs/guide/install.md`) |
-| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution and large-file deskew/rotation: `auto` (default; the decon writes from GPU memory where its timings say it is faster, and in block tasks of 3 or more batches on compute capability 7.0 or 8.0), `on` (wherever the write can run), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
+| `PETAKIT5D_GPU_IO` | GPU reads and writes of the GPU deconvolution and large-file deskew/rotation: `auto` (default; the decon writes from GPU memory where that is faster), `on` (wherever the write can run), `read`, `off`, `required` (`docs/guide/gpu_io.md`) |
 | `PETAKIT5D_CACHE_DIR` | where the CUDA kernels compiled at run time are cached |
 | `CUDA_VISIBLE_DEVICES` | the GPUs that may be used; empty: none |
 
@@ -96,12 +96,12 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 - Optional, for deconvolution, SIM reconstruction and large-file deskew/rotation. Needs an NVIDIA GPU
   (Volta or newer), a driver for CUDA 12 and the `gpu` extra; no CUDA toolkit; tested on Linux only (`docs/decisions/0003-gpu.md`).
 - Check it: `python -m petakit5d.gpu.selftest` (exit status 0: all checks passed; 1: one failed; 2: no GPU).
-- Deconvolution: `gpu_job=True` (default False; `pk5d doc decon_dataset`), also with `parse_cluster=False`.
+- Deconvolution: `gpu_job=True`, also with `parse_cluster=False`; by default `decon_dataset` chooses there.
   Without a usable GPU it raises `NoUsableGPUError`; only a file too large for the GPU runs on the CPU. SIM:
-  `use_gpu=True` (the default) runs on the CPU, with no warning, when no GPU is usable.
+  `use_gpu=True` (the default) runs on the CPU, with a warning, when no GPU is usable.
 - Large-file deskew/rotation: `gpu_job=True` (default False), uint16, linear; otherwise, or with no usable
   GPU, on the CPU, same voxels (`docs/guide/gpu_io.md`).
-- The GPU deconvolution reads and writes via GPU memory (`docs/guide/gpu_io.md`), zarr only with nvCOMP, which
+- The GPU deconvolution reads and writes via GPU memory, zarr only with nvCOMP, which
   the extra installs on Linux x86-64 (`docs/guide/gpu_io.md`, "Getting nvCOMP").
 - Under `auto`, which zarr chunks hold GPU-compressed bytes can vary run to run (`read`, `off`: never); voxels never do.
 - The extra pins cuFFT, which can conflict with PyTorch's CUDA wheels (`docs/release.md`, "The GPU extra").
@@ -123,13 +123,14 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
   tile preparation may still start a pool of local processes; `local_worker_num=1` keeps them in this one.
 - **`automatic_processing` waits for new files by default** (`streaming=True`): it ends once none has come for 10
   minutes (`max_modify_time`; more for a slower acquisition). For data that are complete pass `streaming=False`.
-- A cluster's settings: a configuration file (`config_file`; GPU jobs `gpu_config_file`): `docs/guide/cluster.md`.
+- A cluster's settings: `config_file`, `gpu_config_file`, else the files of `PETAKIT5D_CONFIG_FILE`,
+  `PETAKIT5D_GPU_CONFIG_FILE`: `docs/guide/cluster.md`.
 
 ### Limits and pitfalls
 
 - Dataset functions write results into subfolders of the data folder, and job logs beside it (`job_log_dir`).
 - Errors carry MATLAB's identifier in `.identifier` (the port's own: `petakit5d:<area>:<name>`); `pk5d` exits 0,
-  1 (the function raised) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
+  1 (the function raised, or a tool's or SIM's tasks failed) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
 - Windows: paths longer than 260 characters fail unless long paths are enabled (`docs/guide/install.md`).
 - Not supported: Python 3.15, free-threaded Pythons, Intel Macs, Linux on ARM. `pk5d list --all` adds the
   functions not ported yet.

@@ -217,6 +217,16 @@ def _exist(path: str) -> bool:
     return exist(path)
 
 
+def _refuse_gone(zarr_fullpath: str) -> None:
+    """an error if a zarr went away while it was read: its missing chunks read as zeros. (A
+    temporary result goes when another job of the same volume puts it in place as the result.)"""
+    if not os.path.isdir(zarr_fullpath):
+        raise MipError(
+            f"{zarr_fullpath} was removed or renamed while its MIPs were made: they are not saved.",
+            "petakit5d:mip:inputRemoved",
+        )
+
+
 def _toc(t0: float) -> None:
     print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.", flush=True)
 
@@ -535,6 +545,7 @@ def save_mip_zarr(
         mips[i] = None
         if mip is None:
             mip = _axis_mip_blockwise(zarr_fullname, i, box)
+        _refuse_gone(zarr_fullname)
         print("Done!", flush=True)
         mip_fullname = f"{mip_fullname[:-10]}_MIP_{_LABELS[i]}.tif"
         _publish_tiff(_matlab_image(_cast(mip, dtype)), mip_fullname, uuid)
@@ -1103,6 +1114,7 @@ def mip_block(
         done[i] = True
         _toc(t0)
     if all(done):
+        _refuse_gone(zarr_fullpath)
         open(flag_fullname, "w").close()
     return done
 
@@ -1147,6 +1159,7 @@ def _mround(x: float) -> int:
         "@iscell",
         "Flags of the block tasks that wrote the zarr, with the MIPs of their blocks.",
     ),
+    Param("cpusPerTask", None, "CPUs of a batch's job.", python_only=True),
     task="T02",
 )
 def mip_zarr(
@@ -1167,6 +1180,7 @@ def mip_zarr(
     uuid: str = "",
     debug: bool = False,
     block_flag_fullpaths: Sequence[str] = (),
+    cpus_per_task: float = 1,
 ) -> None:
     """MIPs of a large zarr file (``XR_MIP_zarr``): the MIPs of its batches along all three axes
     (``mip_block`` tasks through the job framework) into the MIP slabs
@@ -1200,6 +1214,7 @@ def mip_zarr(
         uuid=uuid,
         debug=debug,
         block_flag_fullpaths=block_flag_fullpaths,
+        cpus_per_task=cpus_per_task,
     )
 
 
@@ -1240,6 +1255,7 @@ def _mip_zarr(
     uuid: str = "",
     debug: bool = False,
     block_flag_fullpaths: Sequence[str] = (),
+    cpus_per_task: float = 1,
 ) -> None:
     """``mip_zarr`` with its MIPs and slabs in the folder ``mip_path`` and named after
     ``fsname`` (the stitch's MIPs of ``mip_axis``: the z MIP's folder and the final result's
@@ -1451,6 +1467,7 @@ def _mip_zarr(
                     max_job_num=math.inf,
                     task_batch_num=1,
                     min_task_job_num=min_task_job_num,
+                    cpus_per_task=cpus_per_task,
                     master_compute=master_compute,
                     parse_cluster=parse_cluster,
                     job_log_dir=job_log_dir,
@@ -1465,7 +1482,10 @@ def _mip_zarr(
                 cluster_type="parfor",
                 task_batch_num=1,
                 gpu_job=False,
-                local_worker_num=12,
+                mem_allocate=float(np.prod(batch, dtype=np.float64))
+                * byte
+                / 2**30
+                * BATCH_MEMORY_FACTOR,
                 uuid=uuid,
             )
         if not all(done):
@@ -1510,6 +1530,9 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
     write_json_file(pr, result_path + "/parameters.json")
 
 
+_PATTERNS = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1")
+
+
 @register(
     "XR_MIP_wrapper",
     Param("dataPaths", "@(x) ischar(x) || iscell(x)", "Dataset folders (one or several)."),
@@ -1522,14 +1545,26 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
         "Region (z0, y0, x0, z1, y1, x1) to project (None: all).",
         convert="bbox",
     ),
-    Param("zarrFile", "@islogical", "The files are zarr."),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "The files are zarr (None: the format that is there, tiff if both are).",
+        matlab_default="false",
+        differs="MATLAB takes tiff files only, unless it is told (parity row TL3)",
+    ),
     Param("largeFile", "@islogical", "Large zarr files: MIPs in batches (mip_zarr)."),
     Param("batchSize", "@isvector", "Batch size (z, y, x) of large files.", convert="size_yxz"),
     Param("save16bit", "@islogical", "uint16 MIPs (else single).", convert="same"),
     Param("parseCluster", "@islogical", "Run the files as Slurm jobs."),
     Param("parseParfor", "@islogical", "Run the files on a local process pool first."),
     Param("masterCompute", "@islogical", "This process computes tasks too."),
-    Param("cpusPerTask", "@isscalar", "CPUs of a task's job."),
+    Param(
+        "cpusPerTask",
+        "@isscalar",
+        "CPUs of a task's job, and of the batches' jobs of large files (None: 3, and 1 of these).",
+        matlab_default="3",
+        differs="MATLAB's 3 don't reach the batches' jobs, which get 1 (parity row TL6)",
+    ),
     Param("jobLogDir", "@ischar", "Folder of the job logs."),
     Param("uuid", "@ischar", "Id of the call (empty: a new one)."),
     Param("debug", "@islogical", "Not used."),
@@ -1544,16 +1579,16 @@ def mip_dataset(
     *,
     result_dir_name: str = "MIPs",
     axis: Sequence[float] = (1, 0, 0),
-    channel_patterns: Sequence[str] = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1"),
+    channel_patterns: Sequence[str] = _PATTERNS,
     input_bbox: Sequence[int] | None = None,
-    zarr_file: bool = False,
+    zarr_file: bool | None = None,
     large_file: bool = False,
     batch_size: Sequence[int] = (2048, 2048, 2048),
     save_16bit: bool = True,
     parse_cluster: bool = True,
     parse_parfor: bool = False,
     master_compute: bool = True,
-    cpus_per_task: float = 3,
+    cpus_per_task: float | None = None,
     job_log_dir: str = "../job_logs/",
     uuid: str = "",
     debug: bool = False,
@@ -1565,7 +1600,9 @@ def mip_dataset(
     files (``save_mip_tiff``), zarr files (``save_mip_zarr``) or large zarr files
     (``mip_zarr``, each file's task runs its batches as jobs), one task per file through the job
     framework, uint16 (or single without ``save_16bit``). parameters.mat and .json of the call
-    go into each result folder."""
+    go into each result folder. ``zarr_file`` None takes the format that is there; files left out,
+    kept results of a call with other settings and failed tasks are warned of
+    (``pipeline.datasets``)."""
     values = {k: v for k, v in locals().items() if k in _WRAPPER_ARGS}
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
@@ -1580,6 +1617,7 @@ def mip_dataset(
     )
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import parse_image_filenames
 
     _flags(axis)
@@ -1588,7 +1626,15 @@ def mip_dataset(
     paths = [data_paths] if isinstance(data_paths, (str, os.PathLike)) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
     dtype = "uint16" if save_16bit else "single"
+    zarr_file = datasets.input_format(
+        "mip_dataset", MipError, paths, zarr_file, channel_patterns,
+        default_patterns=_PATTERNS,
+    )  # fmt: skip
+    values["zarr_file"] = zarr_file
+    batch_cpus = 1 if cpus_per_task is None else cpus_per_task
+    values["cpus_per_task"] = cpus_per_task = 3 if cpus_per_task is None else cpus_per_task
 
+    before = datasets.read_records([f"{p}/{result_dir_name}/" for p in paths])
     result_paths = []
     for d, data_path in enumerate(paths):
         result_path = f"{data_path}/{result_dir_name}/"
@@ -1631,9 +1677,11 @@ def mip_dataset(
                 "config_file": config_file,
                 "uuid": uuid,
             }
-            # (only then, as the default of mip_zarr is true)
+            # (only then, as the defaults of mip_zarr are true and 1)
             if not master_compute:
                 kw["master_compute"] = False
+            if batch_cpus != 1:
+                kw["cpus_per_task"] = batch_cpus
             tasks.append(Task.of(mip_zarr, frame, **kw))
         else:
             func = save_mip_zarr if zarr_file else save_mip_tiff
@@ -1648,6 +1696,9 @@ def mip_dataset(
                 )
             )
 
+    datasets.warn_kept(
+        "mip_dataset", result_paths, before, fd_inds, mip_fullpaths, ignore=("largeFile",)
+    )
     if parse_parfor and not large_file:
         framework.run_tasks(
             filepaths,
@@ -1655,7 +1706,7 @@ def mip_dataset(
             tasks,
             cluster_type="parfor",
             gpu_job=False,
-            local_worker_num=12,
+            mem_allocate=float(np.prod(sz, dtype=np.float64)) * 4 / 1024**3 * 4,
         )
     task_batch_num = max(1, _mround(n_files / 1000))
     coord_nice = 0
@@ -1682,7 +1733,7 @@ def mip_dataset(
             coord_nice = coordinator_nice()
     else:
         mem_allocate = float(np.prod(sz, dtype=np.float64)) * 4 / 1024**3 * 4
-    framework.run_tasks(
+    done = framework.run_tasks(
         filepaths,
         mip_fullpaths,
         tasks,
@@ -1695,6 +1746,16 @@ def mip_dataset(
         mcc_mode=mcc_mode,
         config_file=config_file,
         nice=coord_nice,
+    )
+    datasets.warn_failed(
+        "mip_dataset",
+        filepaths,
+        mip_fullpaths,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        job_log_dir=job_log_dir,
+        config_file=config_file,
     )
 
 

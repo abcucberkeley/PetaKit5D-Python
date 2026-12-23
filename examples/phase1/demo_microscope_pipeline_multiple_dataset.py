@@ -7,6 +7,9 @@ command line (each with its ``ImageList_<folder name>.csv``), and the flat-field
 as in the demo::
 
     python demo_microscope_pipeline_multiple_dataset.py /mnt/data/Exp01 /mnt/data/Exp02
+
+On a machine with Slurm this submits real jobs to its queue (``parse_cluster=False`` in the call
+below runs everything here).
 """
 
 from __future__ import annotations

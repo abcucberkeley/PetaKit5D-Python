@@ -92,6 +92,26 @@ def wrap(module, name):
 real_block, real_publish = B.decon_zarr_block, P.publish_result
 
 
+if os.path.exists(LOG + ".at_once"):  # (two jobs of one volume look for an earlier one at once)
+    import petakit5d.jobs.writers as W
+
+    real_read = W._read
+
+    @wrap(W, "_read")
+    def read(path):
+        text = real_read(path)
+        mine = f"{LOG}.looked_{os.getpid()}"
+        if text is None and not os.path.exists(mine):
+            open(mine, "w").close()
+            folder, start = os.path.split(LOG + ".looked_")
+            end = time.monotonic() + 60
+            while time.monotonic() < end:
+                if sum(n.startswith(start) for n in os.listdir(folder)) > 1:
+                    break
+                time.sleep(0.02)
+        return text
+
+
 @wrap(B, "decon_zarr_block")
 def block(inds, frame, psf, out, flag, in_boxes, out_boxes, *args, **kw):
     line = {"frame": os.path.basename(frame), "pid": os.getpid(), "n": len(inds),
@@ -153,6 +173,13 @@ class Cluster(threading.Thread):
         self.most_jobs = 0  # the most jobs in the queue, ending ones too
         self.twice = False  # whether an array index had two jobs in the queue
         self.over = threading.Event()
+        # (as Slurm: a job is in the queue when sbatch returns, not at this thread's next look)
+        # (not over the state of a job that this thread has started meanwhile: noclobber)
+        stub, last = fake.folder / "sbatch", 'echo "Submitted batch job $n"'
+        text = stub.read_text()
+        assert text.count(last) == 1
+        pend = 'echo PD > "$D/state/${n}_${arr}"'
+        stub.write_text(text.replace(last, f"(set -C; {pend}) 2>/dev/null\n{last}"))
 
     def key(self, k: int) -> str:
         return f"{1000 + k}_{re.search(r'--array=([0-9]+)', self.lines[k]).group(1)}"
@@ -634,11 +661,10 @@ def test_a_failing_volume_gets_as_many_gpu_jobs_as_with_controllers(
     assert sum(cluster.on_gpus()) == 2 * tries
 
 
-def test_a_job_whose_sbatch_failed_is_waited_for(tmp_path, cluster, plain):
+def two_equal_jobs(tmp_path: Path, cluster: Cluster) -> None:
     """Slurm took the job, but sbatch says it didn't: a second job is submitted, and both run"""
     make_data(tmp_path, 1)
     cluster.gpus = 2
-    cluster.ask("slow")
     fn = cluster.fake.folder / "sbatch"
     fn.rename(cluster.fake.folder / "sbatch_real")
     fn.write_text(
@@ -653,9 +679,26 @@ def test_a_job_whose_sbatch_failed_is_waited_for(tmp_path, cluster, plain):
     deadline = time.monotonic() + 60
     while len(cluster.status) < 2 and time.monotonic() < deadline:
         time.sleep(0.1)
+
+
+def test_a_job_whose_sbatch_failed_is_waited_for(tmp_path, cluster, plain):
+    cluster.ask("slow")
+    two_equal_jobs(tmp_path, cluster)
+    same_results(tmp_path, plain, [0])
     assert cluster.on_gpus() == [True, True] and cluster.status == {0: 0, 1: 0}
     assert len(cluster.blocks()) == 1, "the volume was computed twice"
+
+
+def test_two_equal_jobs_that_start_at_once(tmp_path, cluster, plain):
+    """both look for an earlier job before either is recorded: one makes the volume, the other
+    waits for it (both went on, and one ended with an error once the other had put the result in
+    place)"""
+    Path(f"{cluster.log}.at_once").touch()
+    two_equal_jobs(tmp_path, cluster)
+    assert len(list(tmp_path.glob("blocks.log.looked_*"))) == 2, "the jobs didn't meet"
     same_results(tmp_path, plain, [0])
+    assert cluster.status == {0: 0, 1: 0}
+    assert len(cluster.blocks()) == 1, "the volume was computed twice"
 
 
 # --- jobs that Slurm refuses, and maxJobNum -----------------------------------------------------

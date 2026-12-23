@@ -531,6 +531,78 @@ def test_large_file_matches_regular(tmp_path):
     same(read_tiff(f"{path}DSR/MIPs/{FSN_A0}_MIP_x.tif"), dsr.max(axis=2).T)
 
 
+def test_zarr_files_too_large_for_one_piece_are_done_in_blocks(tmp_path, monkeypatch, capsys):
+    # (parity row DR1; dz 0.2: see test_large_file_matches_regular)
+    from petakit5d.jobs import local
+
+    path = f"{tmp_path}/"
+    write_zarr(make_frame(RAW16), f"{path}{FSN_A0}.zarr", block_size=(16, 16, 32))
+    kw = {"zarr_file": True, "save_zarr": True, "batch_size": (1024, 16, 1024), "dz": 0.2}
+    run(path, **kw, dsr_dir_name="whole")
+    assert "in blocks" not in capsys.readouterr().out
+    monkeypatch.setattr(local, "_system_memory", lambda: 0.1)
+    run(path, **kw, dsr_dir_name="blocks")
+    out = capsys.readouterr().out
+    assert "deskew_rotate_zarr" in out
+    assert out.count("the files are done in blocks, as with large_file=True") == 1
+    same(read_zarr(f"{path}blocks/{FSN_A0}.zarr"), read_zarr(f"{path}whole/{FSN_A0}.zarr"))
+    mips = [f"MIPs/{FSN_A0}_MIP_z"]
+    assert os.path.isdir(f"{path}whole/{mips[0]}.zarr")
+    same(read_tiff(f"{path}blocks/{mips[0]}.tif"), read_zarr(f"{path}whole/{mips[0]}.zarr"))
+
+
+@pytest.mark.parametrize("more", [{"save_zarr": False}, {"zarr_file": False}], ids=["tif", "raw"])
+def test_files_too_large_that_stay_in_one_piece_are_warned_of(tmp_path, monkeypatch, more):
+    from petakit5d.jobs import local
+
+    kw = {"zarr_file": True, "save_zarr": True, **more}
+    path, _ = write_dataset(tmp_path / "d", zarr=kw["zarr_file"], names=(FSN_A0,))
+    monkeypatch.setattr(local, "_system_memory", lambda: 0.1)
+    with pytest.warns(UserWarning, match="needs about .* it may run out of memory") as record:
+        run(path, **kw)
+    assert [w.message.identifier for w in record if hasattr(w.message, "identifier")] == [
+        "petakit5d:deskew_rotate:needsMoreMemory"
+    ]
+    assert os.path.exists(f"{path}DSR/{FSN_A0}{'.zarr' if kw['save_zarr'] else '.tif'}")
+
+
+def test_the_largest_job_decides_on_a_cluster(tmp_path, capsys):
+    from petakit5d.deskew_rotate.dataset import _too_large
+
+    cfg = tmp_path / "cpu.json"
+    cfg.write_text('{"maxCPUNum": 4, "memPerCPU": 10}')
+    assert not _too_large("a.zarr", 40.0, True, str(cfg), True)
+    assert capsys.readouterr().out == ""
+    assert _too_large("a.zarr", 41.0, True, str(cfg), True)
+    assert "the largest job gets 40 GB" in capsys.readouterr().out
+
+
+def test_large_file_with_tiffs_says_what_it_takes(tmp_path):
+    path, _ = write_dataset(tmp_path / "d", names=(FSN_A0,))
+    with pytest.raises(Exception, match="large_file takes zarr files.*tiff_to_zarr_dataset"):
+        run(path, large_file=True, save_zarr=True)
+
+
+@pytest.mark.parametrize("which", [0, 1], ids=["mip", "result"])
+def test_a_failed_tiff_write_leaves_no_partial_file(tmp_path, monkeypatch, which):
+    from petakit5d.deskew_rotate import file as DF
+
+    path, _ = write_dataset(tmp_path / "d", names=(FSN_A0,))
+    written = []
+
+    def fail(data, name, *args):
+        written.append(name)
+        Path(name).write_bytes(b"part")
+        if len(written) > which:
+            raise OSError("no space left")
+
+    monkeypatch.setattr(DF, "_write", fail)
+    with pytest.raises(OSError, match="no space left"):
+        run(path)
+    assert len(written) >= which + 1 and not os.path.exists(written[-1])
+    assert not os.path.exists(f"{path}DSR/{FSN_A0}.tif")
+
+
 @pytest.mark.parametrize("rows", [5, 13, 32, 37, 70])
 def test_large_file_batches_change_only_the_uint16_tail(tmp_path, rows):
     # dz 0.3 interpolates in skewed space, whose uint16 sums take the first floor(n / 16) * 16

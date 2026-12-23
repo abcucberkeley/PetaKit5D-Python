@@ -286,6 +286,30 @@ def _rule_check() -> dict[str, Any]:
     return out
 
 
+def quick() -> str:
+    """Why the current GPU gives wrong results or none, by a kernel and an FFT round trip on a few
+    voxels; '' if it is fine."""
+    import cupy as cp
+    import numpy as np
+
+    from petakit5d.gpu import fft, kernels
+
+    try:
+        name = "add_scaled<float>"
+        mod = kernels.load_source(_SOURCE, name="selftest.cu", name_expressions=(name,))
+        a = np.arange(16**3, dtype=np.float32)
+        x, y = cp.asarray(a), cp.full(a.size, 2, dtype=np.float32)
+        mod[name](16, 256, (x, y, np.float32(3), np.int64(a.size)))
+        if not (x.get() == a + 6).all():
+            return "wrong results of a kernel"
+        v = (a % 7).reshape(16, 16, 16)
+        plan = fft.get_plan(v.shape)
+        back = plan.inverse(plan.forward(cp.asarray(v))).get() / v.size
+        return "" if np.abs(back - v).max() < 1e-4 else "wrong results of an FFT"
+    except Exception as e:  # noqa: BLE001 (whatever is wrong there: the CPU is left)
+        return f"{type(e).__name__}: {' '.join(str(e).split())}"
+
+
 def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(
         prog="python -m petakit5d.gpu.selftest", description=__doc__.splitlines()[0]

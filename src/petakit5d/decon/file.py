@@ -44,6 +44,7 @@ The background defaults to 100, the method name is lowercased, and the decon get
 
 from __future__ import annotations
 
+import contextvars
 import os
 import shutil
 import subprocess
@@ -63,6 +64,14 @@ from petakit5d.jobs.resume import own_write, same_array, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = ["decon_file"]
+
+# the files that go on in a ``decon_file`` call of this context after its own ones, which the call
+# asks for one at a time, when it could read the next one ahead (the wrapper's local GPU runs,
+# ``decon.dataset._NextFiles``: other processes may take the files meanwhile). An object with
+# starts(file), next() -> file or None, and left(): how many may still come
+NEXT_FILES: contextvars.ContextVar[Any] = contextvars.ContextVar(
+    "petakit5d_decon_next_files", default=None
+)
 
 # MATLAB's GPU capacity errors (memory of an array, of an operation, of an FFT plan; the gpuArray
 # size limit), which XR_RLdeconFrame3D catches to deconvolve the file on the CPU instead
@@ -109,6 +118,23 @@ def _slurm_available() -> bool:
 def _mem_required(size) -> float:
     """``prod(imSize) * 4 / 2^30 * 10`` (GB)"""
     return float(np.prod(np.asarray(size, dtype=np.float64))) * 4 / 2**30 * 10
+
+
+def _warn_memory(size, need: float) -> bool:
+    """warns of a file (of ``need`` GB in one piece) that this process's memory may not hold; it is
+    not cut into batches, whose values differ where they meet (its size alone in the text, so that
+    a dataset's files give one warning)"""
+    from petakit5d.jobs.local import _system_memory
+
+    have = _system_memory()
+    if not need > have:  # (NaN: unknown)
+        return False
+    _warn(
+        f"A file of {' x '.join(str(int(v)) for v in size)} (z, y, x) needs up to {need:.3g} GB in "
+        f"one piece and this process has {have:.3g} GB: it may be killed; large_file=True "
+        "deconvolves it in batches."
+    )
+    return True
 
 
 def _result_path(decon_path: str, fsname: str, save_zarr: bool) -> str:
@@ -516,8 +542,9 @@ def decon_file(
         need = lambda size, fn: _mem_required(size)  # noqa: E731
     else:
         need = _filled_mem_required(edges.resolve(edge_fill), border, method, fft_padding)
-    n = len(files)
+    more = NEXT_FILES.get() if gpu_job else None
     prefetched: tuple[str, Any] | None = None
+    told = False
     erosion = float(np.asarray(edge_erosion, dtype=np.float64).reshape(-1)[0])
     mask_kw = {
         "flip_zstack": flip_zstack,
@@ -527,7 +554,9 @@ def decon_file(
     }
     # (a tile the read-ahead staged in GPU memory is not kept past the call)
     try:
-        for f, fn in enumerate(files):
+        for f, fn in enumerate(files):  # (``more`` adds to them)
+            if more is not None:
+                more.starts(fn)
             if not _exist(fn):
                 _warn(f"{fn} does not exist! Skip it!")
                 continue
@@ -567,6 +596,8 @@ def decon_file(
                 if save3[2]:
                     _remove(dsr_result)
             if not large:
+                if not gpu_job and not told:
+                    told = _warn_memory(im_size, need(im_size, fn))
                 if erosion > 0 and save_maskfile:
                     mask_file = _save_mask(fn, ext, dpath, fsname, mask_kw)
                 t0 = time.perf_counter()
@@ -581,7 +612,7 @@ def decon_file(
                 next_fn = None
                 if (
                     gpu_job
-                    and f < n - 1
+                    and (f < len(files) - 1 or more is not None)
                     and gpu_has_room(
                         im_size,
                         method,
@@ -591,8 +622,10 @@ def decon_file(
                         edge_fill,
                     )
                 ):
-                    next_fn = files[f + 1]
-                    if next_frame_needs_decon(
+                    if f == len(files) - 1 and (coming := more.next()) is not None:
+                        files.append(coming)
+                    next_fn = files[f + 1] if f < len(files) - 1 else None
+                    if next_fn is not None and next_frame_needs_decon(
                         next_fn, decon_path, save_zarr, overwrite, cpu_max_mem, need
                     ):
                         overlap_fcn = lambda p=next_fn: read_frame(p, gpu_read)  # noqa: E731
@@ -637,7 +670,8 @@ def decon_file(
                 try:
                     # (a result written from GPU memory is not copied back: the call's array is
                     # not used here; auto's write rule counts the files from this one on)
-                    with gpu_io.discard_results(), gpu_io.results_left(n - f):
+                    n_left = len(files) - f + (more.left() if more is not None else 0)
+                    with gpu_io.discard_results(), gpu_io.results_left(n_left):
                         if overlap_fcn is None:
                             F.rl_decon_file(*args, **kw, use_gpu=bool(gpu_job))
                         else:
@@ -651,7 +685,8 @@ def decon_file(
                     if not (gpu_job and is_gpu_capacity_error(e)):
                         raise
                     _warn(
-                        f"{fn} does not fit on the GPU ({e}), deconvolve it on the CPU instead..."
+                        f"{fn} does not fit on the GPU ({e}), deconvolve it on the CPU instead... "
+                        "(large_file=True deconvolves it in batches on the GPU)"
                     )
                     # (the next file's staged tile and the libraries' GPU buffers are given back;
                     # the failed call's own tile goes with the error when this block ends)
@@ -673,6 +708,11 @@ def decon_file(
 
             # large-file deconvolution: the file is too large, or the decon in one piece wrote no
             # result
+            if erosion > 0 and erode_maskfile:
+                _warn(
+                    f"{fn} is deconvolved as a large file, which takes no common mask: it is "
+                    f"eroded by its own edges, not with {erode_maskfile}."
+                )
             common = {
                 "save_16bit": save_16bit,
                 "deskew": deskew,

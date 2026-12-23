@@ -185,19 +185,29 @@ class ResultWriters:
             files.wait_for_files([[result]], WAIT_INTERVAL)
 
     def wait_same(
-        self, result_fullpath: str | os.PathLike[str], flag_path: str | os.PathLike[str]
+        self, result_fullpath: str | os.PathLike[str], uuid: str, flag_path: str | os.PathLike[str]
     ) -> bool | None:
-        """Before ``register``, for a task that computes the result itself: waits while the
-        writer recorded in flag_path, an earlier job of the same task, may still work (Slurm took
-        the job though its sbatch failed, so that the task was submitted again). None without
-        such a record; else True if the result exists then, False if this writer goes on."""
+        """``register`` for a task that computes the result itself, once the writer recorded in
+        flag_path, an earlier job of the same task, works no more (Slurm took the job though its
+        sbatch failed, so that the task was submitted again): waits while it may still work. None
+        without such a record; else True if the result exists then, False if this writer goes on.
+        Of jobs that look at the same moment one is recorded, and the others wait for it."""
         result = normalize_result_path(result_fullpath)
+        record = f"result={result}\nuuid={uuid}\nowner={my_owner()}\n"
         found, unknown_since = False, None
         while True:
-            txt = _read(_record_file(flag_path)) or ""
+            fn = _record_file(flag_path)
+            txt = _read(fn)
+            if txt is None:
+                if files.batch_file_exist([result])[0]:
+                    return True  # (it went with the flag folder)
+                if _claim_record(flag_path, record):
+                    return False if found else None
+                txt = _read(fn)
+                if txt is None and not os.path.isfile(fn):
+                    continue  # (gone again)
+            txt = txt or ""
             m = _OWNER_LINE.search(txt)
-            if m is None and not found:
-                return None
             live: bool | None = False
             if m is not None and not _ENDED.search(txt):
                 live = _owner_live(m[1])
@@ -207,7 +217,10 @@ class ResultWriters:
             now = time.monotonic()
             unknown_since = (unknown_since or now) if live is None else None
             if live is False or (live is None and now - unknown_since >= UNKNOWN_WAIT):
-                return False
+                taken = _take_record(flag_path, txt)
+                if taken is None or (taken and _claim_record(flag_path, record)):
+                    return False
+                continue  # (another job of the task took it over)
             if not found:
                 print(
                     f"An earlier job of this task ({m[1]}) makes the result {result}, wait for "
@@ -463,6 +476,46 @@ def _read(fn: str) -> str | None:
         return None
 
 
+def _claim_record(flag_path: str | os.PathLike[str], txt: str) -> bool:
+    """writer.txt in flag_path with txt unless there is one: False then. (True also if the folder
+    can't be written: such a writer has no record, as in ``_write_record``.)"""
+    from petakit5d.jobs.publish import remove_path, rename_no_replace
+
+    fn = _record_file(flag_path)
+    tmp = f"{fn[:-4]}_{_uuid.uuid4()}.txt"
+    try:
+        os.makedirs(os.path.dirname(fn), exist_ok=True)  # (another job's publish removes it)
+        with open(tmp, "w", encoding="utf-8", newline="") as f:
+            f.write(txt)
+        made = rename_no_replace(tmp, fn)
+    except OSError:
+        made = True
+    if not made or os.path.lexists(tmp):
+        remove_path(tmp)
+    return made
+
+
+def _take_record(flag_path: str | os.PathLike[str], txt: str) -> bool | None:
+    """takes the record txt of a writer that works no more away: False if another job did, None
+    if it can't be done"""
+    from petakit5d.jobs.publish import remove_path, rename_no_replace
+
+    fn = _record_file(flag_path)
+    old = f"{fn[:-4]}_{_uuid.uuid4()}.txt"
+    try:
+        os.rename(fn, old)
+    except FileNotFoundError:
+        return False
+    except OSError:
+        return None
+    mine = (_read(old) or "") == txt
+    if not mine:  # (the record of a job that took it over in between)
+        rename_no_replace(old, fn)
+    if os.path.lexists(old):
+        remove_path(old)
+    return mine
+
+
 def _write_record(flag_path: str | os.PathLike[str], txt: str) -> None:
     # writer.txt in flag_path written at once (a temporary file renamed into place); nothing
     # if the folder can't be written (MATLAB's fopen failing)
@@ -519,10 +572,10 @@ def wait(result_fullpath: str | os.PathLike[str], uuid: str) -> bool:
 
 
 def wait_same(
-    result_fullpath: str | os.PathLike[str], flag_path: str | os.PathLike[str]
+    result_fullpath: str | os.PathLike[str], uuid: str, flag_path: str | os.PathLike[str]
 ) -> bool | None:
     """see ResultWriters.wait_same (not in MATLAB)"""
-    return _session.wait_same(result_fullpath, flag_path)
+    return _session.wait_same(result_fullpath, uuid, flag_path)
 
 
 def orphaned(flag_fullpath: str | os.PathLike[str], max_age: float | None = None) -> bool:
@@ -532,12 +585,23 @@ def orphaned(flag_fullpath: str | os.PathLike[str], max_age: float | None = None
 
 @contextmanager
 def recorded_writer(
-    result_fullpath: str | os.PathLike[str], uuid: str, flag_path: str | os.PathLike[str]
+    result_fullpath: str | os.PathLike[str],
+    uuid: str,
+    flag_path: str | os.PathLike[str],
+    tmp_path: str | os.PathLike[str] = "",
 ) -> Iterator[None]:
     """``register`` on entry, ``release`` on exit (MATLAB's onCleanup of the task): a task
-    that ends other than by publishing marks its record ended, so that nobody waits for it"""
+    that ends other than by publishing marks its record ended, so that nobody waits for it.
+    With the task's temporary result tmp_path, an error is printed only if the result is there:
+    another job of the same task put it in place, and took the temporary one and the flags away"""
+    from petakit5d.jobs.publish import keep_other_result
+
     register(result_fullpath, uuid, flag_path)
     try:
         yield
+    except Exception as err:
+        if not tmp_path or not keep_other_result(result_fullpath, tmp_path, flag_path):
+            raise
+        print(f"This job stopped at: {type(err).__name__}: {err}", flush=True)
     finally:
         release(result_fullpath, uuid, flag_path)

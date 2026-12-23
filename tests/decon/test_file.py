@@ -450,7 +450,7 @@ def _fn(root, name=FSN):
     return str(root / "data" / (name + ".tif"))
 
 
-def run(fn, decon_path, root, **kw):
+def run(fn, decon_path, root, *, quiet=True, **kw):
     base = {
         "psf_file": str(root / "psf" / "PSF_CamA.tif"),
         "dz_psf": DZ,
@@ -462,7 +462,8 @@ def run(fn, decon_path, root, **kw):
     }
     base.update(kw)
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore")
+        if quiet:
+            warnings.simplefilter("ignore")
         FR.decon_file(fn, XY, DZ, decon_path, **base)
 
 
@@ -537,6 +538,41 @@ def test_saved_erosion_mask_can_be_replaced(tmp_path):
         read_zarr(str(mask)) > 0, decon_mask_edge_erosion(_read(fn) > 0, 2)
     )
     assert sorted(os.listdir(d / "Masks")) == [FSN + "_eroded.zarr"]
+
+
+def test_a_common_mask_that_is_gone_fails_the_file_and_an_own_one_does_not(tmp_path, monkeypatch):
+    """(parity row DC12) a file that makes its own mask needs no other"""
+    from petakit5d.jobs import files as jfiles
+
+    waited = []
+    monkeypatch.setattr(jfiles, "_pause", waited.append)
+    make_root(data=lambda s: zero_border(frame(s)))(tmp_path)
+    fn, d = _fn(tmp_path), tmp_path / "decon"
+    kw = {"decon_iter": 2, "edge_erosion": 2, "erode_maskfile": str(d / "Masks" / "first.zarr")}
+    with pytest.raises(ValueError, match="first.zarr"):
+        run(fn, str(d), tmp_path, **kw)
+    assert sum(waited) == 120 and not (d / (FSN + ".tif")).exists()
+    run(fn, str(d), tmp_path, save_maskfile=True, **kw)
+    assert sum(waited) == 120 and (d / (FSN + ".tif")).is_file()
+
+
+def test_a_large_file_that_a_common_mask_is_named_for_says_that_it_is_not_used(
+    tmp_path, monkeypatch
+):
+    from petakit5d import decon
+
+    done = []
+    monkeypatch.setattr(decon, "decon_large_in_place", lambda **kw: done.append(kw))
+    make_root()(tmp_path)
+    args = {"psf_file": str(tmp_path / "psf" / "PSF_CamA.tif"), "dz_psf": DZ, "large_file": True}
+    args.update(edge_erosion=2, parse_cluster=False, large_method="inplace")
+    for mask, n in ((str(tmp_path / "first.zarr"), 1), ("", 0)):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            FR.decon_file(_fn(tmp_path), XY, DZ, str(tmp_path / "d"), erode_maskfile=mask, **args)
+        said = [str(x.message) for x in w if "first.zarr" in str(x.message)]
+        assert len(said) == n and all("own edges" in x for x in said)
+    assert len(done) == 2
 
 
 @pytest.mark.parametrize("save_zarr", [True, False])
@@ -836,3 +872,21 @@ def test_a_missing_file_is_skipped_with_a_warning(root):
             decon_iter=1,
         )
     assert (root / "decon" / (FSN + ".tif")).is_file()
+
+
+def test_a_file_over_this_process_memory_is_warned_of(root, monkeypatch):
+    """once for the files of one size, and it still goes in one piece"""
+    from petakit5d.jobs import local
+
+    monkeypatch.setattr(local, "_system_memory", lambda: 1e-9)
+    with pytest.warns(UserWarning) as record:
+        run([_fn(root), _fn(root)], str(root / "decon"), root, quiet=False, overwrite=True)
+    text = [str(w.message) for w in record if "it may be killed" in str(w.message)]
+    assert len(text) == 1 and "large_file=True deconvolves it in batches" in text[0]
+    assert (root / "decon" / (FSN + ".tif")).exists()
+
+
+def test_the_cpu_instead_of_the_gpu_names_large_file(root, monkeypatch, capsys):
+    _fake(monkeypatch, err_id="parallel:gpu:array:OOM")
+    with pytest.warns(UserWarning, match="on the CPU instead.*large_file=True"):
+        run(_fn(root), str(root / "decon"), root, quiet=False, gpu_job=True, overwrite=True)

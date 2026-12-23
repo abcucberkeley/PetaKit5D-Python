@@ -149,6 +149,9 @@ PROCESS_GB = 1.0
 CPU_BYTES_PER_VOXEL = 40
 CPU_BYTES_PER_VOXEL_DOUBLE = 120
 GPU_BYTES_PER_VOXEL = 16
+# the same for a usual (not filled) in-place CPU batch, by the method (peaks measured with batches
+# of 1.2 to 1.4 billion voxels, the default ones, of uint16 and single data: 27.2 and 31.2)
+USUAL_BYTES = {"omw": 28, "simplified": 32}
 # the same for a file in one piece on the CPU, by the method (peaks measured with uint16 and single
 # data: 31.9 and 37.1), beside MATLAB's 40 per voxel of the data (one_piece_memory)
 ONE_PIECE_BYTES = {"omw": 32, "simplified": 38}
@@ -1008,21 +1011,26 @@ def _batches(boxes: Any, im_size: Sequence[int]) -> list[tuple[list[int], list[b
     return [(v[:3], [bool(e) for e in v[3:]]) for v in both]
 
 
-def _voxels(
+def fft_shape(
     shape: Sequence[int],
     method: str,
     fft_padding: str | None,
     reach: int | Sequence[int] | None,
     ends: Sequence[bool] = (True, True, True),
-) -> int:
-    """the voxels of a batch's FFTs; ``reach`` None: without the fill, else ``border_reach``'s"""
+) -> tuple[int, ...]:
+    """the size of a batch's FFTs; ``reach`` None: without the fill, else ``border_reach``'s"""
     from petakit5d.decon import padding as FP
 
     pads = FP.fft_pads(shape, FP.resolve(fft_padding, method))
     if reach is not None:
         lines = np.size(reach) == 3
         pads = fill_pads(shape, pads, Lines(tuple(reach), tuple(ends)) if lines else reach)
-    return math.prod(FP.padded_shape(shape, pads))
+    return tuple(int(v) for v in FP.padded_shape(shape, pads))
+
+
+def _voxels(*args: Any) -> int:
+    """the voxels of a batch's FFTs (``fft_shape``)"""
+    return math.prod(fft_shape(*args))
 
 
 def one_x_batch(
@@ -1060,17 +1068,19 @@ def batch_memory(
     *,
     dtype: str,
     method: str,
-    reach: int | Sequence[int],
+    reach: int | Sequence[int] | None,
     gpu: bool,
     fft_padding: str | None = None,
 ) -> float:
     """GB of host memory a block task needs for the largest of the batches ``boxes`` of a volume of
-    ``dtype`` (its MATLAB class) with the fill on"""
+    ``dtype`` (its MATLAB class) with the fill on (``reach`` None: without it)"""
     b = np.asarray(boxes, dtype=np.int64).reshape(-1, 6)
     # (all the batches of a volume: their boxes reach its end)
     sizes = _batches(b, b[:, 3:].max(axis=0))
     n = max(_voxels(v, method, fft_padding, reach, ends) for v, ends in sizes)
     cpu = CPU_BYTES_PER_VOXEL_DOUBLE if dtype == "double" else CPU_BYTES_PER_VOXEL
+    if reach is None and dtype != "double":
+        cpu = USUAL_BYTES.get(method.lower(), CPU_BYTES_PER_VOXEL)
     return PROCESS_GB + n * (GPU_BYTES_PER_VOXEL if gpu else cpu) / 2**30
 
 

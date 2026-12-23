@@ -21,8 +21,10 @@ results another writer published. ResampleTest's imresize3_fast methods are N01'
 
 from __future__ import annotations
 
+import functools
 import os
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -658,13 +660,17 @@ def _zarr_cases():
     return cases
 
 
-def ds(cid, make, rf, *args, error=False):
+def py_dataset(*args):
+    return call_matlab("XR_resample_dataset", *args)
+
+
+def ds(cid, make, rf, *args, error=False, python=py_dataset):
     return Case(
         cid,
         code="XR_resample_dataset(in{:}); out = {};",
         nargout=0,
         args=[InPath("d"), rf, *args, *LOCAL],
-        python=lambda *a: call_matlab("XR_resample_dataset", *a),
+        python=python,
         inputs={"d": Tree(make, "d")},
         expect_error=error,
         py_error=ERRORS,
@@ -672,8 +678,23 @@ def ds(cid, make, rf, *args, error=False):
 
 
 def py_tif_names(*args):
+    """MATLAB names the zarr result of a large file .tif (parity row RS1)"""
     call_matlab("XR_resample_dataset", *args)
-    return read_zarr(args[0] + "resampled/scan_CamA_ch0_t0000.tif")
+    result = args[0] + "resampled/scan_CamA_ch0_t0000"
+    os.rename(result + ".zarr", result + ".tif")
+    return read_zarr(result + ".tif")
+
+
+def py_matlabs_chunks(*args):
+    """MATLAB doesn't pass blockSize to the tasks of files that are read whole (parity row RS2)"""
+    real = rs.resample_file
+
+    @functools.wraps(real)
+    def matlabs(*a, block_size, **kw):
+        return real(*a, **kw)
+
+    with mock.patch.object(rs, "resample_file", matlabs):
+        return call_matlab("XR_resample_dataset", *args)
 
 
 def _dataset_cases():
@@ -721,6 +742,7 @@ def _dataset_cases():
             True,
             "blockSize",
             [8, 8, 4],
+            python=py_matlabs_chunks,
         ),
         ds("ds.tif.max", tif, [2, 3, 2], *ONE, "interpMethod", "max"),
         ds("ds.tif.mean.single", tif, [2, 3, 2], *ONE, "interpMethod", "mean", "save16bit", False),
@@ -735,7 +757,17 @@ def _dataset_cases():
             "rs_box",
         ),
         ds("ds.tif.xy_z", dataset_tree("tif", "uint8"), [2, 3], *ONE),
-        ds("ds.tif.no_match", tif, [2, 2, 2], "channelPatterns", ["CamC_ch9"], error=True),
+        # MATLAB's error comes after it made the result folder; the port's error, before anything
+        # is made, is parity row TL3 (tests/pipeline/test_datasets.py)
+        ds(
+            "ds.tif.no_match",
+            tif,
+            [2, 2, 2],
+            "channelPatterns",
+            ["CamC_ch9"],
+            error=True,
+            python=None,
+        ),
     ]
 
 
@@ -1039,6 +1071,64 @@ def test_large_zarr_matches_in_memory(tmp_path, border):
     same_bits(out, R.imresize3_fast(im, round_size(IM_SIZE, (2, 2, 2)), "linear"))
     ref = linear_reference(im, (2, 2, 2))
     assert np.abs(out.astype(np.int64) - ref).max() <= 1
+
+
+def _large_kw():
+    return {
+        "channel_patterns": ("CamA_ch0", "CamB_ch0"),
+        "zarr_file": True,
+        "large_file": True,
+        "batch_size": (4, 16, 16),
+        "block_size": (2, 8, 8),
+        "parse_cluster": False,
+    }
+
+
+def test_large_results_are_named_zarr(tmp_path, capsys):
+    """(parity row RS1) also without save_zarr, where MATLAB names the zarr folder .tif; a result
+    with such a name is not taken for the new one, and not removed"""
+    path, ims = write_dataset(tmp_path / "d", "zarr")
+    old = Path(path) / "resampled" / f"{DATASET[0]}.tif"
+    write_zarr(np.zeros((2, 2, 2), np.uint16), str(old))
+    rs.resample_dataset(path, (2, 2, 2), **_large_kw())
+    text = "1 zarr result(s) of an earlier version have names that end with .tif"
+    said = capsys.readouterr().out
+    assert text in said and "Rename such a folder to .zarr to keep its result." in said
+    for k in range(2):
+        out = read_zarr(f"{path}resampled/{DATASET[k]}.zarr")
+        same_bits(out, R.imresize3_fast(ims[k], round_size(IM_SIZE, (2, 2, 2)), "linear"))
+    assert read_zarr(str(old)).shape == (2, 2, 2)
+    names = {n for n in os.listdir(Path(path) / "resampled") if n.startswith("scan")}
+    assert names == {f"{DATASET[0]}.tif", f"{DATASET[0]}.zarr", f"{DATASET[1]}.zarr"}
+
+
+def test_large_files_say_that_they_keep_their_class(tmp_path, capsys):
+    path, _ = write_dataset(tmp_path / "d", "zarr")
+    rs.resample_dataset(path, (2, 2, 2), **_large_kw())
+    assert "keep the class" not in capsys.readouterr().out
+    rs.resample_dataset(path, (2, 2, 2), result_dir_name="r", save_16bit=False, **_large_kw())
+    assert "keep the class of the data (uint16)" in capsys.readouterr().out
+    assert read_zarr(f"{path}r/{DATASET[0]}.zarr").dtype == np.uint16
+
+
+def test_large_file_of_tiffs_is_an_error_before_anything_is_made(tmp_path):
+    path, _ = write_dataset(tmp_path / "d", "tif")
+    with pytest.raises(rs.ResampleError, match="large_file resamples zarr files") as e:
+        rs.resample_dataset(path, (2, 2, 2), **{**_large_kw(), "zarr_file": False})
+    assert e.value.identifier == "petakit5d:resample:largeFileNeedsZarr"
+    assert not (Path(path) / "resampled").exists()
+
+
+def test_the_chunk_size_reaches_files_that_are_read_whole(tmp_path):
+    """(parity row RS2)"""
+    from petakit5d.io import get_zarr_info
+
+    path, _ = write_dataset(tmp_path / "d", "tif")
+    rs.resample_dataset(
+        path, (2, 2, 2), channel_patterns=("CamA_ch0",), save_zarr=True, block_size=(2, 8, 4),
+        parse_cluster=False,
+    )  # fmt: skip
+    assert get_zarr_info(f"{path}resampled/{DATASET[0]}.zarr").block_size == (2, 8, 4)
 
 
 @pytest.fixture

@@ -121,6 +121,12 @@ got a `resample_factor`, give that instead.)
 **For data that is complete, give `streaming=False`.** The default, `streaming=True`, waits for files of
 an acquisition that still runs: on a finished folder it takes about 5 minutes longer.
 
+**Tiles scanned in both directions** need `parse_setting_file=True`: each tile's setting file says how it
+was scanned. A tile without one is taken as the other tiles of its time point and channel, or as
+`flip_zstack` if they differ or have none (flipped too, if all others of the channel are), with a
+warning that names it (parity row PL8, [parity/pipeline.md](../parity/pipeline.md)). Up to 1.0.0rc3 the stitching took it as not flipped: if an
+older log says "No setting file found", look at that tile in the volume.
+
 **Check older results.** Up to 1.0.0rc3, and in MATLAB, the pipeline didn't tell its stitching the pixel
 size, so it placed the tiles as if a pixel were 0.108 um (parity row PL4,
 [parity/pipeline.md](../parity/pipeline.md)). A volume stitched by `stitch_dataset` itself with the right
