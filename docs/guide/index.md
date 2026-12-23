@@ -174,6 +174,15 @@ children forked from that thread, and it says so once (`petakit5d:core:forkedBef
 Each worker's calls default to all the CPUs of the process, so pass `num_threads` (workers times
 threads at most the CPUs). A fork waits for native FFTs that other threads are running.
 
+**A known limit of cpp-zarr.** In cpp-zarr 1.7.0 to 1.9.0, a blosc chunk with a damaged header, or
+one in blosc2's own format, could make arrays read later in the same process wrong without an
+error. After such an error the package's own reads put this right by themselves, and
+warn (`petakit5d:io:zarrDecodeState`) where they can't ([jobs.md](../jobs.md), "After a zarr decode
+error"). A chunk that does it without an error (a damaged one read as wrong values, or a sound one in
+blosc2's format) can't be noticed. In code that
+calls `cppzarr` itself, start a new process after a decompression error, or call
+`cppzarr.release_buffers()` when nothing else is reading, and read again what followed.
+
 ## Errors and warnings
 
 Where MATLAB raises an error or gives a warning, the port raises a Python exception or gives a

@@ -153,3 +153,13 @@ def pytest_report_header(config):
         + (", ".join(v for v in SITE_VARIABLES if os.environ.get(v)) or "none"),
     ]
     return lines
+
+
+@pytest.fixture(autouse=True)
+def _zarr_decode_state():
+    """a test's zarr decode error is not the next test's (jobs.tasks.process_spoiled: a job run in
+    this process would start itself again)"""
+    yield
+    zarr = sys.modules.get("petakit5d.io.zarr")
+    if zarr is not None:
+        zarr._decode_failed = zarr._suspect = False

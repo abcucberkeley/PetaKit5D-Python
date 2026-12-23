@@ -382,6 +382,40 @@ exists is skipped.
   runs task records in fresh processes and in one process in random orders and compares the
   outputs (`jobs.isolation.run_harness`).
 
+## After a zarr decode error
+
+In cpp-zarr 1.7.0 to 1.9.0, a blosc chunk with a damaged header, or one in blosc2's own
+format, could make arrays read later in the same process wrong without an error, in any thread.
+With cpp-zarr below 1.10.0 the package therefore does this when a cpp-zarr read into host memory
+raises a decompression error, or says that a chunk can't be opened or read, which can hide one: a read
+tells only its last error (parity row J8; errors of a missing array, of writes and of the GPU don't
+count):
+
+- It calls `cppzarr.release_buffers()`, which ends the fault, as soon as none of its zarr reads runs.
+  No new read starts before that; it waits for the running ones. Only then: without such an error no
+  read waits.
+- A read that ran in another thread at that moment is done again, alone.
+- A read that ended while the failing one still ran can't be called back. The warning
+  `petakit5d:io:zarrDecodeState` says so: read it again.
+- Writes, also into parts of chunks, and reads into GPU memory use other decoders: they don't wait and
+  stay right.
+- A child made by `fork()` while a read ran in another thread calls `release_buffers()` before its
+  first read.
+- A job or a pool's worker runs its next task in a new process, also if the task caught the error. The
+  task itself ends as it would. A job goes on in its place (`os.execv`), with or without task runners;
+  if that can't be started, it ends as failed and its other tasks are submitted again. A local
+  pool's worker ends and is replaced. In-job slots have a process per task anyway.
+
+Calls of `cppzarr` that a script makes itself aren't seen: after a decompression error there, start a
+new process, or call `cppzarr.release_buffers()` when nothing else is reading, and read again what
+followed.
+
+**What it can't notice:** a chunk that does this without an error: a damaged one that reads as wrong
+values (small chunks can, e.g. 32x32x32 uint16), or a sound one in blosc2's own format that reads
+right (chunks of zeros did it to arrays with chunks of 1 MB or more). The next arrays read in that
+process can then be wrong. If you suspect damaged files, or read files
+that blosc2-based software wrote, read them in a process of their own.
+
 ## Task records
 
 ```python

@@ -235,6 +235,15 @@ def job_process() -> Iterator[None]:
         _JOB_PROCESS[0] = before
 
 
+def process_spoiled() -> str:
+    """why this process must not run another task ('' if it may): a zarr decode error, after
+    which its later reads can be wrong (``io.zarr.decode_error_seen``; parity row J8)"""
+    zarr = sys.modules.get("petakit5d.io.zarr")
+    if zarr is not None and zarr.decode_error_seen():
+        return "a zarr decode error, after which this process's reads can be wrong"
+    return ""
+
+
 def run_record(rec: Mapping[str, Any]) -> Any:
     """Calls a Python task record in this process and returns what the callable returns
     (``in_job_task()`` is True during the call)."""

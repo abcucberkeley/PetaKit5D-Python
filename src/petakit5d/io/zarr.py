@@ -35,18 +35,22 @@ codec; MATLAB's v2-sharded files are still read through cpp-zarr.
 
 from __future__ import annotations
 
+import contextlib
 import inspect
 import json
 import os
+import re
 import shutil
+import threading
 import uuid as _uuid
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from functools import cache
 
 import numpy as np
 
 from petakit5d.core.axes import from_yxz
+from petakit5d.core.forks import renew_in_child
 from petakit5d.io.imagesize import image_to_matlab, path_str, threads, zarr_layout, zarr_meta
 from petakit5d.params import Param, register
 
@@ -70,6 +74,239 @@ _BLOCK = tuple(from_yxz((500, 500, 500)))
 # NumPy's memory keeps huge pages on nodes short of 2 MB blocks, where cpp-zarr's calloc falls
 # back to 4 KB pages (reads 6-14% slower and frees of 0.08-0.32 s, the cpp-zarr session's study)
 _ALLOC_EMPTY = True
+
+
+class ZarrDecodeStateWarning(UserWarning):
+    """A zarr array was read, to its end, while another thread's cpp-zarr read was failing: it may
+    be wrong. ``identifier`` is the port's own."""
+
+    identifier = "petakit5d:io:zarrDecodeState"
+
+
+class ZarrDecodeStateError(RuntimeError):
+    """After a decode error, a zarr read inside another read of the same thread (a signal handler, a
+    finalizer) that can't wait until it is right again (``identifier`` as
+    ``ZarrDecodeStateWarning``'s)."""
+
+    identifier = "petakit5d:io:zarrDecodeState"
+
+
+# cpp-zarr 1.7.0 to 1.9.0: a blosc chunk with a damaged header, or in blosc2's own format, leaves
+# the decoder that met it damaged. The decoders are kept in a pool of the process, so later reads
+# of any blosc array, by any thread, can be wrong without an error, until cppzarr.release_buffers()
+# is called while no read runs (a running read gives its decoders back at its end). Mended in
+# 1.10.0. Only reads into host memory use that pool: a write decodes the chunks it covers in part,
+# and a GPU read those the CPU decodes, each with a new decoder that is freed after it, so writes
+# and GPU reads neither leave the damage nor meet it. After such an error (parity row J8):
+# - the state is mended as soon as none of the package's reads runs, and no read starts before
+#   that: one that would waits for the running ones;
+# - a read that ran at the moment of the error is done again, with no other read beside it;
+# - a read that ended while the failing one still ran can't be called back: a warning.
+# A read without an error before or beside it takes no lock and never waits.
+_DECODE_MENDED = (1, 10)
+# the texts of the errors after which the decoders may be damaged: cpp-zarr's decode errors, and
+# its errors of a chunk that can't be read, since a read with several threads tells only its last
+# error, and that can hide a decode error of another thread (the second: a read without ``out``,
+# which doesn't say why it failed). Errors before any chunk (a missing array, a wrong argument)
+# leave the decoders as they are
+_DECODE_ERRORS = (
+    "Decompression error",
+    "Failed to read the zarr file",
+    " could not be opened (",
+    " could not be read (",
+    "(it may be damaged",
+    "Read error: ",
+)
+_running: dict[object, int] = {}  # the package's cpp-zarr reads that run now -> their threads
+_ended = 0  # reads that ended (only compared, so a count lost between threads doesn't matter)
+_errors: list[RuntimeError] = []  # errors not looked at yet (_settle)
+_damage = 0  # decode errors so far: other than at a read's start, one came up beside it
+_suspect = False  # the state may be damaged
+_alone: int | None = None  # the thread that does a read again and lets no other start
+_decode_failed = False  # a decode error came up in this process (never taken back)
+# (an RLock, so that a signal handler that reads a zarr can't block its own thread)
+_STATE = threading.Condition(threading.RLock())
+renew_in_child(
+    globals(),
+    # (first: another thread's read that ran at the fork may have given a damaged decoder back
+    # already, though its error never comes here)
+    _suspect=lambda: _suspect or bool(_running),
+    _running=dict,
+    _alone=lambda: None,
+    _STATE=lambda: threading.Condition(threading.RLock()),
+)
+
+
+def decode_error_seen() -> bool:
+    """whether a cpp-zarr error that can make later reads wrong came up in this process: a job's
+    or pool's process then runs no other task"""
+    if _errors:
+        with _STATE:
+            _settle()
+    return _decode_failed
+
+
+@cache
+def _decode_mended() -> bool:
+    """whether the cpp-zarr in use has the fix, by the name of its .dist-info folder (not through
+    importlib.metadata: its import, at the first error, would block a child forked meanwhile)"""
+    import cppzarr
+
+    try:
+        names = os.listdir(os.path.dirname(os.path.dirname(os.path.abspath(cppzarr.__file__))))
+    except (OSError, TypeError):
+        return False
+    found = [re.fullmatch(r"cpp_zarr-(\d+)\.(\d+).*\.dist-info", n) for n in names]
+    versions = [(int(m[1]), int(m[2])) for m in found if m]
+    return bool(versions) and min(versions) >= _DECODE_MENDED
+
+
+def _spoils(err: RuntimeError) -> bool:
+    return any(t in str(err) for t in _DECODE_ERRORS) and not _decode_mended()
+
+
+def _settle() -> None:
+    """takes the new errors into the state (under ``_STATE``; an error is dropped last, so that
+    Ctrl-C loses none)"""
+    global _damage, _suspect, _decode_failed
+    while _errors:
+        if _spoils(_errors[0]):
+            _suspect = _decode_failed = True
+            _damage += 1
+        del _errors[0]
+
+
+def _mend() -> None:
+    """under ``_STATE``, while no read runs"""
+    global _suspect
+    import cppzarr
+
+    cppzarr.release_buffers()
+    _suspect = False
+
+
+def _beside(me: object) -> tuple[bool, bool]:
+    """(whether another read runs, whether this thread is inside another read)"""
+    others = [thread for call, thread in list(_running.items()) if call is not me]
+    return bool(others), threading.get_ident() in others
+
+
+def _enter(me: object) -> int:
+    """after an error: returns ``_damage`` when the read ``me`` can start, the state mended. It
+    doesn't count as running while it waits, so two that wait never wait for each other."""
+    thread = threading.get_ident()
+    with _STATE:
+        while True:
+            _settle()
+            others, nested = _beside(me)
+            if nested:
+                # (a signal handler or a finalizer inside a read: its own thread can't wait)
+                if _suspect:
+                    raise ZarrDecodeStateError(
+                        "a zarr array can't be read now: another cpp-zarr read of this process "
+                        "failed, and this thread is inside a read itself"
+                    )
+                return _damage
+            if _alone in (None, thread) and not (others and (_suspect or _alone == thread)):
+                if _suspect:
+                    _mend()
+                    _STATE.notify_all()
+                return _damage
+            _running.pop(me, None)
+            try:
+                _STATE.wait(1.0)  # (looks again by itself too, so no lost notify can block it)
+            finally:
+                _running[me] = thread
+
+
+def _call(func: Callable, args: tuple, kw: dict) -> tuple:
+    """(result, error, whether another read failed beside it, whether reads ended meanwhile)"""
+    global _ended
+    me = object()
+    res = failed = None
+    # (before it counts as running: an error noted from here on is one beside it)
+    damage, ended = _damage, _ended
+    try:
+        try:
+            _running[me] = threading.get_ident()
+            if _errors or _suspect or _alone is not None:
+                damage, ended = _enter(me), _ended
+            try:
+                res = func(*args, **kw)
+            except RuntimeError as err:
+                _errors.append(err)
+                ended = _ended != ended
+                failed = err
+        finally:
+            _running.pop(me, None)
+            _ended += 1
+        if failed is None and not (_errors or _suspect or _damage != damage or _alone is not None):
+            return res, None, False, False
+        with _STATE:
+            _settle()
+            if _suspect and not _running:
+                # (a failure to mend is the next read's error, not this one's)
+                with contextlib.suppress(Exception):
+                    _mend()
+            _STATE.notify_all()
+            own = failed is not None and _spoils(failed)
+            return res, failed, _damage - damage > own, own and ended
+    finally:
+        failed = None  # (else the error and this frame keep each other, and the arrays)
+
+
+def _call_alone(func: Callable, args: tuple, kw: dict) -> tuple:
+    """``_call`` once no other read runs, and none starts before it ends"""
+    global _alone
+    thread, mine = threading.get_ident(), False
+    try:
+        with _STATE:
+            if _beside(None)[1]:
+                raise ZarrDecodeStateError(
+                    "a zarr read ran beside a cpp-zarr error of another thread, and can't be done "
+                    "again inside another read"
+                )
+            while _alone not in (None, thread):
+                _STATE.wait(1.0)
+            mine = _alone is None
+            _alone = thread
+        return _call(func, args, kw)
+    finally:
+        if mine:
+            _alone = None
+        with _STATE:
+            _STATE.notify_all()
+
+
+def _warn_ended(err: RuntimeError) -> None:
+    # (never an error, also where warnings are errors: the caller gets cpp-zarr's)
+    with contextlib.suppress(Warning):
+        warnings.warn(
+            ZarrDecodeStateWarning(
+                f"cpp-zarr failed ({' '.join(str(err).split())}), and other threads read zarr "
+                "arrays while that read ran: what ended just before the error can be wrong "
+                "without an error of its own. Read it again."
+            ),
+            stacklevel=4,
+        )
+
+
+def _czarr_read(*args, **kw):
+    """``cppzarr.read_zarr`` into host memory, whose errors don't make other reads wrong"""
+    import cppzarr
+
+    res, failed, beside, ended = _call(cppzarr.read_zarr, args, kw)
+    try:
+        if ended:
+            _warn_ended(failed)
+        if beside:
+            failed = None
+            res, failed, *_ = _call_alone(cppzarr.read_zarr, args, kw)
+        if failed is not None:
+            raise failed
+        return res
+    finally:
+        failed = None  # (as in _call)
 
 
 @cache
@@ -521,7 +758,6 @@ def read_zarr(
     ``ReadBuffer`` reused over a loop of reads, whose memory is already touched. Arrays in
     MATLAB's layout are read into it too (its planes turned around in place).
     """
-    import cppzarr
 
     del sparse_data
     path = path_str(filepath)
@@ -542,10 +778,10 @@ def read_zarr(
         else:
             start, stop = _region(input_bbox, fshape)
         if out is None and not _ALLOC_EMPTY:
-            return _squeeze_z(cppzarr.read_zarr(path, start, stop, order="C", num_threads=n))
+            return _squeeze_z(_czarr_read(path, start, stop, order="C", num_threads=n))
         shape = [e - s for s, e in zip(start, stop, strict=True)]
         fill, res = _target(out, shape, _array_dtype(meta))
-        cppzarr.read_zarr(path, start, stop, order="C", num_threads=n, out=fill)
+        _czarr_read(path, start, stop, order="C", num_threads=n, out=fill)
         return res
     # MATLAB's layout: [ny, nx] or [ny, nx, nz] (y fastest)
     if len(fshape) not in (2, 3):
@@ -558,20 +794,18 @@ def read_zarr(
             # (z, y, x) -> the file's (y, x, z)
             start, stop = start[1:] + start[:1], stop[1:] + stop[:1]
     if out is None and not _ALLOC_EMPTY:
-        a = cppzarr.read_zarr(path, start, stop, order="F", num_threads=n)
+        a = _czarr_read(path, start, stop, order="F", num_threads=n)
         return _squeeze_z(_planes_from_matlab(a, n))
     fshape_r = [e - s for s, e in zip(start, stop, strict=True)]  # (ny, nx[, nz])
     zshape = fshape_r[2:] + fshape_r[:2]
     fill, res = _target(out, zshape, _array_dtype(meta))
     if _inplace_kernel() is None:
-        a = cppzarr.read_zarr(path, start, stop, order="F", num_threads=n)
+        a = _czarr_read(path, start, stop, order="F", num_threads=n)
         np.copyto(fill, _planes_from_matlab(a, n).reshape(fill.shape))
         return res
     # the file's (y, x, z) Fortran array in the out's bytes, then its planes turned around
     flat = fill.reshape(-1)
-    cppzarr.read_zarr(
-        path, start, stop, order="F", num_threads=n, out=flat.reshape(fshape_r, order="F")
-    )
+    _czarr_read(path, start, stop, order="F", num_threads=n, out=flat.reshape(fshape_r, order="F"))
     ny, nx = fshape_r[:2]
     nz = fshape_r[2] if len(fshape_r) == 3 else 1
     _inplace_kernel()(flat, ny, nx, nz, n)
@@ -595,7 +829,6 @@ def read_zarr_matlab_layout(
     around as they are read (``_read_turned``). The bytes are those of ``read_zarr`` with the
     last two axes swapped. ``out``: a ``ReadBuffer`` or a writeable C-contiguous ``(nz, nx, ny)``
     array of the file's class; it is returned (always 3D)."""
-    import cppzarr
 
     from petakit5d.io.imagesize import ReadBuffer
 
@@ -642,7 +875,7 @@ def read_zarr_matlab_layout(
         # the file's (y, x[, z]) Fortran array: MATLAB's layout as it is
         fr = [e - s for s, e in zip(start, stop, strict=True)]
         fill = flat.reshape(fr, order="F")
-        cppzarr.read_zarr(path, start, stop, order="F", num_threads=n, out=fill)
+        _czarr_read(path, start, stop, order="F", num_threads=n, out=fill)
         return res
     zs = start if len(fshape) == 3 else start[1:]
     ze = stop if len(fshape) == 3 else stop[1:]
@@ -650,7 +883,7 @@ def read_zarr_matlab_layout(
         _read_turned(path, zs, ze, res, n)
         return res
     view = flat.reshape((nz, ny, nx) if len(fshape) == 3 else (ny, nx))
-    cppzarr.read_zarr(path, zs, ze, order="C", num_threads=n, out=view)
+    _czarr_read(path, zs, ze, order="C", num_threads=n, out=view)
     kernel = _inplace_kernel()
     if kernel is not None:
         kernel(flat, nx, ny, nz, n)
@@ -663,9 +896,7 @@ def _read_turned(path: str, start, stop, out: np.ndarray, n: int) -> None:
     """The region ``start`` to ``stop`` (``(z, y, x)``) of a native 3D array into ``out``, an array
     or a view of any positive strides in MATLAB's layout, ``(nz, nx, ny)``, of the file's class:
     cpp-zarr places each decompressed chunk turned, so no pass over the volume follows."""
-    import cppzarr
-
-    cppzarr.read_zarr(path, list(start), list(stop), num_threads=n, out=out.transpose(0, 2, 1))
+    _czarr_read(path, list(start), list(stop), num_threads=n, out=out.transpose(0, 2, 1))
 
 
 def _target(out, shape, dtype) -> tuple[np.ndarray, np.ndarray]:

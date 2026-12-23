@@ -31,6 +31,9 @@ import traceback
 
 USAGE = "usage: python -m petakit5d.jobs.exec <call folder> <batch>"
 
+# where in its batch a new process of a job goes on (removed before any task sees it)
+FIRST_TASK_VARIABLE = "PETAKIT5D_FIRST_TASK"
+
 # thread pools of the numeric libraries, sized at their import (OpenBLAS starts one thread
 # per CPU the process may use when NumPy is imported)
 THREAD_VARIABLES = (
@@ -106,6 +109,8 @@ def run_batch(call_folder: str, batch: int) -> int:
     if batch < 1 or not indices:
         print(f"petakit5d.jobs.exec: batch {batch} is not in 1..{_batch_num(cf)}", file=sys.stderr)
         return 2
+    if cf.language != "bash":
+        indices = indices[_first_task() :]
     lines = cf.lines(indices)
     metrics = _metrics(cf)
     t0 = time.perf_counter()
@@ -141,8 +146,38 @@ def run_batch(call_folder: str, batch: int) -> int:
                 break
             if metrics:
                 metrics.task_stop(tm, None)
+            if i != indices[-1] and not next_process_if_spoiled(cf, i):
+                status = 1
+                break
     print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.", flush=True)
     return status
+
+
+def _first_task() -> int:
+    """the position in the batch of the first task of this process (0 but in a process that
+    ``next_process_if_spoiled`` started)"""
+    text = os.environ.pop(FIRST_TASK_VARIABLE, "")
+    return int(text) if text.isdigit() else 0
+
+
+def next_process_if_spoiled(cf, i: int) -> bool:
+    """after task ``i`` (0-based) of a batch that has more: True to go on in this process. If the
+    process must not run another task (``tasks.process_spoiled``), the rest of the batch runs in a
+    new one in its place; False if that can't be started (the batch then ends as failed)"""
+    from petakit5d.jobs.tasks import process_spoiled
+
+    why = process_spoiled()
+    if not why:
+        return True
+    from petakit5d.jobs.runner import _reexec
+
+    bs = int(cf.meta["task_batch_num"])
+    print(f"{why[0].upper()}{why[1:]}: a new process runs the batch from task {i + 2}", flush=True)
+    try:
+        _reexec(cf.folder, i // bs + 1, FIRST_TASK_VARIABLE, str(i % bs + 1))
+    except OSError as err:
+        print(f"No new process ({err}); the batch ends here.", flush=True)
+    return False
 
 
 def _metrics(cf):
