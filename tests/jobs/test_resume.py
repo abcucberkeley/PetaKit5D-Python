@@ -33,7 +33,7 @@ USERS = {
         "mip_axis", "save_mip", "unit_wait_time",
     },
     "petakit5d.tools.crop.crop_zarr": set(),
-    "petakit5d.tools.mip._mip_zarr": {"block_flag_fullpaths"},
+    "petakit5d.tools.mip._mip_zarr_files": {"block_flag_fullpaths"},
     "petakit5d.tools.puncta_removal.puncta_removal_zarr": set(),
     "petakit5d.tools.resample.resample_zarr": set(),
     "petakit5d.tools.unmix.unmix_channels_zarr": set(),
