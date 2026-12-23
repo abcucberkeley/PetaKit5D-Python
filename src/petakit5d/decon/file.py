@@ -9,10 +9,11 @@
   defaulting to ``<file folder>/matlab_decon``; DSR results to ``<decon_path>/DSR/``. An existing
   result is kept (the file is skipped), or with ``overwrite`` removed with its DSR result first
   (the decon skips existing results).
-- **Large files**: a file needs ``10 x 4`` bytes per voxel; above ``cpu_max_mem`` GB it, and every
-  later file of the call, goes to the large-file functions (``large_file``), as does a file whose
-  one-piece decon wrote neither result. ``large_method`` 'inplace' or 'inmemory' then returns
-  from the call, as MATLAB's; another method does nothing. These functions are
+- **Large files**: a file needs ``10 x 4`` bytes per voxel (with ``edge_fill`` more where its padded
+  size does, ``edges.one_piece_memory``; a warning says when that decides); above ``cpu_max_mem``
+  GB it, and every later file of the call, goes to the large-file functions (``large_file``), as
+  does a file whose one-piece decon wrote neither result. ``large_method`` 'inplace' or 'inmemory'
+  then returns from the call, as MATLAB's; another method does nothing. These functions are
   ``petakit5d.decon.decon_large_in_place`` and ``decon_large_in_memory``.
 - **First-time-point masks**: with ``edge_erosion`` > 0 and ``save_maskfile``, the mask of the
   file's nonzero voxels (flipped with ``flip_zstack``) eroded by ``edge_erosion`` is saved as
@@ -139,7 +140,9 @@ def gpu_free_bytes() -> int | None:
         return None
 
 
-_ROOM_REACH = 128  # (voxels: edge_fill's padding of x in the read-ahead's memory rule)
+# (voxels: edge_fill's reach in the read-ahead's memory rule, 'mean' along x and 'lines' (z, y, x))
+_ROOM_REACH = 128
+_ROOM_LINES = (48, 128, 256)
 
 
 def gpu_has_room(
@@ -153,7 +156,7 @@ def gpu_has_room(
     GPU take about 38 (OMW) or 42 bytes per voxel; R04's peaks for uint16 data are the same), at
     the size of its FFT domain (``fft_padding``: the data's, or padded, ``decon.padding``); on half
     spectra (``gpu_spectra`` 'half') 26 and 34 (``rl_gpu.memory_need`` for uint16 data);
-    ``edge_fill`` 'mean' pads x by about the PSF's size, not known here (``_ROOM_REACH``)"""
+    ``edge_fill`` pads by the PSF's size, not known here (``_ROOM_REACH``, ``_ROOM_LINES``)"""
     from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import fft_pads, padded_shape, resolve
 
@@ -165,17 +168,48 @@ def gpu_has_room(
     if free is None:
         return False
     pads = fft_pads(im_size, resolve(fft_padding, method))
-    if edges.resolve(edge_fill) != "none":
-        pads = edges.x_pads(im_size, pads, _ROOM_REACH)
+    fill = edges.resolve(edge_fill)
+    if fill != "none":
+        reach = edges.Lines(_ROOM_LINES) if fill == "lines" else _ROOM_REACH
+        pads = edges.fill_pads(im_size, pads, reach)
     size = padded_shape(im_size, pads)
     return free >= 2 * per_voxel * float(np.prod(np.asarray(size, dtype=np.float64)))
 
 
+def _filled_mem_required(edge_fill: str, border: Any, method: str, fft_padding: str | None):
+    """``_mem_required`` for a call with ``edge_fill`` on: a function of (size, file). ``border``: a
+    function that gives the PSF's (``decon.large.border_size``), or raises"""
+    from petakit5d.decon import edges
+    from petakit5d.io import get_image_dtype
+
+    reach: list[Any] = []
+
+    def need(size, fn: str) -> float:
+        if not reach:
+            try:
+                reach.append(edges.border_reach(edge_fill, border()))
+            except Exception:  # noqa: BLE001 (a PSF that can't be used: its decon says why)
+                reach.append(None)
+        usual = _mem_required(size)
+        if reach[0] is None or len(size) != 3:
+            return usual
+        rule = {"method": method, "fft_padding": fft_padding, "reach": reach[0]}
+        return max(usual, edges.one_piece_memory(size, dtype=get_image_dtype(fn), **rule))
+
+    return need
+
+
 def next_frame_needs_decon(
-    fn: str, decon_path: str, save_zarr: bool, overwrite: bool, cpu_max_mem: float
+    fn: str,
+    decon_path: str,
+    save_zarr: bool,
+    overwrite: bool,
+    cpu_max_mem: float,
+    need: Any = None,
 ) -> bool:
     """whether the next file of the job will be deconvolved in one piece, as the loop decides
-    (it exists, has no result or overwrite, and isn't large)"""
+    (it exists, has no result or overwrite, and isn't large by ``need``, ``_mem_required`` for
+    None)"""
     from petakit5d.core.paths import fileparts
     from petakit5d.io import get_image_size
 
@@ -188,7 +222,8 @@ def next_frame_needs_decon(
         decon_path = f"{pathstr}/matlab_decon"
     if not overwrite and _exist(_result_path(decon_path, fsname, save_zarr)):
         return False
-    return _mem_required(get_image_size(fn)) <= cpu_max_mem
+    size = get_image_size(fn)
+    return (_mem_required(size) if need is None else need(size, fn)) <= cpu_max_mem
 
 
 def read_frame(fn: str, gpu: bool = False) -> Any:
@@ -468,6 +503,19 @@ def decon_file(
         and not flip_zstack
         and F._scalar(decon_iter, 15) >= 1
     )
+
+    def border():
+        from petakit5d.decon.large import border_psf, border_size
+
+        gen = {"psf_gen": bool(psf_gen), "dz_psf": dz_psf, "dz": dz}
+        return border_size(border_psf(psf_file, None, **gen).shape, erosion)
+
+    # the memory a file needs in one piece, over which it is a large one (with edge_fill the
+    # padded sizes count)
+    if edges.resolve(edge_fill) == "none":
+        need = lambda size, fn: _mem_required(size)  # noqa: E731
+    else:
+        need = _filled_mem_required(edges.resolve(edge_fill), border, method, fft_padding)
     n = len(files)
     prefetched: tuple[str, Any] | None = None
     erosion = float(np.asarray(edge_erosion, dtype=np.float64).reshape(-1)[0])
@@ -495,8 +543,16 @@ def decon_file(
             if save3[2]:
                 os.makedirs(dsr_folder, exist_ok=True)
             im_size = tuple(int(v) for v in get_image_size(fn))
-            if _mem_required(im_size) > float(cpu_max_mem):
+            if not large and need(im_size, fn) > float(cpu_max_mem):
                 large = True
+                if _mem_required(im_size) <= float(cpu_max_mem):
+                    _warn(
+                        f"{fn} needs {need(im_size, fn):.3g} GB in one piece with edge_fill "
+                        f"{edge_fill!r} (without it {_mem_required(im_size):.3g}), more than "
+                        f"cpuMaxMem ({float(cpu_max_mem):g}): it and the files after it are "
+                        "deconvolved as large files, whose values differ where batches meet and "
+                        "which get no DSR result."
+                    )
             result = _result_path(dpath, fsname, save_zarr)
             dsr_result = f"{dsr_folder}/{fsname}{'.zarr' if save_zarr else '.tif'}"
             if _exist(result):
@@ -537,7 +593,7 @@ def decon_file(
                 ):
                     next_fn = files[f + 1]
                     if next_frame_needs_decon(
-                        next_fn, decon_path, save_zarr, overwrite, cpu_max_mem
+                        next_fn, decon_path, save_zarr, overwrite, cpu_max_mem, need
                     ):
                         overlap_fcn = lambda p=next_fn: read_frame(p, gpu_read)  # noqa: E731
                 args = (fn, result, psf_file, xy_pixel_size, dz, dz_psf)

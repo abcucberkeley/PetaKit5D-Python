@@ -80,7 +80,12 @@ import numpy as np
 from petakit5d.core.forks import renew_in_child
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
-from petakit5d.decon.edges import EDGE_FILL_PARAM, EDGE_REACH_PARAM, EDGE_ZEROS_PARAM
+from petakit5d.decon.edges import (
+    EDGE_ENDS_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
+)
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.gpu.io import is_result, is_tile, releases_after
@@ -866,6 +871,7 @@ def _decon_call(rawdata, psf, psf_b, n_iter, method, kw, threads):
         "edge_fill": kw["edge_fill"],
         "edge_reach": kw["edge_reach"],
         "edge_zeros": kw["edge_zeros"],
+        "edge_ends": kw["edge_ends"],
     }
     if kw["use_gpu"] is not False and half_on_gpu(
         kw["gpu_spectra"], method, rawdata, kw["debug"], kw["background"]
@@ -1080,6 +1086,7 @@ def _matlab_out(r: RLDeconResult):
     EDGE_FILL_PARAM,
     EDGE_REACH_PARAM,
     EDGE_ZEROS_PARAM,
+    EDGE_ENDS_PARAM,
     task="R05",
     matlab_out=_matlab_out,
 )
@@ -1136,8 +1143,9 @@ def rl_decon_file(
     fft_padding: str | None = None,
     gpu_spectra: str | None = None,
     edge_fill: str | None = None,
-    edge_reach: int | None = None,
+    edge_reach: Any = None,
     edge_zeros: str | None = None,
+    edge_ends: Any = None,
 ) -> RLDeconResult:
     """Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): see the
     module. Arrays are (z, y, x); boxes, sizes and MIP axes in (z, y, x)."""
@@ -1349,6 +1357,7 @@ def rl_decon_file(
                 "edge_fill": edge_fill,
                 "edge_reach": edge_reach,
                 "edge_zeros": edge_zeros,
+                "edge_ends": edge_ends,
             }
             # the result written from GPU memory where nothing after the decon needs it on the
             # host (gpu.io's result sink; petakit5d.gpu.zarr and petakit5d.gpu.tiff decide)

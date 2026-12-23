@@ -553,18 +553,145 @@ with `'half'` (checked with 47, 41 and 5 to 7 GiB free). For files in one piece 
 free memory less than about 3 bytes per voxel above what it asks for (where `'full'` doesn't fit at all), a later
 file of a call can be deconvolved on the CPU (its last bits can differ from the GPU's).
 
-## Empty voxels at the data's x edges (DC5; an option, off by default; proposed)
+## Empty voxels beside the data (DC5; an option, off by default; proposed)
 
 **What MATLAB does.** A stitched volume has empty voxels (0, no tile there) beside its data. The
 iterations take them for darkness and move light to the data's border, which comes out too bright
 and, farther in, too dark. The FFT's circular convolution also joins the ends of x (of a
 batch or of the volume), which have nothing to do with each other. MATLAB's decon and the port's
 default do both. In a real volume the first voxels kept after an edge erosion of 12 were 1.6-3.4 times
-too bright relative to the interior, and it took about 48 voxels to settle.
+too bright relative to the interior, and it took about 48 voxels to settle. Empty voxels along y and
+z, gaps between tiles and the volume's own ends (also of data without an empty voxel) do the same.
 
 **The port.** `edge_fill` (Python-only; `'edgeFill'`, `--edge-fill`; `decon.edges`) of every decon
 function, for 'omw' and 'simplified'. `'none'` or None (**the default**) is MATLAB's, bit for bit as
-before. `'mean'`, before the iterations:
+before. `'lines'` repairs all edges and ends, `'mean'` the x edges only.
+
+### `edge_fill='lines'`
+
+Before the iterations:
+
+- **Pads.** z is padded to the next 7-smooth size at least a quarter of the reach larger, y by all of it,
+  x by half of it, half at each end. The reach is the large-file decon's border on each axis
+  (`border_size`: the PSF's support and the erosion). A batch of a large file is padded along an axis
+  only where it holds an end of the volume; along the others it keeps `fft_padding`'s size.
+- **Lines.** Every empty voxel within the reach of the data gets a value from the data at both ends of
+  the line through it: first along z, moved in x from plane to plane as the PSF is slanted (skewed
+  data; an upright PSF gives upright lines), then along y, then along x, each for the voxels that still
+  have none. Each side counts with the mean of the 3 voxels where the data begin (each the mean of the
+  data in the 5 x 5 voxels around it in its plane) and with 1 / distance. A pad is filled in the same
+  way, as one more gap between the data's two ends: the FFT joins them there. Only along y, where large
+  files are cut into batches, each end's half of the pad is filled from that end alone, so that a
+  batch with one of the ends has the pad that the whole volume has.
+- **The slant** is the least-squares line through the PSF's centre, weighted by its squares, over the
+  voxels above 2% of its peak.
+- **Data without an empty voxel** are padded and their pads filled too: their ends have the same error.
+  **That costs a larger FFT**: for a tile of 80 x 512 x 1800 voxels 1.28 times the voxels.
+- **Mask.** What is data is what the raw data say: filled voxels and pads are 0 in the result or cut off,
+  and the edge erosion starts at the raw data's border.
+- **The guard** is that of `'mean'` below (scattered zeros along x, more than 0.1%): then no zero of the
+  data is filled, only the pads, with the warning.
+- **Without a background the data's zeros are real.** A solid band of real zeros looks like an empty edge,
+  along every axis. A call that subtracts no background says that its data begin at 0, so a zero is a
+  value there: no zero is filled, only the pads, with a warning. That is `background=0`, and in
+  `decon_lucy`, `decon_lucy_omw` and `rl_decon_file` also a call that gives none; `decon_file`,
+  `decon_dataset` and the large-file functions subtract 100 then. For a function that takes `edge_zeros`
+  (these three), that parameter goes first.
+    - **What the rule costs**: stitched or cut data whose offset was removed, deconvolved with
+      background 0, keep the error of their gaps (in the table never more than without the option). If such
+      data have an offset above 0, give it, for example 1 after a flat-field correction with
+      `const_offset` 1.
+    - **Leave room around an object that ends by itself.** The pads take the data at the volume's ends to go
+      on. A complete object in exact zeros that is cropped to its size is worse off than without the option:
+      32% against 20% for a box-shaped one (OMW; 19% against 14% with `'simplified'`), 22% against 10% (18%
+      against 9%) with 1 voxel around it, as well off with 4 (OMW; 3.0% against 1.3% with `'simplified'`, 0.7%
+      against 0.4% with 8), without an error with 20. So are data of isolated bright spots with 97-98% zeros
+      (OMW: 9-10% against 7%).
+    - **What it doesn't see**: exact zeros in a call with a background above 0. They are taken for empty
+      **without a warning** (the job log has their number): right for a mask that cuts through tissue,
+      wrong for an object with nothing around it (9-43% with OMW, 2-15% with `'simplified'`). Leave the
+      option off for such data, or give background 0.
+- **A camera's defects are no real zeros.** One dead column is more than 0.1% of rows shorter than 1000 voxels,
+  and so are some hundred dead pixels. Scattered zeros at a (y, x) that is 0 in every plane looked at
+  (at least 16 planes) don't count for the guard with `'lines'`, as long as all scattered zeros are at
+  most 1%; the defects are then filled like gaps. An error of 5.3% without a defect is 5.4-5.9% with one
+  or two dead columns or 200 dead pixels (28-33% when the guard tripped on them). Of 1440
+  generated data sets with real zeros at random places on which the guard trips, none is taken for empty by
+  this. **A mask that all planes share looks the same**: of 150 data sets cut out with such a mask (of the
+  projection, with holes or a jagged edge) on which the guard tripped, 121 are filled now, which the job log
+  says. Leave the option off for them. A
+  defect that moves from plane to plane (deskewed data) still trips it.
+
+  | mean error over the data, OMW, 2 iterations / `'simplified'`, 20 | background | without | all zeros filled | zeros real | `'lines'` does |
+  |---|---|---|---|---|---|
+  | stitched, a missing tile and a hole | 100, or 1 after a flat-field | 58 / 34 | 8.9 / 7.9 | 51 / 30 | fills |
+  | the same data, called without their offset | 0 | 58-64 / 34-37 | 6-9 / 5-8 | 51-56 / 29-31 | **pads only, warns** |
+  | raw camera data, no empty voxel | 100 | 18 / 13 | 7.1 / 5.9 | 7.1 / 5.9 | pads |
+  | raw camera data, no empty voxel | 0 | 13 / 9.6 | 5.1 / 4.0 | 5.1 / 4.0 | pads |
+  | deskewed and rotated, slanted outline | 100, or 1 after a flat-field | 20 / 14 | 6.0 / 5.0 | 11 / 7.9 | fills |
+  | the same data, called without their offset | 0 | 18-20 / 12-14 | 4-6 / 3-5 | 11 / 7-8 | **pads only, warns** |
+  | a mask that cuts through tissue | 100 or 1 | 43 / 23 | 7.0 / 6.4 | 33 / 17 | fills |
+  | the same, offset removed | 0 | 43 / 23 | 7.0 / 6.5 | 33 / 17 | **pads only, warns** |
+  | one object in exact zeros | 0 | 0.0 / 0.0 | 16-30 / 6-11 | 0.0 / 0.0 | **pads only, warns** |
+  | one object masked at half its signal | 0 | 0.0 / 0.0 | 43 / 15 | 0.0 / 0.0 | **pads only, warns** |
+  | one object in exact zeros | 1 or 100 | 0.0 / 0.0 | 9-16 / 2-6 | 0.0 / 0.0 | fills (wrong) |
+  | one object masked at half its signal | 1 | 0.0 / 0.0 | 43 / 15 | 0.0 / 0.0 | fills (wrong) |
+- **One decision per file**, from the same 16 places as for `'mean'`: whether its zeros are real. Else every
+  batch fills what is empty in it, also a gap that none of the places has.
+- **x batches and memory**: the rules of `'mean'` below, with these pads.
+- The CPU, with any number of threads, and the GPU fill the same bytes. uint16 data are filled with
+  whole counts, by rounding, so the same data as uint16 and as single differ in the result by 1e-4 to
+  4e-4 of the light, up to about 160 counts at a bright voxel (without the option: not at all).
+
+**Checked, `'lines'`** (OMW, 2 iterations, uint16; generated light-sheet volumes of 80 x 400 x 640 voxels
+with a slanted PSF, cut; the truth is the decon of the uncut volume; mean absolute error over the mean
+truth, all data voxels / those more than 12 voxels from any empty voxel or end):
+
+| | without | `'mean'` | `'lines'` |
+|---|---|---|---|
+| stepped tiles | 62% / 14% | 51% / 11% | 6.3% / 1.7% |
+| a missing tile and a hole | 67% / 16% | 55% / 12% | 6.9% / 1.9% |
+| a gap of 30 rows | 39% / 9.8% | 29% / 6.6% | 6.5% / 1.7% |
+| no empty voxel, only the ends | 26% / 7.2% | 26% / 7.2% | 6.4% / 1.7% |
+| stepped tiles, a dim, sparse scene | 43% / 8.7% | 37% / 7.9% | 11.9% / 3.0% |
+
+- **What stays wrong**: the first 3 voxels at an edge (10-49% in the first scene, up to 62% in the sparse
+  one; without the option 40-230%), worst beside bright structure that the edge cuts through. Where the
+  data are noise without structure, the row's mean of `'mean'` is the better guess at straight x edges
+  (5.7 against 8.6%).
+- **Where it is worse than no fill**: beside compact, very bright structure (tens of thousands of counts)
+  that an edge or a volume's end cuts through, OMW is less exact 4-7 voxels from the cut than without
+  the option in 1-5% of the blocks of 4 x 10 x 10 voxels (7% in a volume of 11 planes), by 1% of the
+  light in all (3%); the voxels 4-6 from a cut then are 10-20% too bright on average. The mean over such
+  a volume is still 2-3 times nearer to the truth with the option.
+- **z ends, `'simplified'` with 20 iterations** (no erosion, background 100, the first scene; brightness of
+  planes 1-6 from an end against the truth's, both ends): without empty voxels 51-57, 75-78, 109-113,
+  130-143, 129-147 and 114-128% without the option and with `'mean'`, 96-109% with `'lines'`, whose
+  error is 23-28% in planes 1-2 and at most 9% from plane 5 on. Where empty voxels lie beside the data
+  too (stepped tiles), the planes at the far end are nearly empty without the option (6, 11 and 22% of the
+  light, 75-90% of the voxels 0) and planes 5-7 have 1.7-2.2 times the light; with `'lines'` 98-108%.
+- **Real data**, with a trial version of the same rule: 432 cuts inside eight volumes, 10-14% instead
+  of 39-135% without a fill, and better than `'mean'` at every y, z and gap cut.
+- **Batches** (a volume of 900 rows in 2 and 3 batches along y against one): 1.3e-4 to 3.9e-4 of the light
+  differs (without the option 4e-3 to 8e-3), half or more of it in the last 24 rows at the volume's y
+  ends, by at most 348 (on a voxel of 45,656). It is more where OMW's back projector rings farther than
+  the pad; 'simplified' with 3 iterations or more also differs through its acceleration, whose step
+  is one number for each batch. That is for cuts along y. **Batches cut along z differ by 1-3%** of the
+  light (a volume of 96 planes in batches of 64, OMW; without the option 5-6%), since the pad at the
+  volume's z ends joins the batch's own two ends, and batches cut along x, where x is not made one
+  batch, by 0.5-0.8% (1.3-1.7%).
+- **The CPU and a GPU** fill the same bytes; the decons agree as without the option.
+
+**Cost.** The fill takes 0.3-0.7 s per 8e9 voxels on a GPU. A volume of 767 x 7147 x 1441 voxels, whose x
+the option takes as one batch, took 0.93 times (A100) and 0.84 times (B200) as long as without it, and
+0.87 times on 12 CPU cores (256 x 1200 x 1441), with 54 GiB of GPU memory in the pool against up to 64.
+(These were measured with full spectra, `gpu_spectra='full'`, not with OMW's default, half spectra.)
+A single tile, where the option only makes the FFTs larger, takes longer: the GPU decon of 80 planes
+1.3-1.8 times as long as without it, with half and full spectra alike (reading and writing not counted).
+
+### `edge_fill='mean'`
+
+Before the iterations:
 
 - **Fill.** In each row (one z, one y) the empty voxels outside its first and last nonzero voxel
   get the mean of the row's last 16 data voxels on that side, background subtracted, up to the reach:
@@ -602,7 +729,13 @@ before. `'mean'`, before the iterations:
 - **Memory.** Such a batch needs up to 1.5 times the memory of a usual batch without the option; on a GPU
   on half spectra (OMW's default, DC4: 26 against 38 bytes per voxel) about that of a usual batch on full ones. The cluster jobs ask for
   the host memory that their largest batch needs: 1 GB and, per voxel of its FFTs, 40 bytes on the
-  CPU (120 for double data) or 16 beside a GPU. A batch that does not fit on the GPU is an error, as
+  CPU (120 for double data) or 16 beside a GPU. For a file in one piece MATLAB's request, 40 bytes per
+  voxel of the data, doesn't count the pads: where it is less, the job asks for 32 (OMW) or 38
+  (`'simplified'`) bytes per voxel of the FFTs (120 for double data; measured 24-32 and 32-37 for data of
+  50 million voxels or more), and `decon_file` compares that with `cpu_max_mem`: a file that fits without the
+  option can then be a large one, with other values where its batches meet, without a DSR result, and with
+  `large_method` 'inplace' only from a zarr file. A warning says so. A tile of
+  80 x 512 x 1800 voxels took 34 bytes per voxel of the data with OMW and 45 with `'simplified'`. A batch that does not fit on the GPU is an error, as
   without the option: use a smaller `batch_size`, or `gpu_spectra='half'` where the call runs on full spectra.
 - **The result does not depend on the machine.** The batches, and what is filled, follow from the data and
   the call: neither the memory nor the GPU, nor whether the CPU or a GPU deconvolves, changes them.
@@ -612,10 +745,10 @@ make the GPU's part somewhat longer and leave less room for GPU reads beside it,
 take longer than without the option; on half spectra (OMW's default) it was faster than full spectra
 without the option there.
 
-Not for 'original' and 'cudagen', nor with a background per voxel (`petakit5d:decon:edgeFill`).
-Only x: empty voxels along y and z have the same effect and are not filled.
+Neither fill is for 'original' and 'cudagen', nor for a background per voxel
+(`petakit5d:decon:edgeFill`). `'mean'` is for x only: the effect of empty voxels along y and z stays.
 
-**Checked** (OMW, 2 iterations, uint16; four stitched light-sheet volumes of two channels each, two
+**Checked**, `'mean'` (OMW, 2 iterations, uint16; four stitched light-sheet volumes of two channels each, two
 of them not used to choose the rule):
 
 - **Without the option** the results are those of the build before it bit for bit: every method,
@@ -788,8 +921,8 @@ background, the steps and pixel size, the erosion and masks, the output class, s
 damping, the flips, OMW's parameters, the large-file mode), per dataset and channel, before the
 file is overwritten; not paths of logs, cluster settings or a method's unused parameters. So it
 sees the last call only. The port's own options are recorded there too where they are not MATLAB's way (`fftPadding`
-'mirror', OMW's default; `edgeFill` 'mean'; `gpuSpectra` 'half', of GPU calls and compared between them), after
-MATLAB's fields; a call that runs MATLAB's way writes MATLAB's file byte for byte, and
+'mirror', OMW's default; `edgeFill` 'mean' or 'lines'; `gpuSpectra` 'half', of GPU calls and compared
+between them), after MATLAB's fields; a call that runs MATLAB's way writes MATLAB's file byte for byte, and
 `parameters.mat` always is MATLAB's. MATLAB's code only writes the file (its tests read single fields). A record without them ran MATLAB's way or
 was made by 1.0.0rc3 or earlier, which didn't record them: the warning then says "'none' or not
 recorded". So an OMW dataset that 1.0.0rc3 padded and this version resumes warns once about

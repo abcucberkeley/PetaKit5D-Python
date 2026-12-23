@@ -129,6 +129,19 @@ struct ErosionPlan {
 };
 void mask_edge_erosion(const uint8_t* a, uint8_t* b, idx_t nz, idx_t ny, idx_t nx, const ErosionPlan& p, int nt);
 
+// --- the line fill of petakit5d.decon.edges (lines.cpp) -----------------------------------------------
+
+struct LineGeom {
+    idx_t o[3], n[3], d[3];  // (z, y, x): the data's first voxel in the padded array, their size, the array's
+    int reach[3];            // voxels filled beside a voxel with a value, per axis (0: no lines along it)
+    bool ring[3];            // the axis is closed
+};
+// fills the voxels of the padded array a that are 0 (real: only those outside the data) from the data raw;
+// off: the z lines' x offsets at the planes -(reach[0] + 3) .. d[0] + reach[0] + 2. The number of voxels
+// filled inside the data
+template <typename T>
+idx_t fill_lines(T* a, const T* raw, const LineGeom& g, const std::vector<int>& off, double bg, bool real, int nt);
+
 // --- omw_backprojector_mex (omw.cpp) -----------------------------------------------------------------
 
 // 'window' on a grid of psz = {n1, n2, n3} (MATLAB's [ny, nx, nz]) with edge directions E (nE x 3, columns

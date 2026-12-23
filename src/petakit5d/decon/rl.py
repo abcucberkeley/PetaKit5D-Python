@@ -52,7 +52,12 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from petakit5d.core.forks import renew_in_child
-from petakit5d.decon.edges import EDGE_FILL_PARAM, EDGE_REACH_PARAM, EDGE_ZEROS_PARAM
+from petakit5d.decon.edges import (
+    EDGE_ENDS_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
+)
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.params import Param, register
 
@@ -719,10 +724,12 @@ def _internal_zeros(k, n: int) -> np.ndarray:
     return np.zeros(n, np.float32).reshape(k.internal_shape, order="F" if k.matlab_layout else "C")
 
 
-def say_padded(shape: Sequence[int], fshape: Sequence[int], edges: bool = False) -> None:
-    """the job log's record of a padded decon (the mode is not in parameters.json); ``edges``:
-    x padded at both ends by edge_fill"""
-    why = "x by edge_fill 'mean'" if edges else "fft_padding 'mirror'"
+def say_padded(shape: Sequence[int], fshape: Sequence[int], reach: Any = None) -> None:
+    """the job log's record of a padded decon (the mode is not in parameters.json); ``reach``:
+    edge_fill's (``decon.edges.reach_of``), which pads both ends"""
+    from petakit5d.decon.edges import words
+
+    why = "fft_padding 'mirror'" if reach is None else words(reach)
     print(
         f"FFT domain padded ({why}): {tuple(shape)} -> {tuple(fshape)} (z, y, x)",
         flush=True,
@@ -742,20 +749,20 @@ def fft_domain(
     numit: Any,
     threads: int | None = None,
     psfs: Sequence[Any] = (),
-    reach: int | None = None,
+    reach: Any = None,
 ):
     """(pads, FFT shape, crop) of ``fft_padding`` ('mirror' or 'none'; ``decon.padding``): pads
     None (and crop the identity) where nothing is padded, also without iterations or with a NUMIT
     that MATLAB's loop refuses, and for a PSF larger than the data along an axis (the error comes
-    later, where it comes without padding: MATLAB's). ``reach``: x padded at both ends by
-    ``edge_fill`` (``decon.edges.x_pads``; None: off)"""
+    later, where it comes without padding: MATLAB's). ``reach``: both ends padded by
+    ``edge_fill`` (``decon.edges.fill_pads``; None: off)"""
     from petakit5d.decon import padding as FP
 
     pads = FP.fft_pads(shape, fft_padding)
     if reach is not None:
-        from petakit5d.decon.edges import x_pads
+        from petakit5d.decon.edges import fill_pads
 
-        pads = x_pads(shape, pads, reach)
+        pads = fill_pads(shape, pads, reach)
     if pads is not None:
         try:
             if _iterations(numit) < 1:
@@ -799,29 +806,33 @@ def edge_reach_of(
     erosion: Any,
     data: Any,
     zeros: str | None,
+    ends: Any = None,
 ):
-    """``decon.edges.reach_of``, for a background that the fill can take: a scalar. None (off) too
-    for ``data`` without empty x edges, unless ``zeros`` says what the file has"""
+    """``decon.edges.reach_of``, for a background that the fill can take: a scalar. With 'mean' None
+    (off) too for ``data`` without empty x edges, unless ``zeros`` says what the file has"""
     from petakit5d.decon import edges as E
 
     E.check_edge_zeros(zeros)
-    reach = E.reach_of(edge_fill, edge_reach, psf, erosion)
+    reach = E.reach_of(edge_fill, edge_reach, psf, erosion, ends)
     if reach is None:
         return None
     if not scalar_bg:
-        raise E.EdgeFillError("edge_fill 'mean' takes a scalar background, not one per voxel")
-    return reach if zeros is not None or E.has_empty_edges(data) else None
+        raise E.EdgeFillError(
+            f"edge_fill {str(edge_fill).lower()!r} takes a scalar background, not one per voxel"
+        )
+    if isinstance(reach, E.Lines) or zeros is not None or E.has_empty_edges(data):
+        return reach
+    return None
 
 
-def _filled(data: np.ndarray, pads: Any, reach: int, bg: Any, threads: int, zeros: str | None):
-    """(the data padded, their empty x edges filled; whether any were) for ``edge_fill``: in the
+def _filled(data: np.ndarray, pads: Any, reach: Any, bg: Any, threads: int, zeros: str | None):
+    """(the data padded, their empty voxels filled; whether any were) for ``edge_fill``: in the
     data's class where it is uint16, single or double, else in single"""
-    from petakit5d.decon import edges as E
+    from petakit5d.decon.edges import padded_and_filled
 
-    rows = E.scan(data, threads, zeros)
     if data.dtype not in (np.uint16, np.float32, np.float64):
         data = _single_input(data, threads)
-    return E.pad_filled(data, pads, rows, reach, float(bg), threads), rows.fill
+    return padded_and_filled(data, pads, reach, float(bg), threads, zeros)
 
 
 def lucy(
@@ -844,8 +855,9 @@ def lucy(
     overlap_fcn: Callable[[], Any] | None = None,
     fft_padding: str | None = None,
     edge_fill: str | None = None,
-    edge_reach: int | None = None,
+    edge_reach: Any = None,
     edge_zeros: str | None = None,
+    edge_ends: Any = None,
     threads: int | None = None,
     backend: str | None = None,
     layout: str | None = None,
@@ -880,6 +892,7 @@ def lucy(
         edge_erosion,
         data if tile is None else tile,
         edge_zeros,
+        edge_ends,
     )
     if reach is None:
         call["edge_fill"] = "none"
@@ -894,7 +907,7 @@ def lucy(
         use, _ = use_rfft_kernels(use_mex, *rule)
         otfs, _ = _otfs("simplified", (p,), fshape, use, False, be, layout, t)
     if pads is not None:
-        say_padded(data.shape, fshape, reach is not None)
+        say_padded(data.shape, fshape, reach)
     if tile is not None:
         # (the GPU path wasn't taken after all)
         data = _data(tile.to_host())
@@ -1047,8 +1060,9 @@ def lucy_omw(
     overlap_fcn: Callable[[], Any] | None = None,
     fft_padding: str | None = None,
     edge_fill: str | None = None,
-    edge_reach: int | None = None,
+    edge_reach: Any = None,
     edge_zeros: str | None = None,
+    edge_ends: Any = None,
     threads: int | None = None,
     backend: str | None = None,
     layout: str | None = None,
@@ -1082,6 +1096,7 @@ def lucy_omw(
         edge_erosion,
         data if tile is None else tile,
         edge_zeros,
+        edge_ends,
     )
     if reach is None:
         call["edge_fill"] = "none"
@@ -1096,7 +1111,7 @@ def lucy_omw(
         use, _ = use_rfft_kernels(use_mex, *rule)
         otfs, _ = _otfs("omw", (pf, pb), fshape, use, False, be, layout, t)
     if pads is not None:
-        say_padded(data.shape, fshape, reach is not None)
+        say_padded(data.shape, fshape, reach)
     if tile is not None:
         # (the GPU path wasn't taken after all)
         data = _data(tile.to_host())
@@ -1289,6 +1304,7 @@ def _background_out(v: Any) -> Any:
     EDGE_FILL_PARAM,
     EDGE_REACH_PARAM,
     EDGE_ZEROS_PARAM,
+    EDGE_ENDS_PARAM,
     task="R03",
     matlab_out=_matlab_out_rl,
 )
@@ -1314,6 +1330,7 @@ def decon_lucy(
     edge_fill=None,
     edge_reach=None,
     edge_zeros=None,
+    edge_ends=None,
 ) -> RLResult:
     """Richardson-Lucy deconvolution with acceleration (decon_lucy_function): the result, err_mat,
     the number of iterations run and the output of ``overlap_fcn`` (see the module)."""
@@ -1338,6 +1355,7 @@ def decon_lucy(
         edge_fill=edge_fill,
         edge_reach=edge_reach,
         edge_zeros=edge_zeros,
+        edge_ends=edge_ends,
     )
 
 
@@ -1389,6 +1407,7 @@ def decon_lucy(
     EDGE_FILL_PARAM,
     EDGE_REACH_PARAM,
     EDGE_ZEROS_PARAM,
+    EDGE_ENDS_PARAM,
     task="R03",
     matlab_out=_matlab_out_omw,
 )
@@ -1415,6 +1434,7 @@ def decon_lucy_omw(
     edge_fill=None,
     edge_reach=None,
     edge_zeros=None,
+    edge_ends=None,
 ) -> OMWResult:
     """Richardson-Lucy deconvolution with the OMW back projector (decon_lucy_omw_function): the
     result, err_mat and the output of ``overlap_fcn`` (see the module)."""
@@ -1440,4 +1460,5 @@ def decon_lucy_omw(
         edge_fill=edge_fill,
         edge_reach=edge_reach,
         edge_zeros=edge_zeros,
+        edge_ends=edge_ends,
     )

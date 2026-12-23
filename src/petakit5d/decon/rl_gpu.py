@@ -890,7 +890,7 @@ def _padded_need_note(
     work: int | None,
     mask: bool,
     need: MemoryNeed,
-    reach: int | None = None,
+    reach: Any = None,
 ) -> None:
     """add to a padded call's out-of-memory error its need in all and the data's own (in GiB, as
     the check: arithmetic only, no GPU call, no plan made): the data's own with its FFT plan's real
@@ -913,9 +913,11 @@ def _padded_need_note(
             "between none and one spectrum, is not known here)"
         )
     if reach is not None:
+        from petakit5d.decon.edges import words
+
         err.args = (
             f"{err} In all (the figure above is what is not on the GPU already), the FFT domain "
-            f"padded to {g.zyx} (z, y, x; x by edge_fill 'mean') needs "
+            f"padded to {g.zyx} (z, y, x; {words(reach)}) needs "
             f"{need.total / 2**30:.3g} GiB; the data's own size {g0.zyx} {own}. A smaller "
             "batch_size needs less, and so does edge_fill='none' (parity row DC5).",
             *err.args[1:],
@@ -1491,6 +1493,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
         kw["edge_erosion"],
         data,
         zeros,
+        kw.get("edge_ends"),
     )
     pads, fshape, _ = rl.fft_domain(
         g0.shape, rl.fft_padding_of(kw.get("fft_padding"), method), numit, psfs=ps, reach=reach
@@ -1499,7 +1502,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     if pads is None:
         reach = None
     else:
-        rl.say_padded(g0.shape, fshape, reach is not None)
+        rl.say_padded(g0.shape, fshape, reach)
     keep = bool(kw.get("keep_plans", True))
     native = use and layout == "native"
     offset, erosion = _scalar(kw["decon_offset"]), _scalar(kw["edge_erosion"])
@@ -1507,15 +1510,14 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     filled = False
 
     def padded(raw):
-        """the data on the GPU padded, with edge_fill their empty x edges filled"""
+        """the data on the GPU padded, with edge_fill their empty voxels filled"""
         nonlocal filled
         if reach is None:
             return _pad_layout(raw, pads, False)
-        from petakit5d.decon import edges as E
+        from petakit5d.decon.edges import padded_and_filled
 
-        rows = E.scan(raw, zeros=zeros)
-        filled = rows.fill
-        return E.pad_filled(raw, pads, rows, reach, float(bg))
+        out, filled = padded_and_filled(raw, pads, reach, float(bg), zeros=zeros)
+        return out
 
     # the memory check before anything is allocated (with the cached plan's own work area). The
     # order of the allocations is the one with the lowest device peak (measured, R04 report): the
@@ -1722,8 +1724,9 @@ def decon_lucy(
     overlap_fcn: Callable[[], Any] | None = None,
     fft_padding: str | None = None,
     edge_fill: str | None = None,
-    edge_reach: int | None = None,
+    edge_reach: Any = None,
     edge_zeros: str | None = None,
+    edge_ends: Any = None,
     layout: str = "matlab",
     keep_plans: bool = True,
 ):
@@ -1756,8 +1759,9 @@ def decon_lucy_omw(
     overlap_fcn: Callable[[], Any] | None = None,
     fft_padding: str | None = None,
     edge_fill: str | None = None,
-    edge_reach: int | None = None,
+    edge_reach: Any = None,
     edge_zeros: str | None = None,
+    edge_ends: Any = None,
     layout: str = "matlab",
     keep_plans: bool = True,
 ):

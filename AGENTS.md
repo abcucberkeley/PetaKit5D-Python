@@ -76,7 +76,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
   block batch near the GPU's limit can fail; results differ near the
   ends (more with many iterations) (parity row DC2).
 - OMW on a GPU runs on half spectra by default (`gpu_spectra='half'`, Python-only): faster FFTs, other last
-  bits (DC4). Off by default: `edge_fill='mean'`, for stitched data with empty voxels at the x edges (DC5):
+  bits (DC4). Off by default: `edge_fill='lines'` (`'mean'`: x only), for empty voxels beside the data (DC5):
   `docs/guide/index.md`, "Results". Tests that compare OMW with MATLAB name MATLAB's `fft_padding` and `gpu_spectra`.
 - Worked examples with real imaging parameters: the demo scripts `examples/phase1/*.py`; their data downloads,
   and how to deconvolve deskewed and rotated data: `docs/guide/examples.md`, "The datasets".

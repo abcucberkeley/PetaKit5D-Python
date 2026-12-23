@@ -225,6 +225,7 @@ def stitch(d, **kw):
 SCENES = {
     "decon-batch_size": (decon, {"batch_size": (64, 64, 96)}),
     "decon-edge_fill": (decon, {"edge_fill": "mean"}),
+    "decon-edge_fill_lines": (decon, {"edge_fill": "lines"}),
     "decon-decon_iter": (decon, {"decon_iter": 5}),
     "deskew-batch_size": (deskew, {"batch_size": (1024, 48, 1024)}),
     "deskew-reverse": (deskew, {"reverse": False}),

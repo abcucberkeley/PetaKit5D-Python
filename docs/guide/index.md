@@ -133,14 +133,25 @@ method is 'omw') `decon_iter=15`, `fft_padding='none'` and
 `gpu_spectra='full'` (parity row DC3,
 [parity/decon.md](../parity/decon.md)).
 
-**On a GPU, OMW runs on half spectra by default**, and the empty voxels at the data's x edges can be
+**On a GPU, OMW runs on half spectra by default**, and empty voxels beside the data can be
 filled (Python-only options of `decon_dataset`, `decon_file`, the large-file functions and
 `rl_decon_file`):
 
-- `edge_fill='mean'` (off by default; `'edgeFill'`; also `decon_lucy`, `decon_lucy_omw`; methods 'omw' and
-  'simplified'): for stitched volumes with empty voxels (0) beside their data in x. The decon takes
-  them for darkness, and the first tens of voxels inside the data come out too bright (up to about
-  three times in a volume looked at), then too dark. With the option the empty voxels are filled
+- `edge_fill='lines'` or `'mean'` (`'edgeFill'`; also `decon_lucy`, `decon_lucy_omw`; methods 'omw'
+  and 'simplified'): for volumes with empty voxels (0) beside their data, like stitched ones. The decon
+  takes them for darkness, and the first tens of voxels inside the data come out too bright (up to
+  about three times in a volume looked at), then too dark.
+  `'lines'` fills them at all edges and in gaps between tiles, up to the PSF's reach, from the data at
+  both ends of the lines through them (along the PSF's slant, then y, then x), and pads the volume's
+  ends, which have the same error. It does so for data without empty voxels too, which costs larger
+  FFTs. The first 3 voxels at an edge stay uncertain. The x batches, the memory and the warning about
+  real zeros are those of `'mean'`, described next. In a call that subtracts no background
+  (`background=0`) `'lines'` takes all zeros for real ones and only pads, with a warning: give the
+  data's own offset if they have one (100 for camera data, 1 after a flat-field correction with
+  `const_offset` 1). With a background above 0 a solid band of real zeros is taken for empty, along
+  every axis: leave it off for an object with exact zeros around it. The pads take the data at the
+  volume's ends to go on: for an object that ends there leave it off too, or 20 empty voxels around it.
+  `'mean'` repairs the x edges only: the empty voxels beside a row's data are filled
   with the row's mean near its edge before the iterations, x is padded, and the filled voxels
   are 0 in the result. The large-file functions take x as one batch where that has at most 1.5 times
   the voxels of a usual batch; it then needs up to 1.5 times the memory of the decon without the

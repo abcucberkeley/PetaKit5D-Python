@@ -297,11 +297,12 @@ def filled_batches(
     *,
     method: str,
     fft_padding: str | None = None,
+    edge_fill: str = "mean",
 ) -> tuple[np.ndarray, np.ndarray]:
     """The batches of a file with ``edge_fill`` on (parity row DC5), as ``in_place_batches`` gives
     them, or ``in_memory_batches`` (``block_size`` None): of ``batch_size``, or with all of x where
     that is not much larger (``edges.one_x_batch``)."""
-    from petakit5d.decon.edges import one_x_batch
+    from petakit5d.decon.edges import border_reach, one_x_batch
 
     def cut(size):
         if block_size is None:
@@ -310,7 +311,8 @@ def filled_batches(
 
     z, y, _ = _size3(batch_size, "batch_size")
     boxes = cut(batch_size)
-    if one_x_batch(boxes[0], im_size, method=method, reach=border[2], fft_padding=fft_padding):
+    reach = border_reach(edge_fill, border)
+    if one_x_batch(boxes[0], im_size, method=method, reach=reach, fft_padding=fft_padding):
         boxes = cut((z, y, im_size[2]))
     return boxes
 
@@ -752,7 +754,7 @@ def decon_large_in_memory(
     fill, zeros = edges.resolve(edge_fill), None
     if fill != "none":
         # (decided once for all batches, from the whole file)
-        zeros = edges.file_zeros(im, t).zeros
+        zeros = edges.file_zeros(im, t, fill, bg).zeros
         if zeros == "none":
             fill, zeros = "none", None
         else:
@@ -763,8 +765,9 @@ def decon_large_in_memory(
                 border,
                 method=str(rl_method).lower(),
                 fft_padding=fft_padding,
+                edge_fill=fill,
             )
-            edges.say_batches(in_boxes)
+            edges.say_batches(in_boxes, fill)
 
     print("Deconvolving chunks...", flush=True)
     masks = _use_masks(mask_fullpaths)
@@ -792,7 +795,7 @@ def decon_large_in_memory(
         "fft_padding": fft_padding,
         "gpu_spectra": gpu_spectra,
         "edge_fill": fill,
-        "edge_reach": border[2],
+        "edge_reach": edges.border_reach(fill, border),
         "edge_zeros": zeros,
     }
     if not matlab_quirks:
@@ -814,6 +817,8 @@ def decon_large_in_memory(
             continue
         shape = tuple(ib[q + 3] - ib[q] for q in range(3))
         in_batch = crop_3d(im, ib, out=buf.view(shape, im.dtype), num_threads=t)
+        if fill == "lines":
+            kw["edge_ends"] = edges.batch_ends(ib, im_size)
         out = _rl_batch(
             in_batch, decon_fn, psf_fn, xy_pixel_size, dz, dz_psf, _local_box(ob, ib), kw
         )
@@ -1175,17 +1180,20 @@ def decon_large_in_place(
         in_boxes, out_boxes = in_place_batches(im_size, batch_size, block, border)
         zeros = block_mem = None
         if fill != "none":
-            # (what the zeros at the x edges are, decided once for the file)
-            zeros = edges.file_zeros(frame, t).zeros
+            # (what the zeros are, decided once for the file)
+            zeros = edges.file_zeros(frame, t, fill, bg).zeros
             if zeros == "none":
                 fill = "none"
             else:
                 rule = {"method": str(rl_method).lower(), "fft_padding": fft_padding}
-                in_boxes, out_boxes = filled_batches(im_size, batch_size, block, border, **rule)
-                edges.say_batches(in_boxes)
+                in_boxes, out_boxes = filled_batches(
+                    im_size, batch_size, block, border, edge_fill=fill, **rule
+                )
+                edges.say_batches(in_boxes, fill)
+                reach = edges.border_reach(fill, border)
                 # (what the blocks' jobs ask for: a filled batch can be larger than a usual one)
                 block_mem = edges.batch_memory(
-                    in_boxes, dtype=get_zarr_info(frame).dtype, reach=border[2], gpu=gpu_job, **rule
+                    in_boxes, dtype=get_zarr_info(frame).dtype, reach=reach, gpu=gpu_job, **rule
                 )
         file_shapes = batch_shapes(in_boxes)
 
@@ -1273,7 +1281,7 @@ def decon_large_in_place(
                     **({"gpu_spectra": spectra} if gpu_job else {}),
                     # (in the record only where it is on; DC5)
                     **(
-                        {"edge_fill": fill, "edge_reach": border[2], "edge_zeros": zeros}
+                        {"edge_fill": fill, "edge_reach": reach, "edge_zeros": zeros}
                         if fill != "none"
                         else {}
                     ),

@@ -736,6 +736,22 @@ def _():
     return out
 
 
+@case("decon.fill_lines")
+def _():
+    from petakit5d.kernels import decon as DK
+
+    out = []
+    for k, t in enumerate((np.uint16, np.float32, np.float64)):
+        a = (100 + 900 * gen(f"fl{k}").uniform((9, 40, 50))).astype(t)
+        a[:, :, :7] = a[:, 17:23] = a[:2, :, 30:] = a[4:6, 5:9, 20:40] = 0
+        for real in (False, True):
+            b = np.zeros((12, 45, 60), t)
+            b[1:10, 2:42, 5:55] = a
+            args = ((1, 2, 5), (5, 6, 8), (True, False, True), 1.6, 100.0, real)
+            out += [np.int64(DK.fill_lines(b, a, *args, threads=3)), b]
+    return out
+
+
 @case("decon.back_projector_parts")
 def _():
     from petakit5d.kernels import decon as DK

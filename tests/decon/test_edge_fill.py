@@ -660,7 +660,7 @@ def test_the_block_tasks_records(monkeypatch, tmp_path):
     assert all((r["edge_fill"], r["edge_reach"], r["edge_zeros"]) == want for r in got["mean"])
 
 
-@pytest.mark.parametrize("mode", [None, "none", "mean"])
+@pytest.mark.parametrize("mode", [None, "none", "mean", "lines"])
 def test_the_datasets_function_strings_carry_it(tmp_path, monkeypatch, mode):
     from petakit5d.decon import dataset as D
 

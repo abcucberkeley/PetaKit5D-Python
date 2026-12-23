@@ -10,8 +10,8 @@ in Slurm jobs.
   and the iterations, which hold what ran: 'omw' for a method left out and the method's default
   for iterations left out or empty, where MATLAB's hold 'simplified' and 15 or []; parity row DC3).
   parameters.json also holds what the port's options do where it isn't MATLAB's way
-  (``fftPadding`` 'mirror', ``gpuSpectra`` 'half', ``edgeFill`` 'mean'), after MATLAB's fields
-  (DC6).
+  (``fftPadding`` 'mirror', ``gpuSpectra`` 'half', ``edgeFill`` 'mean' or 'lines'), after MATLAB's
+  fields (DC6).
 - **PSFs**: with ``psf_gen``, each PSF is cleaned and resampled to ``dz`` (psf_gen_new 'masked',
   1.5) and, for methods other than OMW in any case, cropped to its support
   (``crop_psf_support``), then written to ``<result folder>/psfgen/<psf>_<RLMethod>.tif`` of each
@@ -1601,6 +1601,8 @@ class _Loop:
         elif batch_mem is not None:
             # (the volume, its result and its mask beside the batch)
             mem = max(mem, batch_mem + float(np.prod(size, dtype=np.float64)) * 13 / 2**30)
+        else:
+            mem = max(mem, self._filled_file_memory(s, frame, size))
         fd = s["fd_inds"][f]
         out_path = s["decon_paths"][fd]
         if f in self.mask_only:
@@ -1712,14 +1714,34 @@ class _Loop:
         from petakit5d.decon.large import border_size, filled_batches
         from petakit5d.io import get_image_dtype
 
-        if not (self.cluster and s["large_file"]) or edges.resolve(s["edge_fill"]) == "none":
+        fill = edges.resolve(s["edge_fill"])
+        if not (self.cluster and s["large_file"]) or fill == "none":
             return None
         border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
         rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
         block = s["block_size"] if s["in_place"] else None
-        boxes, _ = filled_batches(size, s["batch_size"], block, border, **rule)
-        dtype = get_image_dtype(frame)
-        return edges.batch_memory(boxes, dtype=dtype, reach=border[2], gpu=s["gpu_job"], **rule)
+        boxes, _ = filled_batches(size, s["batch_size"], block, border, edge_fill=fill, **rule)
+        dtype, reach = get_image_dtype(frame), edges.border_reach(fill, border)
+        return edges.batch_memory(boxes, dtype=dtype, reach=reach, gpu=s["gpu_job"], **rule)
+
+    def _filled_file_memory(self, s, frame, size) -> float:
+        """GB a file in one piece needs with ``edge_fill``, whose pads the usual request doesn't
+        count (parity row DC5; also of a GPU job, which runs a file too large for the GPU on the
+        CPU); 0 without it, or not on the cluster"""
+        from petakit5d.decon import edges
+        from petakit5d.decon.large import border_size
+        from petakit5d.io import get_image_dtype
+
+        fill = edges.resolve(s["edge_fill"])
+        if not self.cluster or s["large_file"] or fill == "none" or len(size) != 3:
+            return 0.0
+        try:
+            border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
+        except Exception:  # noqa: BLE001 (a PSF that can't be used: the file's job says why)
+            return 0.0
+        rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
+        dtype, reach = get_image_dtype(frame), edges.border_reach(fill, border)
+        return edges.one_piece_memory(size, dtype=dtype, reach=reach, **rule)
 
     def _psf_shape(self, s, frame) -> tuple[int, ...]:
         """the size of the PSF a large file's border comes from"""

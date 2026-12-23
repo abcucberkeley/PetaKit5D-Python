@@ -1473,6 +1473,7 @@ def test_a_dataset_resumed_with_another_method_warns_once(tmp_path):
         # the port's own options (recorded where they aren't MATLAB's way)
         ({"edge_fill": "mean"}, {}, ["edgeFill 'mean' (now 'none')"]),
         ({"edge_fill": "mean"}, {"edge_fill": "MEAN"}, []),
+        ({"edge_fill": "mean"}, {"edge_fill": "Lines"}, ["edgeFill 'mean' (now 'lines')"]),
         ({}, {"edge_fill": "none", "fft_padding": "mirror", "gpu_spectra": "full"}, []),
         ({}, {"edge_fill": "mean"}, ["edgeFill 'none' or not recorded (now 'mean')"]),
         ({"fft_padding": "none"}, {}, ["fftPadding 'none' or not recorded (now 'mirror')"]),

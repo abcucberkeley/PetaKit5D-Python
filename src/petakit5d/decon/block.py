@@ -140,7 +140,7 @@ def _no_fit(
         + "a smaller batch_size or a GPU with more memory, or "
         + (
             # (fft_padding='none' leaves x padded then)
-            "edge_fill='none' (it pads x, and can take it as one batch, DC5)"
+            "edge_fill='none' (it pads the batch, and can take x as one batch, DC5)"
             if fill
             else "fft_padding='none' (MATLAB's FFT domain; the padded one can need more memory, "
             "parity row DC2)"
@@ -455,7 +455,7 @@ def decon_zarr_block(
     fft_padding: str | None = None,
     gpu_spectra: str | None = None,
     edge_fill: str | None = None,
-    edge_reach: int | None = None,
+    edge_reach: int | Sequence[int] | None = None,
     edge_zeros: str | None = None,
 ) -> list[bool] | None:
     """``RLdecon_for_zarr_block``: deconvolve the batches of a large zarr file into the result
@@ -475,7 +475,7 @@ def decon_zarr_block(
         masks_empty,
     )
     from petakit5d.gpu.io import is_result, is_tile
-    from petakit5d.io import ReadBuffer, get_image_dtype, read_zarr, write_zarr
+    from petakit5d.io import ReadBuffer, get_image_dtype, get_image_size, read_zarr, write_zarr
     from petakit5d.jobs import writers
     from petakit5d.jobs.files import exist
     from petakit5d.tools.mip import block_mips, save_block_mips
@@ -563,6 +563,8 @@ def decon_zarr_block(
         "edge_reach": edge_reach,
         "edge_zeros": edge_zeros,
     }
+    # (with 'lines' a batch is padded where it holds an end of the volume)
+    size = get_image_size(zarr_fullpath) if edges.resolve(edge_fill) == "lines" else None
     if not matlab_quirks:
         # (the shapes of the file's batches, the controller's or these; DC1)
         kw["file_shapes"] = (
@@ -660,6 +662,8 @@ def decon_zarr_block(
                 if reader is not None and i + 1 < n_b:
                     ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
                 ib = [int(v) for v in in_boxes[i]]
+                if size is not None:
+                    kw["edge_ends"] = edges.batch_ends(ib, size)
                 # (whether this batch's decon runs beside the GPU I/O)
                 io_on = gpu.reads or (gpu.writes and gpu._writes_on())
                 args = (decon_fullpath, psf_fullpath, xy_pixel_size, dz, dz_psf, _local_box(ob, ib))
