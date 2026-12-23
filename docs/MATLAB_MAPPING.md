@@ -1845,7 +1845,7 @@ Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Save the iterations' estimates. |
 | `saveStep` | `save_step` | par |  | `5` | `5` | `@isnumeric` | Save an estimate every save_step iterations (debug). |
 | `psfGen` | `psf_gen` | par |  | `true` | `True` | `@islogical` | Generate clean PSFs (psfgen/). |
-| `GPUJob` | `gpu_job` | par |  | `false` | `False` | `@islogical` | Deconvolve on GPUs. |
+| `GPUJob` | `gpu_job` | par |  | `false` | `None` | `@islogical` | Deconvolve on GPUs (None: outside Slurm mode by itself, where it fits and is faster). (default differs from MATLAB: None: in Slurm mode false as MATLAB's; else the GPU where the files fit and it is faster (parity row DC11)) |
 | `deconRotate` | `decon_rotate` | par |  | `false` | `False` | `@islogical` | Deskew and rotate the results (DSR/). |
 | `batchSize` | `batch_size` | par | size_yxz | `[1024,1024,1024]` | `(1024, 1024, 1024)` | `@isvector` | Batch size (z, y, x) of large files. |
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isnumeric` | Chunk size (z, y, x) of zarr results. |

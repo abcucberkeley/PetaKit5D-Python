@@ -1011,21 +1011,26 @@ def _batches(boxes: Any, im_size: Sequence[int]) -> list[tuple[list[int], list[b
     return [(v[:3], [bool(e) for e in v[3:]]) for v in both]
 
 
-def _voxels(
+def fft_shape(
     shape: Sequence[int],
     method: str,
     fft_padding: str | None,
     reach: int | Sequence[int] | None,
     ends: Sequence[bool] = (True, True, True),
-) -> int:
-    """the voxels of a batch's FFTs; ``reach`` None: without the fill, else ``border_reach``'s"""
+) -> tuple[int, ...]:
+    """the size of a batch's FFTs; ``reach`` None: without the fill, else ``border_reach``'s"""
     from petakit5d.decon import padding as FP
 
     pads = FP.fft_pads(shape, FP.resolve(fft_padding, method))
     if reach is not None:
         lines = np.size(reach) == 3
         pads = fill_pads(shape, pads, Lines(tuple(reach), tuple(ends)) if lines else reach)
-    return math.prod(FP.padded_shape(shape, pads))
+    return tuple(int(v) for v in FP.padded_shape(shape, pads))
+
+
+def _voxels(*args: Any) -> int:
+    """the voxels of a batch's FFTs (``fft_shape``)"""
+    return math.prod(fft_shape(*args))
 
 
 def one_x_batch(

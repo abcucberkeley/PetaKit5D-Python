@@ -828,6 +828,7 @@ def test_a_mask_of_another_size_is_not_used(tmp_path):
         D.decon_dataset(
             [d.data], channel_patterns=d.channels, psf_fullpaths=d.psfs, xy_pixel_size=XY, dz=DZ,
             dz_psf=DZ, background=BG, edge_erosion=2, parse_cluster=False, decon_iter=2,
+            gpu_job=False,
         )  # fmt: skip
     assert os.path.isfile(d.out(d.fsns[1]))
 
@@ -1427,7 +1428,7 @@ def call_on_results(*ds: DS, made=True, **kw) -> list[str]:
             Path(d.out(f)).touch()
     args = {
         "channel_patterns": ds[0].channels, "psf_fullpaths": ds[0].psfs, "xy_pixel_size": XY,
-        "dz": DZ, "dz_psf": DZ, "parse_cluster": False,
+        "dz": DZ, "dz_psf": DZ, "parse_cluster": False, "gpu_job": False,
     }  # fmt: skip
     args.update(kw)
     with warnings.catch_warnings(record=True) as w:
@@ -1521,7 +1522,7 @@ def test_a_call_that_ends_without_its_psf_has_named_the_other_settings(tmp_path)
     with pytest.warns(UserWarning, match="deconIter 15"), pytest.raises(D.DeconDatasetError):
         D.decon_dataset(
             [d.data], channel_patterns=d.channels, psf_fullpaths=[str(tmp_path / "none.tif")],
-            xy_pixel_size=XY, dz=DZ, dz_psf=DZ, parse_cluster=False,
+            xy_pixel_size=XY, dz=DZ, dz_psf=DZ, parse_cluster=False, gpu_job=False,
         )  # fmt: skip
 
 
@@ -2627,7 +2628,7 @@ def test_the_job_log_names_come_from_the_last_dataset(tmp_path, fake_slurm, paus
         D.decon_dataset(
             [d.data, d2.data], channel_patterns=d.channels, psf_fullpaths=d.psfs,
             xy_pixel_size=XY, dz=DZ, dz_psf=DZ, background=BG, parse_cluster=True,
-            max_trial_num=1, job_log_dir=str(tmp_path / "none"),
+            max_trial_num=1, job_log_dir=str(tmp_path / "none"), gpu_job=False,
         )  # fmt: skip
     cmds = fake_slurm.calls("sbatch")
     assert len(cmds) == 2
@@ -2644,7 +2645,7 @@ def test_each_dataset_erodes_by_its_own_first_time_point(tmp_path):
         D.decon_dataset(
             data, channel_patterns=["CamA_ch0"], psf_fullpaths=[str(tmp_path / "psf/PSF_CamA.tif")],
             xy_pixel_size=XY, dz=DZ, dz_psf=DZ, background=BG, parse_cluster=False, decon_iter=2,
-            edge_erosion=2,
+            edge_erosion=2, gpu_job=False,
         )  # fmt: skip
     for p in data:
         mask = _read(p + f"matlab_decon/Masks/{fsn('A', 0)}_eroded.zarr") > 0
@@ -2824,7 +2825,7 @@ def test_cluster_mode_without_slurm_runs_here(tmp_path):
     with pytest.warns(UserWarning, match="slurm-based computing cluster is not exist"):
         D.decon_dataset(
             [d.data], channel_patterns=d.channels, psf_fullpaths=d.psfs, xy_pixel_size=XY, dz=DZ,
-            dz_psf=DZ, background=BG, decon_iter=1, parse_cluster=True,
+            dz_psf=DZ, background=BG, decon_iter=1, parse_cluster=True, gpu_job=False,
         )  # fmt: skip
     assert os.path.isfile(d.out(d.fsns[0]))
 

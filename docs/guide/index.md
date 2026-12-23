@@ -168,6 +168,13 @@ filled (Python-only options of `decon_dataset`, `decon_file`, the large-file fun
   band of real zeros is not. Files without empty voxels at their x edges, like single tiles, are
   deconvolved as without it
   (parity row DC5).
+- `gpu_job=None` (`decon_dataset`'s default; `[]` for `'GPUJob'`): with Slurm jobs the CPU, as MATLAB's
+  default; without them the call takes a GPU by itself if its largest file or batch fits in the GPU's
+  free memory, the GPU passes a short check, no other process keeps it busy, and the call is large
+  enough for the GPU's start to pay (parity row DC11). One printed line says what was taken and why;
+  `gpu_job=True` or `False` decides instead. The GPU's voxels can differ from the CPU's by 1 count, so a
+  dataset with results goes on where they were made (a warning says where it can't). Give `gpu_job` where
+  a run must repeat bit for bit: the choice depends on the machine and on who else uses its GPU.
 - `gpu_spectra='half'` (OMW's default, off for 'simplified'; `'gpuSpectra'`): the GPU decon's FFTs on half spectra, with half the FFT
   work and about two thirds of the GPU memory; the results' last bits differ from those with
   `'full'`, which gives MATLAB's bits (2 to 34 uint16 voxels in a million by 1 count with 2 iterations, more in

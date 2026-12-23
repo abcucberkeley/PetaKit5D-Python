@@ -96,7 +96,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 - Optional, for deconvolution, SIM reconstruction and large-file deskew/rotation. Needs an NVIDIA GPU
   (Volta or newer), a driver for CUDA 12 and the `gpu` extra; no CUDA toolkit; tested on Linux only (`docs/decisions/0003-gpu.md`).
 - Check it: `python -m petakit5d.gpu.selftest` (exit status 0: all checks passed; 1: one failed; 2: no GPU).
-- Deconvolution: `gpu_job=True` (default False; `pk5d doc decon_dataset`), also with `parse_cluster=False`.
+- Deconvolution: `gpu_job=True`, also with `parse_cluster=False`; by default `decon_dataset` chooses there.
   Without a usable GPU it raises `NoUsableGPUError`; only a file too large for the GPU runs on the CPU. SIM:
   `use_gpu=True` (the default) runs on the CPU, with no warning, when no GPU is usable.
 - Large-file deskew/rotation: `gpu_job=True` (default False), uint16, linear; otherwise, or with no usable

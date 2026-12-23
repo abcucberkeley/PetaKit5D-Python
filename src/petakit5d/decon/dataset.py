@@ -829,7 +829,14 @@ def _direct_resources(size, kw, block_mem, gpu: dict[str, Any]) -> tuple[float, 
     Param("debug", "@islogical", "Save the iterations' estimates."),
     Param("saveStep", "@isnumeric", "Save an estimate every save_step iterations (debug)."),
     Param("psfGen", "@islogical", "Generate clean PSFs (psfgen/)."),
-    Param("GPUJob", "@islogical", "Deconvolve on GPUs."),
+    Param(
+        "GPUJob",
+        "@islogical",
+        "Deconvolve on GPUs (None: outside Slurm mode by itself, where it fits and is faster).",
+        matlab_default="false",
+        differs="None: in Slurm mode false as MATLAB's; else the GPU where the files fit and it is "
+        "faster (parity row DC11)",
+    ),
     Param("deconRotate", "@islogical", "Deskew and rotate the results (DSR/)."),
     Param("batchSize", "@isvector", "Batch size (z, y, x) of large files.", convert="size_yxz"),
     Param("blockSize", "@isnumeric", "Chunk size (z, y, x) of zarr results.", convert="size_yxz"),
@@ -901,7 +908,7 @@ def decon_dataset(
     debug=False,
     save_step=5,
     psf_gen=True,
-    gpu_job=False,
+    gpu_job=None,
     decon_rotate=False,
     batch_size=(1024, 1024, 1024),
     block_size=(256, 256, 256),
@@ -942,12 +949,7 @@ def decon_dataset(
     from petakit5d.decon.padding import check_fft_padding
 
     fft_padding = check_fft_padding(fft_padding)
-    # (a default that isn't MATLAB's is named in the tasks' function strings, DC4)
-    gpu_spectra = (
-        spectra.named(gpu_spectra, rl_method)
-        if gpu_job
-        else spectra.check_gpu_spectra(gpu_spectra, rl_method)
-    )
+    gpu_spectra = spectra.check_gpu_spectra(gpu_spectra, rl_method)
     edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     from petakit5d.core.ids import get_uuid
     from petakit5d.io.tiff import group_writable
@@ -958,7 +960,8 @@ def decon_dataset(
     from petakit5d.pipeline.settings import warn_of_stage_step
 
     pr = {k: to_plain(v) for k, v in matlab_results(decon_dataset, values).items()}
-    own = _own_settings(str(rl_method), bool(gpu_job), fft_padding, gpu_spectra, edge_fill)
+    if np.size(gpu_job) == 0:
+        gpu_job = None
     if not uuid:
         uuid = get_uuid()
     paths = _as_list(data_paths)
@@ -1021,6 +1024,24 @@ def decon_dataset(
     parsed = parse_dataset_filenames(
         paths, channels, parse_setting_file, flip_zstack, True, decon_paths, False, 1, zarr_file
     )
+    by = {}  # (the device recorded for datasets that this call makes nothing of)
+    if gpu_job is None:
+        gpu_job, by, text = _auto_gpu(
+            paths, decon_paths, parsed, before, channels, psfs, method, iters, bgs,
+            cluster=parse_cluster, marker_minutes=float(unit_wait_time),
+            ext=".zarr" if save_zarr else ".tif",
+            erosion=float(_vector(edge_erosion)[0]), offset=decon_offset, debug=bool(debug),
+            fft_padding=fft_padding, gpu_spectra=gpu_spectra, edge_fill=edge_fill,
+            batches=(batch_size, block_size if large_method == "inplace" else None)
+            if large_file else None,
+            psf={"psf_gen": bool(psf_gen), "dz_psf": dz_psf, "dz": dz},
+        )  # fmt: skip
+        pr["GPUJob"] = gpu_job  # (what the files get: a call that goes on with them reads it)
+        if text:
+            _warn(text, "petakit5d:decon:resumedOnOtherDevice")
+    if gpu_job:
+        # (a default that isn't MATLAB's is named in the tasks' function strings, DC4)
+        gpu_spectra = spectra.named(gpu_spectra, rl_method)
     for d in range(nd):
         first = int(parsed.ftp_inds[d]) if parsed.fnames else -1
         if first >= 0:
@@ -1028,7 +1049,9 @@ def decon_dataset(
             ext = ".zarr" if save_zarr else ".tif"
             _remove_older_mask(there[d], before[d], pr, raw, decon_paths[d], ext)
             warn_of_stage_step(raw, dz, flip_zstack, parse_setting_file)
-        _save_parameters(decon_paths[d], pr, own)
+        gpu = by.get(d, bool(gpu_job))
+        own = _own_settings(str(rl_method), gpu, fft_padding, gpu_spectra, edge_fill)
+        _save_parameters(decon_paths[d], {**pr, "GPUJob": gpu} if d in by else pr, own)
 
     fnames = list(parsed.fnames)
     fd_inds = [int(v) for v in parsed.fd_inds]
@@ -1135,6 +1158,56 @@ def decon_dataset(
         "edge_fill": edge_fill,
     }
     loop.run(settings)
+
+
+def _auto_gpu(
+    paths, decon_paths, parsed, before, channels, psfs, method, iters, bgs, *, cluster,
+    marker_minutes, ext, erosion, offset, batches, psf, **options,
+) -> tuple[bool, dict[int, bool], str]:  # fmt: skip
+    """``gpu_job=None`` (parity row DC11, ``decon.auto_gpu``): False with Slurm jobs, else the
+    choice, with its line; the device recorded for the datasets without a file to make; and the
+    text of the warning that others go on on the other device"""
+    from petakit5d.decon import auto_gpu
+    from petakit5d.decon.large import border_psf, border_size
+    from petakit5d.io import get_image_dtype, get_image_size
+
+    names, of = list(parsed.fnames), [int(v) for v in parsed.fd_inds]
+    missing, begun = auto_gpu.files_to_make(paths, decon_paths, names, of, ext, marker_minutes)
+    files = [paths[of[i]] + names[i] for i in missing]
+    done = set(range(len(paths))) - {of[i] for i in missing}
+    said = {d: (before[d] or {}).get("GPUJob") for d in done}
+    by = {d: v for d, v in said.items() if isinstance(v, bool)}
+    try:
+        sizes = [] if cluster else [tuple(int(v) for v in get_image_size(f)[:3]) for f in files]
+
+        def need() -> int:
+            """of the largest file of each channel and class (a PSF of its own, or a spectrum)"""
+            largest: dict[Any, tuple[int, str, Any]] = {}
+            for f, size in zip(files, sizes, strict=True):
+                c = ([*_channel_hits(f, channels), True]).index(True)
+                n = int(np.prod(size, dtype=np.int64))
+                if n > largest.get((c, size[1:]), (0,))[0]:
+                    largest[c, size[1:]] = (n, f, size)
+            out = 0
+            for (c, _), (_, f, size) in largest.items():
+                border = (0, 0, 0)
+                if batches is not None or (options["edge_fill"] or "none") != "none":
+                    border = border_size(border_psf(psfs[c], None, **psf).shape, erosion)
+                out = max(out, auto_gpu.gpu_need(
+                    size, get_image_dtype(f), method=method.lower(), border=border,
+                    mask=erosion > 0 or bool(np.any(np.asarray(offset) != 0)), batches=batches,
+                    background=bgs[c] if c < len(bgs) else None, **options,
+                ))  # fmt: skip
+            return out
+
+        choice = auto_gpu.Choice(False, "") if cluster else auto_gpu.choose(
+            method=method, sizes=sizes, iterations=[float(iters[of[i]]) for i in missing],
+            need=need, kept=auto_gpu.kept_on(before, begun),
+        )  # fmt: skip
+    except Exception as e:  # noqa: BLE001 (a file or PSF that can't be read: its decon says why)
+        choice = auto_gpu.Choice(False, f"what the GPU needs isn't known ({type(e).__name__}: {e})")
+    auto_gpu.say(choice)
+    return choice.gpu, by, auto_gpu.mixed(before, begun, decon_paths, choice.gpu)
 
 
 def _size_matlab(v: Any) -> np.ndarray:

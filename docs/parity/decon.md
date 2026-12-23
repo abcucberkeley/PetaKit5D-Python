@@ -890,6 +890,65 @@ result), beyond the process's 1 GB:
 
 GPU blocks ask as before.
 
+## The GPU without being asked (DC11)
+
+`gpu_job` of `decon_dataset` is `None` by default (`[]` for `'GPUJob'` in the MATLAB-name layer).
+With Slurm jobs that is `False`, MATLAB's default. Without them the call decides once, for all its
+files, before the first one (`decon.auto_gpu`); a given value is taken as it is, and says nothing:
+
+1. Datasets that the call goes on with (they have results and missing files, or a file that another
+   process makes now) are finished where they were begun: parameters.json has `GPUJob`, always the
+   device asked for. On the GPU only if it can still be used and has the memory. Datasets with nothing
+   to make decide nothing and keep their `GPUJob`. Where results of the other device must be mixed in
+   (the GPU can't be used any more, Slurm jobs go on with a GPU's results, one call goes on with
+   datasets of both), a warning names the folders.
+2. Voxels x (iterations + 1) / CPUs below 4e7 (1e7 in a process that has started CUDA already): the
+   CPU, without a look at the GPU.
+3. The GPU must be one that this process may use (in a Slurm job one of the job's), and pass a
+   kernel and an FFT round trip.
+4. Other processes must not hold more than a quarter of its memory, or compute on it at 50 % load.
+   This is asked of the driver (NVML); a load only counts if it lasts a second, since it may be of
+   this process's last call. In a container the driver lists no other process: all memory in use but
+   this process's counts, as where it doesn't tell.
+5. The largest file, or with `large_file` the largest batch, must fit in the free memory with its
+   padding, edge fill and spectra (`rl_gpu.memory_need`, the decon's own check). Otherwise the CPU does the whole call.
+
+The bounds of step 2 are from calls with one zarr file in and out, in fresh processes (medians of 3
+rounds, seconds). "First" is what a script for one file sees, with the start of CUDA; "second" the next
+call of the same process:
+
+| GPU, CPUs | method, iterations | million voxels | voxels x (iterations + 1) / CPUs | first: CPU | GPU | second: CPU | GPU |
+|---|---|---|---|---|---|---|---|
+| Titan V, 5 | omw, 2 | 53 | 3.2e7 | 2.05 | 1.18 | 1.64 | 0.53 |
+| Titan V, 5 | omw, 2 | 212 | 1.3e8 | 5.79 | 1.68 | 5.34 | 0.91 |
+| Titan V, 5 | simplified, 10 | 58 | 1.3e8 | 6.75 | 1.25 | 6.36 | 0.62 |
+| RTX 6000 Ada, 8 | omw, 2 | 17 | 6.3e6 | 0.58 | 0.65 | 0.40 | 0.21 |
+| RTX 6000 Ada, 8 | omw, 2 | 53 | 2.0e7 | 0.96 | 0.93 | 0.84 | 0.33 |
+| RTX 6000 Ada, 8 | omw, 2 | 212 | 8.0e7 | 2.27 | 1.09 | 2.00 | 0.48 |
+| RTX 6000 Ada, 8 | omw, 2 | 1062 | 4.0e8 | 11.1 | 2.21 | 11.1 | 2.05 |
+| RTX 6000 Ada, 8 | simplified, 10 | 15 | 2.0e7 | 0.83 | 0.55 | 0.61 | 0.12 |
+| RTX 6000 Ada, 8 | simplified, 10 | 289 | 4.0e8 | 12.1 | 2.10 | 11.9 | 1.55 |
+| B200, 16 | omw, 2 | 32 | 6.0e6 | 0.74 | 1.56 | 0.42 | 0.39 |
+| B200, 16 | omw, 2 | 106 | 2.0e7 | 1.02 | 1.79 | 0.76 | 0.44 |
+| B200, 16 | omw, 2 | 435 | 8.2e7 | 2.87 | 2.01 | 2.31 | 0.61 |
+| B200, 16 | omw, 2 | 2123 | 4.0e8 | 11.9 | 3.41 | 11.9 | 1.64 |
+| B200, 16 | simplified, 10 | 30 | 2.0e7 | 1.01 | 1.39 | 0.83 | 0.08 |
+| B200, 16 | simplified, 10 | 115 | 7.9e7 | 2.46 | 1.66 | 2.27 | 0.27 |
+
+The start differs more between machines than the GPUs' speed: by these numbers a first call is even at
+less than 2e7 with the Titan V, at about 2e7 with the RTX 6000 Ada, and at 4e7 (simplified) to 5e7 (omw)
+with the B200, whose machine has eight GPUs. 4e7 costs a first call at most about 0.3 s against the CPU
+there, and leaves up to about 1 s unused on the Titan V. The very first call with a CuPy version also
+compiles kernels, once for a user and machine: 2.7 to 4.9 s for the smallest file of each GPU.
+
+More CPUs help less than the rule assumes: 212 million voxels (omw, 2) took 2.81, 2.02 and 1.75 s on 8, 16
+and 24 CPUs, and 58 million (simplified, 10) 3.21, 2.25 and 1.86 s. So with 24 CPUs it goes to the GPU a
+little late (320 million voxels for omw), and a Titan V is even with them there and ahead above. More than
+24 CPUs were not measured.
+
+A file that doesn't fit after all, because another process took memory during the call, goes to the
+CPU with a warning, as with `gpu_job=True`.
+
 ## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
 
 **What MATLAB does.** XR_decon_data_wrapper, XR_RLdeconFrame3D, RLdecon_large_in_memory,

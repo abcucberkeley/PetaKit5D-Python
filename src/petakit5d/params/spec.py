@@ -605,6 +605,12 @@ def _numel(x: Any) -> int:
     return n
 
 
+def _is_empty(value: Any) -> bool:
+    """whether a value is MATLAB's [] (also None and Python's empty list), not empty text"""
+    v = _v.to_python(normalize(value))
+    return v is None or (not isinstance(v, str | dict) and hasattr(v, "__len__") and len(v) == 0)
+
+
 def normalize(x: Any) -> Any:
     """Values as the snake_case functions receive them: model values to plain Python
     (``values.to_python``), lists to tuples (deeply), path objects (``os.PathLike``) to text;

@@ -381,6 +381,7 @@ def _dataset_kw(psf):
         "dz_psf": 0.3,
         "edge_erosion": 0,
         "parse_cluster": False,
+        "gpu_job": False,
     }
 
 
@@ -510,6 +511,7 @@ def _matlab_kw(psf):
         "dzPSF": 0.3,
         "EdgeErosion": 0,
         "parseCluster": False,
+        "GPUJob": False,
     }
 
 

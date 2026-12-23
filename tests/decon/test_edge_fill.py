@@ -688,7 +688,8 @@ def test_the_datasets_function_strings_carry_it(tmp_path, monkeypatch, mode):
     with warnings.catch_warnings():
         warnings.simplefilter("ignore")
         D.decon_dataset([os.path.dirname(fn) + "/"], channel_patterns=["tile"], psf_fullpaths=[psf],
-                        dz=H.DZ, dz_psf=H.DZ, parse_cluster=False, edge_fill=mode)  # fmt: skip
+                        dz=H.DZ, dz_psf=H.DZ, parse_cluster=False, edge_fill=mode,
+                        gpu_job=False)  # fmt: skip
     assert seen
     for s in seen:
         assert s.endswith(f",'edgeFill','{mode}')") == ("'edgeFill'" in s) == (mode is not None)
@@ -713,7 +714,7 @@ def test_a_dataset_resumed_with_the_other_setting(tmp_path):
                           rl_method="omw", decon_iter=2, edge_erosion=0, large_file=True,
                           large_method="inplace", zarr_file=True, save_zarr=True,
                           batch_size=(16, 24, 24), block_size=(16, 16, 16), parse_cluster=False,
-                          edge_fill=mode, **kw)  # fmt: skip
+                          edge_fill=mode, gpu_job=False, **kw)  # fmt: skip
         return [Path(d) / name / os.path.basename(f) for f in fns]
 
     def voxels(paths):

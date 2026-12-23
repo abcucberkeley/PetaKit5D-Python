@@ -572,6 +572,7 @@ def test_the_datasets_function_strings_carry_the_switch(spy, tmp_path, mode):
                 rl_method="omw",
                 parse_cluster=False,
                 fft_padding=mode,
+                gpu_job=False,
             )
     finally:
         D._Loop._func_str = real

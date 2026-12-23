@@ -11,7 +11,7 @@ of MATLAB's `generic_computing_frameworks_wrapper`), and takes its parameters:
 | `master_compute` | `masterCompute` | `True` | the calling process runs tasks too (the jobs of large volumes compute blocks either way: `coordinatorCompute`, below) |
 | `cpus_per_task`, `mem_allocate` | `cpusPerTask`, `memAllocate` | per function | what a task needs |
 | `job_log_dir` | `jobLogDir` | `"../job_logs"` | the job logs, and the call folders of the jobs |
-| `gpu_job` | `GPUJob` | `False` | GPU jobs (decon, and the blocks of the large-file deskew and rotation, with `gpu_job=True`) |
+| `gpu_job` | `GPUJob` | `False` | GPU jobs (decon, and the blocks of the large-file deskew and rotation, with `gpu_job=True`); `decon_dataset`'s default, `None`, is `False` for jobs and decides by itself without them ([index.md](index.md)) |
 
 `parse_cluster=False` runs the tasks in this process (local mode), as in MATLAB;
 `local_worker_num` > 1 runs them on a pool of local processes first. The full list of the
