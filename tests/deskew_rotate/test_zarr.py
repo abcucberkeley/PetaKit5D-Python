@@ -453,7 +453,7 @@ def test_large_file_blocks_request_one_batch(tmp_path, framework_spy):
         ("uint16", "native", {"resample_factor": (2, 2, 2)}, False),
         ("uint16", "native", {"interp_method": "cubic"}, False),
         ("uint16", "native", {"gpu_job": True}, False),
-        ("uint16", "matlab", {}, False),
+        ("uint16", "matlab", {}, True),
         ("float32", "native", {}, False),
         ("uint8", "native", {}, False),
     ],

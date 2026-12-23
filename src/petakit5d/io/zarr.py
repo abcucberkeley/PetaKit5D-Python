@@ -818,6 +818,7 @@ def read_zarr_matlab_layout(
     input_bbox: Sequence[int] | None = None,
     num_threads: int | None = None,
     out=None,
+    rows: Sequence[int] | None = None,
 ) -> np.ndarray:
     """Read a zarr array, or its box ``input_bbox`` (``(z0, y0, x0, z1, y1, x1)``, as for
     ``read_zarr``), in MATLAB's layout: a C-ordered ``(nz, nx, ny)`` array, MATLAB's ``(y, x,
@@ -828,7 +829,8 @@ def read_zarr_matlab_layout(
     ``read_zarr``'s transposing pass and without the pass back; a native array's chunks are turned
     around as they are read (``_read_turned``). The bytes are those of ``read_zarr`` with the
     last two axes swapped. ``out``: a ``ReadBuffer`` or a writeable C-contiguous ``(nz, nx, ny)``
-    array of the file's class; it is returned (always 3D)."""
+    array of the file's class; it is returned (always 3D). ``rows``: ``(y0, y1)`` within the box of
+    a 3D array: only these rows are read, to their place; the others keep what the memory held."""
 
     from petakit5d.io.imagesize import ReadBuffer
 
@@ -870,6 +872,17 @@ def read_zarr_matlab_layout(
                 f"{(nz, nx, ny)}"
             )
         res = out
+    if rows is not None:
+        y0, y1 = (int(v) for v in rows)
+        if len(fshape) != 3 or not 0 <= y0 < y1 <= ny:
+            raise ValueError(f"rows {(y0, y1)} are not within the {ny} of a box of a 3D array")
+        # (cpp-zarr places the chunks in a view of the rows, its axes in the file's order)
+        lo, hi, y = list(start), list(stop), 1 if native else 0
+        lo[y], hi[y] = start[y] + y0, start[y] + y1
+        view = res[:, :, y0:y1].transpose((0, 2, 1) if native else (2, 1, 0))
+        if view.size:
+            _czarr_read(path, lo, hi, num_threads=n, out=view)
+        return res
     flat = res.reshape(-1)
     if not native:
         # the file's (y, x[, z]) Fortran array: MATLAB's layout as it is

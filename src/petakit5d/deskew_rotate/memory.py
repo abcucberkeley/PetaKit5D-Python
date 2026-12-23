@@ -28,7 +28,7 @@ bytes per voxel and ``N`` a voxel count:
   ``6 N_out`` (above 1000 slices the deskewed volume is read back for the rotation: ``6 N_ds``);
 - large-file batches through ``imwarp`` (resampling, cubic): ``(2 b N_in + b (N_int + 2 N_out))``,
   the batch and its result each in both layouts, the interpolated batch beside them;
-- large-file batches in parts (``in_parts``: native uint16 data on the kernels, uint16 result):
+- large-file batches in parts (``in_parts``: uint16 data on the kernels, uint16 result):
   ``2 (N_in + N_layer)`` and a chunk per thread, ``N_layer`` the layer computed and written at a
   time, at most ``N_in`` voxels or one chunk along z;
 - the 16-bit or single copy of a result, the output axis order (``2 o N_out``), the
@@ -77,6 +77,16 @@ def _chunk_voxels(size: Sequence[int], chunks: Sequence[int]) -> int:
     c = [min(int(a), max(int(s), 1)) for a, s in zip(chunks, size, strict=True)]
     n = math.prod(math.ceil(max(int(s), 1) / k) for s, k in zip(size, c, strict=True))
     return min(ZARR_THREADS, n) * math.prod(c)
+
+
+def _read_voxels(size: Sequence[int], chunks: Sequence[int]) -> int:
+    """as ``_chunk_voxels``, for the read of a batch of ``size``: the reader holds whole chunks,
+    also where the batch has fewer rows than a chunk, and the batch can start inside one"""
+    if not len(chunks):
+        return 0
+    c = [max(int(a), 1) for a in chunks]
+    n = [math.ceil(max(int(s), 1) / k) for s, k in zip(size, c, strict=True)]
+    return min(ZARR_THREADS, n[0] * (n[1] + 1) * n[2]) * math.prod(c)
 
 
 def _resample_xyz(resample_factor) -> list[float] | None:
@@ -254,7 +264,7 @@ def estimate_deskew_rotate_memory(
         # a layer: one chunk along z, or more while it has no more voxels than the input batch
         n_layer = min(n_out, max(n_in, min(int(block_size[0]), osz[0]) * osz[1] * osz[2]))
         # (the reader and the writer hold about a chunk per thread, one after the other)
-        buffers = max(_chunk_voxels(osz, block_size), _chunk_voxels(im_size, read_block_size))
+        buffers = max(_chunk_voxels(osz, block_size), _read_voxels(im_size, read_block_size))
         arrays = [2 * (n_in + n_layer + buffers)]
     if output_axis_order.lower() != "zyx" and n_out:
         arrays.append(2 * out_b * n_out)

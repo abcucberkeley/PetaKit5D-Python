@@ -46,11 +46,11 @@ cubic), within the region; the last batch gets two copies of the region's last r
 a result row samples that row exactly (``imwarp`` takes a sample past it by its last bit as
 outside). Where the batches' grids lie on the result's (or ``ry`` is 1), nothing changes.
 
-uint16 batches of a native file (uint16 result, the deskew kernels) are computed, projected and
-written in parts (``_part_boxes``): layers of whole chunks along z, each only as wide along x as the
-slanted scan reaches there. The rest of the result is zero, and in a sparse result nothing is
-computed or written there; the memory held is one layer's instead of the batch's. The files are
-those of whole batches, which all others stay (with ``gpu_job`` too).
+uint16 batches (of native files and MATLAB's; uint16 result, the deskew kernels) are computed,
+projected and written in parts (``_part_boxes``): layers of whole chunks along z, each only as wide
+along x as the slanted scan reaches there. The rest of the result is zero, and in a sparse result
+nothing is computed or written there; the memory held is one layer's instead of the batch's. The
+files are those of whole batches, which all others stay (with ``gpu_job`` too).
 
 With ``gpu_job`` (Python only, off by default) the blocks run on a GPU (``deskew_rotate.gpu``): the
 same voxels, metadata and MIPs.
@@ -388,19 +388,15 @@ def _part_boxes(
 
 def _in_parts(zarr_fullpath: str, save_16bit: bool, use_gpu: bool, rows: Any) -> bool:
     """Whether a file's batches may be done in parts (``by_parts`` of ``deskew_rotate_block``): a
-    native uint16 volume, a uint16 result, no grid of the region's (``rows``), not with ``use_gpu``
-    (the batches left to the CPU stay whole)"""
+    uint16 volume (of either layout), a uint16 result, no grid of the region's (``rows``), not
+    with ``use_gpu`` (the batches left to the CPU stay whole)"""
     from petakit5d.io import get_image_dtype
-    from petakit5d.io.imagesize import zarr_layout, zarr_meta
+    from petakit5d.io.imagesize import zarr_meta
 
     if use_gpu or not save_16bit or rows is not None:
         return False
     meta = zarr_meta(zarr_fullpath)
-    return (
-        get_image_dtype(zarr_fullpath, True) == "uint16"
-        and zarr_layout(meta) == "zyx"
-        and len(meta["shape"]) == 3
-    )
+    return get_image_dtype(zarr_fullpath, True) == "uint16" and len(meta["shape"]) == 3
 
 
 def _holds_chunks(path: str, boxes: Sequence[Sequence[int]]) -> bool:
@@ -624,7 +620,7 @@ def deskew_rotate_block(
         write_mat,
         write_zarr,
     )
-    from petakit5d.io.zarr import _read_turned, read_zarr_matlab_layout
+    from petakit5d.io.zarr import read_zarr_matlab_layout
     from petakit5d.jobs import writers
     from petakit5d.kernels.deskew import (
         skewed_space_interp_volume_deskew_rotate_warp_matlab_layout,
@@ -682,8 +678,8 @@ def deskew_rotate_block(
     # kept: each batch is written before the next is read)
     buf = ReadBuffer()
     kept = None
-    # (uint16 batches of a native file are done in parts, in part_buf; with use_gpu the batches
-    # left to the CPU stay whole)
+    # (uint16 batches are done in parts, in part_buf; with use_gpu the batches left to the CPU
+    # stay whole)
     in_parts = (
         _in_parts(zarr_fullpath, save_16bit, _logical(use_gpu), rows)
         and get_image_dtype(dsr_fullpath, True) == "uint16"
@@ -725,14 +721,12 @@ def deskew_rotate_block(
         # the kernels' layout, MATLAB's ((z, x, y) C). Each result row comes from its input row
         # alone, so the batch's border rows aren't read: only their number counts, since a voxel's
         # place in its row of the batch decides the order of its sum (their values are never used)
-        vol = buf.view((shape[0], shape[2], shape[1]), np.uint16)
-        y0, y1 = db[1], min(db[4], shape[1])
-        _read_turned(
+        vol = read_zarr_matlab_layout(
             zarr_fullpath,
-            (ib[0], ib[1] + y0, ib[2]),
-            (ib[3], ib[1] + y1, ib[5]),
-            vol[:, :, y0:y1],
-            n,
+            input_bbox=ib,
+            num_threads=n,
+            out=buf,
+            rows=(db[1], min(db[4], shape[1])),
         )
         if flip_zstack:
             _flip_z_in_place(vol)

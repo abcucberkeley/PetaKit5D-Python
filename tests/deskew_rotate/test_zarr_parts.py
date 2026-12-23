@@ -65,6 +65,8 @@ def _run(folder, data, dz_, *, whole=False, monkeypatch=None, spy=None, layout=N
         ((40, 47, 90), 0.5, {"reverse": True, "input_bbox": (3, 5, 7, 38, 40, 81)}),
         ((40, 47, 90), 0.5, {"reverse": True, "save_mip": False}),
         ((2, 3, 12), 0.5, {"reverse": True}),
+        ((40, 47, 90), 0.5, {"reverse": True, "layout": "matlab"}),
+        ((40, 47, 90), 0.2, {"reverse": True, "flip_zstack": True, "layout": "matlab"}),
     ],
 )
 def test_parts_give_the_files_of_whole_batches(
@@ -82,13 +84,12 @@ def test_parts_give_the_files_of_whole_batches(
 
 
 def test_other_inputs_are_computed_whole(tmp_path, monkeypatch):
-    """single data, single results, resampling and MATLAB's files take the way they had"""
+    """single data, single results and resampling take the way they had"""
     data, seen = _data((29, 37, 61)), []
     run = {"monkeypatch": monkeypatch, "spy": seen, "reverse": True}
     _run(tmp_path / "a", data.astype(np.float32), 0.5, **run)
     _run(tmp_path / "b", data, 0.5, save_16bit=False, **run)
     _run(tmp_path / "c", data, 0.5, resample_factor=(1.5, 1.5, 1.5), **run)
-    _run(tmp_path / "d", data, 0.5, layout="matlab", **run)
     assert not seen
     _run(tmp_path / "e", data, 0.5, **run)
     assert seen
