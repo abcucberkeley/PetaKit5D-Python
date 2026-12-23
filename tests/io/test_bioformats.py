@@ -234,8 +234,8 @@ def files(tmp_path, monkeypatch):
         return _Reader(known, reads, *args, **kw)
 
     monkeypatch.setattr(bf, "_import", lambda n: SimpleNamespace(ND2File=reader, CziFile=reader))
-    if sys.version_info < (3, 12):  # (the stand-in needs no czifile)
-        monkeypatch.setattr(sys, "version_info", (3, 12, 0, "final", 0))
+    # (the stand-in needs no czifile, so no Python 3.12)
+    monkeypatch.setattr(bf, "_czifile", lambda path: SimpleNamespace(CziFile=reader))
     add.reads, add.folder = reads, str(tmp_path / "data")
     return add
 
