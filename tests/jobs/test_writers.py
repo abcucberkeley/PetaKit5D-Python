@@ -377,6 +377,58 @@ def test_a_failed_squeue_keeps_the_wait_going(tmp_path, fake_slurm, wait_spy):  
 
 
 @posix_only
+def test_the_same_tasks_writer_before_is_waited_for(tmp_path, fake_slurm, wait_spy, monkeypatch):  # noqa: F811
+    result_fn, flag_root = make_result_folder(tmp_path)
+    assert writers.wait_same(result_fn, flag_root + "result_aaa/") is None
+    # (while its job runs; it ends without the result)
+    flag = write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
+    fake_slurm.set_job_states("778_4", ["R"])
+    wait_spy.at_call[2] = lambda: fake_slurm.set_job_states("778_4", ["done"])
+    assert writers.wait_same(result_fn, flag) is False
+    assert len(wait_spy.calls) == 2
+    # (the result comes, and its flag folder goes)
+    fake_slurm.set_job_states("778_4", ["R"])
+
+    def publish():
+        Path(result_fn).mkdir()
+        os.remove(flag + "writer.txt")
+
+    wait_spy.at_call[3] = publish
+    assert writers.wait_same(result_fn, flag) is True
+    os.rmdir(result_fn)
+    # (one that has ended, or is this process, isn't)
+    write_record(flag_root, result_fn, "aaa", "778_4:node2:12", extra="ended=1")
+    assert writers.wait_same(result_fn, flag) is False
+    writers.register(result_fn, "aaa", flag)
+    assert writers.wait_same(result_fn, flag) is False
+    assert len(wait_spy.calls) == 3
+
+
+@posix_only
+@pytest.mark.timeout(60)
+def test_the_wait_for_the_same_task_ends_without_slurms_answer(
+    tmp_path,
+    fake_slurm,  # noqa: F811
+    wait_spy,
+    monkeypatch,
+):
+    """a GPU is held meanwhile: after UNKNOWN_WAIT"""
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag = write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
+    fake_slurm.fail("squeue")
+    now = [1000.0]
+    monkeypatch.setattr(writers.time, "monotonic", lambda: now[0])
+    for k in range(1, 100):
+        wait_spy.at_call[k] = lambda: now.__setitem__(0, now[0] + 15)
+    assert writers.wait_same(result_fn, flag) is False
+    assert len(wait_spy.calls) == writers.UNKNOWN_WAIT / 15
+    # (no squeue at all: as gone)
+    monkeypatch.setenv("PATH", str(tmp_path))
+    assert writers.wait_same(result_fn, flag) is False
+    assert len(wait_spy.calls) == writers.UNKNOWN_WAIT / 15
+
+
+@posix_only
 def test_without_squeue_slurm_owners_are_gone(tmp_path, monkeypatch):
     result_fn, flag_root = make_result_folder(tmp_path)
     write_record(flag_root, result_fn, "aaa", "778_:node2:12")

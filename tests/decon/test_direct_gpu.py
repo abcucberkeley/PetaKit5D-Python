@@ -29,17 +29,22 @@ from petakit5d.testing.synth import CounterRNG, beads, decon_psf, write_tiff, wr
 
 fake_slurm = slurm_fake.fake_slurm  # (the fixture)
 
-pytestmark = pytest.mark.skipif(
-    not sys.platform.startswith("linux"), reason="The jobs' process pools run on Linux only."
-)
+pytestmark = [
+    pytest.mark.skipif(
+        not sys.platform.startswith("linux"), reason="The jobs' process pools run on Linux only."
+    ),
+    # (a call whose jobs wait for each other would not end)
+    pytest.mark.timeout(300),
+]
 
 SRC_ROOT = str(Path(petakit5d.__file__).resolve().parents[1])
 SIZE, BLOCK = (32, 48, 40), (8, 16, 8)  # (z, y, x)
 LARGE = (32, 48, 144)  # (24 batches: two GPU tasks)
+BATCHES_20, BATCHES_21 = (32, 144, 32), (48, 32, 152)  # (one GPU task at most, one batch more)
 BATCH = (16, 32, 24)  # 8 batches: one GPU task
 GPU_PARAM = "-p gpu_test -n1 --mem-per-cpu=32128M --gres=gpu:1"
 STAND_IN = '''
-import functools, json, os, signal
+import functools, json, os, signal, time
 
 import petakit5d.decon.block as B
 import petakit5d.jobs.publish as P
@@ -47,12 +52,33 @@ import petakit5d.jobs.publish as P
 LOG = os.environ["PK5D_TEST_LOG"]
 
 
-def die(place):
-    """kills this process, once, if the test asked for it there"""
+def asked(what, path):
+    """how often the test still asks for something for this volume"""
     try:
-        os.remove(f"{LOG}.kill_{place}")
+        with open(f"{LOG}.{what}") as fh:
+            text, times = json.load(fh)
     except FileNotFoundError:
+        return 0
+    return times if text in path else 0
+
+
+def jobs_sent():
+    try:
+        return os.path.getsize(LOG + ".sent")
+    except FileNotFoundError:
+        return 0
+
+
+def die(place, path):
+    """kills this process if the test asked for it there and for this volume, as often as it says"""
+    fn = f"{LOG}.kill_{place}"
+    times = asked(f"kill_{place}", path)
+    if not times:
         return
+    os.remove(fn)
+    if times > 1:
+        with open(fn, "w") as fh:
+            json.dump([os.path.basename(path), times - 1], fh)
     os.kill(os.getpid(), signal.SIGKILL)
 
 
@@ -71,16 +97,19 @@ def block(inds, frame, psf, out, flag, in_boxes, out_boxes, *args, **kw):
             "job": os.environ["SLURM_JOB_ID"], "gpu": kw.pop("use_gpu")}
     with open(LOG, "a") as fh:
         fh.write(json.dumps(line) + "\\n")
-    if os.path.exists(LOG + ".fail"):
-        with open(LOG + ".fail") as fh:
-            if fh.read() in frame:
-                raise RuntimeError("on purpose")
+    if asked("fail", frame):
+        raise RuntimeError("on purpose")
     kw["use_gpu"] = False
-    if os.path.exists(LOG + ".kill_block"):  # (half of the batches written, no flag)
+    if asked("slow", frame):
+        time.sleep(4)
+    if asked("kill_block", frame):  # (half of the batches written, no flag)
         h = len(inds) // 2
         real_block(inds[:h], frame, psf, out, flag[:-4] + "_half.mat", in_boxes[:h],
                    out_boxes[:h], *args, **kw)
-        die("block")
+        # (and a chunk file that wasn't complete, as cpp-zarr names it)
+        with open(out + "/0.0.04a4dfe987-8b10-409b-bcab-89d5f2fd1722", "w") as fh:
+            fh.write("half")
+        die("block", frame)
     return real_block(inds, frame, psf, out, flag, in_boxes, out_boxes, *args, **kw)
 
 
@@ -88,10 +117,14 @@ def block(inds, frame, psf, out, flag, in_boxes, out_boxes, *args, **kw):
 def publish(tmp, final, *args, **kw):
     mip = "/MIPs/" in final
     if not mip:
-        die("rename")
+        die("rename", final)
     r = real_publish(tmp, final, *args, **kw)
     if mip:  # (the first of the three MIP slabs is there)
-        die("mip")
+        die("mip", final)
+    else:  # (the job doesn't end before that many other jobs are sent)
+        end = time.monotonic() + 60
+        while jobs_sent() < asked("linger", final) and time.monotonic() < end:
+            time.sleep(0.05)
     return r
 '''
 
@@ -114,7 +147,9 @@ class Cluster(threading.Thread):
         self.status: dict[int, int] = {}
         self.results: dict[int, set[str]] = {}  # the result folder's zarrs when a job ended
         self.folder = folder
-        self.peak = 0  # the most jobs in the queue
+        self.peak = 0  # the most volumes that aren't done with a job in the queue
+        self.most_jobs = 0  # the most jobs in the queue, ending ones too
+        self.twice = False  # whether an array index had two jobs in the queue
         self.over = threading.Event()
 
     def key(self, k: int) -> str:
@@ -144,7 +179,15 @@ class Cluster(threading.Thread):
             if self.key(k) in cancelled:
                 self.pending.remove(k)
                 self.state(k, "done")
-        self.peak = max(self.peak, len(self.pending) + len(self.running))
+        # (a volume that is done has its place no more, while its job ends)
+        made = self.folder / "data" / "matlab_decon"
+        volumes = [int(self.key(k).split("_")[1]) - 1 for k in (*self.pending, *self.running)]
+        left = sum(not (made / f"{name(t)}.zarr").exists() for t in volumes)
+        self.peak = max(self.peak, left)
+        self.most_jobs = max(self.most_jobs, len(volumes))
+        self.twice = self.twice or len(set(volumes)) < len(volumes)
+        # (for jobs that linger: a byte per job, once its place is counted)
+        Path(f"{self.log}.sent").write_text("." * len(self.lines))
         for k in list(self.pending):
             busy = sum("--gres=gpu" in self.lines[j] for j in self.running)
             if "--gres=gpu" in self.lines[k] and busy >= self.gpus:
@@ -159,6 +202,7 @@ class Cluster(threading.Thread):
         cpus = int(re.search(r"--cpus-per-task=(\d+)", self.lines[k]).group(1))
         env = dict(os.environ, SLURM_JOB_ID=job, SLURM_ARRAY_JOB_ID=job, SLURM_ARRAY_TASK_ID=task)
         env.update(SLURM_MEM_PER_NODE=str(cpus * 32128), SLURMD_NODENAME="testnode")
+        env["SLURM_CPUS_PER_TASK"] = str(cpus)
         with open(self.folder / f"job_{job}.txt", "w") as fh:
             self.running[k] = subprocess.Popen(
                 ["bash", "-c", self.lines[k].split("--wrap=", 1)[1]],
@@ -189,8 +233,9 @@ class Cluster(threading.Thread):
             return []
         return [json.loads(x) for x in self.log.read_text().splitlines()]
 
-    def ask(self, what: str, text: str = "") -> None:
-        Path(f"{self.log}.{what}").write_text(text)
+    def ask(self, what: str, text: str = "", times: int = 1) -> None:
+        """what the stand-in does to the volumes with text in their names, and how often"""
+        Path(f"{self.log}.{what}").write_text(json.dumps([text, times]))
 
     def on_gpus(self) -> list[bool]:
         return ["--gres=gpu:1" in x for x in self.lines]
@@ -229,11 +274,12 @@ def name(t: int) -> str:
     )
 
 
-def make_data(root: Path, n: int) -> Path:
+def make_data(root: Path, n: int, sizes=None) -> Path:
     """n volumes of beads with an empty corner, in zarr (the fifth is larger), and a PSF"""
     (root / "data").mkdir(parents=True)
+    sizes = sizes or {4: LARGE}
     for t in range(n):
-        size = LARGE if t == 4 else SIZE
+        size = sizes.get(t, SIZE)
         rng = CounterRNG(30 + t, "direct_gpu")
         pos = rng.uniform((8, 3)) * (np.array(size) - 8) + 4
         im = np.floor(beads(size, pos, (2.0, 1.5), 1000.0, 100.0) + np.float32(0.5))
@@ -287,8 +333,13 @@ def same_results(root: Path, want: Path, volumes, clean: bool = True) -> None:
             for x in names:
                 a, b = np.asarray(read(str(got / x))), np.asarray(read(str(want / x)))
                 assert a.dtype == b.dtype and np.array_equal(a, b), x
+        assert files_of(got / zarrs[0]) == files_of(want / zarrs[0]), "other chunk files"
     if clean:
         assert not left_behind(root, want), "files were left behind"
+
+
+def files_of(folder: Path) -> list[str]:
+    return sorted(str(p.relative_to(folder)) for p in folder.rglob("*") if p.is_file())
 
 
 def left_behind(root: Path, want: Path) -> list[str]:
@@ -382,7 +433,13 @@ def test_coordinator_compute_false_gives_the_controllers(tmp_path, cluster, plai
 )
 def test_which_calls_have_direct_jobs(tmp_path, monkeypatch, settings, over, direct):
     cfg = configs(tmp_path, "python", **settings)["gpu_config_file"]
-    s = {"gpu_job": True, "gpu_config_file": cfg, "static": {"parse_parfor": False}, **over}
+    s = {
+        "gpu_job": True,
+        "gpu_config_file": cfg,
+        "config_file": "",
+        "static": {"parse_parfor": False},
+        **over,
+    }
     assert (D._direct_gpu_settings(s) is not None) is direct
     # (the constant is the default of the key)
     monkeypatch.setattr(D, "DIRECT_GPU_JOBS", False)
@@ -397,7 +454,12 @@ def test_direct_jobs_ask_for_what_the_gpu_task_got(tmp_path, keys, block_mem):
     from petakit5d.jobs.cluster import job_shape
 
     cfg = configs(tmp_path, "python", **keys)["gpu_config_file"]
-    s = {"gpu_job": True, "gpu_config_file": cfg, "static": {"parse_parfor": False}}
+    s = {
+        "gpu_job": True,
+        "gpu_config_file": cfg,
+        "config_file": "",
+        "static": {"parse_parfor": False},
+    }
     gpu = D._direct_gpu_settings(s)
     kw = {"batch_size": (1024,) * 3, "block_size": (256,) * 3, "opts": {"gpu_job": True}}
     cpus, mem = D._direct_resources((3000, 7000, 1500), kw, block_mem, gpu)
@@ -410,7 +472,12 @@ def test_direct_jobs_ask_for_what_the_gpu_task_got(tmp_path, keys, block_mem):
 
 def test_direct_jobs_hold_the_merge_of_the_mips(tmp_path):
     cfg = configs(tmp_path, "python", MemPerCPU=1)["gpu_config_file"]
-    s = {"gpu_job": True, "gpu_config_file": cfg, "static": {"parse_parfor": False}}
+    s = {
+        "gpu_job": True,
+        "gpu_config_file": cfg,
+        "config_file": "",
+        "static": {"parse_parfor": False},
+    }
     kw = {"batch_size": (1024,) * 3, "block_size": (256,) * 3, "opts": {"gpu_job": True}}
     size = (8000, 20000, 20000)
     cpus, mem = D._direct_resources(size, kw, None, D._direct_gpu_settings(s))
@@ -460,14 +527,15 @@ def test_a_job_killed_between_the_mips(tmp_path, cluster, plain):
 
 @pytest.mark.parametrize("place", ["block", "rename"])
 def test_a_run_goes_on_after_a_killed_one(tmp_path, cluster, plain, place, capsys):
+    """the first call gives the volume up after all its jobs were killed"""
     make_data(tmp_path, 2)
-    cluster.ask(f"kill_{place}")
-    cfg = configs(tmp_path, cluster.launch)
+    cluster.ask(f"kill_{place}", name(1), 2)
+    cfg = configs(tmp_path, cluster.launch, maxTrialNum=1)
     decon(tmp_path, **cfg, max_trial_num=1)
     assert "The deconvolution ends: 1 result not made" in capsys.readouterr().out
-    n = len(cluster.lines)
+    assert len(cluster.lines) == 3
     decon(tmp_path, **cfg)
-    assert len(cluster.lines) == n + 1, "a finished volume was submitted again"
+    assert len(cluster.lines) == 4, "a finished volume was submitted again"
     # (the temporary result of the killed call stays, as with a controller)
     same_results(tmp_path, plain, range(2), clean=False)
 
@@ -475,12 +543,12 @@ def test_a_run_goes_on_after_a_killed_one(tmp_path, cluster, plain, place, capsy
 def test_a_volume_that_fails_does_not_end_the_call(tmp_path, cluster, plain, capsys):
     make_data(tmp_path, 3)
     cluster.ask("fail", f"{name(1)}.zarr")
-    decon(tmp_path, **configs(tmp_path, cluster.launch), max_trial_num=2)
+    decon(tmp_path, **configs(tmp_path, cluster.launch, maxTrialNum=1), max_trial_num=2)
     assert f"The deconvolution ends: 1 result not made: {name(1)}" in capsys.readouterr().out
-    # (two jobs, each tries the blocks twice; the others' jobs: none twice)
+    # (four jobs, each tries the blocks twice; the others' jobs: none twice)
     tried = [x["frame"] for x in cluster.blocks()]
-    assert tried.count(f"{name(1)}.zarr") == 4 and len(tried) == 6
-    assert len(cluster.lines) == 4
+    assert tried.count(f"{name(1)}.zarr") == 8 and len(tried) == 10
+    assert len(cluster.lines) == 6
     assert not (tmp_path / "data" / "matlab_decon" / f"{name(1)}.zarr").exists()
     same_results(tmp_path, plain, [0, 2], clean=False)
 
@@ -493,6 +561,42 @@ def test_a_psf_that_cannot_be_read_fails_in_the_jobs(tmp_path, cluster, capsys):
     decon(tmp_path, **configs(tmp_path, cluster.launch), psf_gen=False, max_trial_num=2)
     assert "The deconvolution ends: 1 result not made" in capsys.readouterr().out
     assert cluster.on_gpus() == [False, False] and not cluster.blocks()
+
+
+# (with controllers each GPU job's failure takes 45 s to be seen)
+@pytest.mark.parametrize("direct, tries", [(True, 1), (True, 2), (False, 1)])
+def test_a_failing_volume_gets_as_many_gpu_jobs_as_with_controllers(
+    tmp_path, cluster, direct, tries
+):
+    make_data(tmp_path, 1)
+    cluster.ask("fail")
+    cfg = configs(tmp_path, cluster.launch, maxTrialNum=tries, coordinatorCompute=direct)
+    decon(tmp_path, **cfg, max_trial_num=1)
+    assert sum(cluster.on_gpus()) == 2 * tries
+
+
+def test_a_job_whose_sbatch_failed_is_waited_for(tmp_path, cluster, plain):
+    """Slurm took the job, but sbatch says it didn't: a second job is submitted, and both run"""
+    make_data(tmp_path, 1)
+    cluster.gpus = 2
+    cluster.ask("slow")
+    fn = cluster.fake.folder / "sbatch"
+    fn.rename(cluster.fake.folder / "sbatch_real")
+    fn.write_text(
+        f'#!/bin/bash\n"{cluster.fake.folder}/sbatch_real" "$@" > "{tmp_path}/answer"\n'
+        f'case " $* " in *" --test-only "*) ;; *) if mkdir "{tmp_path}/lost" 2>/dev/null; then\n'
+        'echo "sbatch: error: Socket timed out on send/recv operation" >&2; exit 1; fi;; esac\n'
+        f'cat "{tmp_path}/answer"\n'
+    )
+    fn.chmod(0o755)
+    decon(tmp_path, **configs(tmp_path, cluster.launch))
+    # (the call ends once the result is there, the second job a little later)
+    deadline = time.monotonic() + 60
+    while len(cluster.status) < 2 and time.monotonic() < deadline:
+        time.sleep(0.1)
+    assert cluster.on_gpus() == [True, True] and cluster.status == {0: 0, 1: 0}
+    assert len(cluster.blocks()) == 1, "the volume was computed twice"
+    same_results(tmp_path, plain, [0])
 
 
 # --- jobs that Slurm refuses, and maxJobNum -----------------------------------------------------
@@ -558,17 +662,95 @@ def test_refused_gpu_jobs_go_to_the_other_place(tmp_path, cluster, plain, fast_c
     log = refuse(cluster.fake, "-p gpu_test")
     other = GPU_PARAM.replace("gpu_test", "gpu_other")
     places = [{"SlurmParam": other, "memPerCPU": 31.375, "maxCPUNum": 16, "minCPUNum": 4}]
-    decon(tmp_path, **configs(tmp_path, cluster.launch, SlurmAlternatives=places))
+    cfg = configs(tmp_path, cluster.launch, SlurmAlternatives=places, minCPUNum=8)
+    decon(tmp_path, **cfg)
+    # (each place has its own minCPUNum)
+    assert all("--cpus-per-task=8 " in x for x in log.read_text().splitlines())
+    assert all("--cpus-per-task=4 " in x for x in cluster.lines)
     assert len(log.read_text().splitlines()) == 3
     assert "Their jobs go to another place" in capsys.readouterr().err
     assert len(cluster.lines) == 3 and all(other in x for x in cluster.lines)
     same_results(tmp_path, plain, range(3))
 
 
-@pytest.mark.parametrize("most", [1, 2])
+@pytest.mark.parametrize("most", [0, 1, 2])
 def test_max_job_num_limits_the_direct_jobs(tmp_path, cluster, plain, most):
+    """it counts volumes: one that is done gives its place to the next, also while its job still
+    ends (here each ends only after that, whichever is done first): there can be a job more per
+    finished volume"""
     make_data(tmp_path, 4)
+    cluster.ask("linger", times=max(1, most) + 1)
     cluster.gpus = 4
     decon(tmp_path, **configs(tmp_path, cluster.launch, maxJobNum=most))
-    assert cluster.peak == most and len(cluster.lines) == 4
+    assert cluster.peak == max(1, most) and len(cluster.lines) == 4
+    assert cluster.most_jobs > max(1, most) and not cluster.twice
     same_results(tmp_path, plain, range(4))
+
+
+def test_a_failed_volume_gives_its_place_to_the_next(tmp_path, cluster, plain):
+    make_data(tmp_path, 3)
+    cluster.ask("fail", f"{name(0)}.zarr")
+    cfg = configs(tmp_path, cluster.launch, maxJobNum=1, maxTrialNum=1)
+    decon(tmp_path, **cfg, max_trial_num=1)
+    assert cluster.peak == 1 and len(cluster.lines) == 4
+    same_results(tmp_path, plain, [1, 2], clean=False)
+
+
+def test_max_job_num_does_not_limit_the_controllers(tmp_path, fake_slurm, monkeypatch):
+    """(no job runs: the first round's submissions)"""
+    from petakit5d.jobs import files
+
+    class RoundOver(Exception):
+        pass
+
+    def stop(groups, seconds):
+        raise RoundOver
+
+    make_data(tmp_path, 4, {1: LARGE, 2: LARGE})
+    monkeypatch.setattr(files, "wait_for_files", stop)
+    with pytest.raises(RoundOver):
+        decon(tmp_path, **configs(tmp_path, sys.executable, maxJobNum=1))
+    sent = [x for x in fake_slurm.calls("sbatch") if "--test-only" not in x]
+    assert ["--gres=gpu" in x for x in sent] == [True, False, False]
+
+
+def test_volumes_waiting_for_a_place_go_on_when_one_is_done(tmp_path, cluster, monkeypatch):
+    """not only when every running volume is done, or after the round's 30 s"""
+    from petakit5d.jobs import files
+
+    make_data(tmp_path, 4)
+    real, waits = files.wait_for_files, []
+
+    def wait(groups, seconds):
+        waits.append(groups)
+        return real(groups, seconds)
+
+    monkeypatch.setattr(files, "wait_for_files", wait)
+    decon(tmp_path, **configs(tmp_path, cluster.launch, maxJobNum=2))
+    result = [f"{name(t)}.zarr" for t in range(4)]
+    first = [[os.path.basename(x) for x in g] for g in waits[0]]
+    assert first == [result, [result[0]], [result[1]]]
+    # (none waits for a place)
+    assert len(waits[-1]) == 1
+
+
+# --- the launch command, and the limit of 20 batches ---------------------------------------------
+
+
+def test_a_gpu_file_without_launch_command_gets_the_cpu_files(tmp_path, cluster, plain):
+    """as before, when the controllers, started with it, submitted the GPU jobs"""
+    make_data(tmp_path, 1)
+    cfg = configs(tmp_path, cluster.launch)
+    gpu = json.loads((tmp_path / "gpu.json").read_text())
+    del gpu["PythonLaunchStr"]
+    (tmp_path / "gpu.json").write_text(json.dumps(gpu))
+    decon(tmp_path, **cfg)
+    assert len(cluster.lines) == 1 and cluster.launch in cluster.lines[0]
+    same_results(tmp_path, plain, [0])
+
+
+def test_volumes_of_20_batches_are_direct_and_of_21_not(tmp_path, cluster):
+    make_data(tmp_path, 2, {0: BATCHES_20, 1: BATCHES_21})
+    decon(tmp_path, **configs(tmp_path, cluster.launch))
+    assert cluster.on_gpus() == [True, False, True, True]
+    assert sorted(x["n"] for x in cluster.blocks()) == [1, 20, 20]

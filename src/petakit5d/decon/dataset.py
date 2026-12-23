@@ -615,7 +615,8 @@ def _direct_gpu_settings(s: dict[str, Any]) -> dict[str, Any] | None:
     """The GPU jobs' settings (the framework's parameters with the GPU config file's values) if the
     job of an in-place volume of one GPU task is that GPU job (J6); None if every volume has a job
     that submits its GPU jobs: ``coordinatorCompute`` false in the GPU config file, whole-node GPU
-    jobs, a local pool in the volume's job, no GPU config file (nothing says how to get a GPU)."""
+    jobs, a local pool in the volume's job, no GPU config file (nothing says how to get a GPU).
+    ``cpu_launch``: the CPU config file's PythonLaunchStr."""
     from petakit5d.jobs import framework
 
     if not (s["gpu_job"] and s["gpu_config_file"]) or s["static"]["parse_parfor"]:
@@ -623,7 +624,10 @@ def _direct_gpu_settings(s: dict[str, Any]) -> dict[str, Any] | None:
     base = {p.python: p.default for p in framework.RUN_TASKS_PARAMS}
     base.update(cpus_per_task=GPU_JOB_CPUS, coordinator_compute=DIRECT_GPU_JOBS)
     gpu = framework.apply_config(base, s["gpu_config_file"])
-    return gpu if gpu["coordinator_compute"] and not gpu["whole_node_job"] else None
+    if not gpu["coordinator_compute"] or gpu["whole_node_job"]:
+        return None
+    cpu = framework.apply_config(base, s["config_file"]) if s["config_file"] else base
+    return {**gpu, "cpu_launch": cpu["python_launch_str"]}
 
 
 def _direct_resources(size, kw, block_mem, gpu: dict[str, Any]) -> tuple[float, float]:
@@ -640,7 +644,8 @@ def _direct_resources(size, kw, block_mem, gpu: dict[str, Any]) -> tuple[float, 
     }
     cpus, mem = _in_place_resources(size, {**kw, "opts": opts}, block_mem)
     limits = (gpu["mem_per_cpu"], gpu["min_cpu_num"], gpu["max_cpu_num"])
-    return job_cpus(cpus, mem, *limits, True), mem
+    # (with SlurmAlternatives the submission shapes the request for each place)
+    return cpus if gpu["slurm_alternatives"] else job_cpus(cpus, mem, *limits, True), mem
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1079,10 +1084,16 @@ class _Loop:
         self.psf_shapes: dict[str, tuple[int, ...]] = {}  # (the borders' PSFs)
         self.gpu: dict[str, Any] | None = None  # the GPU jobs' settings, if volumes may be direct
         self.direct: dict[int, bool] = {}
+        self.held = False  # volumes wait for a place under the GPU config file's maxJobNum
+
+    def tries(self, f: int) -> float:
+        """the most jobs of a file; for a volume with direct GPU jobs as many as its controllers
+        submitted (each one twice the GPU config file's maxTrialNum)"""
+        return self.max_trial * (2 * self.gpu["max_trial_num"] if self.direct.get(f) else 1)
 
     def settled(self) -> bool:
         return all(
-            self.done[i] or (self.trials[i] >= self.max_trial and not self.active[i])
+            self.done[i] or (self.trials[i] >= self.tries(i) and not self.active[i])
             for i in range(self.n)
         )
 
@@ -1272,13 +1283,16 @@ class _Loop:
                     i
                     for i in range(self.n)
                     if not self.done[i]
-                    and not (self.trials[i] >= self.max_trial and not self.active[i])
+                    and not (self.trials[i] >= self.tries(i) and not self.active[i])
                 ]
                 results = [
                     f"{s['decon_paths'][s['fd_inds'][i]]}/{fileparts(s['fnames'][i])[1]}{out_ext}"
                     for i in coming
                 ]
                 groups = [results] + [[m] for m in sorted(set(awaited))]
+                if self.held:
+                    # (on as soon as one of the running volumes is done)
+                    groups += [[r] for i, r in zip(coming, results, strict=True) if self.active[i]]
                 F.wait_for_files(groups, wait)
             if n_done < sum(self.done):
                 n_done = sum(self.done)
@@ -1422,7 +1436,7 @@ class _Loop:
         if err is not None:
             single.give_up(err, output)
         self.refused[f] = True
-        self.trials[f] = max(self.trials[f], self.max_trial)
+        self.trials[f] = max(self.trials[f], self.tries(f))
         self.active[f] = False
 
     def _job_status(self, f: int) -> int:
@@ -1522,7 +1536,11 @@ class _Loop:
 
     # -- cluster jobs ------------------------------------------------------------------------
     def _job_params(self, s: dict[str, Any], c: dict[str, Any]) -> dict[str, Any]:
+        # (a direct job's GPU config file without PythonLaunchStr: the CPU config file's, which
+        # started the controllers and so their GPU jobs)
+        launch = {"python_launch_str": self.gpu["cpu_launch"]} if c["direct"] else {}
         return {
+            **launch,
             "job_log_dir": s["job_log_dir"],
             "job_log_fname": s["job_log_fname"],
             "job_error_fname": s["job_error_fname"],
@@ -1565,13 +1583,15 @@ class _Loop:
             if most < math.inf:
                 cands = sorted(cands, key=lambda c: self.job_ids[c["f"]] <= 0)
             n_direct = 0
+            self.held = False
             for c in cands:
                 f = c["f"]
                 if c["direct"] and self.job_ids[f] <= 0 and n_direct >= max(1, most):
+                    self.held = True
                     continue
                 known = states.get((self.job_ids[f], self.job_task_ids[f]))
                 submit_status = 0
-                if self.trials[f] < self.max_trial:
+                if self.trials[f] < self.tries(f):
                     output = f"{c['decon_path']}/{c['out_name']}"
                     try:
                         job_id, job_status, submit_status = single.submit_single_job(

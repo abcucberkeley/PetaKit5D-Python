@@ -279,8 +279,9 @@ are sure to get CPUs of their own.
   job submitted them, and in every call they make; a caller in a Slurm job of the user's own
   follows `masterCompute`.
 - GPU tasks keep MATLAB's rule: `master_compute`, or `masterCompute` of the call's config file,
-  decides, and `coordinatorCompute` is not read (but by the in-place decon, below). The in-place decon's coordinating jobs leave GPU
-  blocks to their jobs, unless the GPU config file sets `masterCompute` to true. So do those of the
+  decides, and `coordinatorCompute` is not read (but by the in-place decon, below). The in-place
+  decon's coordinating jobs leave GPU blocks to their jobs, unless the GPU config file sets
+  `masterCompute` to true. So do those of the
   large-file deskew/rotation with `gpu_job`, which follow that setting only where they have a usable
   GPU themselves (on a CPU node they would compute the blocks without one). If they and the
   GPU jobs draw on the same CPUs, submit fewer volumes at a time than there are CPUs.
@@ -295,14 +296,22 @@ submits the GPU job. The batches, their order and the published files are the sa
 - **Options:** those of the GPU job of before: 4 CPUs, or what `minCPUNum` or a batch's memory
   (`edge_fill`) asks for; more only if the merge of the MIPs needs the memory. No `nice`.
 - **Task runners:** from the second volume on the jobs are a pool of single jobs, so a job goes on
-  with the volumes of pending jobs in the same process.
+  with the volumes of pending jobs in the same process. The first volume, and one submitted again,
+  have a process of their own. A job with other CPUs than it asked for (`SLURM_CPUS_PER_TASK`: one
+  moved to another place of `SlurmAlternatives`, or a `--cpus-per-task` in `SlurmParam`) takes no
+  other job's volume.
 - **A failure or a kill:** a block that raises is tried once more in the job; then the job fails. A
-  volume whose job failed or was killed gets a new job with the same options, up to `max_trial_num`
-  jobs. Nothing is published before the volume and its MIPs are done.
+  volume whose job failed or was killed gets a new job with the same options, up to
+  `max_trial_num` x 2 x `maxTrialNum` of the GPU config file jobs (18 by default, as many as the
+  waiting jobs submitted). Nothing is published before the volume and its MIPs are done. If Slurm
+  took a job although its `sbatch` failed, the volume's next job waits for that one, with its GPU.
 - **Refused jobs** are single jobs' (above): the other places of the GPU file's
   `SlurmAlternatives`, then the volume is given up, or the call ends if Slurm took none of its jobs.
-- **`maxJobNum`** of the GPU config file is the most direct jobs pending or running. (A waiting job
-  is not limited by it, as in MATLAB.)
+- **`PythonLaunchStr`**: the GPU config file's, or without one the CPU config file's.
+- **`maxJobNum`** of the GPU config file limits the volumes that are not done and have a direct job
+  pending or running. A volume counts until its result is there, not until its job has left the
+  queue: the next one's job is submitted at once, so for a moment there can be a job more for each
+  volume just done. (A waiting job is not limited by it, as in MATLAB.)
 - **Waiting jobs as before** with `"coordinatorCompute": false` in the GPU config file (default
   `true`), and for volumes of more than 20 batches, with `wholeNodeJob` or `parse_parfor`, and
   without a GPU config file.

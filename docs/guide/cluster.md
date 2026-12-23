@@ -189,8 +189,10 @@ pending, in the same process, so they don't wait in the queue or start the GPU a
 job for each volume that submits the GPU job and waits for it; the results are the same.)
 
 - Every volume then has a job in the GPU queue from the start. `maxJobNum` in the GPU file limits
-  how many are pending or running at once. Set it above the number of GPUs you get, so that running
-  jobs find pending ones to go on with.
+  how many volumes that are not done have a job pending or running. Set it above the number of GPUs
+  you get, so that running jobs find pending ones to go on with.
+- A volume that fails is tried in up to 18 jobs (`max_trial_num` x 2 x the GPU file's `maxTrialNum`),
+  as many as the waiting jobs submitted.
 - `"coordinatorCompute": false` in the GPU file gives each volume MATLAB's waiting job, submitted with
   `config_file`. Volumes of more than 20 batches, GPU files with `wholeNodeJob` and calls without a
   GPU file always have one.

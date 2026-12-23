@@ -66,8 +66,10 @@ in-place file asks for (XR_decon_data_wrapper's controller rule).
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
+import re
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -311,6 +313,19 @@ def filled_batches(
     if one_x_batch(boxes[0], im_size, method=method, reach=border[2], fft_padding=fft_padding):
         boxes = cut((z, y, im_size[2]))
     return boxes
+
+
+# cpp-zarr's name of a chunk file until it is complete: the chunk's name and a uuid
+_TEMPORARY_CHUNK = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+
+
+def remove_temporary_chunks(zarr_path: str) -> None:
+    """removes the unfinished chunk files of killed writers from a zarr that nobody writes"""
+    for folder, _, names in os.walk(zarr_path):
+        for name in names:
+            if _TEMPORARY_CHUNK.search(name):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(folder, name))
 
 
 def in_place_task_size(num_batch: int, gpu_job: bool, parse_cluster: bool, rl_method: str) -> int:
@@ -1140,6 +1155,13 @@ def decon_large_in_place(
     flag_path = f"{decon_path}/zarr_flag/{fsname}_{uuid}/"
     if not os.path.isdir(flag_path):
         mkdir_recursive(flag_path)
+    # a job that computes the volume itself: the job of this call that had the volume before may
+    # still run (Slurm took it though sbatch failed): wait for it. ``again``: there was one
+    alone = in_job_process() and not parse_cluster and not parse_parfor
+    again = writers.wait_same(decon_fullpath, flag_path) if alone else None
+    if again:
+        keep_other_result(decon_fullpath, tmp_path, flag_path)
+        return
     # a writer of another call that may still make the result: wait for it; the record is
     # marked ended when this call ends but by publishing (its blocks are skipped then)
     with writers.recorded_writer(decon_fullpath, uuid, flag_path):
@@ -1261,9 +1283,9 @@ def decon_large_in_place(
         done: list[bool] = []
         if not parse_parfor:
             cfg = gpu_config_file if gpu_job else config_file
-            # (a job of the framework that computes a block itself: a marker is that of this
-            # volume's job before, which was killed; it isn't waited for)
-            marker = {"unit_wait_time": 0} if in_job_process() else {}
+            # (a marker of this volume's job before, which has ended, isn't waited for; without
+            # such a job it is of one that Slurm started at the same moment)
+            marker = {"unit_wait_time": 0} if again is False else {}
             # (the blocks stop once the result exists: another writer made it)
             for _ in range(2):
                 done = framework.run_tasks(
@@ -1322,6 +1344,9 @@ def decon_large_in_place(
                 config_file=config_file,
                 block_flag_fullpaths=outputs,
             )
+        if again is not None:
+            # (a killed job can leave unfinished chunk files)
+            remove_temporary_chunks(tmp_path)
         # (one may also have published it during the MIPs)
         publish_result(tmp_path, decon_fullpath, flag_path)
     _toc(t0)

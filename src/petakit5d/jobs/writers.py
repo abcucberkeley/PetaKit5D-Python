@@ -70,12 +70,15 @@ __all__ = [
     "release",
     "reset",
     "wait",
+    "wait_same",
 ]
 
 FLAG_FOLDER = "zarr_flag"
 RECORD_NAME = "writer.txt"
 SQUEUE_MAX_AGE = 60.0  # s an answer of squeue about a job is kept (orphaned)
 WAIT_INTERVAL = 60.0  # s between looks at the other writers while the result doesn't come
+SAME_WAIT_INTERVAL = 15.0  # s the same for this call's writer before (wait_same)
+UNKNOWN_WAIT = 180.0  # s wait_same waits while Slurm doesn't say whether that writer's job runs
 # the file refresh_listing makes and removes in a flag folder (no record's name: it starts
 # with a dot)
 REFRESH_PREFIX = ".pk5d_refresh_"
@@ -180,6 +183,39 @@ class ResultWriters:
                 announced = True
             # (back at once when the result comes)
             files.wait_for_files([[result]], WAIT_INTERVAL)
+
+    def wait_same(
+        self, result_fullpath: str | os.PathLike[str], flag_path: str | os.PathLike[str]
+    ) -> bool | None:
+        """Before ``register``, for a task that computes the result itself: waits while the
+        writer recorded in flag_path, an earlier job of the same task, may still work (Slurm took
+        the job though its sbatch failed, so that the task was submitted again). None without
+        such a record; else True if the result exists then, False if this writer goes on."""
+        result = normalize_result_path(result_fullpath)
+        found, unknown_since = False, None
+        while True:
+            txt = _read(_record_file(flag_path)) or ""
+            m = _OWNER_LINE.search(txt)
+            if m is None and not found:
+                return None
+            live: bool | None = False
+            if m is not None and not _ENDED.search(txt):
+                live = _owner_live(m[1])
+            # (looked at after the job: it publishes before it ends)
+            if files.batch_file_exist([result])[0]:
+                return True
+            now = time.monotonic()
+            unknown_since = (unknown_since or now) if live is None else None
+            if live is False or (live is None and now - unknown_since >= UNKNOWN_WAIT):
+                return False
+            if not found:
+                print(
+                    f"An earlier job of this task ({m[1]}) makes the result {result}, wait for "
+                    "it...",
+                    flush=True,
+                )
+                found = True
+            files.wait_for_files([[result]], SAME_WAIT_INTERVAL)
 
     def orphaned(self, flag_fullpath: str | os.PathLike[str], max_age: float | None = None) -> bool:
         """For a block task of a recorded writer (flag_fullpath: the block's flag, in the
@@ -304,6 +340,19 @@ def _owners_live(owners: Sequence[str]) -> list[bool]:
         s = slurm.job_status(job)
         tf[i] = unknown_live if s is None else s >= 0
     return tf
+
+
+def _owner_live(owner: str) -> bool | None:
+    # _owners_live of one owner, None if squeue doesn't say
+    m = _OWNER.match(owner)
+    if m is None or int(m[1]) <= 0 or (int(m[1]), m[2]) == own_job():
+        return _owners_live([owner])[0]
+    from petakit5d.jobs.slurm import Slurm
+
+    status = Slurm().batch_status([int(m[1])], [int(m[2])] if m[2] else None)[0]
+    if status is None:
+        return None if shutil.which("squeue") else False
+    return status >= 0
 
 
 def _process_live(node: str, pid: str, start: str) -> bool:
@@ -463,6 +512,13 @@ def live(result_fullpath: str | os.PathLike[str], uuid: str) -> list[str]:
 def wait(result_fullpath: str | os.PathLike[str], uuid: str) -> bool:
     """result_writers('wait', ...): see ResultWriters.wait"""
     return _session.wait(result_fullpath, uuid)
+
+
+def wait_same(
+    result_fullpath: str | os.PathLike[str], flag_path: str | os.PathLike[str]
+) -> bool | None:
+    """see ResultWriters.wait_same (not in MATLAB)"""
+    return _session.wait_same(result_fullpath, flag_path)
 
 
 def orphaned(flag_fullpath: str | os.PathLike[str], max_age: float | None = None) -> bool:
