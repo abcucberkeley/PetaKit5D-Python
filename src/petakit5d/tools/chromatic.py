@@ -380,7 +380,6 @@ def chromatic_shift_correction_dataset(
     ``<first result folder>/measurement/``). Each file is cropped to the ``mode``'s region by a
     ``crop_file`` task through the job framework (large zarr files in batches), its result in
     ``<data path>/<result_dir_name>/``."""
-    import warnings
 
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import simplify_path
@@ -389,6 +388,7 @@ def chromatic_shift_correction_dataset(
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import parse_image_filenames
     from petakit5d.tools.crop import crop_file
 
@@ -519,7 +519,7 @@ def chromatic_shift_correction_dataset(
                 mcc_mode=bool(mcc_mode),
                 config_file=config_file,
                 # (only then, as MATLAB passes it)
-                **({"large_file": True} if large_zarr else {}),
+                **({"large_file": True, "job_log_dir": job_log_dir} if large_zarr else {}),
             )
         )
 
@@ -573,5 +573,13 @@ def chromatic_shift_correction_dataset(
         done = framework.run_tasks(
             frame_fullpaths, result_fullpaths, tasks, mem_allocate=mem_allocate * 2, **common
         )
-    if not all(done):
-        warnings.warn("Some files are not processed!", stacklevel=2)
+    datasets.warn_failed(
+        "chromatic_shift_correction_dataset",
+        frame_fullpaths,
+        result_fullpaths,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        job_log_dir=job_log_dir,
+        config_file=config_file,
+    )

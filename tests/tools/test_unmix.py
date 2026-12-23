@@ -28,6 +28,7 @@ import functools
 import os
 import re
 from pathlib import Path
+from unittest import mock
 
 import numpy as np
 import pytest
@@ -272,6 +273,20 @@ def py_zarr(*args):
     return call_matlab("XR_unmix_channels_zarr", *args)
 
 
+def without(call, *names, **values):
+    """``call`` without the options ``names`` and with ``values``: what MATLAB does with the case's
+    call (parity row UM1: it takes no notice of some options, and its blocks have no border)"""
+
+    def run(*args):
+        args = list(args)
+        for name in names:
+            i = args.index(name)
+            del args[i : i + 2]
+        return call(*args, *[x for kv in values.items() for x in kv])
+
+    return run
+
+
 def py_dataset(*args):
     return call_matlab("XR_unmix_channels_data_wrapper", *args)
 
@@ -489,13 +504,28 @@ def _existing_frame_tree():
     return make
 
 
-def zarr_case(cid, make, cams, factors, *args, error=False):
+def matlabs_block_filter(call):
+    """``call`` with each block filtered as an array of its own, as MATLAB does: along y, the last
+    bits of a filtered voxel depend on its row (UM1: the port's are the frame's)"""
+
+    def run(*args):
+        from petakit5d.matlabcompat import filters
+
+        with mock.patch.object(
+            filters, "imgaussfilt3_box", lambda a, s, *_: filters.imgaussfilt3(a, s)
+        ):
+            return call(*args)
+
+    return run
+
+
+def zarr_case(cid, make, cams, factors, *args, error=False, python=py_zarr):
     return Case(
         cid,
         matlab="XR_unmix_channels_zarr",
         nargout=0,
         args=[files(cams, "zarr"), factors, "uuid", "t", *args, "parseCluster", False],
-        python=py_zarr,
+        python=python,
         inputs={"d": Tree(make, "d")},
         expect_error=error,
         py_error=ERRORS,
@@ -532,7 +562,17 @@ def _zarr_cases():
             "borderSize",
             [4, 4, 4],
         ),
-        zarr_case("zarr.gaussian_no_border", t, ab, [1, -0.1], "mode", "gaussian", *sig, *small),
+        zarr_case(
+            "zarr.gaussian_no_border",
+            t,
+            ab,
+            [1, -0.1],
+            "mode",
+            "gaussian",
+            *sig,
+            *small,
+            python=without(py_zarr, borderSize=[0, 0, 0]),
+        ),
         zarr_case(
             "zarr.gaussian_aniso_border",
             t,
@@ -545,6 +585,7 @@ def _zarr_cases():
             *small,
             "borderSize",
             [5, 3, 4],
+            python=matlabs_block_filter(py_zarr),
         ),
         zarr_case(
             "zarr.gaussian_unfiltered_at_once",
@@ -577,6 +618,7 @@ def _zarr_cases():
             *small,
             "borderSize",
             [4, 4, 4],
+            python=matlabs_block_filter(py_zarr),
         ),
         zarr_case(
             "zarr.uint8_channels", frame_tree(ab, "uint8", "zarr", tag="z8"), ab, [1, -0.5], *small
@@ -590,7 +632,16 @@ def _zarr_cases():
             2,
             *small,
         ),
-        zarr_case("zarr.save16bit_false_ignored", t, ab, [1, -0.1], "save16bit", False, *small),
+        zarr_case(
+            "zarr.save16bit_false_ignored",
+            t,
+            ab,
+            [1, -0.1],
+            "save16bit",
+            False,
+            *small,
+            python=without(py_zarr, "save16bit"),
+        ),
     ]
 
 
@@ -626,13 +677,13 @@ def two_folders_tree(one_channel_each=False, incomplete=False):
     return make
 
 
-def dataset_case(cid, make, *args, paths=None, error=False):
+def dataset_case(cid, make, *args, paths=None, error=False, python=py_dataset):
     return Case(
         cid,
         code="XR_unmix_channels_data_wrapper(in{:}); out = {};",
         nargout=0,
         args=[InPath("d") if paths is None else paths, *args, "uuid", "t", *LOCAL],
-        python=py_dataset,
+        python=python,
         inputs={"d": Tree(make, "d")},
         expect_error=error,
         py_error=ERRORS,
@@ -737,6 +788,7 @@ def _dataset_cases():
             [32, 24, 16],
             "blockSize",
             [16, 8, 8],
+            python=without(py_dataset, "constBackground", "constOffset"),
         ),
         # (the tasks write zarr without saveZarr too, and run once)
         dataset_case(
@@ -1619,24 +1671,264 @@ def test_zarr_tasks_get_matlabs_text_values(tmp_path, framework_spy):
     assert t.args[4] == [[0.0], [0.333333333333333]]
 
 
-def test_large_files_get_no_backgrounds_offsets_or_flat_fields(tmp_path, framework_spy):
-    # MATLAB quirk: the zarr tasks of the dataset have no such parameters
-    path, _, _ = two_channel_data(tmp_path / "d", zarr_file=True)
-    unmix.unmix_channels_dataset(
-        path,
-        unmix_factors=(1, -0.1),
-        channel_patterns=("CamA", "CamB"),
-        const_background=100,
-        const_offset=5,
-        zarr_file=True,
-        large_file=True,
+CORRECTIONS = {
+    "nothing": {},
+    "one_background": {"const_background": 100},
+    "backgrounds": {"const_background": (100, 99.7, 98)},
+    "offset": {"const_offset": 7.5},
+    "flat_field": {"ff_correction": True, "lower_limit": 0.6},
+    "all": {
+        "ff_correction": True,
+        "lower_limit": 0.5,
+        "const_background": (3, 2, 1.5),
+        "const_offset": -0.3,
+    },
+}
+MODES = {
+    "linear": {},
+    "gaussian": {"mode": "gaussian", "unmix_sigmas": (0, 1, (2, 0.7, 1.6))},
+    "gaussian_wide": {"mode": "gaussian", "unmix_sigmas": ((1, 1, 1), (3, 3, 3), 0)},
+}
+
+
+def _three_channel_zarrs(folder, cls="uint16", sparse=False):
+    chans = channels_abc(SHAPE, "both")
+    cams = ("CamA", "CamB", "CamC")
+    for cam in cams:
+        a = chans[cam]
+        if cls == "single":
+            a = (s(a) + F32(0.37)).astype(F32)
+        elif cls == "uint8":
+            a = (a // 16).astype(np.uint8)
+        write_zarr(a, f"{folder}/{FSN.format(cam)}.zarr", block_size=(16, 16, 16))
+    ffs, bks = ff_images((SHAPE[1] + 6, SHAPE[2] + 3))  # (cropped to the frame's middle)
+    if cls == "uint8" and not sparse:  # (a background below the channels' counts)
+        bks = [(b // 16).astype(np.uint16) for b in bks]
+    ff_dir = Path(folder) / "FF"
+    ff_dir.mkdir()
+    for c in range(3):
+        write_tiff(ffs[c], str(ff_dir / f"ff_{c}.tif"))
+        write_tiff(bks[c], str(ff_dir / f"bk_{c}.tif"))
+    return {
+        "channel_patterns": cams,
+        "ff_image_paths": [str(ff_dir / f"ff_{c}.tif") for c in range(3)],
+        "background_paths": [str(ff_dir / f"bk_{c}.tif") for c in range(3)],
+        "zarr_file": True,
+        "save_zarr": True,
         **LOCAL_KW,
+    }
+
+
+@pytest.mark.parametrize("save_16bit", [True, False])
+@pytest.mark.parametrize("cls", ["uint8", "uint16", "single"])
+@pytest.mark.parametrize("mode", MODES)
+def test_large_files_have_the_voxels_of_the_frame_in_memory(tmp_path, mode, cls, save_16bit):
+    """(parity row UM1) every option reaches the blocks, and the border is the filter's"""
+    kw = _three_channel_zarrs(tmp_path, cls)
+    for name, corrections in CORRECTIONS.items():
+        if cls == "uint8" and "const_background" in corrections:
+            corrections = {**corrections, "const_background": (3, 2, 1.5)}
+        for factors in ((1, -0.31, 0.17), (1, 0, -0.2)):
+            out = {}
+            for large in (False, True):
+                small = {"batch_size": (8, 16, 24), "block_size": (8, 8, 8)} if large else {}
+                unmix.unmix_channels_dataset(
+                    str(tmp_path),
+                    unmix_factors=factors,
+                    save_16bit=save_16bit,
+                    large_file=large,
+                    result_dir_name=f"{name}{factors[1]}{large}",
+                    **MODES[mode],
+                    **corrections,
+                    **small,
+                    **kw,
+                )
+                out[large] = read_zarr(
+                    f"{tmp_path}/{name}{factors[1]}{large}/{FSN.format('CamA')}.zarr"
+                )
+            assert out[True].dtype == (np.uint16 if save_16bit else F32)
+            assert out[False].any()
+            same_bits(out[True], out[False])
+
+
+def test_filtered_frames_that_are_nearly_empty_differ_in_the_last_bits_only(tmp_path):
+    """imfilter filters an array with fewer than a tenth of its voxels other than 0 another way
+    (parity row UM1's exception: a block doesn't know how full its frame is)"""
+    kw = _three_channel_zarrs(tmp_path, "uint8", sparse=True)
+    out = []
+    for large in (False, True):
+        unmix.unmix_channels_dataset(
+            str(tmp_path), unmix_factors=(1, 0, -0.2), save_16bit=False, large_file=large,
+            result_dir_name=f"r{large}", batch_size=(8, 16, 24), block_size=(8, 8, 8),
+            ff_correction=True, lower_limit=0.6, **MODES["gaussian_wide"], **kw,
+        )  # fmt: skip
+        out.append(read_zarr(f"{tmp_path}/r{large}/{FSN.format('CamA')}.zarr"))
+    assert out[0].any()
+    np.testing.assert_allclose(out[1], out[0], rtol=0, atol=2.0**-22)  # (of values up to 2)
+
+
+def test_blocks_of_long_columns_have_the_filters_bits(tmp_path):
+    """imfilter takes the columns in pieces of 2,048 rows and vectors of 16: a batch filters its
+    rows in the frame's order (chunks that aren't whole vectors, a column of two pieces)"""
+    rng = CounterRNG(0, "unmix/long")
+    fns = []
+    for c in range(2):
+        im = (rng.uniform((3, 2203, 5)) * 4000).astype(np.uint16) + np.uint16(1)
+        fns.append(f"{tmp_path}/scan_Cam{c}.zarr")
+        write_zarr(im, fns[-1], block_size=(3, 100, 5))
+    kw = {"mode": "gaussian", "unmix_sigmas": (0, (1.4, 1.4, 0.6)), "save_16bit": False}
+    unmix.unmix_channels_file(
+        fns, (1, -0.3), zarr_file=True, save_zarr=True, result_dir_name="whole", **kw
     )
-    call = framework_spy.calls[0]
-    t = call["tasks"][0]
-    assert t.func.endswith(":unmix_channels_zarr")
-    assert not {"const_background", "const_offset", "ff_correction"} & set(t.kwargs)
-    assert call["mem_allocate"] == pytest.approx(1024**3 / 1024**3 * 4 * 2.5)
+    unmix.unmix_channels_zarr(
+        fns, (1, -0.3), batch_size=(3, 300, 5), block_size=(3, 100, 5), result_dir_name="blocks",
+        **kw, **LOCAL_KW,
+    )  # fmt: skip
+    a, b = (read_zarr(f"{tmp_path}/{d}/scan_Cam0.zarr") for d in ("whole", "blocks"))
+    same_bits(b, a)
+
+
+def test_blocks_of_nearly_empty_frames_differ_in_the_last_bits_only(tmp_path):
+    """imfilter filters an array with fewer than a tenth of its voxels other than 0 another way,
+    which a block can't know of the frame"""
+    im = np.zeros((16, 32, 48), np.uint16)
+    im[4:9, 5:12, 20:31] = (CounterRNG(0, "unmix/empty").uniform((5, 7, 11)) * 4000).astype("u2")
+    fns = [f"{tmp_path}/scan_Cam{c}.zarr" for c in range(2)]
+    for f in fns:
+        write_zarr(im, f, block_size=(8, 8, 8))
+    kw = {"mode": "gaussian", "unmix_sigmas": (0, 1.3), "save_16bit": False}
+    unmix.unmix_channels_file(
+        fns, (1, -0.3), zarr_file=True, save_zarr=True, result_dir_name="whole", **kw
+    )
+    unmix.unmix_channels_zarr(
+        fns, (1, -0.3), batch_size=(8, 16, 24), block_size=(8, 8, 8), result_dir_name="blocks",
+        **kw, **LOCAL_KW,
+    )  # fmt: skip
+    a, b = (read_zarr(f"{tmp_path}/{d}/scan_Cam0.zarr") for d in ("whole", "blocks"))
+    assert a.any() and np.abs(a - b).max() <= 4 * np.spacing(F32(4000))
+
+
+def test_large_files_take_the_channel_that_is_unmixed(tmp_path):
+    kw = _three_channel_zarrs(tmp_path)
+    for large in (False, True):
+        unmix.unmix_channels_dataset(
+            str(tmp_path),
+            unmix_factors=(-0.2, 1, 0),
+            channel_ind=1,
+            const_background=(10, 20, 30),
+            large_file=large,
+            batch_size=(8, 16, 24),
+            block_size=(8, 8, 8),
+            result_dir_name=f"r{large}",
+            **kw,
+        )
+    a, b = (read_zarr(f"{tmp_path}/r{v}/{FSN.format('CamB')}.zarr") for v in (False, True))
+    same_bits(a, b)
+
+
+@pytest.mark.parametrize("cls", ["uint16", "single"])
+def test_large_files_keep_the_class_of_the_channel_unless_save_16bit_is_given(
+    tmp_path, capsys, cls
+):
+    """(parity row UM1: MATLAB's blocks keep it whatever save16bit says)"""
+    kw = {**_three_channel_zarrs(tmp_path, cls), "large_file": True, "unmix_factors": (1, -0.1, 0)}
+    own = np.uint16 if cls == "uint16" else F32
+    for save_16bit, dtype in ((None, own), (True, np.uint16), (False, F32)):
+        name = f"r{save_16bit}"
+        unmix.unmix_channels_dataset(
+            str(tmp_path), save_16bit=save_16bit, result_dir_name=name, **kw
+        )
+        said = "its results are rounded to uint16" in capsys.readouterr().out
+        assert said == (save_16bit is True and cls == "single")
+        assert read_zarr(f"{tmp_path}/{name}/{FSN.format('CamA')}.zarr").dtype == dtype
+    # files read whole: uint16 without it
+    kw["large_file"] = False
+    unmix.unmix_channels_dataset(str(tmp_path), result_dir_name="whole", **kw)
+    assert read_zarr(f"{tmp_path}/whole/{FSN.format('CamA')}.zarr").dtype == np.uint16
+
+
+def test_a_given_border_is_taken_and_one_below_the_filters_reach_warned_of(tmp_path, recwarn):
+    path, _, _ = two_channel_data(tmp_path / "d", zarr_file=True)
+    small = {"batch_size": (8, 16, 24), "block_size": (8, 8, 8)}
+
+    def result(name, **kw):
+        unmix.unmix_channels_zarr(
+            zarr_fns(path), (1, -0.5), mode="gaussian", unmix_sigmas=(0, (1, 2, 1.6)),
+            result_dir_name=name, **small, **kw, **LOCAL_KW,
+        )  # fmt: skip
+        return read_zarr(f"{path}{name}/{FSN.format('CamA')}.zarr")
+
+    def warned():
+        found = [str(w.message) for w in recwarn.list if "border_size" in str(w.message)]
+        recwarn.clear()
+        return found
+
+    right = result("auto")
+    assert warned() == []
+    same_bits(result("reach", border_size=(2, 4, 4)), right)
+    assert warned() == []
+    assert not np.array_equal(result("none", border_size=(0, 0, 0)), right)  # MATLAB's default
+    (text,) = warned()
+    assert "border_size (0, 0, 0) (z, y, x) is smaller than the reach of the gaussian" in text
+    assert "(2, 4, 4)" in text
+    result("small", border_size=(2, 4, 3))
+    assert len(warned()) == 1
+
+
+def test_linear_blocks_have_no_border(tmp_path, framework_spy):
+    # (blocks that overlap would write into each other's chunks at once)
+    path, _, _ = two_channel_data(tmp_path / "d", zarr_file=True)
+    framework_spy.done = True
+    boxes = []
+    for border in ((0, 0, 0), (4, 4, 4)):
+        unmix.unmix_channels_zarr(
+            zarr_fns(path), (1, -0.1), batch_size=(8, 16, 24), block_size=(8, 8, 8),
+            border_size=border, result_dir_name=f"b{border[0]}", parse_cluster=False,
+        )  # fmt: skip
+        boxes.append([t.args[5] for t in framework_spy.calls[-1]["tasks"]])
+    assert boxes[0] == boxes[1]
+
+
+def test_large_file_tasks_get_every_option_of_the_frame_tasks(tmp_path, framework_spy):
+    path, _, _ = two_channel_data(tmp_path / "d", zarr_file=True)
+    for large in (False, True):
+        unmix.unmix_channels_dataset(
+            path,
+            unmix_factors=(1, -0.1),
+            channel_patterns=("CamA", "CamB"),
+            const_background=100,
+            const_offset=5,
+            lower_limit=0.7,
+            save_16bit=True,
+            zarr_file=True,
+            large_file=large,
+            **LOCAL_KW,
+        )
+    frame, zarr = (c["tasks"][0] for c in framework_spy.calls)
+    assert zarr.func.endswith(":unmix_channels_zarr")
+    for name, value in frame.kwargs.items():
+        if name not in ("zarr_file", "save_zarr", "uuid"):
+            assert zarr.kwargs[name] == value, name
+    assert zarr.kwargs["border_size"] is None
+    assert zarr.kwargs["const_background"] == [100.0, 100.0]
+    assert framework_spy.calls[1]["mem_allocate"] == pytest.approx(4 * 2.5)
+    # filtered blocks have borders, corrected ones one array more
+    unmix.unmix_channels_dataset(
+        path, unmix_factors=(1, -0.1), channel_patterns=("CamA", "CamB"), mode="gaussian",
+        unmix_sigmas=(0, (2, 1, 1)), ff_correction=True, ff_image_paths=("a", "b"),
+        background_paths=("c", "d"), zarr_file=True, large_file=True, batch_size=(10, 20, 30),
+        **LOCAL_KW,
+    )  # fmt: skip
+    want = 18 * 24 * 34 * 4 * 3 * 1.5 / 1024**3
+    assert framework_spy.calls[2]["mem_allocate"] == pytest.approx(want)
+
+
+def test_large_files_refuse_too_few_backgrounds_before_they_start(tmp_path, framework_spy):
+    path, _, _ = two_channel_data(tmp_path / "d", zarr_file=True)
+    for kw in ({"const_background": (1,)}, {"ff_correction": True, "ff_image_paths": ("a",)}):
+        with pytest.raises(unmix.UnmixError, match="does not match number of channels"):
+            unmix.unmix_channels_zarr(zarr_fns(path), (1, -0.1), parse_cluster=False, **kw)
+    assert framework_spy.calls == []
 
 
 def test_large_file_results_are_the_zarr_files_of_the_tasks(tmp_path, framework_spy):
@@ -1726,11 +2018,15 @@ def test_zarr_result_has_the_class_of_the_unmixed_channel(tmp_path):
     assert read_zarr(f"{path}/Unmixed/{FSN.format('CamB')}.zarr").dtype == np.uint16
 
 
-def test_zarr_result_keeps_the_channel_class(tmp_path):
-    # MATLAB quirk: save_16bit is not used by the zarr function
-    path, _, _ = two_channel_data(tmp_path / "d", zarr_file=True)
-    unmix.unmix_channels_zarr(zarr_fns(path), (1, -0.1), save_16bit=False, **LOCAL_KW)
-    assert read_zarr(f"{path}Unmixed/{FSN.format('CamA')}.zarr").dtype == np.uint16
+def test_zarr_result_has_the_class_that_save_16bit_says(tmp_path):
+    # (MATLAB takes no notice of save16bit here, parity row UM1)
+    path, a, b = two_channel_data(tmp_path / "d", zarr_file=True)
+    for save_16bit, dtype in ((None, np.uint16), (True, np.uint16), (False, F32)):
+        name = f"r{save_16bit}"
+        unmix.unmix_channels_zarr(
+            zarr_fns(path), (1, -0.1), save_16bit=save_16bit, result_dir_name=name, **LOCAL_KW
+        )
+        assert read_zarr(f"{path}{name}/{FSN.format('CamA')}.zarr").dtype == dtype
 
 
 def test_blocks_check_their_folders_and_skip_done_flags(tmp_path, capsys):
@@ -1766,8 +2062,8 @@ def test_blocks_check_their_folders_and_skip_done_flags(tmp_path, capsys):
         )
 
 
-def test_linear_blocks_read_channels_with_factor_zero(tmp_path, monkeypatch):
-    # MATLAB quirk: the blocks include channels with factor 0 (the frames skip them)
+def test_linear_blocks_skip_channels_with_factor_zero(tmp_path, monkeypatch):
+    # (as the frames do; MATLAB's blocks read them, parity row UM1)
     from petakit5d.io import create_zarr
 
     path, a, _ = two_channel_data(tmp_path / "d", zarr_file=True)
@@ -1781,7 +2077,7 @@ def test_linear_blocks_read_channels_with_factor_zero(tmp_path, monkeypatch):
         unmix._Buffers, "read", lambda self, c, p, box: reads.append(p) or orig(self, c, p, box)
     )
     unmix.unmix_channels_block([0], zarr_fns(path), out, (1, 0), str(flag), [[0, 0, 0, 24, 48, 40]])
-    assert len(reads) == 2 and flag.exists()
+    assert len(reads) == 1 and flag.exists()
     same_bits(read_zarr(out), a)
 
 

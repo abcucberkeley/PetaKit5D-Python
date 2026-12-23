@@ -612,13 +612,14 @@ def test_rotate_tracks_takes_its_file_names_at_their_defaults_only(name, value):
         rotate_tracks({"source": "movie_missing/"}, crop=False, **{name: value})
 
 
-def test_rotate_tracks_takes_matlabs_default_crop_which_is_not_ported():
+def test_rotate_tracks_refuses_matlabs_default_crop_which_is_not_ported():
     from petakit5d.detection.processing import rotate_tracks
     from petakit5d.params import find
 
-    assert find("rotateTracks3D").param("crop").default is True
+    p = find("rotateTracks3D").param("crop")
+    assert p.default is False and p.matlab_default == "true"  # (detection.md W31)
     with pytest.raises(NotImplementedError, match="'Crop' true is not ported"):
-        rotate_tracks({"source": "movie_missing/"})
+        rotate_tracks({"source": "movie_missing/"}, crop=True)
 
 
 def test_estimate_sigma3d_in_matlabs_form(monkeypatch):

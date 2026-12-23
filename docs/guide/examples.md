@@ -47,6 +47,11 @@ The Phase 3 examples, in `examples/phase3/`, are the point-detection demos
 
 ## Running them
 
+On a machine with Slurm, `demo_useful_tools.py` (both phases) and the
+`demo_microscope_pipeline_*.py` examples submit real jobs to its queue, as MATLAB's demos do: they
+pass `parse_cluster=True` where the demo does. Change it to `False` to run everything on the machine
+you are on.
+
 1. Download the demo datasets ("The datasets" below) to a folder you can write to: the demos
    write their results into the dataset folders.
 2. Point `PETAKIT5D_DEMO_DATA` at the folder that holds `PetaKit5D_demo_cell_image_dataset` and

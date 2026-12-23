@@ -374,7 +374,7 @@ Third-party MATLAB code: its header names an outside author. Its validators are 
 | `Overwrite` | `overwrite` | par |  | `false` | `False` | (third-party: not shown) the port's: `logical` | Deskew the movies whose DS frames exist again. |
 | `MovieSelector` | `movie_selector` | par |  | `'cell'` | `'cell'` | (third-party: not shown) the port's: `char` | Not ported: the default only. |
 | `Crop` | `crop` | par |  | `false` | `False` | (third-party: not shown) the port's: `logical` | Not ported: false only (MATLAB asks for a region). |
-| `SkewAngle` | `skew_angle` | par |  | `31.5` | `31.5` | (third-party: not shown) the port's: `scalar` | Skew angle in degrees. |
+| `SkewAngle` | `skew_angle` | par |  | `31.5` | `None` | (third-party: not shown) the port's: `scalar` | Skew angle in degrees (None: each movie's angle). (default differs from MATLAB: MATLAB takes 31.5 whatever angle the movies have (detection.md W30)) |
 | `Rotate` | `rotate` | par |  | `false` | `False` | (third-party: not shown) the port's: `logical` | Not ported: false only (the DSR frames). |
 | `CheckFrameMismatch` | `check_frame_mismatch` | par |  | `false` | `False` | (third-party: not shown) the port's: `logical` | Not ported: false only. |
 | `LoadSettings` | `load_settings` | par |  | `false` | `False` | (third-party: not shown) the port's: `logical` | Not ported: false only. |
@@ -1143,7 +1143,7 @@ Third-party MATLAB code: its header names an outside author (cmeAnalysis), with 
 | `ProcessedTracks` | `processed_tracks` | par |  | `'ProcessedTracks.mat'` | `'ProcessedTracks.mat'` | (third-party: not shown) the port's: `char` | Not ported: the default only. |
 | `RotatedTracks` | `rotated_tracks_file` | par |  | `'RotatedTracks.mat'` | `'RotatedTracks.mat'` | (third-party: not shown) the port's: `char` | Not ported: the default only. (renamed) |
 | `ResultsPath` | `results_path` | par |  | `arrayfun(@(i) [i.source 'Analysis' filesep], data, 'unif', 0)` | `None` | (third-party: not shown) the port's: `cell` | Results folder of each movie (default <source>/Analysis/). |
-| `Crop` | `crop` | par |  | `true` | `True` | (third-party: not shown) the port's: `logical` | Crop the rotated volume (false only: give it). |
+| `Crop` | `crop` | par |  | `true` | `False` | (third-party: not shown) the port's: `logical` | Not ported: false only. (default differs from MATLAB: true, MATLAB's default, is not ported and always failed (detection.md W31)) |
 | `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's rotation of a reversed scan's tracks by the forward angle (W20). (Python only) |
 
 ### `runLifetimeAnalysis3D` -> `petakit5d.detection.lifetime.run_lifetime_analysis`
@@ -1554,7 +1554,7 @@ Convert a tiff file (its partial files joined along z, or ``frame``, a ``(z, y, 
 
 ### `unmix_channels_block` -> `petakit5d.tools.unmix.unmix_channels_block`
 
-``unmix_channels_block``: the linear unmixing of each batch (``batch_bboxes``) of the channels' zarr files, written into the same box of the result zarr ``unmix_fullpath`` in its class; then the flag. Nothing is done if the flag exists (unless ``overwrite``).
+``unmix_channels_block``: the linear unmixing of each batch (``batch_bboxes``) of the channels' zarr files (corrected as ``unmix_channels_file`` corrects them), written into the same box of the result zarr ``unmix_fullpath`` in its class; then the flag. Nothing is done if the flag exists (unless ``overwrite``).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1567,10 +1567,16 @@ Convert a tiff file (its partial files joined along z, or ``frame``, a ``(z, y, 
 | `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Redo batches whose flag exists. |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call. |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `constBackground` | `const_background` | par |  | `[]` | `None` |  | Background of each channel, subtracted first. (Python only) |
+| `constOffset` | `const_offset` | par |  | `[]` | `None` |  | If set, added after the unmixing. (Python only) |
+| `FFCorrection` | `ff_correction` | par |  | `false` | `False` |  | Flat-field correct the channels first. (Python only) |
+| `lowerLimit` | `lower_limit` | par |  | `0.4` | `0.4` |  | Lowest value of the normalized flat fields. (Python only) |
+| `FFImagePaths` | `ff_image_paths` | par |  | `{}` | `()` |  | Flat-field image of each channel. (Python only) |
+| `backgroundPaths` | `background_paths` | par |  | `{}` | `()` |  | Background image of each channel. (Python only) |
 
 ### `unmix_channels_gaussian_block` -> `petakit5d.tools.unmix.unmix_channels_gaussian_block`
 
-``unmix_channels_gaussian_block``: each batch with its border (``batch_bboxes``), each channel with a nonzero sigma filtered (``imgaussfilt3`` in single), unmixed, its region (``local_bboxes``) written into ``region_bboxes`` of the result zarr in its class; then the flag. Nothing is done if the flag exists (unless ``overwrite``).
+``unmix_channels_gaussian_block``: each batch with its border (``batch_bboxes``), each channel corrected as ``unmix_channels_file`` corrects it and with a nonzero sigma filtered (``imgaussfilt3`` in single), unmixed, its region (``local_bboxes``) written into ``region_bboxes`` of the result zarr in its class; then the flag. Nothing is done if the flag exists (unless ``overwrite``).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1586,6 +1592,12 @@ Convert a tiff file (its partial files joined along z, or ``frame``, a ``(z, y, 
 | `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Redo batches whose flag exists. |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call. |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `constBackground` | `const_background` | par |  | `[]` | `None` |  | Background of each channel, subtracted first. (Python only) |
+| `constOffset` | `const_offset` | par |  | `[]` | `None` |  | If set, added after the unmixing. (Python only) |
+| `FFCorrection` | `ff_correction` | par |  | `false` | `False` |  | Flat-field correct the channels first. (Python only) |
+| `lowerLimit` | `lower_limit` | par |  | `0.4` | `0.4` |  | Lowest value of the normalized flat fields. (Python only) |
+| `FFImagePaths` | `ff_image_paths` | par |  | `{}` | `()` |  | Flat-field image of each channel. (Python only) |
+| `backgroundPaths` | `background_paths` | par |  | `{}` | `()` |  | Background image of each channel. (Python only) |
 
 ### `writetiff` -> `petakit5d.io.tiff.write_tiff`
 
@@ -1636,14 +1648,14 @@ Write one chunk of a native zarr array by its chunk index ``(iz, iy, ix)``, 0-ba
 
 ### `XR_bioformats_to_tiff_or_zarr_wrapper` -> `petakit5d.io.bioformats.bioformats_to_tiff_or_zarr_dataset`
 
-Convert the ND2 and CZI files of datasets (those that match a channel pattern and a data format) to one tiff or zarr per series and channel in ``<data path>/<result_dir_name>/`` (``XR_bioformats_to_tiff_or_zarr_wrapper``, without Bio-Formats: the readers of the ``formats`` extra), one task per file through the job framework (in this process unless ``parse_cluster``).
+Convert the ND2 and CZI files of datasets (those that match a channel pattern and a data format) to one tiff or zarr per series and channel in ``<data path>/<result_dir_name>/`` (``XR_bioformats_to_tiff_or_zarr_wrapper``, without Bio-Formats: the readers of the ``formats`` extra), one task per file through the job framework (in this process unless ``parse_cluster``). The channels are the file's own; a given ``n_channels`` that isn't the file's number is an error (parity row BF1).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
 | `dataPaths` | `data_paths` | req |  |  |  | `@(x) ischar(x) \|\| iscell(x)` | Dataset folders (one or several). |
 | `resultDirName` | `result_dir_name` | par |  | `'tiffs'` | `'tiffs'` | `@ischar` | Result folder under each data path. |
 | `channelPatterns` | `channel_patterns` | par |  | `{'.nd2','.czi'}` | `('.nd2', '.czi')` | `@iscell` | File name patterns of the files to convert. |
-| `nChannels` | `n_channels` | par |  | `2` | `2` | `@isnumeric` | Channels the planes of each series are dealt to. |
+| `nChannels` | `n_channels` | par |  | `2` | `None` | `@isnumeric` | Channels of a file (None: each file's own; a number that isn't the file's is an error). (default differs from MATLAB: MATLAB deals the planes to 2 channels whatever the file has (parity row BF1)) |
 | `dataFormats` | `data_formats` | par |  | `{'.nd2','.czi'}` | `('.nd2', '.czi')` | `@iscell` | File formats to convert (.nd2 and .czi are supported). |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Write zarr (else tiff). |
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isnumeric` | Zarr chunk size (z, y, x). |
@@ -1730,7 +1742,7 @@ The shifts (rows ``(z, y, x)``, the first channel's 0) of the channels' PSFs aga
 
 ### `XR_crop_dataset` -> `petakit5d.tools.crop.crop_dataset`
 
-Crop every file of the datasets that matches a channel pattern (``XR_crop_dataset``) into ``<data path>/<result_dir_name>/<name>.tif`` (or ``.zarr`` with ``save_zarr``; large zarr files always give zarr), one ``crop_file`` task per file through the job framework. ``crop_type``: ``'fixed'`` crops ``input_bbox``; ``'moving'`` moves it linearly from its start at the first time point to ``last_start_coords`` at the last (per dataset and channel, rounded as MATLAB rounds; a single time point is cropped with the box); ``'center'`` crops a box of its size at each image's center. parameters.mat of the call goes into each result folder. A data path that is not a folder is an error before anything is made (parity row CR1).
+Crop every file of the datasets that matches a channel pattern (``XR_crop_dataset``) into ``<data path>/<result_dir_name>/<name>.tif`` (or ``.zarr`` with ``save_zarr``; large zarr files always give zarr), one ``crop_file`` task per file through the job framework. ``crop_type``: ``'fixed'`` crops ``input_bbox``; ``'moving'`` moves it linearly from its start at the first time point to ``last_start_coords`` at the last (per dataset and channel, rounded as MATLAB rounds; a single time point is cropped with the box); ``'center'`` crops a box of its size at each image's center. ``zarr_file`` None takes the format that is there. Files that no pattern takes, kept results of a call with other settings and failed tasks are warned of (``pipeline.datasets``). parameters.mat of the call goes into each result folder. A data path that is not a folder is an error before anything is made (parity row CR1).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1741,7 +1753,7 @@ Crop every file of the datasets that matches a channel pattern (``XR_crop_datase
 | `pad` | `pad` | par |  | `false` | `False` | `@islogical` | Pad the part of the box outside the image. |
 | `lastStartCoords` | `last_start_coords` | par | point1_yxz | `[]` | `None` | `@isnumeric` | Start (z, y, x) of the box at the last time point ('moving'). |
 | `channelPatterns` | `channel_patterns` | par |  | `{'CamA_ch0','CamB_ch0'}` | `('CamA_ch0', 'CamB_ch0')` | `@iscell` | Channel identifiers of the files to crop. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr (None: the format that is there, tiff if both are). (default differs from MATLAB: MATLAB takes tiff files only, unless it is told (parity row TL3)) |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Large zarr files: crop in blocks (crop_zarr). |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr. |
 | `batchSize` | `batch_size` | par | size_yxz | `[1024,1024,1024]` | `(1024, 1024, 1024)` | `@isnumeric` | Batch size (z, y, x) of large files. |
@@ -1750,7 +1762,7 @@ Crop every file of the datasets that matches a channel pattern (``XR_crop_datase
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the files as Slurm jobs. |
 | `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | This process computes tasks too. |
 | `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Folder of the job logs. |
-| `cpusPerTask` | `cpus_per_task` | par |  | `2` | `2` | `@isnumeric` | CPUs of a task's job. |
+| `cpusPerTask` | `cpus_per_task` | par |  | `2` | `None` | `@isnumeric` | CPUs of a task's job, and of the blocks' jobs of large files (None: 2, and 1 of these). (default differs from MATLAB: MATLAB's 2 don't reach the blocks' jobs, which get 1 (parity row TL6)) |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call (empty: a new one). |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
@@ -1778,6 +1790,7 @@ Crop a tiff or zarr file with a box (``XR_crop_frame``) into ``save_fullpath`` (
 | `cpusPerTask` | `cpus_per_task` | par |  | `1` | `1` | `@isnumeric` | CPUs of a block's job. |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
+| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` |  | Folder of the job logs. (Python only) |
 
 ### `XR_crop_zarr` -> `petakit5d.tools.crop.crop_zarr`
 
@@ -2266,7 +2279,7 @@ The camera background estimate of a dark stack (``XR_flatfield_background_estima
 
 ### `XR_flatfield_background_wrapper` -> `petakit5d.flatfield.estimation.flatfield_background_dataset`
 
-Camera backgrounds of dark datasets (``XR_flatfield_background_wrapper``): an estimate per file (``flatfield_background_estimation``; or per camera and channel) in ``<data path>/<result_dir_str>/<name>.mat`` through the job framework, then per dataset, camera and channel ``<prefix>Scan_Cam<c>_ch<n>_CAM1_background.tif``, the estimates' means weighted by their slice counts. parameters.mat and .json of the call go into each result folder.
+Camera backgrounds of dark datasets (``XR_flatfield_background_wrapper``): an estimate per file (``flatfield_background_estimation``; or per camera and channel) in ``<data path>/<result_dir_str>/<name>.mat`` through the job framework, then per dataset, camera and channel ``<prefix>Scan_Cam<c>_ch<n>_CAM1_background.tif``, the estimates' means weighted by their slice counts. parameters.mat and .json of the call go into each result folder. ``zarr_file`` None takes the format that is there; files left out are warned of (``pipeline.datasets``).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -2275,7 +2288,7 @@ Camera backgrounds of dark datasets (``XR_flatfield_background_wrapper``): an es
 | `channelPatterns` | `channel_patterns` | par |  | `{'CamA_ch0','CamB_ch0'}` | `('CamA_ch0', 'CamB_ch0')` | `@iscell` | Channel identifiers of the dark stacks. |
 | `estimationMode` | `estimation_mode` | par |  | `'per_image'` | `'per_image'` | `@ischar` | 'per_image' (a task per file), 'cam_ch' or 'came_ch_iter' (per camera and channel). |
 | `onlyFirstTP` | `only_first_tp` | par |  | `false` | `False` | `@islogical` | Only the first iteration ('came_ch_iter'). |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr (None: the format that is there, tiff if both are). (default differs from MATLAB: MATLAB takes tiff files only, unless it is told (parity row TL3)) |
 | `save16bit` | `save_16bit` | par |  | `true` | `True` | `@islogical` | Not used. |
 | `saveMIP` | `save_mip` | par |  | `false` | `False` | `@islogical` | Save the z MIP of each task's stack. |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the tasks as Slurm jobs. |
@@ -2381,7 +2394,7 @@ Generate the image list (stage coordinates of the tiles) of datasets as ``ImageL
 
 ### `XR_generate_MIP_masks` -> `petakit5d.tools.mip_masks.generate_mip_masks`
 
-Masks of the MIPs ``<name>_MIP_{y,x,z}.tif`` (``.zarr`` with ``zarr_file``) of datasets (``XR_generate_MIP_masks``): for each MIP of a flagged axis whose name matches a channel pattern, ``generate_single_mip_mask`` into ``<data path>/<result_dir_str>/`` with the threshold of its axis and the dilate sizes of the other two, one task per file through the job framework (the tasks draw no figures, as MATLAB's -nojvm jobs). parameters.mat of the call goes into each result folder.
+Masks of the MIPs ``<name>_MIP_{y,x,z}.tif`` (``.zarr`` with ``zarr_file``) of datasets (``XR_generate_MIP_masks``): for each MIP of a flagged axis whose name matches a channel pattern, ``generate_single_mip_mask`` into ``<data path>/<result_dir_str>/`` with the threshold of its axis and the dilate sizes of the other two, one task per file through the job framework (the tasks draw no figures, as MATLAB's -nojvm jobs). parameters.mat of the call goes into each result folder. ``zarr_file`` None takes the format that is there; files left out, kept results of a call with other settings and failed tasks are warned of (``pipeline.datasets``).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -2389,7 +2402,7 @@ Masks of the MIPs ``<name>_MIP_{y,x,z}.tif`` (``.zarr`` with ``zarr_file``) of d
 | `ResultDirStr` | `result_dir_str` | par |  | `'masks'` | `'masks'` | `@ischar` | Result folder under each data path. |
 | `axis` | `axis` | par | flags_yxz | `[1,1,1]` | `(1, 1, 1)` | `@isnumeric` | MIP axes (z, y, x) to mask (nonzero). |
 | `channelPatterns` | `channel_patterns` | par |  | `{'CamA_ch0','CamA_ch1','CamB_ch0','CamB_ch1'}` | `('CamA_ch0', 'CamA_ch1', 'CamB_ch0', 'CamB_ch1')` | `@iscell` | Channel identifiers of the MIP files. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The MIPs are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The MIPs are zarr (None: the format that is there, tiff if both are). (default differs from MATLAB: MATLAB takes tiff files only, unless it is told (parity row TL3)) |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the masks as zarr. |
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,1]` | `(1, 256, 256)` | `@isnumeric` | Block size (z, y, x) of zarr masks. |
 | `intThresh` | `int_thresh` | par | size_yxz | `[100,100,100]` | `(100, 100, 100)` | `@isnumeric` | Intensity threshold of the MIPs along z, y and x (or one for all). |
@@ -2433,7 +2446,7 @@ Convert each dataset to one Imaris file, ``<data path>/<result_dir_name>/<name>.
 
 ### `XR_loadConditionData3D` -> `petakit5d.detection.condition.load_condition_data`
 
-Load a condition's movies (MATLAB's ``XR_loadConditionData3D(condDir, chNames, markers, ...)``; module docstring): one ``Movie`` per movie folder, with the frames of each channel, the frame rate, the scan step and the z anisotropy of the deskewed frames, and the paths of the deskewed (``DS``) and rotated (``DSR``) frames. MATLAB's interactive branches (no folder, channels or markers) are not ported: they are errors.
+Load a condition's movies (MATLAB's ``XR_loadConditionData3D(condDir, chNames, markers, ...)``; module docstring): one ``Movie`` per movie folder, with the frames of each channel, the frame rate, the scan step and the z anisotropy of the deskewed frames, and the paths of the deskewed (``DS``) and rotated (``DSR``) frames. MATLAB's interactive branches (no folder, channels or markers) are not ported: they are errors. A line says which of ``angle`` and ``pixel_size`` are the defaults.
 
 Third-party MATLAB code: its header names an outside author (cmeAnalysis), with lab edits. Its validators are not shown.
 
@@ -2606,7 +2619,7 @@ Deskew/rotate and stitch the datasets' files (XR_microscopeAutomaticProcessing):
 
 ### `XR_MIP_wrapper` -> `petakit5d.tools.mip.mip_dataset`
 
-The MIPs of every file of the datasets that matches a channel pattern (``XR_MIP_wrapper``), as ``<data path>/<result_dir_name>/<name>_MIP_{y,x,z}.tif``: tiff files (``save_mip_tiff``), zarr files (``save_mip_zarr``) or large zarr files (``mip_zarr``, each file's task runs its batches as jobs), one task per file through the job framework, uint16 (or single without ``save_16bit``). parameters.mat and .json of the call go into each result folder.
+The MIPs of every file of the datasets that matches a channel pattern (``XR_MIP_wrapper``), as ``<data path>/<result_dir_name>/<name>_MIP_{y,x,z}.tif``: tiff files (``save_mip_tiff``), zarr files (``save_mip_zarr``) or large zarr files (``mip_zarr``, each file's task runs its batches as jobs), one task per file through the job framework, uint16 (or single without ``save_16bit``). parameters.mat and .json of the call go into each result folder. ``zarr_file`` None takes the format that is there; files left out, kept results of a call with other settings and failed tasks are warned of (``pipeline.datasets``).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -2615,14 +2628,14 @@ The MIPs of every file of the datasets that matches a channel pattern (``XR_MIP_
 | `axis` | `axis` | par | flags_yxz | `[0,0,1]` | `(1, 0, 0)` | `@isnumeric` | Axes (z, y, x) to project along (nonzero). |
 | `channelPatterns` | `channel_patterns` | par |  | `{'CamA_ch0','CamA_ch1','CamB_ch0','CamB_ch1'}` | `('CamA_ch0', 'CamA_ch1', 'CamB_ch0', 'CamB_ch1')` | `@iscell` | Channel identifiers of the files to project. |
 | `inputBbox` | `input_bbox` | par | bbox | `[]` | `None` | `@(x) isempty(x) \|\| isvector(x)` | Region (z0, y0, x0, z1, y1, x1) to project (None: all). |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr (None: the format that is there, tiff if both are). (default differs from MATLAB: MATLAB takes tiff files only, unless it is told (parity row TL3)) |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Large zarr files: MIPs in batches (mip_zarr). |
 | `batchSize` | `batch_size` | par | size_yxz | `[2048,2048,2048]` | `(2048, 2048, 2048)` | `@isvector` | Batch size (z, y, x) of large files. |
 | `save16bit` | `save_16bit` | par | same | `true` | `True` | `@islogical` | uint16 MIPs (else single). |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the files as Slurm jobs. |
 | `parseParfor` | `parse_parfor` | par |  | `false` | `False` | `@islogical` | Run the files on a local process pool first. |
 | `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | This process computes tasks too. |
-| `cpusPerTask` | `cpus_per_task` | par |  | `3` | `3` | `@isscalar` | CPUs of a task's job. |
+| `cpusPerTask` | `cpus_per_task` | par |  | `3` | `None` | `@isscalar` | CPUs of a task's job, and of the batches' jobs of large files (None: 3, and 1 of these). (default differs from MATLAB: MATLAB's 3 don't reach the batches' jobs, which get 1 (parity row TL6)) |
 | `jobLogDir` | `job_log_dir` | par |  | `'../job_logs/'` | `'../job_logs/'` | `@ischar` | Folder of the job logs. |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call (empty: a new one). |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
@@ -2651,6 +2664,7 @@ MIPs of a large zarr file (``XR_MIP_zarr``): the MIPs of its batches along all t
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call (empty: a new one). |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
 | `blockFlagFullpaths` | `block_flag_fullpaths` | par |  | `{}` | `()` | `@iscell` | Flags of the block tasks that wrote the zarr, with the MIPs of their blocks. |
+| `cpusPerTask` | `cpus_per_task` | par |  | `1` | `1` |  | CPUs of a batch's job. (Python only) |
 
 ### `XR_one_image_FSC_analysis` -> `petakit5d.tools.fsc.one_image_fsc_analysis`
 
@@ -2789,7 +2803,7 @@ PSF detection, cropping and analysis of calibration images (``XR_psf_detection_a
 | `RWFn` | `rw_fn` | par |  | `{'',''}` | `('', '')` | `@iscell` | Richards & Wolf widefield PSF of each channel. |
 | `sourceStr` | `source_str` | par |  | `'test'` | `'test'` | `@ischar` | Source of the PSF shown in the titles of the plots. |
 | `visible` | `visible` | par |  | `true` | `True` | `@islogical` | Show the figures. |
-| `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Use the Slurm cluster for the analysis. |
+| `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Use the Slurm cluster for the processing. |
 | `masterCompute` | `master_compute` | par |  | `false` | `False` | `@islogical` | This process computes tasks of the analysis too. |
 | `cpusPerTask` | `cpus_per_task` | par |  | `8` | `8` | `@isscalar` | CPUs per task. |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only). |
@@ -2812,7 +2826,7 @@ Detection of the PSFs of a calibration image and crops of the isolated ones (``X
 
 ### `XR_resample_dataset` -> `petakit5d.tools.resample.resample_dataset`
 
-Resample every file of the datasets that matches a channel pattern (``XR_resample_dataset``) into ``<data path>/<result_dir_name>/<name>.tif`` (``.zarr`` with ``save_zarr``), one ``resample_file`` task per file (``resample_zarr`` for large zarr files) through the job framework. parameters.mat and .json of the call go into each result folder.
+Resample every file of the datasets that matches a channel pattern (``XR_resample_dataset``) into ``<data path>/<result_dir_name>/<name>.tif`` (``.zarr`` with ``save_zarr``), one ``resample_file`` task per file (``resample_zarr`` for large zarr files, whose results are always ``.zarr``: parity row RS1) through the job framework. parameters.mat and .json of the call go into each result folder. ``zarr_file`` None takes the format that is there; files left out, kept results of a call with other settings and failed tasks are warned of (``pipeline.datasets``).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -2822,11 +2836,11 @@ Resample every file of the datasets that matches a channel pattern (``XR_resampl
 | `channelPatterns` | `channel_patterns` | par |  | `{'CamA_ch0','CamA_ch1','CamB_ch0','CamB_ch1'}` | `('CamA_ch0', 'CamA_ch1', 'CamB_ch0', 'CamB_ch1')` | `@iscell` | Channel identifiers of the files to resample. |
 | `inputBbox` | `input_bbox` | par | bbox | `[]` | `None` | `@isnumeric` | Box (z0, y0, x0, z1, y1, x1) to resample. |
 | `interpMethod` | `interp_method` | par |  | `'linear'` | `'linear'` | `@(x) ischar(x) && any(strcmpi(x, {'cubic', 'linear', 'nearest', 'max', 'mean'}))` | 'linear', 'cubic', 'nearest', 'max' or 'mean' (integer factors only). |
-| `save16bit` | `save_16bit` | par | same | `true` | `True` | `@islogical` | Save uint16 results (else single). |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `save16bit` | `save_16bit` | par | same | `true` | `True` | `@islogical` | Save uint16 results, else single (large files: the data's class). |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr (None: the format that is there, tiff if both are). (default differs from MATLAB: MATLAB takes tiff files only, unless it is told (parity row TL3)) |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Large zarr files: resample in batches (resample_zarr). |
-| `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr. |
-| `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isnumeric` | Chunk size (z, y, x) of the results of large files. |
+| `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr (large files: always). |
+| `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isnumeric` | Chunk size (z, y, x) of zarr results. |
 | `batchSize` | `batch_size` | par | size_yxz | `[512,512,512]` | `(512, 512, 512)` | `@isnumeric` | Batch size (z, y, x) of large files. |
 | `borderSize` | `border_size` | par | size_yxz | `[5,5,5]` | `(5, 5, 5)` | `@isnumeric` | Border (z, y, x) of a batch of large files. |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the files as Slurm jobs. |
@@ -2873,10 +2887,11 @@ Resample a large zarr file in batches (``XR_resampleSingleZarr``): the result (`
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the temporary result (empty: a new one). |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
+| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` |  | Folder of the job logs. (Python only) |
 
 ### `XR_resave_zarr_wrapper` -> `petakit5d.io.resave.resave_zarr_dataset`
 
-Resave the zarr files of datasets that match a channel pattern (``XR_resave_zarr_wrapper``) as ``<data path>/<result_dir_name>/<name>.zarr``, one ``resave_zarr`` task per file through the job framework. parameters.mat and .json of the call go into each result folder.
+Resave the zarr files of datasets that match a channel pattern (``XR_resave_zarr_wrapper``) as ``<data path>/<result_dir_name>/<name>.zarr``, one ``resave_zarr`` task per file through the job framework. parameters.mat and .json of the call go into each result folder. A call without a file to resave is an error; kept results of a call with other settings and failed tasks are warned of (``pipeline.datasets``).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -2914,6 +2929,7 @@ Resave a zarr array (or its box ``input_bbox``) as a native array with chunks ``
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the temporary result and flags (empty: a new one). |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
+| `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` |  | Folder of the job logs. (Python only) |
 
 ### `XR_RLdeconFrame3D` -> `petakit5d.decon.file.decon_file`
 
@@ -3072,7 +3088,7 @@ Third-party MATLAB code: its header names an outside author (cmeAnalysis), with 
 | `FileName` | `file_name` | par |  | `'Detection3D.mat'` | `'Detection3D.mat'` |  | Result file name (the default only). |
 | `WindowSize` | `window_size` | par | same | `[]` | `None` |  | Detection window size ([] only). |
 | `ResultsPath` | `results_path` | par |  | `arrayfun(@(i) [i.source 'Analysis' filesep], data, 'unif', 0)` | `None` | (third-party: not shown) | Results folder of each movie (default <source>/Analysis/). |
-| `DetectionMethod` | `detection_method` | par |  | `'update_1'` | `'update_1'` | (third-party: not shown) | 'speedup' or 'lowSNR' (the default 'update_1' runs XR_pointSourceDetection3D_1: not ported). |
+| `DetectionMethod` | `detection_method` | par |  | `'update_1'` | `'lowSNR'` | (third-party: not shown) | 'speedup' or 'lowSNR'. (default differs from MATLAB: 'update_1' runs XR_pointSourceDetection3D_1, which is not ported (detection.md W31)) |
 | `WriteAmira` | `write_amira` | par |  | `true` | `True` | (third-party: not shown) | Amira files (MATLAB's writer fails: an empty folder stays). |
 | `BackgroundCorrection` | `background_correction` | par |  | `false` | `False` | (third-party: not shown) | Correct the background before the detection. |
 | `FilterByResidualSigma` | `filter_by_residual_sigma` | par |  | `true` | `True` | (third-party: not shown) | Filter detections by their residuals (true only). |
@@ -3088,7 +3104,7 @@ Third-party MATLAB code: its header names an outside author (cmeAnalysis), with 
 
 ### `XR_runDetTrack3d` -> `petakit5d.detection.wrapper.run_detection_tracking`
 
-Deskew, channel offsets, detection, tracking, track processing and track rotation of a condition (MATLAB's ``XR_runDetTrack3d``; module docstring). ``matlab_quirks``: MATLAB's output for its two slips (W2, W3) and for the rotation of reversed scans (W20) instead of the fixed ones. ``num_threads``: the threads of the deskew and of each frame's detection (None: the CPUs available).
+Deskew, channel offsets, detection, tracking, track processing and track rotation of a condition (MATLAB's ``XR_runDetTrack3d``; module docstring). ``matlab_quirks``: MATLAB's output for its two slips (W2, W3) and for the rotation of reversed scans (W20) instead of the fixed ones. ``skew_angle`` None: the deskew takes each movie's ``angle``, as the rotation does (W30). ``num_threads``: the threads of the deskew and of each frame's detection (None: the CPUs available).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -3097,7 +3113,7 @@ Deskew, channel offsets, detection, tracking, track processing and track rotatio
 | `aname` | `aname` | opt |  | `[]` | `None` |  | Results folder name under the first channel (None: 'Analysis'). |
 | `Overwrite` | `overwrite` | par |  | `false` | `False` | `@islogical` | Overwrite: one flag, or four (deskew, detection, tracking, processing). |
 | `ParallelMethod` | `parallel_method` | par |  | `'lock_distributed'` | `'lock_distributed'` | `@ischar` | 'parfor' or 'lock_distributed' (detection's form). |
-| `SkewAngle` | `skew_angle` | par |  | `31.5` | `31.5` | `@isscalar` | Skew angle in degrees. |
+| `SkewAngle` | `skew_angle` | par |  | `31.5` | `None` | `@isscalar` | Skew angle in degrees of the deskew (None: each movie's angle). (default differs from MATLAB: MATLAB takes 31.5 whatever angle the movies have (detection.md W30)) |
 | `Sigma` | `sigma` | par | same | `{[1.26,1.32],[1.41,1.38],[1.58,1.608]}` | `((1.26, 1.32), (1.41, 1.38), (1.58, 1.608))` |  | PSF sigmas, one row [sigma_xy, sigma_z] per channel. |
 | `WindowSize` | `window_size` | par | same | `[]` | `None` |  | Detection window size ([]: from sigma). |
 | `Mode` | `mode` | par |  | `'xyzAc'` | `'xyzAc'` | `@ischar` | Fitted parameters of the detection. |
@@ -3125,7 +3141,7 @@ Deskew, channel offsets, detection, tracking, track processing and track rotatio
 | `BackgroundCh3` | `background_ch_3` | par |  | `''` | `''` | `@isstr` | Background image of channel 3. |
 | `BackgroundCh4` | `background_ch_4` | par |  | `''` | `''` | `@isstr` | Background image of channel 4. |
 | `XZoffsetCorrection` | `x_zoffset_correction` | par |  | `false` | `False` | `@islogical` | Correct the channels' x and z offsets. |
-| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's two slips: reversed scans deskewed as forward ones (W2), the tracking stages given the folders of all movies (W3); and its rotation of reversed scans' tracks by the forward angle (W20). (Python only) |
+| `matlab_quirks` | `matlab_quirks` | par |  | `false` | `False` |  | MATLAB's two slips: reversed scans deskewed as forward ones (W2), the tracking stages given the folders of all movies (W3); its rotation of reversed scans' tracks by the forward angle (W20); and its skew angle of 31.5 for every movie (W30). (Python only) |
 | `numThreads` | `num_threads` | par |  | `[]` | `None` |  | Threads of the deskew and of each frame's detection (None: the CPUs available). (Python only) |
 
 ### `XR_runTracking3D` -> `petakit5d.detection.tracking.run.run_tracking`
@@ -3308,7 +3324,7 @@ The FSC of two images (``XR_two_image_FSC_analysis``; tiff files or ``(z, y, x)`
 
 ### `XR_unmix_channels_data_wrapper` -> `petakit5d.tools.unmix.unmix_channels_dataset`
 
-Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wrapper``): the files are grouped by channel (``channel_patterns``, in each folder, or over the folders when each holds one channel), groups without every channel are left out (a warning), and each group is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with ``large_file``) through the job framework, its result in ``<data path>/<result_dir_name>/``.
+Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wrapper``): the files are grouped by channel (``channel_patterns``, in each folder, or over the folders when each holds one channel), groups without every channel are left out (a warning), and each group is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with ``large_file``, with the same options and the same voxels) through the job framework, its result in ``<data path>/<result_dir_name>/``.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -3319,19 +3335,19 @@ Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wr
 | `resultDirName` | `result_dir_name` | par |  | `'Unmixed'` | `'Unmixed'` | `@ischar` | Result folder under each data path. |
 | `channelPatterns` | `channel_patterns` | par |  | `{'CamA','CamB'}` | `('CamA', 'CamB')` | `@iscell` | Channel identifiers of the files. |
 | `channelInd` | `channel_ind` | par | index1 | `1` | `0` | `@isnumeric` | The channel to unmix (0-based). |
-| `FFCorrection` | `ff_correction` | par |  | `false` | `False` | `@islogical` | Flat-field correct the channels first (not large files). |
+| `FFCorrection` | `ff_correction` | par |  | `false` | `False` | `@islogical` | Flat-field correct the channels first. |
 | `lowerLimit` | `lower_limit` | par |  | `0.4` | `0.4` | `@isnumeric` | Lowest value of the normalized flat fields. |
 | `FFImagePaths` | `ff_image_paths` | par |  | `{'',''}` | `('', '')` | `@iscell` | Flat-field image of each channel. |
 | `backgroundPaths` | `background_paths` | par |  | `{'',''}` | `('', '')` | `@iscell` | Background image of each channel. |
 | `constBackground` | `const_background` | par |  | `[]` | `None` | `@isnumeric` | Background (scalar, or one per channel) subtracted first. |
 | `constOffset` | `const_offset` | par | same | `[]` | `None` | `@(x) isnumeric(x)` | If set, added after the unmixing. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr (None: the format that is there, tiff if both are). (default differs from MATLAB: MATLAB takes tiff files only, unless it is told (parity row TL3)) |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Large zarr files: unmix in blocks (unmix_channels_zarr). |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr (large files: always). |
-| `save16bit` | `save_16bit` | par | same | `true` | `True` | `@islogical` | Save uint16; otherwise single. |
+| `save16bit` | `save_16bit` | par | same | `true` | `None` | `@islogical` | Save uint16, or single if false (None: uint16; large files: the class of the channel). (default differs from MATLAB: MATLAB's large files keep the class of the channel whatever it says (row UM1)) |
 | `batchSize` | `batch_size` | par | size_yxz | `[1024,1024,1024]` | `(1024, 1024, 1024)` | `@isvector` | Batch size (z, y, x) of large files. |
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isvector` | Chunk size (z, y, x) of zarr results. |
-| `borderSize` | `border_size` | par | size_yxz | `[0,0,0]` | `(0, 0, 0)` | `@isvector` | Border (z, y, x) of the batches of large files. |
+| `borderSize` | `border_size` | par | size_yxz | `[0, 0, 0]` | `None` | `@isvector` | Border (z, y, x) of the batches of large files in 'gaussian' mode (None: the reach of the filter). (default differs from MATLAB: MATLAB's default is no border, whatever the filter (parity row UM1)) |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the frames as Slurm jobs. |
 | `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | This process computes tasks too. |
 | `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Folder of the job logs. |
@@ -3368,7 +3384,7 @@ Unmix one frame (``XR_unmix_channels_frame``): the channels' files (one per chan
 
 ### `XR_unmix_channels_zarr` -> `petakit5d.tools.unmix.unmix_channels_zarr`
 
-Unmix large zarr files in blocks (``XR_unmix_channels_zarr``): the batches of the image (``batch_size``, whole chunks of ``block_size``, with ``border_size`` in 'gaussian' mode) as ``unmix_channels_block`` or ``unmix_channels_gaussian_block`` tasks through the job framework into ``<data path>/<result_dir_name>/<name>_<id>.zarr``, then moved into place as ``<name>.zarr``, in the class of the channel ``channel_ind``. Nothing is done if the result exists; a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
+Unmix large zarr files in blocks (``XR_unmix_channels_zarr``): the batches of the image (``batch_size``, whole chunks of ``block_size``, in 'gaussian' mode with ``border_size``, by default the reach of the filter) as ``unmix_channels_block`` or ``unmix_channels_gaussian_block`` tasks through the job framework into ``<data path>/<result_dir_name>/<name>_<id>.zarr``, then moved into place as ``<name>.zarr``, uint16 or single by ``save_16bit``, or in the class of the channel ``channel_ind`` (None). The channels are corrected as ``unmix_channels_file`` corrects them, and the voxels are the same as its (parity row UM1). Nothing is done if the result exists; a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -3378,10 +3394,10 @@ Unmix large zarr files in blocks (``XR_unmix_channels_zarr``): the batches of th
 | `unmixSigmas` | `unmix_sigmas` | par | custom:_sigmas_in | `[]` | `None` | `@isnumeric` | Sigmas of the gaussian mode, one per channel: a scalar or (z, y, x). |
 | `resultDirName` | `result_dir_name` | par |  | `'Unmixed'` | `'Unmixed'` | `@ischar` | Result folder under the data path. |
 | `channelInd` | `channel_ind` | par | index1 | `1` | `0` | `@isnumeric` | The channel to unmix (0-based). |
-| `save16bit` | `save_16bit` | par | same | `true` | `True` | `@islogical` | Not used (the result has the channel's class). |
+| `save16bit` | `save_16bit` | par | same | `true` | `None` | `@islogical` | Save uint16, or single if false (None: the class of the channel). (default differs from MATLAB: MATLAB does not use it: the result has the channel's class (parity row UM1)) |
 | `batchSize` | `batch_size` | par | size_yxz | `[1024,1024,1024]` | `(1024, 1024, 1024)` | `@isvector` | Batch size (z, y, x) of a block. |
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isvector` | Chunk size (z, y, x) of the result. |
-| `borderSize` | `border_size` | par | size_yxz | `[0,0,0]` | `(0, 0, 0)` | `@isvector` | Border (z, y, x) of each batch. |
+| `borderSize` | `border_size` | par | size_yxz | `[0, 0, 0]` | `None` | `@isvector` | Border (z, y, x) of each batch in 'gaussian' mode (None: the reach of the filter). (default differs from MATLAB: MATLAB's default is no border, whatever the filter (parity row UM1)) |
 | `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the blocks as Slurm jobs. |
 | `parseParfor` | `parse_parfor` | par |  | `false` | `False` | `@islogical` | Run the blocks on a local process pool. |
 | `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | This process computes blocks too. |
@@ -3391,6 +3407,12 @@ Unmix large zarr files in blocks (``XR_unmix_channels_zarr``): the batches of th
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call (empty: a new one). |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
+| `constBackground` | `const_background` | par |  | `[]` | `None` |  | Background of each channel, subtracted first. (Python only) |
+| `constOffset` | `const_offset` | par |  | `[]` | `None` |  | If set, added after the unmixing. (Python only) |
+| `FFCorrection` | `ff_correction` | par |  | `false` | `False` |  | Flat-field correct the channels first. (Python only) |
+| `lowerLimit` | `lower_limit` | par |  | `0.4` | `0.4` |  | Lowest value of the normalized flat fields. (Python only) |
+| `FFImagePaths` | `ff_image_paths` | par |  | `{}` | `()` |  | Flat-field image of each channel. (Python only) |
+| `backgroundPaths` | `background_paths` | par |  | `{}` | `()` |  | Background image of each channel. (Python only) |
 
 ### `XR_visualize_OTF_mask_segmentation` -> `petakit5d.tools.figures.visualize_otf_mask_segmentation`
 
@@ -3407,7 +3429,7 @@ The OTF mask outline segmented with ``otf_cum_thresh`` over the OTF of a PSF fil
 
 ### `XR_zarrToTiff_wrapper` -> `petakit5d.io.convert.zarr_to_tiff_dataset`
 
-Convert the zarr files of datasets (``<data path>/*.zarr`` that contain a channel pattern) to ``<data path>/<result_dir_name>/<name>.tif`` (``XR_zarrToTiff_wrapper``), one ``zarr_to_tiff`` task per file through the job framework.
+Convert the zarr files of datasets (``<data path>/*.zarr`` that contain a channel pattern) to ``<data path>/<result_dir_name>/<name>.tif`` (``XR_zarrToTiff_wrapper``), one ``zarr_to_tiff`` task per file through the job framework. A call without a file to convert is an error; files left out and failed tasks are warned of (``pipeline.datasets``).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|

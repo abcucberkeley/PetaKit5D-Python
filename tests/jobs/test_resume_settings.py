@@ -374,11 +374,19 @@ def _whole_mask(d, **kw):
     return d / "dec" / "Masks" / "a_eroded.zarr"
 
 
+def _fake_reader(m):
+    """a file of one series and one channel, whose planes are _data()"""
+    from petakit5d.io import bioformats as B
+
+    m.setattr(B, "_series_layouts", lambda fn: [B._Layout(1, *_data().shape)])
+    m.setattr(B, "read_series", lambda fn: iter([_data()]))
+
+
 def _whole_bioformats(d, **kw):
     from petakit5d.io import bioformats as B
 
     with pytest.MonkeyPatch.context() as m:
-        m.setattr(B, "read_series", lambda fn: iter([_data()]))
+        _fake_reader(m)
         B.bioformats_to_tiff_or_zarr_file("a.nd2", str(d), "a", str(d / "a.flag"), n_channels=1,
                                           save_zarr=True, block_size=(8, 16, 16), **kw)  # fmt: skip
     return d / "a_ch0.zarr"
@@ -639,7 +647,7 @@ def test_flags_of_converted_files(tmp_path, monkeypatch):
     from petakit5d.io import bioformats as B
 
     (tmp_path / "a.nd2").touch()
-    monkeypatch.setattr(B, "read_series", lambda fn: iter([_data()]))
+    _fake_reader(monkeypatch)
 
     def run(**kw):
         B.bioformats_to_tiff_or_zarr_dataset(str(tmp_path), n_channels=1, uuid="u1", **kw)

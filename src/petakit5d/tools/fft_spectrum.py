@@ -461,6 +461,7 @@ def fft_spectrum_dataset(
     from petakit5d.jobs.tasks import Task
     from petakit5d.params import matlab_results
     from petakit5d.params.values import to_plain
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import matches_channel_pattern
 
     patterns = [channel_patterns] if isinstance(channel_patterns, str) else list(channel_patterns)
@@ -523,6 +524,15 @@ def fft_spectrum_dataset(
     done = framework.run_tasks(inputs, results, tasks, mem_allocate=mem_allocate, **common)
     if not all(done):
         done = framework.run_tasks(inputs, results, tasks, mem_allocate=mem_allocate * 2, **common)
+    datasets.warn_failed(
+        "fft_spectrum_dataset",
+        inputs,
+        results,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        config_file=config_file,
+    )
     return list(done)
 
 

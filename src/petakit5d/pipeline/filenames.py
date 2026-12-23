@@ -650,37 +650,64 @@ def group_image_filenames_by_channels(
 ZARR_FILE_DIFFERS = "the format that is there (parity row PL5)"
 
 
+def names_there(folder: str) -> dict[str, list[str]]:
+    """the names of a folder that end with .tif and with .zarr (lower case, as MATLAB's listing),
+    and under "folders" those of folders named .tif, which are no tiff files: MATLAB, and versions
+    before 2026-12-23, named the zarr results of resampled large files so (parity row RS1)"""
+    out: dict[str, list[str]] = {".tif": [], ".zarr": [], "folders": []}
+    try:
+        with os.scandir(folder or ".") as entries:
+            for e in entries:
+                if e.name.endswith(".zarr"):
+                    out[".zarr"].append(e.name)
+                elif e.name.endswith(".tif"):
+                    out["folders" if e.is_dir() else ".tif"].append(e.name)
+    except OSError:
+        pass
+    return {k: sorted(v) for k, v in out.items()}
+
+
+def names_matching(
+    folder: str, names: Sequence[str], channel_patterns: Sequence[str], whole_path: bool = True
+) -> list[bool]:
+    """which names of a folder the listing of a call takes. MATLAB's functions have two rules: that
+    of parse_dataset_filenames (the pipeline's; whole_path) looks for the patterns in the whole
+    path, in their case; that of parse_image_filenames (the tools') in the name alone, in any
+    case"""
+    base = folder if folder.endswith(("/", os.sep)) else folder + "/"
+    texts = [base + x for x in names] if whole_path else list(names)
+    keep = [False] * len(texts)
+    for p in channel_patterns:
+        hits = matches_channel_pattern(texts, str(p), not whole_path)
+        keep = [a or b for a, b in zip(keep, hits, strict=True)]
+    return keep
+
+
+def tif_folders_text(folders: Sequence[str]) -> str:
+    """for the errors: the folders named .tif, and how to use them"""
+    n = len(folders)
+    return (
+        f"{n} .tif that {'is a folder' if n == 1 else 'are folders'} (such as {folders[0]}): zarr "
+        "files that the resampling of large files named .tif, rename them to .zarr"
+    )
+
+
 def _formats_there(
     folder: str, channel_patterns: Sequence[str]
 ) -> tuple[dict[str, int], dict[str, int]]:
     """how many .tif and .zarr names of a folder match a channel pattern, and how many don't"""
-    base = folder if folder.endswith(("/", os.sep)) else folder + "/"
+    names = names_there(folder)
     match, other = {}, {}
-    try:
-        there = os.listdir(base)
-    except OSError:
-        there = []
     for ext in (".tif", ".zarr"):
-        # (as MATLAB's listing: the extension in lower case)
-        names = [base + x for x in there if x.endswith(ext)]
-        keep = [False] * len(names)
-        for p in channel_patterns:
-            keep = [a or b for a, b in zip(keep, matches_channel_pattern(names, p), strict=True)]
-        match[ext] = sum(keep)
-        other[ext] = len(names) - match[ext]
+        match[ext] = sum(names_matching(folder, names[ext], channel_patterns))
+        other[ext] = len(names[ext]) - match[ext]
     return match, other
 
 
 def results_there(folders: Sequence[str]) -> bool:
     """whether one of the result folders holds a .tif or .zarr: a call whose raw files were moved
     away since then ends as MATLAB's, with its warnings, instead of with an error (row PL5)"""
-    for f in folders:
-        try:
-            if any(x.endswith((".tif", ".zarr")) for x in os.listdir(f)):
-                return True
-        except OSError:
-            pass
-    return False
+    return any(names[".tif"] or names[".zarr"] for names in map(names_there, folders))
 
 
 def input_is_zarr(
@@ -719,6 +746,8 @@ def input_is_zarr(
         for f, (match, rest) in zip(folders, there, strict=True):
             what = [f"{match[e]} {e} that match" for e in (".tif", ".zarr") if match[e]]
             what += [f"{rest[e]} {e} that don't match" for e in (".tif", ".zarr") if rest[e]]
+            named_tif = names_there(f)["folders"]
+            what += [tif_folders_text(named_tif)] if named_tif else []
             if not what:
                 what = ["no .tif or .zarr" if os.path.isdir(f) else "no such folder"]
             found.append(f"{f} ({', '.join(what)})")

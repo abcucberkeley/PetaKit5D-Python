@@ -36,14 +36,19 @@ Values that MATLAB passes to its tasks as text keep MATLAB's rounding: the datas
 with ``%0.10f``, its sigmas with 10 significant digits (``mat2str``), its backgrounds and offset
 with 15; the zarr function's factors and sigmas with 15.
 
-MATLAB quirks kept (each has a test):
+The blocks of large files give the voxels of the frame in memory (parity row UM1). MATLAB's
+``XR_unmix_channels_data_wrapper`` with ``largeFile`` passes neither the backgrounds, the offset,
+the flat-field correction nor ``save16bit`` to the zarr tasks, without a word; its blocks have no
+border unless one is given, so that a gaussian filter ends at each batch's side; and they read the
+channels of factor 0. Here:
 
-- ``unmix_channels_zarr`` writes the class of the channel it unmixes; ``save_16bit`` is not
-  used there;
-- ``unmix_channels_dataset`` with ``large_file`` passes neither the backgrounds, the offset nor
-  the flat-field correction to the zarr tasks (whose results are zarr, also without
-  ``save_zarr``);
-- the linear blocks include channels with factor 0 (read and multiplied); the frames skip them.
+- the blocks get every option of ``unmix_channels_file``;
+- ``border_size`` None is the reach of the filter, ``ceil(2 sigma)`` voxels; a smaller one that is
+  given is taken, with a warning;
+- channels of factor 0 are left out;
+- the results are zarr, also without ``save_zarr``, in the class of the channel that is unmixed,
+  as MATLAB's; ``save_16bit`` true or false, where it is given, makes them uint16 or single (files
+  that are read whole are uint16 without it).
 
 Differences: integer-class factors, backgrounds or offsets are taken as doubles (MATLAB's code
 would compute in that integer class).
@@ -55,6 +60,7 @@ import functools
 import math
 import os
 import time
+import warnings
 from collections.abc import Sequence
 from typing import Any
 
@@ -461,6 +467,107 @@ def _sigmas_text(v: Any, precision: int) -> Any:
 # ---------------------------------------------------------------------------------------------
 
 
+class _Channels:
+    """What a channel gets before it is summed, for a whole frame or a box of it: the flat-field
+    correction, its background subtracted, the gaussian filter.
+
+    ``used``: the channels with a factor other than 0; ``processed``: those that are corrected or
+    filtered (in single, one at a time)."""
+
+    def __init__(
+        self,
+        paths: Sequence[str],
+        factors: np.ndarray,
+        plane: Sequence[int],
+        *,
+        sigmas: Any = None,
+        gaussian: bool = False,
+        const_background: Any = None,
+        ff_correction: Any = False,
+        lower_limit: Any = 0.4,
+        ff_image_paths: Sequence[str] = (),
+        background_paths: Sequence[str] = (),
+    ):
+        nc = len(paths)
+        self.paths = paths
+        self.plane = (int(plane[0]), int(plane[1]))
+        self.rows = _sigma_rows(sigmas)
+        self.used = [bool(factors[c] != 0) for c in range(nc)]
+        self.filtered = [self.used[c] and gaussian and _filtered(self.rows, c) for c in range(nc)]
+        self.ff_correction = bool(ff_correction)
+        self.processed = [
+            self.used[c] and (self.ff_correction or self.filtered[c]) for c in range(nc)
+        ]
+        self.backgrounds = None if _empty(const_background) else _numbers(const_background)
+        self.lower_limit = lower_limit
+        self.ff_image_paths, self.background_paths = ff_image_paths, background_paths
+        self.fields: dict[int, tuple[np.ndarray, np.ndarray]] = {}
+
+    def background(self, c: int) -> float:
+        n = self.backgrounds.size
+        if c >= n:
+            raise UnmixError(
+                f"Index exceeds the number of array elements. Index must not exceed {n}.",
+                "MATLAB:badsubscript",
+            )
+        return float(self.backgrounds[c])
+
+    def field(self, c: int) -> tuple[np.ndarray, np.ndarray]:
+        """the flat field and the background image of a channel for the frame's whole plane (the
+        flat field is divided by its maximum there), read once"""
+        if c not in self.fields:
+            from petakit5d.flatfield import prepare_flat_field
+            from petakit5d.io import read_tiff
+
+            ff_image, bk_image = self.ff_image_paths[c], self.background_paths[c]
+            print(
+                f"Flat-field correction for frame {self.paths[c]}...\n"
+                f"  Flat-field image: {ff_image}\n  Background image: {bk_image}",
+                flush=True,
+            )
+            self.fields[c] = prepare_flat_field(
+                read_tiff(ff_image), read_tiff(bk_image), self.plane, lower_limit=self.lower_limit
+            )
+        return self.fields[c]
+
+    def corrected(
+        self, im: np.ndarray, c: int, box: Sequence[int] | None = None
+    ) -> tuple[np.ndarray, float]:
+        """the channel ``c`` as it is summed, and the background that the sum subtracts (0 where it
+        is subtracted here). ``im``: the frame, or its ``box`` (written into if it is single)"""
+        if not (self.processed[c] or im.dtype == _F32):
+            return im, 0.0 if self.backgrounds is None else self.background(c)
+        im = _single(im)
+        if self.ff_correction:
+            from petakit5d.flatfield import flatfield_correct_volume
+
+            ff, bk = self.field(c)
+            if box is not None:
+                part = (slice(box[1], box[4]), slice(box[2], box[5]))
+                ff, bk = ff[part], bk[part]
+            # (the images are ready: raising the flat field to the limit again changes nothing)
+            im = flatfield_correct_volume(
+                im,
+                np.ascontiguousarray(ff),
+                np.ascontiguousarray(bk),
+                lower_limit=self.lower_limit,
+                const_offset=0,
+                remove_ff_im_background=False,
+                ls_rescale=False,
+            )
+        if self.backgrounds is not None:
+            im = _subtract(np.ascontiguousarray(im), self.background(c), None)
+        if self.filtered[c]:
+            from petakit5d.matlabcompat.filters import imgaussfilt3, imgaussfilt3_box
+
+            sigma = _gauss_sigma(_sigma(self.rows, c))
+            if box is None:
+                im = imgaussfilt3(im, sigma)
+            else:
+                im = imgaussfilt3_box(im, sigma, box[1], self.plane[0])
+        return im, 0.0
+
+
 def _read(path: str, zarr_file: bool) -> np.ndarray:
     from petakit5d.io import read_tiff, read_zarr
 
@@ -522,7 +629,7 @@ def unmix_channels_file(
     result exists."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, strip_trailing_sep
-    from petakit5d.io import get_image_dtype, get_image_size, read_tiff, write_tiff, write_zarr
+    from petakit5d.io import get_image_dtype, get_image_size, write_tiff, write_zarr
     from petakit5d.jobs.files import exist
     from petakit5d.jobs.publish import publish_result
 
@@ -554,22 +661,20 @@ def unmix_channels_file(
             f"Index exceeds the number of array elements. Index must not exceed {factors.size}.",
             "MATLAB:badsubscript",
         )
-    rows = _sigma_rows(unmix_sigmas)
-    gaussian = mode == "gaussian"
-    used = [bool(factors[c] != 0) for c in range(nc)]
-    filtered = [used[c] and gaussian and _filtered(rows, c) for c in range(nc)]
-    processed = [used[c] and (bool(ff_correction) or filtered[c]) for c in range(nc)]
+    chans = _Channels(
+        paths,
+        factors,
+        im_size[-2:],
+        sigmas=unmix_sigmas if mode == "gaussian" else None,
+        gaussian=mode == "gaussian",
+        const_background=const_background,
+        ff_correction=ff_correction,
+        lower_limit=lower_limit,
+        ff_image_paths=ff_image_paths,
+        background_paths=background_paths,
+    )
+    used, processed = chans.used, chans.processed
     dtype = "uint16" if save_16bit else "single"
-    bgs_given = not _empty(const_background)
-    bgv = _numbers(const_background)
-
-    def background(c: int) -> float:
-        if c >= bgv.size:
-            raise UnmixError(
-                f"Index exceeds the number of array elements. Index must not exceed {bgv.size}.",
-                "MATLAB:badsubscript",
-            )
-        return float(bgv[c])
 
     # the channels as read and the result in one pass when they take at most 8 bytes per voxel
     # (MATLAB's rule); otherwise one at a time into the partial sum, in place
@@ -587,34 +692,7 @@ def unmix_channels_file(
     for c in range(nc):
         if not used[c]:
             continue
-        im_c = _read(paths[c], zarr_file)
-        bg_c = 0.0
-        if processed[c] or im_c.dtype == _F32:
-            im_c = _single(im_c)
-            if ff_correction:
-                from petakit5d.flatfield import flatfield_correct_volume
-
-                ff_image, bk_image = ff_image_paths[c], background_paths[c]
-                print(
-                    f"Flat-field correction for frame {paths[c]}...\n"
-                    f"  Flat-field image: {ff_image}\n  Background image: {bk_image}",
-                    flush=True,
-                )
-                im_c = flatfield_correct_volume(
-                    im_c,
-                    read_tiff(ff_image),
-                    read_tiff(bk_image),
-                    lower_limit=lower_limit,
-                    const_offset=0,
-                )
-            if bgs_given:
-                im_c = _subtract(np.ascontiguousarray(im_c), background(c), None)
-            if filtered[c]:
-                from petakit5d.matlabcompat.filters import imgaussfilt3
-
-                im_c = imgaussfilt3(im_c, _gauss_sigma(_sigma(rows, c)))
-        elif bgs_given:
-            bg_c = background(c)
+        im_c, bg_c = chans.corrected(_read(paths[c], zarr_file), c)
         if at_once:
             ims.append(im_c)
             fs.append(float(factors[c]))
@@ -704,6 +782,66 @@ def _box_shape(box: Sequence[int]) -> tuple[int, int, int]:
     return (int(box[3] - box[0]), int(box[4] - box[1]), int(box[5] - box[2]))
 
 
+def _unmixed_box(
+    chans: _Channels,
+    buf: _Buffers,
+    box: Sequence[int],
+    factors: np.ndarray,
+    const_offset: Any,
+    dtype: str,
+    at_once: bool,
+) -> np.ndarray:
+    """the unmixed box of the channels (in ``buf``'s result), summed as ``unmix_channels_file``
+    sums the frame"""
+    out = buf.out(_box_shape(box), dtype)
+    ims, fs, bgs = [], [], []
+    acc: np.ndarray | None = None
+    for c, path in enumerate(chans.paths):
+        if not chans.used[c]:
+            continue
+        im_c, bg_c = chans.corrected(buf.read(c if at_once else 0, path, box), c, box)
+        if at_once:
+            ims.append(im_c)
+            fs.append(float(factors[c]))
+            bgs.append(bg_c)
+        else:
+            acc = _sum([im_c], [factors[c]], [bg_c], 0.0, "", acc, acc, None)
+        del im_c
+    if at_once:
+        return unmix_channels_sum(ims, fs, bgs, const_offset, dtype, out=out)
+    if acc is None:
+        acc = np.zeros(_box_shape(box), dtype=_F32)
+    return unmix_channels_sum([], [], None, const_offset, dtype, acc, out=out)
+
+
+# the options of a channel's corrections, of the block functions and unmix_channels_zarr
+_CORRECTIONS = (
+    Param(
+        "constBackground",
+        None,
+        "Background of each channel, subtracted first.",
+        python_only=True,
+    ),
+    Param("constOffset", None, "If set, added after the unmixing.", python_only=True),
+    Param("FFCorrection", None, "Flat-field correct the channels first.", python_only=True),
+    Param("lowerLimit", None, "Lowest value of the normalized flat fields.", python_only=True),
+    Param("FFImagePaths", None, "Flat-field image of each channel.", python_only=True),
+    Param("backgroundPaths", None, "Background image of each channel.", python_only=True),
+)
+
+
+def _filter_reach(sigmas: Any, factors: np.ndarray) -> list[int]:
+    """the voxels (z, y, x) on each side that a filtered voxel depends on: half of imgaussfilt3's
+    filter, ``ceil(2 sigma)``, of the widest filter of the channels that are used"""
+    reach = np.zeros(3)
+    rows = _sigma_rows(sigmas)
+    for c, f in enumerate(factors):
+        if f != 0 and c < len(rows) and _filtered(rows, c):
+            reach = np.fmax(reach, np.ceil(2 * np.broadcast_to(rows[c], 3)))
+    # (a sigma that isn't a number: the filter's error)
+    return [int(v) if np.isfinite(v) else 0 for v in reach]
+
+
 @register(
     "unmix_channels_block",
     Param("batchInds", "@isnumeric", "Batch numbers (0-based).", convert="index1"),
@@ -721,6 +859,7 @@ def _box_shape(box: Sequence[int]) -> tuple[int, int, int]:
     Param("Overwrite", "@islogical", "Redo batches whose flag exists."),
     Param("uuid", "@ischar", "Id of the call."),
     Param("debug", "@islogical", "Not used."),
+    *_CORRECTIONS,
     task="B02",
 )
 def unmix_channels_block(
@@ -734,11 +873,18 @@ def unmix_channels_block(
     overwrite: bool = False,
     uuid: str = "",
     debug: bool = False,
+    const_background: Any = None,
+    const_offset: Any = None,
+    ff_correction: bool = False,
+    lower_limit: Any = 0.4,
+    ff_image_paths: Sequence[str] = (),
+    background_paths: Sequence[str] = (),
 ) -> list[bool] | None:
     """``unmix_channels_block``: the linear unmixing of each batch (``batch_bboxes``) of the
-    channels' zarr files, written into the same box of the result zarr ``unmix_fullpath`` in
-    its class; then the flag. Nothing is done if the flag exists (unless ``overwrite``)."""
-    from petakit5d.io import get_image_dtype, write_zarr
+    channels' zarr files (corrected as ``unmix_channels_file`` corrects them), written into the same
+    box of the result zarr ``unmix_fullpath`` in its class; then the flag. Nothing is done if the
+    flag exists (unless ``overwrite``)."""
+    from petakit5d.io import get_image_dtype, get_image_size, write_zarr
 
     del uuid, debug
     paths = [os.fspath(p) for p in zarr_fullpaths]
@@ -748,35 +894,32 @@ def unmix_channels_block(
     nc = len(paths)
     factors = _numbers(unmix_factors)
     dtype = _check_outputs(factors, nc, unmix_fullpath)
+    chans = _Channels(
+        paths,
+        factors,
+        get_image_size(paths[0])[-2:],
+        const_background=const_background,
+        ff_correction=ff_correction,
+        lower_limit=lower_limit,
+        ff_image_paths=ff_image_paths,
+        background_paths=background_paths,
+    )
     # the channels in one pass when they and the result take no more than the single sum and
     # the largest of them (MATLAB's rule); otherwise one at a time into the sum
-    dts = [get_image_dtype(p, True) for p in paths]
-    at_once = all(d in _KERNEL for d in [*dts, dtype])
+    dts = [get_image_dtype(paths[c], True) for c in range(nc) if chans.used[c]]
+    at_once = bool(dts) and not any(chans.processed) and all(d in _KERNEL for d in [*dts, dtype])
     if at_once:
         b = [_bytes(d) for d in [*dts, dtype]]
         at_once = sum(b) <= 4 + max(b)
 
     boxes = np.asarray(batch_bboxes, dtype=np.int64).reshape(-1, 6)
     buf = _Buffers(nc if at_once else 1)
-    zero_bgs = [0.0] * nc
     done = [False] * len(inds)
     for i, bi in enumerate(inds):
         print(f"Process Batch {bi + 1} ... ", end="", flush=True)
         t0 = time.perf_counter()
         box = [int(v) for v in boxes[i]]
-        shape = _box_shape(box)
-        out = buf.out(shape, dtype)
-        if at_once:
-            ims = [buf.read(c, paths[c], box) for c in range(nc)]
-            _sum(ims, factors, zero_bgs, 0.0, dtype, None, out, None)
-            del ims
-        else:
-            acc = np.zeros(shape, dtype=_F32)
-            for c in range(nc):
-                im_c = buf.read(0, paths[c], box)
-                _sum([im_c], [factors[c]], [0.0], 0.0, "", acc, acc, None)
-            _sum([], [], [], 0.0, dtype, acc, out, None)
-            del acc
+        out = _unmixed_box(chans, buf, box, factors, const_offset, dtype, at_once)
         write_zarr(out, unmix_fullpath, bbox=box, create=False)
         done[i] = True
         _toc(t0)
@@ -822,6 +965,7 @@ def unmix_channels_block(
     Param("Overwrite", "@islogical", "Redo batches whose flag exists."),
     Param("uuid", "@ischar", "Id of the call."),
     Param("debug", "@islogical", "Not used."),
+    *_CORRECTIONS,
     task="B02",
 )
 def unmix_channels_gaussian_block(
@@ -838,14 +982,20 @@ def unmix_channels_gaussian_block(
     overwrite: bool = False,
     uuid: str = "",
     debug: bool = False,
+    const_background: Any = None,
+    const_offset: Any = None,
+    ff_correction: bool = False,
+    lower_limit: Any = 0.4,
+    ff_image_paths: Sequence[str] = (),
+    background_paths: Sequence[str] = (),
 ) -> list[bool] | None:
     """``unmix_channels_gaussian_block``: each batch with its border (``batch_bboxes``), each
-    channel with a nonzero sigma filtered (``imgaussfilt3`` in single), unmixed, its region
-    (``local_bboxes``) written into ``region_bboxes`` of the result zarr in its class; then the
-    flag. Nothing is done if the flag exists (unless ``overwrite``)."""
-    from petakit5d.io import get_image_dtype, write_zarr
+    channel corrected as ``unmix_channels_file`` corrects it and with a nonzero sigma filtered
+    (``imgaussfilt3`` in single), unmixed, its region (``local_bboxes``) written into
+    ``region_bboxes`` of the result zarr in its class; then the flag. Nothing is done if the flag
+    exists (unless ``overwrite``)."""
+    from petakit5d.io import get_image_dtype, get_image_size, write_zarr
     from petakit5d.kernels.crop import crop_3d
-    from petakit5d.matlabcompat.filters import imgaussfilt3
 
     del uuid, debug
     paths = [os.fspath(p) for p in zarr_fullpaths]
@@ -855,11 +1005,22 @@ def unmix_channels_gaussian_block(
     nc = len(paths)
     factors = _numbers(unmix_factors)
     dtype = _check_outputs(factors, nc, unmix_fullpath)
-    rows = _sigma_rows(unmix_sigmas)
-    filtered = [_filtered(rows, c) for c in range(nc)]
-    dts = [get_image_dtype(p, True) for p in paths]
+    chans = _Channels(
+        paths,
+        factors,
+        get_image_size(paths[0])[-2:],
+        sigmas=unmix_sigmas,
+        gaussian=True,
+        const_background=const_background,
+        ff_correction=ff_correction,
+        lower_limit=lower_limit,
+        ff_image_paths=ff_image_paths,
+        background_paths=background_paths,
+    )
+    dts = [get_image_dtype(paths[c], True) for c in range(nc) if chans.used[c]]
     at_once = (
-        not any(filtered)
+        bool(dts)
+        and not any(chans.processed)
         and all(d in _KERNEL for d in [*dts, dtype])
         and sum(_bytes(d) for d in dts) + _bytes(dtype) <= 8
     )
@@ -868,28 +1029,12 @@ def unmix_channels_gaussian_block(
     regions = np.asarray(region_bboxes, dtype=np.int64).reshape(-1, 6)
     locals_ = np.asarray(local_bboxes, dtype=np.int64).reshape(-1, 6)
     buf = _Buffers(nc if at_once else 1)
-    zero_bgs = [0.0] * nc
     done = [False] * len(inds)
     for i, bi in enumerate(inds):
         print(f"Process Batch {bi + 1} ... ", end="", flush=True)
         t0 = time.perf_counter()
         box = [int(v) for v in boxes[i]]
-        shape = _box_shape(box)
-        batch = buf.out(shape, dtype)
-        if at_once:
-            ims = [buf.read(c, paths[c], box) for c in range(nc)]
-            _sum(ims, factors, zero_bgs, 0.0, dtype, None, batch, None)
-            del ims
-        else:
-            acc: np.ndarray | None = None
-            for c in range(nc):
-                im_c = buf.read(0, paths[c], box)
-                if filtered[c]:
-                    im_c = imgaussfilt3(_single(im_c), _gauss_sigma(rows[c]))
-                acc = _sum([im_c], [factors[c]], [0.0], 0.0, "", acc, acc, None)
-                del im_c
-            _sum([], [], [], 0.0, dtype, acc, batch, None)
-            del acc
+        batch = _unmixed_box(chans, buf, box, factors, const_offset, dtype, at_once)
         out = crop_3d(batch, [int(v) for v in locals_[i]])
         write_zarr(out, unmix_fullpath, bbox=[int(v) for v in regions[i]])
         del out
@@ -919,11 +1064,23 @@ def unmix_channels_gaussian_block(
     Param("resultDirName", "@ischar", "Result folder under the data path."),
     Param("channelInd", "@isnumeric", "The channel to unmix (0-based).", convert="index1"),
     Param(
-        "save16bit", "@islogical", "Not used (the result has the channel's class).", convert="same"
+        "save16bit",
+        "@islogical",
+        "Save uint16, or single if false (None: the class of the channel).",
+        convert="same",
+        matlab_default="true",
+        differs="MATLAB does not use it: the result has the channel's class (parity row UM1)",
     ),
     Param("batchSize", "@isvector", "Batch size (z, y, x) of a block.", convert="size_yxz"),
     Param("blockSize", "@isvector", "Chunk size (z, y, x) of the result.", convert="size_yxz"),
-    Param("borderSize", "@isvector", "Border (z, y, x) of each batch.", convert="size_yxz"),
+    Param(
+        "borderSize",
+        "@isvector",
+        "Border (z, y, x) of each batch in 'gaussian' mode (None: the reach of the filter).",
+        convert="size_yxz",
+        matlab_default="[0, 0, 0]",
+        differs="MATLAB's default is no border, whatever the filter (parity row UM1)",
+    ),
     Param("parseCluster", "@islogical", "Run the blocks as Slurm jobs."),
     Param("parseParfor", "@islogical", "Run the blocks on a local process pool."),
     Param("masterCompute", "@islogical", "This process computes blocks too."),
@@ -935,6 +1092,7 @@ def unmix_channels_gaussian_block(
     ),
     Param("uuid", "@ischar", "Id of the call (empty: a new one)."),
     Param("debug", "@islogical", "Not used."),
+    *_CORRECTIONS,
     task="B02",
 )
 def unmix_channels_zarr(
@@ -945,10 +1103,10 @@ def unmix_channels_zarr(
     unmix_sigmas: Any = None,
     result_dir_name: str = "Unmixed",
     channel_ind: int = 0,
-    save_16bit: bool = True,
+    save_16bit: bool | None = None,
     batch_size: Sequence[int] = (1024, 1024, 1024),
     block_size: Sequence[int] = (256, 256, 256),
-    border_size: Sequence[int] = (0, 0, 0),
+    border_size: Sequence[int] | None = None,
     parse_cluster: bool = True,
     parse_parfor: bool = False,
     master_compute: bool = True,
@@ -958,14 +1116,22 @@ def unmix_channels_zarr(
     mcc_mode: bool = False,
     uuid: str = "",
     debug: bool = False,
+    const_background: Any = None,
+    const_offset: Any = None,
+    ff_correction: bool = False,
+    lower_limit: Any = 0.4,
+    ff_image_paths: Sequence[str] = (),
+    background_paths: Sequence[str] = (),
 ) -> list[bool] | None:
     """Unmix large zarr files in blocks (``XR_unmix_channels_zarr``): the batches of the image
-    (``batch_size``, whole chunks of ``block_size``, with ``border_size`` in 'gaussian' mode) as
-    ``unmix_channels_block`` or ``unmix_channels_gaussian_block`` tasks through the job
-    framework into ``<data path>/<result_dir_name>/<name>_<id>.zarr``, then moved into place
-    as ``<name>.zarr``, in the class of the channel ``channel_ind``. Nothing is done if the
-    result exists; a result another writer published is kept. Returns the tasks' done flags
-    (None if nothing was done)."""
+    (``batch_size``, whole chunks of ``block_size``, in 'gaussian' mode with ``border_size``, by
+    default the reach of the filter) as ``unmix_channels_block`` or
+    ``unmix_channels_gaussian_block`` tasks through the job framework into ``<data
+    path>/<result_dir_name>/<name>_<id>.zarr``, then moved into place as ``<name>.zarr``, uint16 or
+    single by ``save_16bit``, or in the class of the channel ``channel_ind`` (None). The channels
+    are corrected as ``unmix_channels_file`` corrects them, and the voxels are the same as its
+    (parity row UM1). Nothing is done if the result exists; a result another writer published is
+    kept. Returns the tasks' done flags (None if nothing was done)."""
     given = dict(locals())
     from petakit5d.core.blocks import zarr_chunk_coordinates
     from petakit5d.core.ids import get_uuid
@@ -978,7 +1144,6 @@ def unmix_channels_zarr(
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
 
-    del save_16bit
     if not uuid:
         uuid = get_uuid()
     paths = [zarr_fullpaths] if isinstance(zarr_fullpaths, str | os.PathLike) else zarr_fullpaths
@@ -995,10 +1160,44 @@ def unmix_channels_zarr(
     if parse_cluster:
         parse_cluster = bool(check_slurm_cluster(data_path, job_log_dir).parse_cluster)
 
+    # (MATLAB's task strings: mat2str of the factors and sigmas)
+    factors = _through_mat2str(tuple(_numbers(unmix_factors).tolist()), 15)
+    sigmas = _sigmas_text(unmix_sigmas, 15)
+    border = [0, 0, 0]
+    if mode == "gaussian":
+        reach = _filter_reach(sigmas, _numbers(factors)[: len(paths)])
+        border = reach if _empty(border_size) else [int(v) for v in border_size]
+        if any(b < n for b, n in zip(border, reach, strict=True)):
+            warnings.warn(
+                f"unmix_channels_zarr: border_size {tuple(border)} (z, y, x) is smaller than the "
+                f"reach of the gaussian filter, {tuple(reach)}: voxels near the sides of the "
+                "batches are wrong. Leave border_size out to take the filter's.",
+                stacklevel=2,
+            )
+    if not _empty(const_background) and _numbers(const_background).size < len(paths):
+        raise UnmixError("The number of constBackground values does not match number of channels!")
+    corrections: dict[str, Any] = {}
+    if not _empty(const_background):
+        corrections["const_background"] = _numbers(const_background).tolist()
+    if not _empty(const_offset):
+        corrections["const_offset"] = float(_numbers(const_offset)[0])
+    if ff_correction:
+        if min(len(ff_image_paths), len(background_paths)) < len(paths):
+            raise UnmixError(
+                "The number of flat field or background images does not match number of channels!"
+            )
+        corrections.update(
+            ff_correction=True,
+            lower_limit=lower_limit,
+            ff_image_paths=[os.fspath(p) for p in ff_image_paths],
+            background_paths=[os.fspath(p) for p in background_paths],
+        )
+
     # (the temporary result and the flags are of these settings only)
     call = Resumable(
         uuid, "unmix_channels_zarr", given,
         inputs=[(p, get_image_size(p), get_image_dtype(p, True)) for p in paths],
+        files=[*ff_image_paths, *background_paths] if ff_correction else (),
     )  # fmt: skip
     uuid = call.id
     tmp = f"{unmix_path}/{fsname}_{uuid}.zarr"
@@ -1006,7 +1205,10 @@ def unmix_channels_zarr(
     if not os.path.isdir(flag_path):
         mkdir_recursive(flag_path)
     im_size = [int(v) for v in get_image_size(paths[ci])[:3]]
-    dtype = get_image_dtype(paths[ci], True)
+    if _empty(save_16bit):
+        dtype = get_image_dtype(paths[ci], True)
+    else:
+        dtype = "uint16" if save_16bit else "single"
     batch = [min(n, int(b)) for n, b in zip(im_size, batch_size, strict=True)]
     block = [min(b, int(k)) for b, k in zip(batch, block_size, strict=True)]
     batch_boxes, region_boxes, local_boxes = zarr_chunk_coordinates(
@@ -1014,7 +1216,7 @@ def unmix_channels_zarr(
         batch_size=batch,
         block_size=block,
         same_batch_size=False,
-        border_size=[int(v) for v in border_size],
+        border_size=border,
     )
     n_chunks = math.prod(math.ceil(n / b) for n, b in zip(im_size, block, strict=True))
     call.start(
@@ -1032,9 +1234,6 @@ def unmix_channels_zarr(
     num_batch = batch_boxes.shape[0]
     task_size = max(1, min(math.ceil(num_batch / 10000), 20))
     num_tasks = math.ceil(num_batch / task_size)
-    # (MATLAB's task strings: mat2str of the factors and sigmas)
-    factors = _through_mat2str(tuple(_numbers(unmix_factors).tolist()), 15)
-    sigmas = _sigmas_text(unmix_sigmas, 15)
     tasks, outputs = [], []
     for t in range(num_tasks):
         inds = list(range(t * task_size, min((t + 1) * task_size, num_batch)))
@@ -1049,12 +1248,13 @@ def unmix_channels_zarr(
                     tmp,
                     list(factors),
                     flag,
-                    batch_boxes[inds].tolist(),
+                    region_boxes[inds].tolist(),
                     uuid=uuid,
                     debug=bool(debug),
+                    **corrections,
                 )
             )
-            mem_factor = len(paths) + 1
+            mem_factor = (len(paths) + 1) * (1.5 if ff_correction else 1)
         elif mode == "gaussian":
             tasks.append(
                 Task.of(
@@ -1070,6 +1270,7 @@ def unmix_channels_zarr(
                     local_boxes[inds].tolist(),
                     uuid=uuid,
                     debug=bool(debug),
+                    **corrections,
                 )
             )
             mem_factor = (len(paths) + 1) * 1.5
@@ -1078,7 +1279,8 @@ def unmix_channels_zarr(
                 "Unrecognized function or variable 'memFactor'.", "MATLAB:UndefinedFunction"
             )
 
-    mem_allocate = float(np.prod(batch, dtype=np.float64)) * 4 / 1024**3 * mem_factor
+    read = [min(n, b + 2 * k) for n, b, k in zip(im_size, batch, border, strict=True)]
+    mem_allocate = float(np.prod(read, dtype=np.float64)) * 4 / 1024**3 * mem_factor
     inputs = [paths[ci]] * num_tasks
     done: list[bool] = []
     if parse_cluster or not parse_parfor:
@@ -1107,7 +1309,7 @@ def unmix_channels_zarr(
             cluster_type="parfor",
             task_batch_num=1,
             gpu_job=False,
-            local_worker_num=12,
+            mem_allocate=mem_allocate,
             uuid=uuid,
         )
     if not all(done):
@@ -1140,7 +1342,7 @@ def unmix_channels_zarr(
     Param("resultDirName", "@ischar", "Result folder under each data path."),
     Param("channelPatterns", "@iscell", "Channel identifiers of the files."),
     Param("channelInd", "@isnumeric", "The channel to unmix (0-based).", convert="index1"),
-    Param("FFCorrection", "@islogical", "Flat-field correct the channels first (not large files)."),
+    Param("FFCorrection", "@islogical", "Flat-field correct the channels first."),
     Param("lowerLimit", "@isnumeric", "Lowest value of the normalized flat fields."),
     Param("FFImagePaths", "@iscell", "Flat-field image of each channel."),
     Param("backgroundPaths", "@iscell", "Background image of each channel."),
@@ -1148,17 +1350,33 @@ def unmix_channels_zarr(
         "constBackground", "@isnumeric", "Background (scalar, or one per channel) subtracted first."
     ),
     Param("constOffset", "@(x) isnumeric(x)", "If set, added after the unmixing.", convert="same"),
-    Param("zarrFile", "@islogical", "The files are zarr."),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "The files are zarr (None: the format that is there, tiff if both are).",
+        matlab_default="false",
+        differs="MATLAB takes tiff files only, unless it is told (parity row TL3)",
+    ),
     Param("largeFile", "@islogical", "Large zarr files: unmix in blocks (unmix_channels_zarr)."),
     Param("saveZarr", "@islogical", "Save the results as zarr (large files: always)."),
-    Param("save16bit", "@islogical", "Save uint16; otherwise single.", convert="same"),
+    Param(
+        "save16bit",
+        "@islogical",
+        "Save uint16, or single if false (None: uint16; large files: the class of the channel).",
+        convert="same",
+        matlab_default="true",
+        differs="MATLAB's large files keep the class of the channel whatever it says (row UM1)",
+    ),
     Param("batchSize", "@isvector", "Batch size (z, y, x) of large files.", convert="size_yxz"),
     Param("blockSize", "@isvector", "Chunk size (z, y, x) of zarr results.", convert="size_yxz"),
     Param(
         "borderSize",
         "@isvector",
-        "Border (z, y, x) of the batches of large files.",
+        "Border (z, y, x) of the batches of large files in 'gaussian' mode (None: the reach of the "
+        "filter).",
         convert="size_yxz",
+        matlab_default="[0, 0, 0]",
+        differs="MATLAB's default is no border, whatever the filter (parity row UM1)",
     ),
     Param("parseCluster", "@islogical", "Run the frames as Slurm jobs."),
     Param("masterCompute", "@islogical", "This process computes tasks too."),
@@ -1187,13 +1405,13 @@ def unmix_channels_dataset(
     background_paths: Sequence[str] = ("", ""),
     const_background: Any = None,
     const_offset: Any = None,
-    zarr_file: bool = False,
+    zarr_file: bool | None = None,
     large_file: bool = False,
     save_zarr: bool = False,
-    save_16bit: bool = True,
+    save_16bit: bool | None = None,
     batch_size: Sequence[int] = (1024, 1024, 1024),
     block_size: Sequence[int] = (256, 256, 256),
-    border_size: Sequence[int] = (0, 0, 0),
+    border_size: Sequence[int] | None = None,
     parse_cluster: bool = True,
     master_compute: bool = True,
     job_log_dir: str = "../job_logs",
@@ -1203,19 +1421,21 @@ def unmix_channels_dataset(
     uuid: str = "",
     debug: bool = False,
 ) -> None:
-    """Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wrapper``):
-    the files are grouped by channel (``channel_patterns``, in each folder, or over the folders
-    when each holds one channel), groups without every channel are left out (a warning), and each
-    group is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with ``large_file``)
-    through the job framework, its result in ``<data path>/<result_dir_name>/``."""
-    import warnings
-
+    """Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wrapper``): the
+    files are grouped by channel (``channel_patterns``, in each folder, or over the folders when
+    each holds one channel), groups without every channel are left out (a warning), and each group
+    is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with ``large_file``, with the same
+    options and the same voxels) through the job framework, its result in ``<data
+    path>/<result_dir_name>/``."""
+    from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import simplify_path
-    from petakit5d.io import get_image_size
+    from petakit5d.io import get_image_dtype, get_image_size
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
+    from petakit5d.jobs.files import exist
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import (
         group_image_filenames_by_channels,
         parse_image_filenames,
@@ -1224,6 +1444,21 @@ def unmix_channels_dataset(
     del debug
     paths = [data_paths] if isinstance(data_paths, str | os.PathLike) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
+    zarr_file = datasets.input_format(
+        "unmix_channels_dataset", UnmixError, paths, zarr_file, channel_patterns,
+        default_patterns=("CamA", "CamB"), only_zarr=bool(large_file),
+    )  # fmt: skip
+    if large_file and not zarr_file:
+        raise UnmixError(
+            "large_file unmixes zarr files (zarr_file=True); tiff files are read whole: leave "
+            "large_file out, or convert them first (tiff_to_zarr_dataset).",
+            "petakit5d:unmix:largeFileNeedsZarr",
+        )
+    # (large files: None is the class of the channel, as in MATLAB)
+    if _empty(save_16bit):
+        save_16bit = None if large_file else True
+    else:
+        save_16bit = bool(save_16bit)
     nd = len(paths)
     result_paths = []
     for d in range(nd):
@@ -1311,27 +1546,37 @@ def unmix_channels_dataset(
         p = int(row[ci])
         result_fullpaths.append(f"{result_paths[fd_inds[p]]}/{fsns[p]}{ext}")
         sig = None if _empty(sigmas_t) else [list(np.atleast_1d(r)) for r in sigmas_t]
+        # (what both ways take)
+        common = {
+            "mode": mode,
+            "unmix_sigmas": sig,
+            "result_dir_name": result_dir_name,
+            "channel_ind": ci,
+            "ff_correction": bool(ff_correction),
+            "lower_limit": lower_t,
+            "ff_image_paths": list(ff_image_paths),
+            "background_paths": list(background_paths),
+            "const_background": None if _empty(bg_t) else list(np.atleast_1d(bg_t)),
+            "const_offset": None if _empty(off_t) else float(np.asarray(off_t).reshape(-1)[0]),
+            "save_16bit": save_16bit,
+            "block_size": [int(v) for v in block_size],
+            "uuid": uuid,
+        }
         if large_file:
             tasks.append(
                 Task.of(
                     unmix_channels_zarr,
                     files,
                     list(factors_t),
-                    mode=mode,
-                    unmix_sigmas=sig,
-                    result_dir_name=result_dir_name,
-                    channel_ind=ci,
-                    save_16bit=bool(save_16bit),
                     batch_size=[int(v) for v in batch_size],
-                    block_size=[int(v) for v in block_size],
-                    border_size=[int(v) for v in border_size],
+                    border_size=None if _empty(border_size) else [int(v) for v in border_size],
                     parse_cluster=bool(parse_cluster),
                     master_compute=bool(master_compute),
                     job_log_dir=job_log_dir,
                     cpus_per_task=int(cpus_per_task),
                     config_file=config_file,
                     mcc_mode=bool(mcc_mode),
-                    uuid=uuid,
+                    **common,
                 )
             )
         else:
@@ -1340,29 +1585,44 @@ def unmix_channels_dataset(
                     unmix_channels_file,
                     files,
                     list(factors_t),
-                    mode=mode,
-                    unmix_sigmas=sig,
-                    result_dir_name=result_dir_name,
-                    channel_ind=ci,
-                    ff_correction=bool(ff_correction),
-                    lower_limit=lower_t,
-                    ff_image_paths=list(ff_image_paths),
-                    background_paths=list(background_paths),
-                    const_background=None if _empty(bg_t) else list(np.atleast_1d(bg_t)),
-                    const_offset=None if _empty(off_t) else float(np.asarray(off_t).reshape(-1)[0]),
-                    save_16bit=bool(save_16bit),
                     zarr_file=bool(zarr_file),
                     save_zarr=bool(save_zarr),
-                    block_size=[int(v) for v in block_size],
-                    uuid=uuid,
+                    **common,
                 )
             )
 
     if large_file:
-        mem_allocate = float(np.prod([float(v) for v in batch_size])) / 1024**3 * 4 * 2.5
+        size, factor = [float(v) for v in batch_size], 2.5
+        if ff_correction or mode == "gaussian":
+            # (a task that computes its blocks itself needs what unmix_channels_zarr asks for them)
+            reach = _filter_reach(sigmas_t, factors) if mode == "gaussian" else [0, 0, 0]
+            reach = reach if _empty(border_size) else [int(v) for v in border_size]
+            size = [n + 2 * k for n, k in zip(size, reach, strict=True)]
+            factor = max(factor, (nc + 1) * (1.5 if ff_correction else 1))
+        mem_allocate = float(np.prod(size)) / 1024**3 * 4 * factor
     else:
         mem_allocate = float(np.prod([float(v) for v in im_size])) / 1024**3 * 4 * 2.5
-    framework.run_tasks(
+    n_there = sum(map(exist, result_fullpaths))
+    if n_there:
+        print(
+            f"unmix_channels_dataset: {n_there} of {len(result_fullpaths)} results exist and are "
+            "kept, whatever settings they were made with (unmixing leaves no record of them).",
+            flush=True,
+        )
+    of = get_image_dtype(frame_fullpaths[0], bool(zarr_file)) if frame_fullpaths else "uint16"
+    cls = of if save_16bit is None else "uint16" if save_16bit else "single"
+    if large_file and save_16bit and of in ("single", "double"):
+        print(
+            f"unmix_channels_dataset: the channel is {of}, its results are rounded to uint16: "
+            "leave save_16bit out to keep its class.",
+            flush=True,
+        )
+    datasets.warn_space(
+        "unmix_channels_dataset",
+        result_fullpaths,
+        float(np.prod([float(v) for v in im_size])) * data_type_to_byte_number(cls),
+    )
+    done = framework.run_tasks(
         frame_fullpaths,
         result_fullpaths,
         tasks,
@@ -1372,5 +1632,15 @@ def unmix_channels_dataset(
         cpus_per_task=cpus_per_task,
         mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
+        config_file=config_file,
+    )
+    datasets.warn_failed(
+        "unmix_channels_dataset",
+        frame_fullpaths,
+        result_fullpaths,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        job_log_dir=job_log_dir,
         config_file=config_file,
     )

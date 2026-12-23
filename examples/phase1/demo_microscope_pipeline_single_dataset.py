@@ -3,7 +3,8 @@
 deskew/rotation of every tile and stitching of each time point, as the microscope writes them
 (here with streaming off, so the finished dataset is processed once).
 
-``parse_cluster=True`` as in the demo: Slurm jobs where Slurm is available, else this machine.
+``parse_cluster=True`` as in the demo: on a machine with Slurm this submits real jobs to its queue,
+else everything runs here (``parse_cluster=False`` always does).
 Results: ``DSR/`` and the stitching result folder in the dataset folder. The variant without
 stitching is demo_microscope_pipeline_single_dataset_nostitch.
 """

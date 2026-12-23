@@ -17,7 +17,8 @@ which MATLAB's demo shows after its ``return`` (no demo images for it), is
 writes no figures. Results: ``matlab_decon_omw/DS_for_useful_tools/FFT/``,
 ``PSF/DS/PSFAnalysis/``, ``matlab_decon_omw_debug/<tile>_debug/FSCs/`` (and ``figures/``),
 ``matlab_decon_omw/DSR_for_useful_tools/imaris/`` and ``Chromatic_Shift_Corrected/`` in the
-dataset folder.
+dataset folder. On a machine with Slurm the steps with ``parse_cluster=True`` submit real jobs to
+its queue.
 """
 
 from __future__ import annotations

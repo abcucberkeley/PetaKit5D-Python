@@ -70,7 +70,7 @@ each one's reason):
 | the Wiener-Butterworth back projector of demo_RL_deconvolution (`BackProjector`) | WBDeconvolution is GPL | OMW (`RLMethod 'omw'`) |
 | the Java and Spark stitching wrappers, the cudaDecon and cppDecon wrappers | external tools | the tools themselves |
 | legacy code without callers and development copies (`XR_stitching_frame_v1`, `XR_deskewRotateFrame_old`, `DGXsimReconFrame`, ...) | not used | the current functions (`DGXsimReconFrame`: `simReconFrame`) |
-| point detection's methods other than `'speedup'` and `'lowSNR'` (`XR_runDetection3D_frame_parallel`'s default `'update_1'`, `'original'`, `'adaptive'`) | not ported | `'speedup'` or `'lowSNR'` |
+| point detection's methods other than `'speedup'` and `'lowSNR'` (`XR_runDetection3D_frame_parallel`'s default `'update_1'`, `'original'`, `'adaptive'`) | not ported | `'speedup'` or `'lowSNR'` (the port's default there) |
 | the figures of the lifetime analysis and the intensity cohorts, and of the SIM OTF's fit (`displayFit`) | figures | the results the functions return and write (`lftRes`, the cohorts, the OTF) |
 | `setup.m`, the mcc and mex machinery, MATLAB-only readers (`readtiff_matlab`, blockedImage, the zarr-python adapters) | MATLAB-only | `pip install`; `petakit5d.io` |
 | `get_uuid` | a utility | `petakit5d.core.ids.get_uuid` |
@@ -190,6 +190,17 @@ and N5 written by one are read by the other with their axes in another order. A 
 MATLAB processed partly may hold arrays of both layouts; the port reads each by its own
 metadata. Resuming a half-finished MATLAB run in Python works where a documented input carries
 it (a stitch information file), not in general.
+
+**Tools whose results differ from MATLAB's on purpose** (bugs of MATLAB's wrappers that gave wrong
+data without a word; [parity/index.md](parity/index.md)): the Bio-Formats conversion takes the number
+of channels from each file (BF1), unmixing in blocks applies every option and the filter's border
+(UM1), resampled large files are named `.zarr` (RS1), the PSF wrapper's analysis gets the pixel size
+(PS1), and the detection wrapper deskews by each movie's angle (W30).
+
+**What the tools' dataset functions add** ([parity/tools.md](parity/tools.md), TL1 to TL6): without
+`zarr_file` they take the format that is there, a call without a file to work on is an error, and
+failed tasks, kept results of other settings, files that the default patterns leave out and a disk
+that is nearly full are warned of. These warnings are `petakit5d.pipeline.datasets.DatasetWarning`.
 
 ## Results
 

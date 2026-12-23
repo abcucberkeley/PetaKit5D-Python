@@ -214,7 +214,7 @@ def test_isolated_registries_do_not_mix():
 
 
 def test_empty_is_the_default_that_decides_by_itself():
-    """``[]`` passes for a parameter whose port default is None where MATLAB's is a value
+    """``[]`` is taken for a parameter whose port default is None where MATLAB's is a value
     (declared with ``differs``), and no other one's validator is loosened"""
     from petakit5d.params import REGISTRY, MatlabArgumentError
 
@@ -227,10 +227,12 @@ def test_empty_is_the_default_that_decides_by_itself():
         s = REGISTRY.find(name)
         p = s.param("zarrFile")
         assert p.default is None and p.default_text() == "false"
-        for value in ([], np.zeros((0, 0)), True, False):
-            p.check(value, name)
+        for value in ([], np.zeros((0, 0))):
+            assert p.take(value, name) is None
+        for value in (True, False):
+            assert p.take(value, name) is value
         for value in ("", "true", 1.0):
             with pytest.raises(MatlabArgumentError):
-                p.check(value, name)
+                p.take(value, name)
         with pytest.raises(MatlabArgumentError):
-            s.param("parseCluster").check([], name)
+            s.param("parseCluster").take([], name)

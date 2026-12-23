@@ -147,6 +147,9 @@ in the old (legacy) format, whose JPEG 2000 frames nd2 decodes with imagecodecs:
 `pip install "petakit5d[formats]" imagecodecs` (2026.3.6 is its last release for Python 3.11). On
 Python 3.12 and newer the extra has everything.
 
+Results converted before 2026-12-23 from files with another number of channels than 2:
+[index.md](index.md#files-converted-from-nd2-and-czi-before).
+
 **BaSiCPy:** BaSiCPy 2.0.0 declares `scipy<1.13`, which this package's `scipy>=1.13` rules out,
 although it uses only `scipy.fft`. The `basic` extra therefore installs its dependencies, and
 BaSiCPy goes in after them with `--no-deps`. The phase flat field matches MATLAB's BaSiC to about

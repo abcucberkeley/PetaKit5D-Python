@@ -176,8 +176,168 @@ def fake_reader(monkeypatch):
         name = os.path.basename(path).split(".")[0]
         return iter(series[name])
 
+    def layouts(path):
+        return [bf._Layout(2, len(p), *p.shape[1:]) for p in read(path)]
+
     monkeypatch.setattr(bf, "read_series", read)
+    monkeypatch.setattr(bf, "_series_layouts", layouts)
     return series
+
+
+class _Reader:
+    """a stand-in for nd2's and czifile's readers: ``files`` {name: (axes, array)}; ``reads`` the
+    files whose voxels were read"""
+
+    is_rgb = False
+    components_per_channel = 1
+
+    def __init__(self, files, reads, path, squeeze=True):
+        self.name = os.path.basename(path)
+        self.reads = reads
+        self.dims, self.a = files[self.name]
+        self.scenes = {0: self}
+
+    shape = property(lambda self: self.a.shape)
+    sizes = property(lambda self: dict(zip(self.dims, self.a.shape, strict=True)))
+
+    def asarray(self):
+        self.reads.append(self.name)
+        return self.a
+
+    def __enter__(self):
+        return self
+
+    def __exit__(self, *args):
+        pass
+
+
+@pytest.fixture
+def files(tmp_path, monkeypatch):
+    """files of the folder ``data`` behind stand-in readers: ``add(name, axes, sizes)`` makes one
+    whose voxels are 1000 t + 100 z + 10 c + 1; ``add.reads`` the files read"""
+    from types import SimpleNamespace
+
+    known, reads = {}, []
+    (tmp_path / "data").mkdir()
+
+    def add(name, axes, **sizes):
+        shape = [sizes.get(d, {"Y": 4, "X": 5}.get(d, 1)) for d in axes]
+        a = np.ones(shape, dtype=np.uint16)
+        for d, step in (("T", 1000), ("Z", 100), ("C", 10)):
+            if d in axes:
+                n = shape[axes.index(d)]
+                a += (np.arange(n) * step).reshape([-1 if e == d else 1 for e in axes]).astype("u2")
+        known[name] = (list(axes), a)
+        (tmp_path / "data" / name).write_bytes(b"")
+
+    def reader(*args, **kw):
+        return _Reader(known, reads, *args, **kw)
+
+    monkeypatch.setattr(bf, "_import", lambda n: SimpleNamespace(ND2File=reader, CziFile=reader))
+    if sys.version_info < (3, 12):  # (the stand-in needs no czifile)
+        monkeypatch.setattr(sys, "version_info", (3, 12, 0, "final", 0))
+    add.reads, add.folder = reads, str(tmp_path / "data")
+    return add
+
+
+def _slices(nz, nt, c):
+    """the values of a channel's slices"""
+    return [1000 * t + 100 * z + 10 * c + 1 for t in range(nt) for z in range(nz)]
+
+
+# (each order of the plane axes that a reader may give, an axis of one element among them, and files
+# without a channel axis)
+ORDERS = ["TZCYX", "TCZYX", "ZTCYX", "ZCTYX", "CTZYX", "CZTYX", "BCSTZYX", "CYXZT"]
+
+
+@pytest.mark.parametrize("ext", [".nd2", ".czi"])
+@pytest.mark.parametrize("nc", [1, 2, 3, 4])
+def test_the_channels_are_the_files_own(files, nc, ext):
+    """(parity row BF1) every channel's result holds its planes only, z fastest; MATLAB deals the
+    planes of any file to two channels"""
+    for i, axes in enumerate(ORDERS):
+        files(f"f{i}{ext}", axes, T=2, Z=3, C=nc)
+    if nc == 1:
+        files(f"plain{ext}", "TZYX", T=2, Z=3)
+    bf.bioformats_to_tiff_or_zarr_dataset(files.folder)
+    out = Path(files.folder) / "tiffs"
+    stems = [f"f{i}" for i in range(len(ORDERS))] + ["plain"] * (nc == 1)
+    assert sorted(os.listdir(out)) == sorted(f"{s}_ch{c}.tif" for s in stems for c in range(nc))
+    for s in stems:
+        for c in range(nc):
+            v = read_tiff(str(out / f"{s}_ch{c}.tif"))
+            assert v.shape == (6, 4, 5)
+            assert v[:, 0, 0].tolist() == _slices(3, 2, c) and np.ptp(v, axis=(1, 2)).max() == 0
+
+
+def test_the_channels_of_each_file_and_position(files):
+    files("a.nd2", "PZCYX", P=2, Z=2, C=3)
+    files("b.czi", "ZCYX", Z=2, C=1)
+    bf.bioformats_to_tiff_or_zarr_dataset(files.folder, save_zarr=True)
+    names = [f"a_fov000{p}_ch{c}.zarr" for p in (1, 2) for c in range(3)] + ["b_ch0.zarr"]
+    assert sorted(os.listdir(Path(files.folder) / "tiffs")) == names
+
+
+@pytest.mark.parametrize("given", [2, 1, 6])
+def test_another_number_of_channels_than_the_files_is_an_error(files, given):
+    files("a.nd2", "ZCYX", Z=4, C=3)
+    with pytest.raises(bf.BioformatsError, match=rf"a.nd2 has 3 channels, not {given}") as e:
+        bf.bioformats_to_tiff_or_zarr_dataset(files.folder, n_channels=given)
+    assert e.value.identifier == "petakit5d:bioformats:channelCount"
+    assert os.listdir(Path(files.folder) / "tiffs") == [] and files.reads == []
+    bf.bioformats_to_tiff_or_zarr_dataset(files.folder, n_channels=3)
+    assert len(os.listdir(Path(files.folder) / "tiffs")) == 3
+
+
+@pytest.mark.parametrize("given", [0, 1.5, -2, (1, 2)])
+def test_a_number_of_channels_that_is_none_is_refused(files, given):
+    files("a.nd2", "ZCYX", Z=4, C=3)
+    with pytest.raises(bf.BioformatsError, match="n_channels must be a whole number"):
+        bf.bioformats_to_tiff_or_zarr_dataset(files.folder, n_channels=given)
+
+
+def test_matlab_name_takes_the_files_channels(files):
+    from petakit5d import matlab
+
+    files("a.nd2", "ZCYX", Z=2, C=3)
+    matlab.XR_bioformats_to_tiff_or_zarr_wrapper(files.folder)
+    matlab.XR_bioformats_to_tiff_or_zarr_wrapper(
+        files.folder, "nChannels", [], "resultDirName", "r"
+    )
+    for sub in ("tiffs", "r"):
+        assert len(os.listdir(Path(files.folder) / sub)) == 3
+
+
+@pytest.mark.parametrize("save_zarr", [False, True])
+@pytest.mark.parametrize("nc", [1, 3, 4])
+def test_results_of_a_wrong_number_of_channels_are_not_kept_beside_right_ones(
+    files, nc, save_zarr, capsys
+):
+    """(parity row BF1) what MATLAB and 1.0.0rc3 left of such a file: two results of mixed planes"""
+    from petakit5d.io import write_tiff, write_zarr
+
+    files("a.nd2", "TZCYX", T=2, Z=2, C=nc)
+    files("b.nd2", "TZCYX", T=2, Z=2, C=2)
+    ext = ".zarr" if save_zarr else ".tif"
+    out = Path(files.folder) / "tiffs"
+    out.mkdir()
+    (planes,) = bf.read_series(files.folder + "/a.nd2")
+    for c, v in enumerate(bf._channels(planes, 2)):
+        (write_zarr if save_zarr else write_tiff)(v, str(out / f"a_ch{c}{ext}"))
+    files.reads.clear()
+    with pytest.raises(bf.BioformatsError, match=f"a_ch0{ext} has the size") as e:
+        bf.bioformats_to_tiff_or_zarr_dataset(files.folder, save_zarr=save_zarr)
+    assert e.value.identifier == "petakit5d:bioformats:otherResult"
+    assert sorted(os.listdir(out)) == [f"a_ch0{ext}", f"a_ch1{ext}"] and files.reads == []
+    capsys.readouterr()
+    bf.bioformats_to_tiff_or_zarr_dataset(files.folder, save_zarr=save_zarr, over_write=True)
+    read = read_zarr if save_zarr else read_tiff
+    for c in range(nc):
+        assert read(str(out / f"a_ch{c}{ext}"))[:, 0, 0].tolist() == _slices(2, 2, c)
+    # (the second one of a file of one channel stays, and is named)
+    assert (f"a_ch1{ext} is not of this conversion" in capsys.readouterr().out) == (nc == 1)
+    # (right results are kept, without an error)
+    bf.bioformats_to_tiff_or_zarr_dataset(files.folder, save_zarr=save_zarr)
 
 
 def test_wrapper_names_and_tiffs(tmp_path, fake_reader):
@@ -243,12 +403,14 @@ def test_sample_file_legacy_nd2(samples):
     needs("imagecodecs")  # JPEG 2000 frames
     series = list(bf.read_series(str(fs.path("positions"))))
     assert [s.shape for s in series] == [(2, 1040, 1392)] * 5
+    assert bf._series_layouts(str(fs.path("positions"))) == [(2, 2, 1040, 1392)] * 5
 
 
 def test_sample_file_czi(samples):
     needs("czifile")
     (scene,) = bf.read_series(str(fs.path("scenes")))
     assert scene.shape == (63, 512, 672)
+    assert bf._series_layouts(str(fs.path("scenes"))) == [(3, 63, 512, 672)]
 
 
 def test_sample_file_nd2(samples):

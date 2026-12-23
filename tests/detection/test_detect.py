@@ -1306,7 +1306,10 @@ def test_frame_parallel_refuses_what_is_not_ported(tmp_path):
     m = _movie(tmp_path, frames=1)
     rp = [str(tmp_path / "R") + os.sep]
     with pytest.raises(NotImplementedError, match="XR_pointSourceDetection3D_1"):
-        run.run_detection_frame_parallel(m, sigma=SIGMA_RUN, results_path=rp)  # MATLAB's default
+        # MATLAB's default (the port's is 'lowSNR', parity row W31)
+        run.run_detection_frame_parallel(
+            m, sigma=SIGMA_RUN, results_path=rp, detection_method="update_1"
+        )
     for kw in ({"detection_method": "adaptive"}, {"detection_method": "original"},
                {"detection_method": "lowSNR", "window_size": [2, 2]},
                {"detection_method": "lowSNR", "fit_mixtures": True},

@@ -686,6 +686,65 @@ def test_reversed_scans_deskewed_in_their_direction(tmp_path, calls, monkeypatch
         np.testing.assert_array_equal(read_tiff(d[0].frame_paths_ds[0][0]), ds)
 
 
+def _angles(tmp_path, *angles):
+    parts = []
+    for k, angle in enumerate(angles):
+        m = tmp_path / f"Ex{k}_synth_z0p5"
+        write_raw(m, n=1)
+        parts += cond.load_condition_data(
+            str(m) + os.sep, ["ch1", "ch2"], ["gfp", "rfp"], angle=angle
+        )
+    return cond.Condition(parts)
+
+
+def _first_ds(movie, angle):
+    from petakit5d.deskew_rotate.volume import deskew_volume
+    from petakit5d.io import read_tiff
+
+    raw = np.asarray(read_tiff(movie.frame_paths[0][0]), dtype=np.float64)
+    want = deskew_volume(raw, angle, movie.dz, movie.pixel_size, False).astype(np.float32)
+    got = read_tiff(movie.frame_paths_ds[0][0])
+    return got.shape == want.shape and np.array_equal(got, want)
+
+
+@pytest.mark.parametrize("how", ["wrapper", "deskew_data"])
+def test_the_deskew_takes_each_movies_angle(tmp_path, calls, how, recwarn):
+    """(W30) MATLAB's stages deskew by 31.5 whatever the movie's angle"""
+
+    def run(d, **kw):
+        recwarn.clear()
+        if how == "wrapper":
+            wrapper.run_detection_tracking(
+                d, sigma=((1.3, 1.5),), overwrite=True, parallel_method="none", track=False, **kw
+            )
+        else:
+            wrapper.deskew_data(d, overwrite=True, **kw)
+        return [w for w in recwarn.list if "skew_angle" in str(w.message)]
+
+    d = _angles(tmp_path, 32.45, 45)
+    assert run(d) == []
+    assert _first_ds(d[0], 32.45) and _first_ds(d[1], 45)
+    # one that is given is taken, with one warning
+    (w,) = run(d, skew_angle=32.45)
+    assert "1 movie(s) were loaded with another angle (45: " in str(w.message)
+    assert w.message.identifier == "petakit5d:detection:otherSkewAngle"
+    assert _first_ds(d[0], 32.45) and _first_ds(d[1], 32.45)
+    if how == "wrapper":
+        run(d, matlab_quirks=True)
+        assert _first_ds(d[0], 31.5) and _first_ds(d[1], 31.5)
+
+
+def test_an_objective_scans_angle_is_not_warned_of(tmp_path, recwarn):
+    """(its frames are not deskewed)"""
+    m = tmp_path / "Ex0_synth_z0p5"
+    write_raw(m, n=1)
+    d = cond.load_condition_data(
+        str(m) + os.sep, ["ch1", "ch2"], ["gfp", "rfp"], angle=45, objective_scan=True
+    )
+    wrapper.deskew_data(cond.Condition(d), overwrite=True, skew_angle=32.45)
+    assert not [w for w in recwarn.list if "skew_angle" in str(w.message)]
+
+
 def test_parallel_method_and_flags(condition, calls):
     wrapper.run_detection_tracking(
         condition, sigma=((1.3, 1.5),), parallel_method="parfor", track=False,

@@ -597,7 +597,13 @@ def _background_images(
         "'per_image' (a task per file), 'cam_ch' or 'came_ch_iter' (per camera and channel).",
     ),
     Param("onlyFirstTP", "@islogical", "Only the first iteration ('came_ch_iter')."),
-    Param("zarrFile", "@islogical", "The files are zarr."),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "The files are zarr (None: the format that is there, tiff if both are).",
+        matlab_default="false",
+        differs="MATLAB takes tiff files only, unless it is told (parity row TL3)",
+    ),
     Param("save16bit", "@islogical", "Not used."),
     Param("saveMIP", "@islogical", "Save the z MIP of each task's stack."),
     Param("parseCluster", "@islogical", "Run the tasks as Slurm jobs."),
@@ -618,7 +624,7 @@ def flatfield_background_dataset(
     channel_patterns: Sequence[str] = ("CamA_ch0", "CamB_ch0"),
     estimation_mode: str = "per_image",
     only_first_tp: bool = False,
-    zarr_file: bool = False,
+    zarr_file: bool | None = None,
     save_16bit: bool = True,
     save_mip: bool = False,
     parse_cluster: bool = True,
@@ -634,7 +640,8 @@ def flatfield_background_dataset(
     ``<data path>/<result_dir_str>/<name>.mat`` through the job framework, then per dataset,
     camera and channel ``<prefix>Scan_Cam<c>_ch<n>_CAM1_background.tif``, the estimates' means
     weighted by their slice counts. parameters.mat and .json of the call go into each result
-    folder."""
+    folder. ``zarr_file`` None takes the format that is there; files left out are warned of
+    (``pipeline.datasets``)."""
     values = {k: v for k, v in locals().items() if k in _WRAPPER_ARGS}
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
@@ -643,10 +650,17 @@ def flatfield_background_dataset(
     from petakit5d.jobs import framework
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import parse_dataset_filenames
 
     paths = [data_paths] if isinstance(data_paths, str | os.PathLike) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
+    if all(map(os.path.isdir, paths)):
+        zarr_file = datasets.input_format(
+            "flatfield_background_dataset", MatlabError, paths, zarr_file,
+            channel_patterns, default_patterns=("CamA_ch0", "CamB_ch0"), whole_path=True,
+        )  # fmt: skip
+        values["zarr_file"] = zarr_file
     bg_rt = ""
     for data_path in paths:
         if not os.path.isdir(data_path):

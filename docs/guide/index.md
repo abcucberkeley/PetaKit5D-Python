@@ -189,7 +189,26 @@ children forked from that thread, and it says so once (`petakit5d:core:forkedBef
 Each worker's calls default to all the CPUs of the process, so pass `num_threads` (workers times
 threads at most the CPUs). A fork waits for native FFTs that other threads are running.
 
-**A known limit of cpp-zarr.** In cpp-zarr 1.7.0 to 1.9.0, a blosc chunk with a damaged header, or
+### Files converted from ND2 and CZI before
+
+Until 2026-12-23 the Bio-Formats conversion (`petakit5d.io.bioformats`), like MATLAB's, dealt the
+planes to 2 channels unless `n_channels` was given, whatever the file had. A file with another number
+of channels was converted wrongly, without an error. To recognise such results, compare them with the
+source file (its viewer shows the channels C, the slices Z and the time points T):
+
+- the number of `_ch<k>` files isn't C: a file of 1 channel gave `ch0` and `ch1`, one of 3 or 4 gave
+  `ch0` and `ch1` only;
+- a result has another number of slices than Z x T: C x Z x T / 2 instead;
+- neighbouring slices of one result look like different stains, or jump in brightness.
+
+Files with 2 channels, and those converted with the right `n_channels`, are fine. Convert the others
+again: the call stops at a result of another size (`petakit5d:bioformats:otherResult`), so remove the
+old results first or choose another folder. The new default reads the number from each file
+(parity row BF1, [parity/io.md](../parity/io.md)).
+
+### A known limit of cpp-zarr
+
+In cpp-zarr 1.7.0 to 1.9.0, a blosc chunk with a damaged header, or
 one in blosc2's own format, could make arrays read later in the same process wrong without an
 error. After such an error the package's own reads put this right by themselves, and
 warn (`petakit5d:io:zarrDecodeState`) where they can't ([jobs.md](../jobs.md), "After a zarr decode

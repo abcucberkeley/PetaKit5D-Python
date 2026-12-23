@@ -497,6 +497,13 @@ matlab_quirks=True)` (`'matlab_quirks', true` in the MATLAB-name layer) gives MA
 | W5 | `deskew_data` with `aname` left out | `deskewData`'s default `aname` is the handle `@isstr` (a validator in the place of a default), which it cannot join to a folder name: every call that leaves `aname` out fails at its first movie, before it writes anything (`MATLAB:UnableToConvert`; one movie or two, and a movie it would skip). `XR_runDetTrack3d` and the step-by-step demo pass `aname` (`XR_runDetTrack3d` its own, `[]` by default), so they never meet it | the default `aname` is `None`, MATLAB's `[]`: `settings.mat` and `dynRange.mat` in each movie's source folder. With `matlab_quirks` an `aname` left out fails as MATLAB's (`''` is then the source folder) | case `deskew.default_aname` (the port's default against MATLAB's `'aname', []`); MATLAB's failure in `deskew.no_aname` (the MATLAB-name layer), `deskew.no_options` and `deskew.no_aname_skips`, compared with `matlab_quirks` |
 | W6 | `deskew_data` of a condition without movies | fails whatever its options, `aname` given or not (`MATLAB:Java:InvalidInput`) | returns the condition unchanged; with `matlab_quirks` MATLAB's failure | case `deskew.no_movies` (with `matlab_quirks`) |
 
+### The deskew's angle, and two defaults that always failed (W30, W31; bug fix, 2026-12-23 (standing permission of 2026-12-21 for reviewed fixes))
+
+| Row | Where | MATLAB | The port | Evidence |
+|---|---|---|---|---|
+| W30 | `run_detection_tracking` and `deskew_data` without `skew_angle`, on movies loaded with another `angle` than 31.5 | both default `'SkewAngle'` to 31.5 and don't look at `data.angle`, which the loader's `zAniso` and `rotateTracks3D` take: the frames are sheared by one angle and the tracks rotated by the other | None: each movie's `angle`. One that is given is taken for all movies, with one warning if a movie has another (`petakit5d:detection:otherSkewAngle`). `run_detection_tracking(..., matlab_quirks=True)` without it: 31.5 | `tests/detection/test_wrapper.py`: movies of 32.45 and 45 degrees in one condition, each frame bit for bit `deskew_volume` with its movie's angle; the oracle cases (31.5, and 45 given) as before |
+| W31 | `run_detection_frame_parallel` without `detection_method`, `rotate_tracks` without `crop` | `'update_1'` and `true`; `XR_runDetTrack3d` and the demos always give `'lowSNR'` and `false` | `'lowSNR'` and `False`. MATLAB's defaults are not ported: every call without the option raised `NotImplementedError`; given, they still do | the same tests without the options |
+
 ### The offsets' correction after an error or a kill, and its lock (W21; proposed by Y05, 2026-12-01; approved 2026-12-02)
 
 | Row | Where | MATLAB | The port | Evidence |

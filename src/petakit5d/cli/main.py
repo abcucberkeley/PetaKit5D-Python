@@ -15,8 +15,9 @@ sizes and per-axis vectors ``(z, y, x)`` (docs/conventions.md). Options are the 
 parameter names, with ``-`` or ``_``: ``--batch-size [256,512,512]``, ``--pad=true``; an
 option without a value is ``true``. ``--`` ends the options.
 
-Exit status: 0; 1 when the function raised (with its traceback); 2 for a usage or argument
-error. The result, when there is one, is printed as JSON (or its repr).
+Exit status: 0; 1 when the function raised (with its traceback) or warned of tasks that failed
+in all their tries; 2 for a usage or argument error. The result, when there is one, is printed
+as JSON (or its repr).
 """
 
 from __future__ import annotations
@@ -221,6 +222,9 @@ def _run(spec: Any, argv: Sequence[str], out: TextIO, err: TextIO) -> int:
         bound = spec.bind_python(tuple(args), kwargs)
     except (TypeError, ValueError) as e:
         raise UsageError(str(e)) from None
+    from petakit5d.pipeline.datasets import failed_calls
+
+    before = failed_calls()
     try:
         result = spec.func(**bound)
     except Exception:  # noqa: BLE001 - reported with the exit status
@@ -230,7 +234,8 @@ def _run(spec: Any, argv: Sequence[str], out: TextIO, err: TextIO) -> int:
         return EXIT_FAILED
     if result is not None:
         out.write(_json(result) + "\n")
-    return EXIT_OK
+    # (tasks that failed in all their tries: the function has warned of them)
+    return EXIT_FAILED if failed_calls() > before else EXIT_OK
 
 
 def main(

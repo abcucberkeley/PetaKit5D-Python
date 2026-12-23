@@ -1511,6 +1511,7 @@ def fsc_analysis_dataset(
     from petakit5d.io.imagesize import get_image_size
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import matches_channel_pattern
 
     paths = [data_paths] if isinstance(data_paths, (str, os.PathLike)) else list(data_paths)
@@ -1518,6 +1519,11 @@ def fsc_analysis_dataset(
     # (MATLAB's strrep of '\\' on Windows; core.paths.slash_path, F10)
     paths = [slash_path(p) for p in paths]
     exps = [p + "/" for p in paths]
+    datasets.print_defaults(
+        "fsc_analysis_dataset",
+        xy_pixel_size=(xy_pixel_size, 0.108, " um"),
+        dz=(dz, 0.1, " um"),
+    )
     print(exps, flush=True)
     half_m = [float(v) for v in to_yxz(tuple(_half3(half_size, "half_size")))]
 
@@ -1543,6 +1549,8 @@ def fsc_analysis_dataset(
     inputs = [inputs[i] for i in keep]
     outputs = [outputs[i] for i in keep]
     nf = len(inputs)
+    if not nf:
+        raise datasets.no_input("fsc_analysis_dataset", FSCError, paths, channel_patterns, "tiff")
 
     in_box = None if input_bbox is None or not len(input_bbox) else box_to_matlab(input_bbox)
     bboxes: list[Any] = [in_box] * nf
@@ -1592,7 +1600,7 @@ def fsc_analysis_dataset(
             )
         )
     mem_allocate = float(np.prod(half_m)) * 4 * 200 / 1024**3
-    framework.run_tasks(
+    done = framework.run_tasks(
         inputs,
         outputs,
         tasks,
@@ -1601,6 +1609,15 @@ def fsc_analysis_dataset(
         parse_cluster=parse_cluster,
         master_compute=master_compute,
         mcc_mode=mcc_mode,
+        config_file=config_file,
+    )
+    datasets.warn_failed(
+        "fsc_analysis_dataset",
+        inputs,
+        outputs,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
         config_file=config_file,
     )
     _summaries(

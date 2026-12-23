@@ -457,8 +457,12 @@ def port_outcomes(
     head = [_py(x) for x in lead.items]
     out = {}
     for name, call in zip(names.items, battery.items, strict=True):
+        given = [_py(x) for x in call.items]
         try:
-            spec._bind([*head, *(_py(x) for x in call.items)], {})
+            if name.text() == "p_empty" and (fname, given[0]) == ("deskewData", "SkewAngle"):
+                # (the layer takes [] for the option left out, detection.md W30: the check alone)
+                spec.param("SkewAngle").check(given[1], fname)
+            spec._bind([*head, *given], {})
         except MatlabArgumentError as err:
             out[name.text()] = outcome(err)
         else:

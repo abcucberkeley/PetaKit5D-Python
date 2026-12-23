@@ -260,7 +260,11 @@ def _single_cases():
     return cases
 
 
-def wrapper_case(cid, make, *args, expect_error=False):
+def _py_wrapper(*args):
+    return call_matlab("XR_generate_MIP_masks", *args)
+
+
+def wrapper_case(cid, make, *args, expect_error=False, python=_py_wrapper):
     return Case(
         cid,
         expect_error=expect_error,
@@ -268,7 +272,7 @@ def wrapper_case(cid, make, *args, expect_error=False):
         code="XR_generate_MIP_masks(in{:}); out = {};",
         nargout=0,
         args=[InPath("d"), *args, "parseCluster", False, "masterCompute", True],
-        python=lambda *a: call_matlab("XR_generate_MIP_masks", *a),
+        python=python,
         inputs={"d": Tree(make, "d")},
         tree=FILES,
     )
@@ -297,7 +301,8 @@ def _wrapper_cases():
         wrapper_case("ds.zarr", mip_dataset("zarr"), *per_axis, "zarrFile", True),
         wrapper_case("ds.tif.missing_axes_warn", mip_dataset(axes=("z",)), *per_axis),
         # one file in all: MATLAB's fileparts of a 1x1 cell gives a cell, which it wraps in
-        # another cell, and sprintf fails
+        # another cell, and sprintf fails; the port makes the mask (parity row TL4,
+        # tests/pipeline/test_datasets.py)
         wrapper_case(
             "ds.tif.one_file_fails",
             mip_dataset(axes=("z",)),
@@ -307,6 +312,7 @@ def _wrapper_cases():
             "ResultDirStr",
             "m2",
             expect_error=True,
+            python=None,
         ),
     ]
 

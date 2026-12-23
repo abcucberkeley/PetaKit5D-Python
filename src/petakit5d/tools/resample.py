@@ -52,9 +52,12 @@ MATLAB quirks kept (each has a test or an oracle case):
   unless every factor is 1;
 - with a box, a zarr batch's end is cut at the image's end before the box's start is added, so
   the last batches may read and resample voxels past the box's end (and keep them where they
-  fall into the output);
-- the dataset wrapper doesn't pass ``block_size`` to its file tasks (zarr results have chunks
-  of at most 256) and gives large files ``.tif`` names unless ``save_zarr``.
+  fall into the output).
+
+The dataset wrapper's slips that are not kept: MATLAB's gives the zarr results of large files
+``.tif`` names unless ``saveZarr`` (parity row RS1), takes ``largeFile`` with tiff files, whose
+tasks then fail (an error before anything is made here, RS1), and doesn't pass ``blockSize`` to
+its file tasks, whose zarr results have chunks of at most 256 (RS2).
 """
 
 from __future__ import annotations
@@ -596,6 +599,7 @@ def resample_zarr_block(
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param("jobLogDir", None, "Folder of the job logs.", python_only=True),
     task="T04",
 )
 def resample_zarr(
@@ -613,6 +617,7 @@ def resample_zarr(
     uuid: str = "",
     mcc_mode: bool = False,
     config_file: str = "",
+    job_log_dir: str = "../job_logs",
 ) -> list[bool] | None:
     """Resample a large zarr file in batches (``XR_resampleSingleZarr``): the result
     (``round(size ./ factor)``, chunks ``block_size``) made in ``<result>_<id>`` by
@@ -709,6 +714,7 @@ def resample_zarr(
         "parse_cluster": parse_cluster,
         "mcc_mode": mcc_mode,
         "config_file": config_file,
+        "job_log_dir": job_log_dir,
     }
     done = framework.run_tasks(inputs, outputs, tasks, **common)
     if not all(done):
@@ -740,6 +746,9 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
     write_json_file(pr, result_path + "/parameters.json")
 
 
+_PATTERNS = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1")
+
+
 @register(
     "XR_resample_dataset",
     Param("dataPaths", "@(x) ischar(x) || iscell(x)", "Dataset folders (one or several)."),
@@ -757,14 +766,25 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
         "@(x) ischar(x) && any(strcmpi(x, {'cubic', 'linear', 'nearest', 'max', 'mean'}))",
         "'linear', 'cubic', 'nearest', 'max' or 'mean' (integer factors only).",
     ),
-    Param("save16bit", "@islogical", "Save uint16 results (else single).", convert="same"),
-    Param("zarrFile", "@islogical", "The files are zarr."),
+    Param(
+        "save16bit",
+        "@islogical",
+        "Save uint16 results, else single (large files: the data's class).",
+        convert="same",
+    ),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "The files are zarr (None: the format that is there, tiff if both are).",
+        matlab_default="false",
+        differs="MATLAB takes tiff files only, unless it is told (parity row TL3)",
+    ),
     Param("largeFile", "@islogical", "Large zarr files: resample in batches (resample_zarr)."),
-    Param("saveZarr", "@islogical", "Save the results as zarr."),
+    Param("saveZarr", "@islogical", "Save the results as zarr (large files: always)."),
     Param(
         "blockSize",
         "@isnumeric",
-        "Chunk size (z, y, x) of the results of large files.",
+        "Chunk size (z, y, x) of zarr results.",
         convert="size_yxz",
     ),
     Param("batchSize", "@isnumeric", "Batch size (z, y, x) of large files.", convert="size_yxz"),
@@ -790,11 +810,11 @@ def resample_dataset(
     resample_factor: Any,
     *,
     result_dir_name: str = "resampled",
-    channel_patterns: Sequence[str] = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1"),
+    channel_patterns: Sequence[str] = _PATTERNS,
     input_bbox: Sequence[int] | None = None,
     interp_method: str = "linear",
     save_16bit: bool = True,
-    zarr_file: bool = False,
+    zarr_file: bool | None = None,
     large_file: bool = False,
     save_zarr: bool = False,
     block_size: Sequence[int] = (256, 256, 256),
@@ -811,8 +831,10 @@ def resample_dataset(
     """Resample every file of the datasets that matches a channel pattern
     (``XR_resample_dataset``) into ``<data path>/<result_dir_name>/<name>.tif`` (``.zarr`` with
     ``save_zarr``), one ``resample_file`` task per file (``resample_zarr`` for large zarr
-    files) through the job framework. parameters.mat and .json of the call go into each result
-    folder."""
+    files, whose results are always ``.zarr``: parity row RS1) through the job framework.
+    parameters.mat and .json of the call go into each result folder. ``zarr_file`` None takes the
+    format that is there; files left out, kept results of a call with other settings and failed
+    tasks are warned of (``pipeline.datasets``)."""
     values = {k: v for k, v in locals().items() if k in _DATASET_ARGS}
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
@@ -822,12 +844,25 @@ def resample_dataset(
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import parse_image_filenames
 
-    if not uuid:
-        uuid = get_uuid()
     paths = [data_paths] if isinstance(data_paths, (str, os.PathLike)) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
+    zarr_file = datasets.input_format(
+        "resample_dataset", ResampleError, paths, zarr_file, channel_patterns,
+        default_patterns=_PATTERNS, only_zarr=bool(large_file),
+    )  # fmt: skip
+    values["zarr_file"] = zarr_file
+    if large_file and not zarr_file:
+        raise ResampleError(
+            "large_file resamples zarr files (zarr_file=True); tiff files are read whole: leave "
+            "large_file out, or convert them first (tiff_to_zarr_dataset).",
+            "petakit5d:resample:largeFileNeedsZarr",
+        )
+    if not uuid:
+        uuid = get_uuid()
+    before = datasets.read_records([f"{p}/{result_dir_name}/" for p in paths])
     result_paths = []
     for d, p in enumerate(paths):
         paths[d] = simplify_path(p)
@@ -847,8 +882,26 @@ def resample_dataset(
     sz = [float(v) for v in get_image_size(filepaths[0])[:3]]
     byte = data_type_to_byte_number(get_image_dtype(filepaths[0]))
 
-    ext = ".zarr" if save_zarr else ".tif"
+    # (the tasks of large files write zarr, whatever save_zarr says)
+    ext = ".zarr" if save_zarr or large_file else ".tif"
     results = [f"{result_paths[int(fd_inds[i])]}/{fsns[i]}{ext}" for i in range(n_f)]
+    if large_file:
+        old = [r[: -len(ext)] + ".tif" for r in results]
+        old = [r for r in old if os.path.isdir(r)]
+        if old:
+            print(
+                f"{len(old)} zarr result(s) of an earlier version have names that end with .tif "
+                f"({old[0]}{', ...' if len(old) > 1 else ''}): they are not used and not removed. "
+                "Rename such a folder to .zarr to keep its result.",
+                flush=True,
+            )
+        cls = get_image_dtype(filepaths[0])
+        if cls != ("uint16" if save_16bit else "single"):
+            print(
+                f"The results of large files keep the class of the data ({cls}): save_16bit="
+                f"{bool(save_16bit)} is for files that are read whole.",
+                flush=True,
+            )
     # the factors as the function strings give them (mat2str_comma(resampleFactor, 10))
     rf_t = [float(v) for v in through_text(_floats(resample_factor), "%0.10f")]
     from petakit5d.core.bbox import refuse_nan_end
@@ -871,6 +924,7 @@ def resample_dataset(
             "uuid": uuid,
             "mcc_mode": bool(mcc_mode),
             "config_file": str(config_file),
+            "job_log_dir": job_log_dir,
         }
         tasks = [Task.of(resample_zarr, filepaths[i], results[i], rf_t, **kw) for i in range(n_f)]
         voxels = float(np.prod(np.asarray(_floats(batch_size))))
@@ -880,6 +934,7 @@ def resample_dataset(
             "input_bbox": box,
             "zarr_file": bool(zarr_file),
             "save_zarr": bool(save_zarr),
+            "block_size": _ints(block_size),
             "interp_method": interp_method,
             "save_16bit": bool(save_16bit),
             "uuid": uuid,
@@ -887,7 +942,16 @@ def resample_dataset(
         tasks = [Task.of(resample_file, filepaths[i], results[i], rf_t, **kw) for i in range(n_f)]
         mem_allocate = float(np.prod(sz)) * byte / 1024**3 * (2 + 2 / float(np.prod(rf)))
 
-    framework.run_tasks(
+    datasets.warn_kept("resample_dataset", result_paths, before, fd_inds, results)
+    size = sz if box is None else [b - a for a, b in zip(box[:3], box[3:], strict=True)]
+    datasets.warn_space(
+        "resample_dataset",
+        results,
+        float(np.prod(size[:3]))
+        / float(np.prod(_zyx_factor(rf)))
+        * (byte if large_file else 2 if save_16bit else 4),
+    )
+    done = framework.run_tasks(
         list(filepaths),
         results,
         tasks,
@@ -897,6 +961,16 @@ def resample_dataset(
         cpus_per_task=cpus_per_task,
         mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
+        config_file=config_file,
+    )
+    datasets.warn_failed(
+        "resample_dataset",
+        filepaths,
+        results,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        job_log_dir=job_log_dir,
         config_file=config_file,
     )
 

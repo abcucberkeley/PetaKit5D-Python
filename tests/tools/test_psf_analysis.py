@@ -531,6 +531,34 @@ def test_detection_info_is_moved_into_place(tmp_path, monkeypatch):
 # ---------------------------------------------------------------------------------------------
 
 
+@pytest.mark.parametrize("clust", [False, True])
+def test_the_detection_wrapper_passes_all_its_options_on(tmp_path, monkeypatch, clust):
+    """(parity row PS1) parse_cluster reaches the detection tasks and the pixel size the analysis"""
+    from petakit5d.io import write_tiff
+    from petakit5d.jobs import framework
+
+    write_tiff(np.ones((4, 8, 8), np.uint16), str(tmp_path / "a_CamA_ch0.tif"))
+    runs, seen = [], {}
+
+    def run(frames, outs, tasks, **kw):
+        runs.append((list(tasks), kw))
+        return [True] * len(tasks)
+
+    monkeypatch.setattr(framework, "run_tasks", run)
+    monkeypatch.setattr(PA, "psf_analysis_dataset", lambda *a, **kw: seen.update(kw))
+    given = {
+        "xy_pixel_size": 0.2, "dz": 0.4, "skew_angle": 31.5, "flip_zstack": True,
+        "channel_patterns": ("CamA_ch0",), "channels": (560,), "rw_fn": ("rw.tif",),
+        "source_str": "s", "visible": False, "parse_cluster": clust, "master_compute": True,
+        "cpus_per_task": 3, "config_file": "c.json",
+    }  # fmt: skip
+    PA.psf_detection_and_analysis_dataset(f"{tmp_path}/", **given)
+    ((task,), kw), = runs  # fmt: skip
+    assert kw["parse_cluster"] is clust and kw["cpus_per_task"] == 3
+    assert [task.kwargs[k] for k in ("xy_pixel_size", "dz", "skew_angle")] == [0.2, 0.4, 31.5]
+    assert {k: seen[k] for k in given} == given
+
+
 def test_colon_matches_the_symmetric_rule():
     """MATLAB's a:d:b (probed): the count with its tolerance, the symmetric halves, the middle"""
     v = PA._colon(1, 0.1, 1.3)

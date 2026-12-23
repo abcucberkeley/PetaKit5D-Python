@@ -463,15 +463,23 @@ def _vector_axis(h: np.ndarray) -> int | None:
 
 
 def _imfilter_float(
-    a: np.ndarray, h: np.ndarray, mode: int, value: float, shape: str, nt: int
+    a: np.ndarray,
+    h: np.ndarray,
+    mode: int,
+    value: float,
+    shape: str,
+    nt: int,
+    columns: tuple[int, int] | None = None,
 ) -> np.ndarray:
     """correlation of a float array (its class) with a double kernel (Python layout), MATLAB's
-    padding and output size"""
+    padding and output size. ``columns`` ('same' only): ``a`` is a box of a larger, dense array,
+    whose row ``columns[0]`` of ``columns[1]`` is its first; the taps are added in that array's
+    order"""
     dt = a.dtype
     nd = max(a.ndim, h.ndim)
     a = a.reshape((1,) * (nd - a.ndim) + a.shape)
     h = np.asarray(h, dtype=np.float64).reshape((1,) * (nd - h.ndim) + h.shape)
-    sparse = _sparse(a, h.size)
+    sparse = columns is None and _sparse(a, h.size)
     ax = _vector_axis(h)
     if ax is not None:
         m = h.shape[ax]
@@ -482,7 +490,9 @@ def _imfilter_float(
         if sparse:
             rows = [[-(t + 10) for t in range(m)]] * n_out
         elif ax == -2:
-            rows = _column_rows(n_out, m, pre, dt == np.float64, mode == 0 and value == 0)
+            y0, ny = (0, n_out) if columns is None else columns
+            rows = _column_rows(ny, m, pre, dt == np.float64, mode == 0 and value == 0)
+            rows = rows[y0 : y0 + n_out]
         else:
             rows, w = _flat_rows(n, n_out, m, pre, mode, value, w, ax == -1)
         return _line_pass(a, w, ax, rows, pre, n_out, mode, value, nt, span=m)
@@ -874,6 +884,29 @@ def imgaussfilt3(
         h = w.reshape([-1 if d == ax % 3 else 1 for d in range(3)])
         x = _imfilter_float(x, h, mode, value, "same", nt)
     return _out_cast(x, cls, nt).reshape(a.shape)
+
+
+def imgaussfilt3_box(a, sigma, y_start: int, y_size: int, *, num_threads: int | None = None):
+    """``imgaussfilt3(A, sigma)`` of a single volume ``A``, for a box of it: ``a``, the box
+    ``(z, y, x)`` whose first row is the volume's row ``y_start`` of ``y_size``. The voxels at
+    least ``ceil(2 sigma)`` from the box's sides that aren't the volume's own have the volume's
+    bits: MATLAB adds the products along y in an order that depends on the row's place in the
+    column. The one exception: a volume with fewer than a tenth of its voxels other than 0, which
+    imfilter filters another way, differs in the last bits."""
+    a = np.asarray(a)
+    if a.dtype != np.float32 or a.ndim != 3:
+        raise ValueError(f"a single volume (z, y, x) is needed, not {a.dtype} of {a.ndim} axes")
+    s = _sigmas(sigma, 3, "imgaussfilt3")
+    f = _filter_sizes(None, s, 3)
+    nt = resolve_threads(num_threads)
+    x = a
+    for ax in (2, 1, 0):  # (imgaussfilt3's passes)
+        w = gaussian_kernel_1d(s[ax], f[ax])
+        if len(w) == 1 and w[0] == 1.0:
+            continue
+        h = w.reshape([-1 if d == ax else 1 for d in range(3)])
+        x = _imfilter_float(x, h, 1, 0.0, "same", nt, columns=(int(y_start), int(y_size)))
+    return x
 
 
 # ---------------------------------------------------------------------------------------------

@@ -212,6 +212,7 @@ def local_batch_size(
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param("jobLogDir", None, "Folder of the job logs.", python_only=True),
     task="T01",
 )
 def resave_zarr(
@@ -228,6 +229,7 @@ def resave_zarr(
     uuid: str = "",
     mcc_mode: bool = False,
     config_file: str = "",
+    job_log_dir: str = "../job_logs",
 ) -> None:
     """Resave a zarr array (or its box ``input_bbox``) as a native array with chunks
     ``block_size`` (``XR_resaveSingleZarr``), in batches of whole chunks through the job
@@ -334,12 +336,14 @@ def resave_zarr(
         "cpus_per_task": cpus_per_task,
         "mem_allocate": mem_allocate,
         "parse_cluster": parse_cluster,
+        "master_compute": master_compute,
         "mcc_mode": mcc_mode,
         "config_file": config_file,
+        "job_log_dir": job_log_dir,
     }
     done = framework.run_tasks(inputs, outputs, tasks, **common)
     if not all(done):
-        done = framework.run_tasks(inputs, outputs, tasks, master_compute=master_compute, **common)
+        done = framework.run_tasks(inputs, outputs, tasks, **common)
     if not all(done):
         raise ResaveError(f"{sum(not d for d in done)} / {len(done)} tasks failed!")
     call.refuse_missing(inputs, outputs, result_fullpath)
@@ -413,7 +417,8 @@ def resave_zarr_dataset(
     """Resave the zarr files of datasets that match a channel pattern
     (``XR_resave_zarr_wrapper``) as ``<data path>/<result_dir_name>/<name>.zarr``, one
     ``resave_zarr`` task per file through the job framework. parameters.mat and .json of the
-    call go into each result folder."""
+    call go into each result folder. A call without a file to resave is an error; kept results of a
+    call with other settings and failed tasks are warned of (``pipeline.datasets``)."""
     values = {k: v for k, v in locals().items() if k in _WRAPPER_ARGS}
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
@@ -424,11 +429,14 @@ def resave_zarr_dataset(
     from petakit5d.jobs import framework
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import parse_image_filenames
 
     if isinstance(data_paths, (str, os.PathLike)):
         data_paths = [data_paths]
     paths = [os.fspath(p) for p in data_paths]
+    datasets.input_format("resave_zarr_dataset", ResaveError, paths, True, channel_patterns)
+    before = datasets.read_records([f"{p}/{result_dir_name}/" for p in paths])
     result_paths = []
     data_path = ""
     for d, p in enumerate(paths):
@@ -488,12 +496,15 @@ def resave_zarr_dataset(
             uuid=uuid,
             mcc_mode=bool(mcc_mode),
             config_file=str(config_file),
+            job_log_dir=job_log_dir,
         )
         for i in range(n_f)
     ]
+    datasets.warn_kept("resave_zarr_dataset", result_paths, before, fd_inds, results)
+    datasets.warn_space("resave_zarr_dataset", results, float(math.prod(sz)) * byte)
     voxels = math.prod(batch) if large_file else math.prod(sz)
     mem_allocate = voxels * byte / 2**30 * FILE_MEMORY_FACTOR
-    framework.run_tasks(
+    done = framework.run_tasks(
         list(filepaths),
         results,
         tasks,
@@ -503,6 +514,16 @@ def resave_zarr_dataset(
         cpus_per_task=cpus_per_task,
         mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
+        config_file=config_file,
+    )
+    datasets.warn_failed(
+        "resave_zarr_dataset",
+        filepaths,
+        results,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
+        job_log_dir=job_log_dir,
         config_file=config_file,
     )
 

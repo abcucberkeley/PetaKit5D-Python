@@ -262,13 +262,22 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
     write_mat(result_path + "/parameters.mat", {"pr": pr})
 
 
+_PATTERNS = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1")
+
+
 @register(
     "XR_generate_MIP_masks",
     Param("dataPaths", "@(x) ischar(x) || iscell(x)", "Dataset folders with the MIPs."),
     Param("ResultDirStr", "@ischar", "Result folder under each data path."),
     Param("axis", "@isnumeric", "MIP axes (z, y, x) to mask (nonzero).", convert="flags_yxz"),
     Param("channelPatterns", "@iscell", "Channel identifiers of the MIP files."),
-    Param("zarrFile", "@islogical", "The MIPs are zarr."),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "The MIPs are zarr (None: the format that is there, tiff if both are).",
+        matlab_default="false",
+        differs="MATLAB takes tiff files only, unless it is told (parity row TL3)",
+    ),
     Param("saveZarr", "@islogical", "Save the masks as zarr."),
     Param("blockSize", "@isnumeric", "Block size (z, y, x) of zarr masks.", convert="size_yxz"),
     Param(
@@ -301,8 +310,8 @@ def generate_mip_masks(
     *,
     result_dir_str: str = "masks",
     axis: Sequence[float] = (1, 1, 1),
-    channel_patterns: Sequence[str] = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1"),
-    zarr_file: bool = False,
+    channel_patterns: Sequence[str] = _PATTERNS,
+    zarr_file: bool | None = None,
     save_zarr: bool = False,
     block_size: Sequence[int] = (1, 256, 256),
     int_thresh: float | Sequence[float] = (100, 100, 100),
@@ -322,7 +331,9 @@ def generate_mip_masks(
     pattern, ``generate_single_mip_mask`` into ``<data path>/<result_dir_str>/`` with the
     threshold of its axis and the dilate sizes of the other two, one task per file through the
     job framework (the tasks draw no figures, as MATLAB's -nojvm jobs). parameters.mat of the
-    call goes into each result folder."""
+    call goes into each result folder. ``zarr_file`` None takes the format that is there; files left
+    out, kept results of a call with other settings and failed tasks are warned of
+    (``pipeline.datasets``)."""
     values = {k: v for k, v in locals().items() if k in _WRAPPER_ARGS}
     from petakit5d.core.axes import to_yxz
     from petakit5d.core.dtypes import mround
@@ -333,6 +344,7 @@ def generate_mip_masks(
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
+    from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import matches_channel_pattern
 
     if not uuid:
@@ -340,6 +352,12 @@ def generate_mip_masks(
     paths = [data_paths] if isinstance(data_paths, (str, os.PathLike)) else list(data_paths)
     paths = [os.fspath(p) for p in paths]
     axis_yxz = [float(v) for v in to_yxz(tuple(axis))]
+    zarr_file = datasets.input_format(
+        "generate_mip_masks", MipMaskError, paths, zarr_file, channel_patterns,
+        default_patterns=_PATTERNS,
+    )  # fmt: skip
+    values["zarr_file"] = zarr_file
+    before = datasets.read_records([f"{p}/{result_dir_str}/" for p in paths])
 
     result_paths = []
     for d, data_path in enumerate(paths):
@@ -357,11 +375,8 @@ def generate_mip_masks(
     ext = ".zarr" if zarr_file else ".tif"
     for d, data_path in enumerate(paths):
         names = _names(f"{data_path}/*{ext}")
-        if not names:
-            raise MipMaskError(
-                "Index exceeds the number of array elements. Index must not exceed 0.",
-                "MATLAB:badsubscript",
-            )
+        if not names:  # (another folder has files: warned of)
+            continue
         sz = tuple(get_image_size(f"{data_path}/{names[0]}"))
         flags = [matches_channel_pattern(names, p, True) for p in channel_patterns]
         names = [n for k, n in enumerate(names) if any(f[k] for f in flags)]
@@ -388,12 +403,6 @@ def generate_mip_masks(
         mip_axes.extend(axes_d)
 
     n_files = len(fnames)
-    if n_files == 1:
-        # MATLAB: fileparts of a 1x1 cell gives a 1x1 cell, wrapped in another one, and the
-        # sprintf of the result path fails
-        raise MipMaskError(
-            "Function is not defined for 'cell' inputs.", "MATLAB:printf:invalidInputType"
-        )
     int_t = _yxz3(int_thresh, "int_thresh")
     dil = _yxz3(dilate_size, "dilate_size")
     blk = through_mat2str(np.asarray(to_yxz(tuple(block_size)), dtype=np.float64))
@@ -434,7 +443,8 @@ def generate_mip_masks(
 
     task_batch_num = max(1, int(mround(n_files / 1000)))
     mem_allocate = float(np.prod(sz, dtype=np.float64)) * 4 / 1024**3 * 20
-    framework.run_tasks(
+    datasets.warn_kept("generate_mip_masks", result_paths, before, fd_inds, out_paths)
+    done = framework.run_tasks(
         frame_paths,
         out_paths,
         tasks,
@@ -444,6 +454,15 @@ def generate_mip_masks(
         cpus_per_task=cpus_per_task,
         mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
+        config_file=config_file,
+    )
+    datasets.warn_failed(
+        "generate_mip_masks",
+        frame_paths,
+        out_paths,
+        done,
+        parse_cluster=parse_cluster,
+        data_path=paths[0],
         config_file=config_file,
     )
 
