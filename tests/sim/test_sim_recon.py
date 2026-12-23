@@ -17,6 +17,7 @@ from __future__ import annotations
 import os
 import re
 import time
+import warnings
 from pathlib import Path
 from types import SimpleNamespace
 
@@ -614,6 +615,24 @@ def test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came(
 def _minutes_ago(path, minutes):
     t = time.time() - 60 * minutes
     os.utime(path, (t, t))
+
+
+@pytest.mark.parametrize("stage", ["deskew", "recon"])
+def test_streaming_names_a_file_that_is_held_back_for_long(tmp_path, monkeypatch, stage):
+    """(parity row PL2) 10 times unit_wait_time (2 minutes), once"""
+    names, given, at_pause, go = _streamed(tmp_path, monkeypatch, stage)
+    for n in names:
+        _minutes_ago(tmp_path / n, 60)
+    os.utime(tmp_path / names[1])
+    for _ in range(40):
+        at_pause += [1, lambda: os.utime(tmp_path / names[1], (time.time(),) * 2)]
+    at_pause += [30]
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        go()
+    said = [str(x.message) for x in w if "held back" in str(x.message)]
+    assert len(said) == 1 and names[1] in said[0] and names[0] not in said[0]
+    assert given == [names[:1], names[1:]]
 
 
 @pytest.mark.parametrize("stage", ["deskew", "recon"])

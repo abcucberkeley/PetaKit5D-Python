@@ -93,6 +93,9 @@ In the port:
   clears Windows' archive bit): each makes such a file wait `min_modify_time` once more. A tool that
   does it more often than every `min_modify_time` minutes keeps the file from being taken and the run
   from ending: stop the tool, or start the run again (the files there at the start aren't affected);
+- a file held back for 10 times `min_modify_time` (at least 10 minutes) that still keeps changing is
+  named once, with what changes: its size, its time or its change time
+  (`petakit5d:jobs:fileHeldBack`; those of one look in one warning). When files are taken stays the same;
 - a file just begun, whose header can't be read yet, is left for later; it ended the run before;
 - a zarr folder's time is that of the last change of its own entries (the chunk files directly
   in it, or their first folders), also in MATLAB: it says nothing about deeper folders, and
@@ -247,3 +250,56 @@ Test: `test_a_setting_file_that_contradicts_the_call`.
 
 `master_compute` and `job_log_dir` reach the jobs of the pipeline's stitching, as they reach its deskew
 jobs. Test: `test_the_stitching_gets_the_job_options`.
+
+## A tile without its setting file (PL8; bug fix)
+
+**What MATLAB does.** With `parseSettingFile` the sign of the stage interval in a tile's setting file
+says in which direction it was scanned: the deskew flips its slices, and the stitching moves its
+place. A tile without a setting file counts as not flipped in both, whatever `flipZstack` and the
+other tiles say; a later version of its pipeline (and the port before this change) takes
+`flipZstack` in the deskew only. While streaming, `flipZstack` becomes the last deskewed file's
+direction. So a tile of a dataset scanned backwards had its slices in the wrong order, or lay about
+69 pixels off, with only a warning that its setting values are NaN.
+
+**What the port does.** Such a tile goes as the other tiles of its time point and channel (the same
+folder, prefix, iteration, camera, channel and stack in the names) that have a setting file, where
+all of them agree. Where they differ, or none has one, it goes as the call's `flip_zstack`. If that is
+off and none has one, it is still flipped where all other files of its channel in the folder (for the
+stitching: in the image list) that have a setting file are: a series scanned backwards. One
+warning ("No setting file found for ...") names the tiles and what they were taken for. The deskew, the
+stitching and the decon use the same rule. `stitch_dataset` has the Python-only parameter
+`flip_zstack` for it, which the pipeline sets; it does nothing without `parse_setting_file`. With all
+setting files there no voxel changes.
+
+While streaming, a tile can come before the others of its volume and before its own setting file. It
+is taken when its time has come, as before; if the setting files that come later give it the other
+direction, one warning names it (`petakit5d:pipeline:lateSettingFile`): process it again then. What
+a setting file said holds for the run, also when the file is moved away. MATLAB's rule for new files
+(the last file's direction) is gone; for a series scanned backwards the rule above gives the same.
+
+Not covered: a tile that is in the folder but not in the image list counts for the deskew and not
+for the stitching.
+
+Tests: `test_a_tile_without_a_setting_file_goes_as_the_others_of_its_volume` and
+`test_a_time_point_without_setting_files_goes_as_a_series_scanned_backwards` in
+`tests/pipeline/test_filenames.py`;
+`test_a_volume_without_setting_files_goes_as_a_series_scanned_backwards`,
+`test_a_tile_without_its_setting_file_has_its_place`,
+`test_tiles_without_any_setting_file_go_by_flip_zstack`,
+`test_the_stitching_gets_flip_zstack_with_the_setting_files_only`,
+`test_a_setting_file_that_goes_after_its_tile_is_deskewed_changes_nothing` and
+`test_a_streaming_run_names_a_tile_whose_direction_became_known_too_late` in
+`tests/pipeline/test_automatic.py`; `test_setting_files_flip_tiles` in `tests/stitch/test_dataset.py`.
+
+## Stitching volumes that aren't saved (PL9)
+
+With `save_3d_stack=False` the deskew leaves empty result files, and the pipeline's stitching stopped
+at the first one with "not a TIFF file" (MATLAB: in its reader). The port refuses `stitch=True` with
+it before a result folder is made or removed (`petakit5d:pipeline:noVolumesToStitch`), with
+`stitch_mip` too, which stopped in the same way (the stitching reads the size of the volumes). A run
+is not refused when an earlier one saved the deskewed volume of every file that is there at its start,
+and `overwrite` keeps them: they are stitched, as before. (A file that comes later while streaming
+still gets an empty one, at which the stitching stops.)
+
+Tests: `test_volumes_that_are_not_saved_are_not_stitched`,
+`test_volumes_that_an_earlier_run_saved_are_stitched`.

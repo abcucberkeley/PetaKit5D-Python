@@ -28,8 +28,10 @@ is the batch's): the batches, their borders and their order are MATLAB's.
   the erosion) the volume without ``edge_erosion`` voxels at each face
   (``decon_mask_edge_erosion``), else ``bwdist(~mask) > edge_erosion - 1`` of the mask without
   its outer faces. ``save_maskfile`` keeps it as ``<decon folder>/Masks/<name>_eroded.tif``
-  (uint8; an existing one is read instead). An ``erode_maskfile`` that exists sets the erosion to
-  0, and the result is multiplied by its values (cast to the result's class). Then the z MIP
+  (uint8; an existing one is read instead). An ``erode_maskfile`` sets the erosion to 0, and the
+  result is multiplied by its values (cast to the result's class); one that isn't there is waited
+  for, then an error (without ``save_maskfile``; MATLAB: as if none was named; parity row DC12).
+  Then the z MIP
   ``MIPs/<name>_MIP_z.tif``, and the result (tiff, or zarr with ``save_zarr`` and ``block_size``)
   under a temporary name, moved into place last.
 - **In place** (``decon_large_in_place``): the result is ``<decon_path>/<name>.zarr``; nothing is
@@ -675,6 +677,7 @@ def decon_large_in_memory(
     from petakit5d import io
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
+    from petakit5d.decon.erosion import read_mask, wait_for_mask
     from petakit5d.decon.rl_file import _flip_z, _move
     from petakit5d.io import ReadBuffer
     from petakit5d.io.zarr import _convert
@@ -697,8 +700,11 @@ def decon_large_in_memory(
     decon_fn = os.fspath(decon_fullpath)
     erosion = _scalar(edge_erosion)
     mask_file = os.fspath(erode_maskfile) if erode_maskfile else ""
-    use_mask_file = bool(mask_file) and _exist(mask_file)
+    # (a mask that is named but gone is waited for, then an error, but for a file that makes its
+    # own; DC12)
+    use_mask_file = bool(mask_file) and (_exist(mask_file) or not save_maskfile)
     if use_mask_file:
+        wait_for_mask(mask_file, frame)
         erosion = 0.0
     # (100, as decon_frame, which always passes one, and the in-place path)
     bg = 100 if _empty(background) else background
@@ -855,7 +861,7 @@ def decon_large_in_memory(
     bw = None
     if use_mask_file:
         print("Erode edges of deconvolved data using a predefined mask...", flush=True)
-        m = io.read_tiff(mask_file, num_threads=t)
+        m = read_mask(mask_file, frame, lambda fn: io.read_tiff(fn, num_threads=t))
         im = _times_mask(im, m, t)
         del m
 

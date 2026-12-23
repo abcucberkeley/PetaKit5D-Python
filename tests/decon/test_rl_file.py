@@ -32,7 +32,9 @@ from __future__ import annotations
 
 import math
 import os
+import shutil
 import warnings
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -1118,6 +1120,113 @@ def test_an_eroded_mask_file_replaces_the_erosion(tmp_path):
     m = np.ones(IM, bool)
     m[: IM[0] // 3, : IM[1] // 3, : IM[2] // 3] = False
     np.testing.assert_array_equal(read_tiff(os.path.join(d, FSN + ".tif")), np.where(m, b.decon, 0))
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """the waits for a file on a clock that only their pauses move (s), and what to do at a time"""
+    from petakit5d.jobs import files as jfiles
+
+    c = SimpleNamespace(now=0.0, at={})
+
+    def pause(t):
+        c.now += t
+        for when in [w for w in c.at if w <= c.now]:
+            c.at.pop(when)()
+
+    monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(jfiles, "_clock", lambda: c.now)
+    return c
+
+
+GONE = "petakit5d:decon:maskGone"
+
+
+@pytest.mark.parametrize("use_gpu", [False, True])
+def test_a_named_mask_that_is_gone_fails_the_file(tmp_path, clock, use_gpu):
+    """(parity row DC12) it was eroded by its own edges, without a word"""
+    make_root(data=lambda: zero_border(frame(1)))(tmp_path)
+    mask = str(tmp_path / "mask_eroded.zarr")
+    with pytest.raises(rl.DeconError, match="mask_eroded.zarr") as e:
+        _run(tmp_path, "a", edge_erosion=3, erode_maskfile=mask, use_gpu=use_gpu)
+    assert e.value.identifier == GONE and FSN in str(e.value)
+    assert clock.now == 120 and not (tmp_path / "a" / (FSN + ".tif")).exists()
+
+
+def test_a_named_mask_is_waited_for(tmp_path, clock):
+    from petakit5d.io import read_tiff
+
+    make_root(mask=True, data=lambda: zero_border(frame(1)))(tmp_path)
+    mask = tmp_path / "mask_eroded.zarr"
+    _, d = _run(tmp_path, "a", edge_erosion=3, erode_maskfile=str(mask))
+    away = mask.rename(tmp_path / "away")
+    clock.at[70] = lambda: away.rename(mask)
+    _, e = _run(tmp_path, "b", edge_erosion=3, erode_maskfile=str(mask))
+    assert 70 <= clock.now < 120
+    np.testing.assert_array_equal(*(read_tiff(os.path.join(x, FSN + ".tif")) for x in (d, e)))
+
+
+def test_a_named_mask_that_goes_during_the_decon_fails_the_file(tmp_path, clock, monkeypatch):
+    make_root(mask=True)(tmp_path)
+    mask, real = tmp_path / "mask_eroded.zarr", F._decon_call
+
+    def call(*a):
+        shutil.rmtree(mask)
+        return real(*a)
+
+    monkeypatch.setattr(F, "_decon_call", call)
+    with pytest.raises(rl.DeconError, match="mask_eroded.zarr"):
+        _run(tmp_path, "a", edge_erosion=3, erode_maskfile=str(mask))
+    assert not (tmp_path / "a" / (FSN + ".tif")).exists()
+
+
+@pytest.mark.parametrize("cached", [False, True], ids=["seen", "by_another_machine"])
+def test_a_named_mask_replaced_while_it_is_read_is_read_again(tmp_path, clock, monkeypatch, cached):
+    """(chunks that are gone read as zeros) on network storage stat shows a mask that another
+    machine replaced as it was, until its folder is opened"""
+    from petakit5d import io
+    from petakit5d.jobs import files as jfiles
+
+    make_root(mask=True)(tmp_path)
+    mask, real, reads = tmp_path / "mask_eroded.zarr", io.read_zarr, []
+    a, _ = _run(tmp_path, "a", edge_erosion=3, erode_maskfile=str(mask))
+
+    def read(fn, *args, **kw):
+        out = real(fn, *args, **kw)
+        if os.path.normpath(fn) == str(mask):
+            reads.append(fn)
+            if len(reads) == 1:
+                shutil.copytree(mask, tmp_path / "new")
+                shutil.rmtree(mask)
+                (tmp_path / "new").rename(mask)
+                return np.zeros_like(out)
+        return out
+
+    monkeypatch.setattr(io, "read_zarr", read)
+    if cached:
+        shown, stat, open_folder = {}, os.stat, jfiles._open_folder
+
+        def old_stat(p, *args, **kw):
+            if isinstance(p, str) and os.path.normpath(p) == str(mask):
+                return shown.setdefault("mask", stat(p, *args, **kw))
+            return stat(p, *args, **kw)
+
+        def opened(folder):
+            shown.clear()
+            open_folder(folder)
+
+        monkeypatch.setattr(os, "stat", old_stat)
+        monkeypatch.setattr(jfiles, "_open_folder", opened)
+    b, _ = _run(tmp_path, "b", edge_erosion=3, erode_maskfile=str(mask))
+    assert len(reads) == 2 and a.decon.any()
+    np.testing.assert_array_equal(a.decon, b.decon)
+
+
+@pytest.mark.parametrize("kw", [{"edge_erosion": 0}, {"edge_erosion": 3, "decon_iter": 0}], ids=str)
+def test_a_named_mask_that_is_not_used_is_not_waited_for(tmp_path, clock, kw):
+    make_root()(tmp_path)
+    _run(tmp_path, "a", erode_maskfile=str(tmp_path / "none.zarr"), **kw)
+    assert clock.now == 0 and (tmp_path / "a" / (FSN + ".tif")).is_file()
 
 
 def test_rawdata_given_with_a_file_is_used_and_not_changed(root):

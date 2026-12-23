@@ -40,7 +40,8 @@ in Slurm jobs.
   erosion if its size differs, with MATLAB's warning). Once that mask can't come any more (the
   first file's tries are used up, Slurm refuses its job, or the file is gone) and has stayed
   away for two minutes, the files that wait for it are given up with one warning per dataset
-  that names them and the reason; MATLAB waits for ever (parity row DC7).
+  that names them and the reason; MATLAB waits for ever (parity row DC7). A job whose mask is gone
+  again fails and is tried again (parity row DC12).
 - **Resumed datasets**: existing results are kept whatever made them. If the last call in a result
   folder (its ``parameters.json``) had other settings for results that this call keeps, one
   warning names the folder and the settings that differ
@@ -1534,7 +1535,14 @@ class _Loop:
                         self.mask_lost.pop(fd, None)
                         from petakit5d.io import get_image_size
 
-                        mask_sz = _msize(get_image_size(erode_mask))
+                        try:
+                            mask_sz = _msize(get_image_size(erode_mask))
+                        except Exception:
+                            if F.batch_file_exist([erode_mask])[0]:
+                                raise
+                            # (another call removed it since the look above: DC12)
+                            awaited.append(erode_mask)
+                            continue
                         img_sz = _msize(get_image_size(frame))
                         if mask_sz != img_sz:
                             from petakit5d.core.text import num2str

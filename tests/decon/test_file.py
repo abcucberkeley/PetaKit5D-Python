@@ -540,6 +540,41 @@ def test_saved_erosion_mask_can_be_replaced(tmp_path):
     assert sorted(os.listdir(d / "Masks")) == [FSN + "_eroded.zarr"]
 
 
+def test_a_common_mask_that_is_gone_fails_the_file_and_an_own_one_does_not(tmp_path, monkeypatch):
+    """(parity row DC12) a file that makes its own mask needs no other"""
+    from petakit5d.jobs import files as jfiles
+
+    waited = []
+    monkeypatch.setattr(jfiles, "_pause", waited.append)
+    make_root(data=lambda s: zero_border(frame(s)))(tmp_path)
+    fn, d = _fn(tmp_path), tmp_path / "decon"
+    kw = {"decon_iter": 2, "edge_erosion": 2, "erode_maskfile": str(d / "Masks" / "first.zarr")}
+    with pytest.raises(ValueError, match="first.zarr"):
+        run(fn, str(d), tmp_path, **kw)
+    assert sum(waited) == 120 and not (d / (FSN + ".tif")).exists()
+    run(fn, str(d), tmp_path, save_maskfile=True, **kw)
+    assert sum(waited) == 120 and (d / (FSN + ".tif")).is_file()
+
+
+def test_a_large_file_that_a_common_mask_is_named_for_says_that_it_is_not_used(
+    tmp_path, monkeypatch
+):
+    from petakit5d import decon
+
+    done = []
+    monkeypatch.setattr(decon, "decon_large_in_place", lambda **kw: done.append(kw))
+    make_root()(tmp_path)
+    args = {"psf_file": str(tmp_path / "psf" / "PSF_CamA.tif"), "dz_psf": DZ, "large_file": True}
+    args.update(edge_erosion=2, parse_cluster=False, large_method="inplace")
+    for mask, n in ((str(tmp_path / "first.zarr"), 1), ("", 0)):
+        with warnings.catch_warnings(record=True) as w:
+            warnings.simplefilter("always")
+            FR.decon_file(_fn(tmp_path), XY, DZ, str(tmp_path / "d"), erode_maskfile=mask, **args)
+        said = [str(x.message) for x in w if "first.zarr" in str(x.message)]
+        assert len(said) == n and all("own edges" in x for x in said)
+    assert len(done) == 2
+
+
 @pytest.mark.parametrize("save_zarr", [True, False])
 def test_a_result_without_its_mask_gets_only_the_mask(tmp_path, save_zarr):
     """(parity row DC9) MATLAB skips the file; a mask that is there is not made again, and only a

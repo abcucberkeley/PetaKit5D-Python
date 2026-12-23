@@ -1083,6 +1083,174 @@ def test_the_stitching_gets_the_pixel_size_the_z_step_and_the_angle(tmp_path, px
         assert got.shape != old.shape or not np.array_equal(got, old)
 
 
+def settings_of(data: str) -> list[Path]:
+    return sorted(Path(data).glob("*_Settings.txt"))
+
+
+@pytest.mark.parametrize("flip", [False, True])
+@pytest.mark.parametrize("flipped", [(), (0, 1)], ids=["forward", "back"])
+@pytest.mark.parametrize("which", [0, 1])
+def test_a_tile_without_its_setting_file_has_its_place(tmp_path, flip, flipped, which):
+    """(parity row PL8) the volume is the one with all setting files; the deskew took the tile's
+    direction from flip_zstack and the stitching took it as not flipped, so that it was up to 69
+    pixels off, or had its slices in the wrong order"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=flipped)
+    kw = {"dz": 0.3, "stitch": True, "image_list_fullpaths": [csv], "axis_order": "-x,y,z",
+          "parse_setting_file": True, "flip_zstack": flip}  # fmt: skip
+    run(data, **kw)
+    want = read_zarr(stitched(data))
+    fn = settings_of(data)[which]
+    fn.unlink()
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        run(data, overwrite=True, **kw)
+    same(read_zarr(stitched(data)), want)
+    said = [str(x.message) for x in w if "etting file" in str(x.message)]
+    assert len(said) == 1 and fn.name.replace("_Settings.txt", ".tif") in said[0], said
+
+
+def test_tiles_without_any_setting_file_go_by_flip_zstack(tmp_path):
+    """(parity row PL8) none there, or the others differ: deskew and stitching both take the
+    call's flip_zstack"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3)
+    kw = {"dz": 0.3, "stitch": True, "image_list_fullpaths": [csv], "axis_order": "-x,y,z"}
+    for flip in (False, True):
+        for fn in settings_of(data):
+            fn.unlink()
+        run(data, overwrite=True, flip_zstack=flip, **kw)
+        want = read_zarr(stitched(data))
+        run(data, overwrite=True, flip_zstack=flip, parse_setting_file=True, **kw)
+        same(read_zarr(stitched(data)), want)
+
+
+def test_the_stitching_gets_flip_zstack_with_the_setting_files_only(tmp_path, strings):
+    """(the string is MATLAB's in all other calls)"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3)
+    for flip in (False, True):
+        for parse in (False, True):
+            strings.clear()
+            run(data, dz=0.3, stitch=True, image_list_fullpaths=[csv], flip_zstack=flip,
+                parse_setting_file=parse, overwrite=True)  # fmt: skip
+            s = [x for x in strings if x.startswith("XR_matlab_stitching_wrapper")]
+            assert s and all(("'flipZstack',true)" in x) == (flip and parse) for x in s)
+            assert flip and parse or not any("flipZstack" in x for x in s)
+
+
+def test_a_streaming_run_names_a_tile_whose_direction_became_known_too_late(tmp_path, monkeypatch):
+    """(parity row PL8) the first tile has no setting file and is deskewed as flip_zstack says; the
+    second one comes later, and says otherwise"""
+    acq = _Acquisition(monkeypatch)
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=y) for y in range(3)]
+    for fn, t in zip(fns, (-5, 4, 6), strict=True):
+        acq.add(t, fn)
+    data.mkdir()
+    for fn in fns[1:]:
+        Path(fn[:-4] + "_Settings.txt").write_text(
+            "x\nX Stage Offset, Interval (um), # of Pixels for Excitation (0) :\t0\t-0.3\t101\nx\n"
+        )
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        acq.run(dp(data), parse_setting_file=True, dz=0.3)
+    said = [str(x.message) for x in w if os.path.basename(fns[0]) in str(x.message)]
+    assert len(said) == 2 and "flip_zstack" in said[0] and "overwrite" in said[1], said
+
+
+def test_a_volume_without_setting_files_goes_as_a_series_scanned_backwards(tmp_path):
+    """(parity row PL8) deskew and stitching alike: the volume is the one with all setting files"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=(0, 1))
+    first = [Path(p) for p in sorted(str(x) for x in Path(data).glob("*.tif"))]
+    lines = Path(csv).read_text().splitlines()
+    for p in first:  # (a second time point)
+        for q in (p, p.with_name(p.stem + "_Settings.txt")):
+            shutil.copy(q, q.with_name(q.name.replace("Iter_0000_", "Iter_0001_")))
+    more = [x.replace("Iter_0000_", "Iter_0001_") for x in lines[1:]]
+    Path(csv).write_text("\n".join([*lines, *more]) + "\n")
+    kw = {"dz": 0.3, "stitch": True, "image_list_fullpaths": [csv], "axis_order": "-x,y,z",
+          "parse_setting_file": True}  # fmt: skip
+    run(data, **kw)
+    want = [read_zarr(stitched(data, it)) for it in range(2)]
+    for fn in settings_of(data):
+        if "Iter_0001_" in fn.name:
+            fn.unlink()
+    with pytest.warns(UserWarning, match="as the other files of the channel"):
+        run(data, overwrite=True, **kw)
+    for it in range(2):
+        same(read_zarr(stitched(data, it)), want[it])
+
+
+def test_a_setting_file_that_goes_after_its_tile_is_deskewed_changes_nothing(tmp_path, monkeypatch):
+    """(parity row PL8) moved away, or not seen at one look: what it said holds for the run"""
+    acq = _Acquisition(monkeypatch)
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=y) for y in range(2)]
+    for fn, t in zip(fns, (-5, 6), strict=True):
+        acq.add(t, fn)
+    data.mkdir()
+    sets = [Path(fn[:-4] + "_Settings.txt") for fn in fns]
+    for s in sets:
+        s.write_text(
+            "x\nX Stage Offset, Interval (um), # of Pixels for Excitation (0) :\t0\t-0.3\t101\nx\n"
+        )
+    pause = jfiles._pause
+
+    def move_away(t):
+        pause(t)
+        if os.path.isfile(dsr_of(fns[0])) and sets[0].exists():
+            for s in sets:
+                s.unlink()
+
+    monkeypatch.setattr(jfiles, "_pause", move_away)
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        acq.run(dp(data), parse_setting_file=True, dz=0.3)
+    said = [str(x.message) for x in w if "etting file" in str(x.message)]
+    assert not sets[0].exists() and os.path.isfile(dsr_of(fns[1]))
+    # (the second tile came after its setting file had gone: it goes as the first)
+    assert len(said) == 1 and os.path.basename(fns[1]) in said[0], said
+    assert os.path.basename(fns[0]) not in said[0] and "the other tiles" in said[0], said
+
+
+@pytest.mark.parametrize("zarr", [False, True], ids=["tif", "zarr"])
+def test_volumes_that_an_earlier_run_saved_are_stitched(tmp_path, zarr):
+    """(parity row PL9) save_3d_stack=False asks for no new volumes; those of all files are there.
+    One that is empty or missing, or that overwrite removes: refused"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3)
+    kw = {"dz": 0.3, "image_list_fullpaths": [csv], "axis_order": "-x,y,z", "save_zarr": zarr}
+    run(data, stitch=True, **kw)
+    want = read_zarr(stitched(data))
+    shutil.rmtree(f"{data}matlab_stitch")
+    run(data, stitch=True, save_3d_stack=False, **kw)
+    same(read_zarr(stitched(data)), want)
+    vol = Path(dsr_of(tile_fn(data))).with_suffix(".zarr" if zarr else ".tif")
+    with pytest.raises(A.AutomaticProcessingError, match="save_3d_stack=True"):
+        run(data, stitch=True, save_3d_stack=False, overwrite=True, **kw)
+    assert vol.exists()
+    shutil.rmtree(vol) if zarr else vol.unlink()
+    for make in (lambda: None, vol.touch):
+        make()
+        with pytest.raises(A.AutomaticProcessingError, match="save_3d_stack=True"):
+            run(data, stitch=True, save_3d_stack=False, **kw)
+
+
+@pytest.mark.parametrize("mip", [None, True])
+def test_volumes_that_are_not_saved_are_not_stitched(tmp_path, mip):
+    """(parity row PL9) said before any work, and nothing is removed; it stopped at the first tile
+    with "not a TIFF file" """
+    data, csv = tiles_at(tmp_path, 0.108, 0.3)
+    kept = Path(data) / "DSR" / "kept.tif"
+    kept.parent.mkdir()
+    kept.write_bytes(b"x")
+    kw = {"dz": 0.3, "image_list_fullpaths": [csv], "save_3d_stack": False}
+    with pytest.raises(A.AutomaticProcessingError, match="save_3d_stack=True") as e:
+        run(data, stitch=True, overwrite=True, stitch_mip=mip, **kw)
+    assert e.value.identifier == "petakit5d:pipeline:noVolumesToStitch"
+    assert kept.is_file() and sorted(p.name for p in kept.parent.iterdir()) == ["kept.tif"]
+    assert not os.path.exists(f"{data}matlab_stitch")
+    run(data, stitch=False, **kw)
+    assert os.path.getsize(dsr_of(tile_fn(data))) == 0
+
+
 @pytest.mark.parametrize("kw", [{}, {"streaming": True}, {"online_stitch": True},
                                 {"streaming": True, "online_stitch": True}], ids=str)  # fmt: skip
 @pytest.mark.parametrize("clust", [False, True])
@@ -1779,9 +1947,9 @@ def test_streaming_waits_for_the_first_files(tmp_path, monkeypatch, n):
     assert set(acq.pauses) == {30} and acq.looks == len(acq.pauses) + 1
 
 
-def test_a_file_flip_is_the_default_of_files_found_later(tmp_path, monkeypatch):
-    """(MATLAB's quirk) flipZstack takes the last deskewed file's flip, and the streaming look
-    for new files gets it"""
+def test_a_file_s_flip_is_not_the_default_of_files_found_later(tmp_path, monkeypatch):
+    """(parity row PL8) in MATLAB flipZstack takes the last deskewed file's flip, and the streaming
+    look for new files gets it; the port's looks get the call's"""
     from petakit5d.pipeline import filenames
 
     data = tmp_path / "data"
@@ -1800,7 +1968,7 @@ def test_a_file_flip_is_the_default_of_files_found_later(tmp_path, monkeypatch):
     monkeypatch.setattr(filenames, "parse_dataset_filenames", spy)
     monkeypatch.setattr(jfiles, "_pause", lambda t: None)
     run(dp(data), streaming=True, max_modify_time=1, max_wait_loop_num=1)
-    assert flips[0] is False and flips[1:] and all(f is True for f in flips[1:]), flips
+    assert flips[0] is False and flips[1:] and all(f is False for f in flips[1:]), flips
 
 
 def test_streaming_adds_new_files_named_as_another_datasets_files(tmp_path, monkeypatch):

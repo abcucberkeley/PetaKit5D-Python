@@ -2510,6 +2510,7 @@ Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the 
 | `skewAngle` | `skew_angle` | par |  | `32.45` | `32.45` | `@isnumeric` | Skew angle (degrees). |
 | `reverse` | `reverse` | par |  | `false` | `False` | `@islogical` | Reverse the z axis. |
 | `parseSettingFile` | `parse_setting_file` | par |  | `false` | `False` | `@islogical` | Flip tiles whose setting files have a negative stage interval. |
+| `flipZstack` | `flip_zstack` | par |  | `false` | `False` | `@islogical` | (with parseSettingFile) Flip the tiles without a setting file whose direction those of the other tiles of the time point and channel don't tell. (Python only) |
 | `axisOrder` | `axis_order` | par | same | `'x,y,z'` | `'x,y,z'` | `@ischar` | Axis order of the stage coordinates ('x,y,z', '-x,y,z', ...). |
 | `dataOrder` | `data_order` | par | data_order | `'y,x,z'` | `'z,y,x'` | `@ischar` | Axes of the tile arrays ('z,y,x'). |
 | `objectiveScan` | `objective_scan` | par |  | `false` | `False` | `@islogical` | Objective scan (DS space). |

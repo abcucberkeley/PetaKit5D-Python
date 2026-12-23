@@ -619,6 +619,13 @@ def _sprintf(fmt: str, *args: Any) -> str:
         "Flip tiles whose setting files have a negative stage interval.",
     ),
     Param(
+        "flipZstack",
+        "@islogical",
+        "(with parseSettingFile) Flip the tiles without a setting file whose direction those of "
+        "the other tiles of the time point and channel don't tell.",
+        python_only=True,
+    ),
+    Param(
         "axisOrder",
         "@ischar",
         "Axis order of the stage coordinates ('x,y,z', '-x,y,z', ...).",
@@ -785,6 +792,7 @@ def stitch_dataset(
     skew_angle=32.45,
     reverse=False,
     parse_setting_file=False,
+    flip_zstack=False,
     axis_order="x,y,z",
     data_order="z,y,x",
     objective_scan=False,
@@ -962,6 +970,7 @@ def stitch_dataset(
         "streaming": bool(streaming),
         "online_stitch": bool(online_stitch),
         "parse_setting_file": bool(parse_setting_file),
+        "flip_zstack": bool(flip_zstack),
         "channels": channels,
         "fun_rows": fun_rows,
         "parse_cluster": parse_cluster,
@@ -1188,6 +1197,8 @@ class _Loop:
 
         self.looks = Looks()
         self.too_young = False
+        self.flips_said: set[str] = set()  # (the tiles named since they have no setting file)
+        self._scanned: dict | None = None  # (_directions of this round)
         tab = info.tab
         if s["online_stitch"]:
             self.stream_max = 5
@@ -1317,6 +1328,7 @@ class _Loop:
             self._known = {}
             self._known_time = -math.inf
             self._index = {}
+            self._scanned = None
             nn, ncam, ns, nc, nzz = self.dims
             for n in range(nn):
                 for cam in range(ncam):
@@ -1397,10 +1409,14 @@ class _Loop:
 
         flipped: np.ndarray | None = None
         if s["parse_setting_file"]:
-            from petakit5d.pipeline.settings import parse_image_setting_files
+            from petakit5d.pipeline.settings import scan_flips
 
-            setting = parse_image_setting_files(tile_fullpaths)
-            flipped = np.array([float(x["StageInterval"]) < 0 for x in setting], dtype=bool)
+            if _caller_names.get():
+                # (here in the pipeline's process, whose deskew has named them)
+                self.flips_said.update(tile_fullpaths)
+            flipped = scan_flips(
+                tile_fullpaths, s["flip_zstack"], self.flips_said, dataset=self._directions
+            )
 
         # streaming: the tiles must be there; processed tiles must be there
         counter = self.stream_counter
@@ -1848,6 +1864,19 @@ class _Loop:
             own = (si, res)
         self._own[sub] = own
         return own
+
+    def _directions(self) -> dict:
+        """the scan directions that the setting files of all tiles of the image list give, read once
+        a round, for a volume without any setting file"""
+        if self._scanned is None:
+            from petakit5d.pipeline.settings import scan_directions
+
+            tab, paths = self.info.tab, self.s["paths"]
+            did = tab["did"] if self.s["multi_loc"] else [1] * tab.height
+            self._scanned = scan_directions(
+                [f"{paths[int(d) - 1]}/{x}" for d, x in zip(did, tab["Filename"], strict=True)]
+            )
+        return self._scanned
 
     def _rows(self, sub):
         """the image list's rows (tiles) of a volume"""

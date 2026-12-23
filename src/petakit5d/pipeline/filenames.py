@@ -950,6 +950,7 @@ def _streaming_choice(
         return [i for m, k in zip(members, keep, strict=True) if k for i in m]
 
     take_finished(paths, looked, choose, looks)
+    looks.warn_held(paths, looked, min_modify_time, now)
     # (the first and last file count with their image's size, not their bytes)
     grown = [v[1] for v, x in zip(looked[1:-1], names[1:-1], strict=True) if v[1] != stats[x][1]]
     young = any(a == a and not k for a, k in zip(ages, keep, strict=True))
@@ -968,6 +969,8 @@ def parse_dataset_filenames(
     zarr_file: bool = False,
     *,
     looks: Looks | None = None,
+    said: set[str] | None = None,
+    known: dict[str, float] | None = None,
 ) -> DatasetFilenames:
     """The files the pipeline processes (XR_parseImageFilenames).
 
@@ -979,8 +982,12 @@ def parse_dataset_filenames(
     also over the looks of a run, which give the same ``looks``. data_paths end with a
     separator (names are appended as they are). With
     parse_setting_file, a file's z stack is flipped where its setting file gives a negative
-    stage interval. Each folder's first file of the first matching channel pattern is its first
-    time point (ftp_inds), with its eroded mask path in the decon folder when decon is set.
+    stage interval; a file without one goes as the others of its time point and channel, else as
+    flip_zstack or, if that is off, flipped where all others of its channel are, with one warning
+    (``settings.scan_flips``; parity row PL8; ``said`` and ``known``: the files already named and
+    the stage intervals read, over the looks of a run).
+    Each folder's first file of the first matching channel pattern is its first time point
+    (ftp_inds), with its eroded mask path in the decon folder when decon is set.
     """
     from petakit5d.jobs.files import Looks
 
@@ -1074,17 +1081,13 @@ def parse_dataset_filenames(
 
     flip = np.full(nf, bool(flip_zstack))
     if parse_setting_file:
-        from petakit5d.pipeline.settings import parse_image_setting_files
+        from petakit5d.pipeline.settings import scan_flips
 
         frame_fullpaths = [data_paths[fd_inds[i]] + fnames[i] for i in range(nf)]
-        info = parse_image_setting_files(frame_fullpaths)
-        if not info:
+        flip = scan_flips(frame_fullpaths, bool(flip_zstack), said, known=known)
+        if not flip.size:
             # struct() without fields: no images, or only partial volume files
             raise MatlabError('Unrecognized field name "StageInterval".', "MATLAB:nonExistentField")
-        # [settingInfo.StageInterval] < 0; an image without a setting file (NaN) keeps
-        # flip_zstack (M02's rule, ahead of the oracle tree, which gives not flipped)
-        vals = [s["StageInterval"] for s in info if s.get("StageInterval") is not None]
-        flip = np.array([bool(flip_zstack) if math.isnan(v) else v < 0 for v in vals], bool)
 
     ftp_inds = np.full(nd, -1, np.int64)
     mask_fullpaths: list[str | None] = [None] * nd

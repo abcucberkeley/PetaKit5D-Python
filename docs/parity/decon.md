@@ -861,8 +861,8 @@ without a word, as in MATLAB: each one's first file's job replaces the mask, and
 both take the one that is there (give each call its own `result_dir_name`);
 jobs of the stopped run that still run can make their mask later (cancel them first);
 a call started while another one with the same settings runs, after the raw file was changed (or its
-change time moved): it removes the mask that the other one's jobs use, and a job that starts then
-erodes by its file's own edges, without a word;
+change time moved): it removes the mask that the other one's jobs use, so that a job that starts
+then waits for the new one, or fails and is tried again (DC12);
 a raw zarr folder counts as written when files were added to it or removed from it; and the record is
 of the last call only: if a call with other settings kept the first file's result (DC6 warns) and that
 result is removed afterwards, its older mask passes for one of that call. If that call was stopped,
@@ -948,6 +948,33 @@ little late (320 million voxels for omw), and a Titan V is even with them there 
 
 A file that doesn't fit after all, because another process took memory during the call, goes to the
 CPU with a warning, as with `gpu_job=True`.
+
+## A job whose common mask is gone (DC12; bug fix)
+
+**What MATLAB does.** The wrapper names the first time point's mask to the other files' jobs. A job
+that doesn't find it (another call has removed it, or replaces it at that moment) erodes its file by
+the file's own edges, without a word. On generated data 9,175 of 67,584 voxels were other ones.
+
+**What the port does.** Where `edge_erosion` is above 0 and a mask file is named
+(`rl_decon_file`, `decon_file`: `erode_maskfile`), the job waits up to 120 s for it. Then it fails
+with a message that names the mask and the file (`petakit5d:decon:maskGone`), and the framework
+tries it again: before the next try the run has the first file's job make the mask again (DC9). A mask
+that goes while the file is deconvolved is waited for in the same way, and one that is replaced
+while it is read (on another machine, too) is read again, since the chunks of a zarr that are gone
+read as zeros. It is the
+same on the CPU and the GPU and for `decon_large_in_memory`, whose mask file is used without
+`edge_erosion` too.
+
+Unchanged: a file that makes its own mask (the first one: `save_maskfile`), a call that names no
+mask, a file whose size isn't the mask's, and a file without data or iterations. A file that
+`decon_file` deconvolves as a large one (`large_file`, or over `cpu_max_mem`) is eroded by its own
+edges, as in MATLAB, since these functions take no common mask; if one was named, a warning says so.
+
+Tests: `test_a_named_mask_*` in `tests/decon/test_rl_file.py`,
+`test_a_named_mask_file_that_is_gone_is_waited_for_then_an_error` in `tests/decon/test_large.py`,
+`test_a_common_mask_that_is_gone_fails_the_file_and_an_own_one_does_not` in
+`tests/decon/test_file.py`, `test_a_job_whose_mask_is_gone_is_tried_again` in
+`tests/decon/test_dataset.py`.
 
 ## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
 

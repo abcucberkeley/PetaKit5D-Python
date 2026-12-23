@@ -2883,8 +2883,8 @@ def _settings(path: Path, interval: str) -> None:
 
 def test_setting_files_flip_tiles(tmp_path, frames):
     """(parse_setting_file) tiles whose setting files have a negative stage interval are
-    flipped (a tile without one is not: the wrapper has no flip_zstack); the flags reach the
-    frame through num2str's '%d,'"""
+    flipped (a tile without one, where the others differ, is not, or as flip_zstack says, which is
+    not MATLAB's: parity row PL8); the flags reach the frame through num2str's '%d,'"""
     gt = random_volume(GRID_GT)
     csv = write_tiles(tmp_path, gt)
     names = [stitch_tile_name(t["idx"]) for t in cut_tiles(gt, GRID_STARTS, GRID_TILE)]
@@ -2897,6 +2897,10 @@ def test_setting_files_flip_tiles(tmp_path, frames):
     order = sorted(range(4), key=lambda k: cut_tiles(gt, GRID_STARTS, GRID_TILE)[k]["idx"][::-1])
     want = [[0, 1, 1, 0][k] for k in order]
     assert list(frames.calls[0]["flipped_tile"]) == want
+    with pytest.warns(Warning, match=f"{names[3]}.*flip_zstack"):
+        stitch(tmp_path, csv, parse_setting_file=True, flip_zstack=True, result_dir_name="b")
+    want = [[0, 1, 1, 1][k] for k in order]
+    assert list(frames.calls[1]["flipped_tile"]) == want
 
 
 def test_processed_tiles_coming(tmp_path):

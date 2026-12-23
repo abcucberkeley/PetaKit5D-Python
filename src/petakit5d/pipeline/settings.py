@@ -16,7 +16,7 @@ from __future__ import annotations
 
 import os
 import re
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -185,6 +185,114 @@ def parse_image_setting_files(image_filenames: Sequence[str]) -> list[dict]:
     files for a name that matches no grammar). Each setting file is read once. Images
     without a setting file get NaN values, with one warning that names them.
     """
+    image_filenames, out, found = _image_settings(image_filenames)
+    missing = [f for f, ok in zip(image_filenames, found, strict=True) if not ok]
+    if missing:
+        _warn(f"No setting file found for {', '.join(missing)}, its setting values are NaN.")
+    return out
+
+
+def _scan_groups(image: str) -> tuple[tuple, tuple] | None:
+    """what the tiles of one time point and channel share, and all files of the channel: their
+    folder and fields of their names (None for a name that matches no grammar)"""
+    folder, stem, _ = fileparts(image)
+    t = parse_filename_fields([stem])[0]
+    if t is None:
+        return None
+    channel = (folder, *(t.get(k) for k in ("prefix", "Cam", "ch")))
+    return (*channel, t["Iter"], t["stack"]), channel
+
+
+def scan_directions(images: Sequence[str], flips: Sequence[bool | None] | None = None) -> dict:
+    """The scan directions (flipped or not) that the setting files of images give, by time point
+    and channel and by channel (``_scan_groups``). ``flips``: each image's where they were read
+    already (None: it has no setting file)"""
+    if flips is None:
+        images, info, _ = _image_settings(images)
+        flips = [_flip_of(s["StageInterval"]) for s in info]
+    found: dict[tuple, set[bool]] = {}
+    for f, flip in zip(images, flips, strict=True):
+        for g in () if flip is None else _scan_groups(f) or ():
+            found.setdefault(g, set()).add(flip)
+    return found
+
+
+def _flip_of(step: float | None) -> bool | None:
+    # (None: a setting file that went before it was read)
+    return None if step is None or np.isnan(step) else bool(step < 0)
+
+
+SCAN_SOURCES = (
+    "as the other tiles of the time point and channel",
+    "as the other files of the channel",
+    "as flip_zstack says",
+)
+
+
+def scan_flips(
+    image_filenames: Sequence[str],
+    flip_zstack: bool,
+    said: set[str] | None = None,
+    *,
+    known: dict[str, float] | None = None,
+    dataset: Callable[[], dict] | None = None,
+) -> np.ndarray:
+    """Whether each image's z stack is flipped, by its setting file: a negative stage interval. An
+    image without a setting file goes as the others of its time point and channel where all that
+    have one agree, else as ``flip_zstack``; if that is off and none of its time point has one, it
+    is flipped, too, where all other files of its channel in the folder are. One warning names it
+    (not again for those in ``said``, which gets them). MATLAB's pipeline and stitching take it as
+    not flipped (parity row PL8). Partial volume files are left out, as in
+    ``parse_image_setting_files``.
+
+    known: the stage intervals read at earlier looks, by image: one holds when its setting file is
+    gone or can't be seen later.
+    dataset: gives the ``scan_directions`` of the whole dataset (default: those of the images)"""
+    images, info, _ = _image_settings(image_filenames)
+    steps = [s["StageInterval"] for s in info]
+    if known is not None:
+        known.update((f, x) for f, x in zip(images, steps, strict=True) if _flip_of(x) is not None)
+        steps = [known.get(f) for f in images]
+    own = [_flip_of(x) for x in steps]
+    flips = np.array([bool(v) for v in own], dtype=bool)
+    none = [i for i, v in enumerate(own) if v is None]
+    if not none:
+        return flips
+    here = scan_directions(images, own)
+    # (by the source and the direction: the files to name)
+    named: dict[tuple[int, bool], list[str]] = {}
+    said = set() if said is None else said
+    for i in none:
+        point, channel = _scan_groups(images[i]) or ((), ())
+        source, others = 0, here.get(point, set())
+        if len(others) != 1:
+            source, flip = 2, bool(flip_zstack)
+            if not flip and point and not others:
+                all_files = here if dataset is None else dataset()
+                if all_files.get(channel) == {True}:
+                    source, flip = 1, True
+            others = {flip}
+        flips[i] = next(iter(others))
+        if images[i] not in said:
+            said.add(images[i])
+            named.setdefault((source, bool(flips[i])), []).append(images[i])
+    if named:
+        from petakit5d.jobs.files import name_some
+
+        parts = [
+            f"{name_some(fs)}: {'flipped' if flip else 'not flipped'}, {SCAN_SOURCES[source]}"
+            for (source, flip), fs in named.items()
+        ]
+        # (where MATLAB warns, too, without an identifier)
+        _warn(f"No setting file found for {'; '.join(parts)}.")
+    return flips
+
+
+def _image_settings(
+    image_filenames: Sequence[str],
+) -> tuple[list[str], list[dict], list[bool]]:
+    """``parse_image_setting_files`` without its warning: the images less the partial volume files,
+    their values, and whether each has a setting file"""
     from petakit5d.jobs.files import batch_file_exist, exist
 
     rx = matlab_regex(r"^(?!.*_part[0-9]*.tif).*$")
@@ -230,9 +338,6 @@ def parse_image_setting_files(image_filenames: Sequence[str]) -> list[dict]:
         if exist(sfn_2):
             sfn_cell[i] = sfn_2
 
-    missing = [f for f, s in zip(image_filenames, sfn_cell, strict=True) if s is None]
-    if missing:
-        _warn(f"No setting file found for {', '.join(missing)}, its setting values are NaN.")
     uniq = sorted({s for s in sfn_cell if s is not None}, key=matlab_sort_key)
     index = {s: k for k, s in enumerate(uniq)}
     uniq_info = parse_setting_files(uniq)
@@ -249,4 +354,4 @@ def parse_image_setting_files(image_filenames: Sequence[str]) -> list[dict]:
                 "MATLAB:badsubscript",
             )
         out.append(dict(uniq_info[k]))
-    return out
+    return image_filenames, out, [s is not None for s in sfn_cell]

@@ -708,6 +708,11 @@ def decon_file(
 
             # large-file deconvolution: the file is too large, or the decon in one piece wrote no
             # result
+            if erosion > 0 and erode_maskfile:
+                _warn(
+                    f"{fn} is deconvolved as a large file, which takes no common mask: it is "
+                    f"eroded by its own edges, not with {erode_maskfile}."
+                )
             common = {
                 "save_16bit": save_16bit,
                 "deskew": deskew,

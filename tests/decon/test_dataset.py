@@ -817,6 +817,59 @@ def test_erode_by_first_time_point_applies_its_mask_to_all_files(tmp_path):
         assert np.count_nonzero(out[mask]) > 0
 
 
+@POSIX
+@pytest.mark.parametrize("when", ["job", "look"])
+def test_a_job_whose_mask_is_gone_is_tried_again(tmp_path, fake_slurm, monkeypatch, capsys, when):
+    """(parity row DC12) another call removes the mask as the second file's job starts, or between
+    the run's look for it and its reading: the job fails, the first file's job makes the mask
+    again, and the result is that of a run left alone. It was eroded by its own edges"""
+    from petakit5d import io
+    from petakit5d.jobs import tasks
+
+    kw = {"decon_iter": 2, "edge_erosion": 3, "max_trial_num": 3}
+    ref, d = (DS(tmp_path / x, n_t=2, zero_cols=True) for x in ("ref", "d"))
+    for x in (ref, d):
+        # (the second file's empty columns are others)
+        write_tiff(x.raws[1], np.roll(_read(x.raws[1]), 5, axis=2))
+    run_wrapper(ref, **kw)
+    mask, removed, ran = d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr", [], []
+
+    def remove():
+        if not removed:
+            removed.append(mask)
+            shutil.rmtree(mask)
+
+    def submit(task, job_id, task_id, *, output=None, **kws):
+        r = task.record()
+        ran.append(r["kwargs"]["save_maskfile"])
+        if when == "job" and not ran[-1]:
+            remove()
+        try:
+            tasks.run_record(r)
+        except Exception as e:  # (a failed job)
+            print(f"the job failed: {e}")
+        return 1000 + len(ran), -1, 1
+
+    monkeypatch.setattr(single, "submit_single_job", submit)
+    monkeypatch.setattr(single, "check_single_job_status", lambda *a, **k: -1)
+    monkeypatch.setattr(single, "job_states", lambda ids, *a, **k: [-1] * len(ids))
+    monkeypatch.setattr(jfiles, "_pause", lambda t: None)
+    if when == "look":
+        real = io.get_image_size
+
+        def size(fn, *a, **k):
+            if os.path.normpath(fn) == os.path.normpath(mask):
+                remove()
+            return real(fn, *a, **k)
+
+        monkeypatch.setattr(io, "get_image_size", size)
+    cluster(d, **kw)
+    assert removed and ran == ([True, False, True, False] if when == "job" else [True, True, False])
+    assert ("the job failed" in capsys.readouterr().out) == (when == "job")
+    for a, b in zip(ref.fsns, d.fsns, strict=True):
+        np.testing.assert_array_equal(_read(d.out(b)), _read(ref.out(a)))
+
+
 def test_a_mask_of_another_size_is_not_used(tmp_path):
     """(the first time point is narrower) MATLAB's warning, and the file's own erosion"""
     d = DS(tmp_path, n_t=2)
