@@ -46,6 +46,55 @@ the task), with its block MIPs taken on the GPU. Single results are
 read on the GPU and written by the CPU writer. The in-memory large-file decon reads and writes as
 before.
 
+## Large-file deskew and rotation
+
+`deskew_rotate_dataset(..., large_file=True, gpu_job=True)` (and `deskew_rotate_zarr(...,
+gpu_job=True)`; `'GPUJob', true` in the MATLAB-name layer, which MATLAB's wrapper does not have)
+runs the blocks of large zarr files on a GPU. It is off by default. Each batch's box of the input
+is read into GPU memory (the next one's meanwhile), interpolated, deskewed and rotated there, and
+written into the result zarr from GPU memory, with its block MIPs taken on the GPU. The voxels, the
+metadata, the chunk files (the all-zero ones left out: [parity/index.md](../parity/index.md), F11)
+and the MIPs are the CPU path's; the chunks written from GPU memory hold
+nvCOMP's bytes ([The files](#the-files)). `parameters.mat` and `parameters.json` do not name the
+option.
+
+- **What the GPU computes:** uint16 input and result, `interp_method='linear'`, no
+  `resample_factor`, no z flip, and an x step large enough for the interpolation in skewed space
+  (`dz * cos(angle) / xy_pixel_size` above 2). Everything else runs on the CPU, after a line that
+  says why; so does every file that is not `large_file`. A batch whose input is below the size bound
+  of the GPU reads (64 MiB, about 30 rows of 1441 x 767) runs on the CPU too, after a line.
+- **When it can't run** ([below](#when-it-runs); also no usable GPU, no room in GPU memory for a
+  batch, or a CUDA error while the GPU is set up), the CPU path does the blocks, with the same
+  files. That also happens in the middle of a task: out of GPU memory or after a CUDA error, the
+  task's other batches, and those not written yet, are done on the CPU. A write from GPU memory that fails is done again from host memory. An
+  error of the storage fails the task, as on the CPU.
+- **`PETAKIT5D_GPU_IO`:** `auto` and `on` write from GPU memory wherever the write can run (the
+  timing rule below is the decon's: this option is asked for); `read` writes with the CPU writer
+  (its bytes); `off` runs the CPU path; `required` raises where options and class have a GPU kernel
+  but a batch would run on the CPU. Batches below the size bound are an exception: they run on the
+  CPU, unless all batches of a task are that small; then `required` raises before the task starts
+  its work.
+- **Time:** about 35-50 s against about 106 s for one timepoint (2 channels) with 4 CPUs, every chunk
+  stored, on one shared A100 node (one job; the CPU times are single runs).
+  One volume of 767 x 7147 x 1441 (z, y, x; warm input, medians of three jobs a machine) took 7-9 s
+  against 17-22 s with 4 CPUs and about 7 s against 8-10 s with 16 CPUs on a B200. On an A100
+  node shared with other jobs it took 35 s against 40 s with 4 CPUs, but 36 s against 18 s with 16:
+  the writes from GPU memory were slow there for minutes at a time, in several jobs, for a reason
+  not found, while the CPU path kept its speed. `gpu_job` neither notices this nor goes back to the
+  CPU by itself: on a shared machine, time one volume both ways first.
+- **GPU memory:** about 6 to 7 times a batch of the input (2.3 GB for 1024 rows of 1441 x 767),
+  three parts of its result (up to 4 GiB each) and up to 6 GiB for each of two writes at a time.
+  With less free memory the parts get smaller, then there is one write at a time, then the next
+  batch is no longer read ahead; a smaller `batch_size` needs less. If a batch still doesn't fit, the
+  memory that earlier work of the process keeps on the GPU (a deconvolution's OTFs and FFT plans, in
+  local mode) is given back before the CPU path is taken.
+- **On a cluster** the blocks are GPU jobs with `gpu_config_file` ([cluster.md](cluster.md#gpu-jobs));
+  the file's own job then computes none of them, unless that config file sets `masterCompute` to
+  true and the job has a usable GPU.
+
+The kernel can be used alone on a volume that is in GPU memory already:
+`petakit5d.kernels.deskew_gpu.SkewedWarp`.
+
 ## When it runs
 
 All of these must hold, else the CPU reads and writes run:
@@ -105,7 +154,8 @@ The value is read at each call, in any case. Another value gives one `GPUIOSetti
 `required` is for tests and benchmarks. Where a file or result that the rules take (the right
 kind and size, in a GPU decon) can't go through the GPU (the library has no GPU path, no nvCOMP,
 not Linux, a GPU read or write failed, or the GPU path was turned off after a failure), it
-raises instead of using the CPU:
+raises instead of using the CPU (for the large-file deskew and rotation also when all batches of a
+task are below the size bound, [above](#large-file-deskew-and-rotation)):
 
 | Error | Identifier | Raised for |
 |---|---|---|
@@ -132,9 +182,13 @@ export PETAKIT5D_GPU_IO=off    # or read: GPU reads, CPU writers; on: every resu
 
 ## How `auto` decides
 
-**Reads** go to the GPU wherever the rules above hold: in every measurement a GPU read was as fast
-as the CPU read or faster, except in a block task of one batch at 16 threads (2-6% slower), and
-the read of the next file runs beside the decon either way.
+**Reads** go to the GPU wherever the rules above hold: in nearly every measurement a GPU read was as
+fast as the CPU read or faster, and the read of the next file runs beside the decon either way. The
+exceptions are calls with a single read at 16 threads, where nothing hides the GPU read's set-up: a
+block task of one batch on a Titan V (2-6% slower), and a call of one file on an A100 server shared
+with other jobs (1.1 to 1.3 times `off`'s time for zarr, 0.2 to 0.5 s; up to 1.2 times for LZW
+tiff). On two Titan V machines and an A100 machine without other jobs, a call of one file took
+about as long as with `off`, which avoids the cost where it matters.
 
 **Writes** are decided per result. Writing from GPU memory saves the copy of the result to the
 host and the CPU writer's compression, but the libraries set up their GPU write buffers at a
@@ -287,7 +341,7 @@ Every fallback gives the same results; what differs is where the work runs.
   names the batch and its size: a GPU task's batch is never deconvolved on the CPU. Use a smaller
   `batch_size`, a GPU with more memory, or `fft_padding='none'` (the padded FFT domain, parity row
   DC2, can need more GPU memory: 0.80-1.28 times on the GPU loop, a few percent more on the
-  half-spectrum path, plus the read tile; the error gives both needs). In the one-piece decon, a
+  half-spectrum path; the error gives both needs). In the one-piece decon, a
   file that doesn't fit is
   deconvolved on the CPU, as before.
 
@@ -331,6 +385,22 @@ fit otherwise.
   plus 0.25 GiB, at most 2 GiB; measured, with a margin), giving back CuPy's cached memory first
   when that makes room; without room the result is written from host memory, with one printed
   line.
+
+**The decon's memory check counts the read tile as held.** Before a decon the port checks that
+the GPU has room for the call's peak, less what it holds already: the cached OTFs, its own cached
+FFT plan (plans of other sizes are given up when the call doesn't fit beside them), and a tile
+read into GPU memory (also when the FFT domain is padded: the padded copy is counted as new, and
+the tile is given back right after the pad). The read leaves blocks cached in CuPy's
+pool beyond that (the tile's, in the read stream's part of the pool), so on the GPU loop the
+GPU's own peak is about one tile higher, two when padded; on the half-spectrum path at most one.
+CuPy gives such blocks back and tries again when an allocation fails. Measured on two A100s with
+the GPU's free memory cut to just the check's figure, for a first call (nothing of another size
+cached) with uint16 data: GPU-read batches with OMW and RL, on the loop and half-spectrum paths,
+padded and not, all completed with their usual results. After a call of another size (a block
+task's unequal batches), and for double data or single
+data with a background per voxel, a call that passed the check can still run out of memory; a
+block task then runs the batch again on the GPU without the GPU reads and writes, and the
+one-piece decon runs on the CPU ([parity/decon.md](../parity/decon.md), DC2, "GPU memory").
 
 **Block tasks use more GPU memory with the GPU reads and writes.** In a GPU block task with two or
 more batches, one batch is read ahead and one written behind while a batch is deconvolved, and

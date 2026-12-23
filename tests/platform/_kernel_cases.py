@@ -475,6 +475,29 @@ def _():
     return out
 
 
+@case("stitch.feather_blend_tiles")
+def _():
+    from petakit5d.kernels import stitch as S
+
+    boxes = [(0, 0, 0, 4, 21, 19), (1, 3, 0, 5, 24, 19), (0, 5, 6, 3, 26, 25)]
+    region = (1, 3, 0, 4, 22, 23)
+    maps = []
+    for k, b in enumerate(boxes):
+        w = uniform(f"fbtw{k}", tuple(b[q + 3] - b[q] for q in range(3)), 0.0, 2.0, np.float32)
+        w[logical(f"fbtz{k}", w.shape, 0.1)] = 0
+        maps.append((w, [max(b[q], region[q]) - b[q] for q in range(3)]))
+    out = []
+    for dt in (np.uint16, np.float32):
+        t = list(_tiles(f"fbt{np.dtype(dt).name}", dt))
+        t = [(a, (a.shape[0] - b[3] + b[0], 0, 0)) for a, b in zip(t, boxes, strict=True)]
+        for paste, box in ((True, region), (False, (0, 0, 0, 5, 26, 25))):
+            o = np.full((5, 26, 25), 7, dtype=dt)
+            m = maps if paste else [(w, (0, 0, 0)) for w, _ in maps]
+            S.feather_blend_tiles(t, boxes, m, o, box, paste=paste)
+            out.append(o)
+    return out
+
+
 @case("stitch.tile_blending")
 def _():
     from petakit5d.kernels import stitch as S
@@ -710,6 +733,22 @@ def _():
     v = single("tl", (6, 29, 31))
     a = DK.to_matlab_layout(v)
     out += [a, DK.from_matlab_layout(a), DK.to_matlab_layout(u16("tl16", (29, 31)))]
+    return out
+
+
+@case("decon.fill_lines")
+def _():
+    from petakit5d.kernels import decon as DK
+
+    out = []
+    for k, t in enumerate((np.uint16, np.float32, np.float64)):
+        a = (100 + 900 * gen(f"fl{k}").uniform((9, 40, 50))).astype(t)
+        a[:, :, :7] = a[:, 17:23] = a[:2, :, 30:] = a[4:6, 5:9, 20:40] = 0
+        for real in (False, True):
+            b = np.zeros((12, 45, 60), t)
+            b[1:10, 2:42, 5:55] = a
+            args = ((1, 2, 5), (5, 6, 8), (True, False, True), 1.6, 100.0, real)
+            out += [np.int64(DK.fill_lines(b, a, *args, threads=3)), b]
     return out
 
 
@@ -1286,6 +1325,18 @@ def _():
         load("resize").fdlibm_pow(xn, y, o)
         out.append(o)
     return out
+
+
+@case("resize.block_mean")
+def _():
+    from petakit5d.matlabcompat import resize as R
+
+    shape = (5, 11, 23)
+    vols = [single("bm4", shape), double("bm8", shape), u16("bmu2", shape)]
+    for t in (np.uint8, np.int8, np.int16, np.uint32, np.int32):
+        info = np.iinfo(t)
+        vols.append(ints(f"bm{info.dtype}", shape, info.min, info.max, t))
+    return [R.imresize3_average(v, r) for v in vols for r in ((2, 2, 2), (1, 3, 5), (5, 11, 4))]
 
 
 @case("specials.resize_pow")

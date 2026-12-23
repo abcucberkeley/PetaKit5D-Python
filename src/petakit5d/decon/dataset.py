@@ -9,6 +9,9 @@ in Slurm jobs.
   parameters.json of the call (MATLAB's ``ip.Results``: the values as given, but for the method
   and the iterations, which hold what ran: 'omw' for a method left out and the method's default
   for iterations left out or empty, where MATLAB's hold 'simplified' and 15 or []; parity row DC3).
+  parameters.json also holds what the port's options do where it isn't MATLAB's way
+  (``fftPadding`` 'mirror', ``gpuSpectra`` 'half', ``edgeFill`` 'mean' or 'lines'), after MATLAB's
+  fields (DC6).
 - **PSFs**: with ``psf_gen``, each PSF is cleaned and resampled to ``dz`` (psf_gen_new 'masked',
   1.5) and, for methods other than OMW in any case, cropped to its support
   (``crop_psf_support``), then written to ``<result folder>/psfgen/<psf>_<RLMethod>.tif`` of each
@@ -31,9 +34,20 @@ in Slurm jobs.
   (``params.literal``) and binds it to ``decon_file``'s parameters, so the files get MATLAB's
   values in both modes.
 - **First time point** (``edge_erosion`` > 0 with ``erode_by_ftp``, not for large files): the
-  first file of each dataset saves its eroded mask (``Masks/<name>_eroded.zarr``; a finished
-  file without its mask is deconvolved again), and the others wait for it and use it (their own
-  erosion if its size differs, with MATLAB's warning).
+  first file of each dataset saves its eroded mask (``Masks/<name>_eroded.zarr``; for a
+  finished file without its mask a job makes only the mask, and the result is kept, where
+  MATLAB deletes it first; parity row DC9), and the others wait for it and use it (their own
+  erosion if its size differs, with MATLAB's warning). Once that mask can't come any more (the
+  first file's tries are used up, Slurm refuses its job, or the file is gone) and has stayed
+  away for two minutes, the files that wait for it are given up with one warning per dataset
+  that names them and the reason; MATLAB waits for ever (parity row DC7).
+- **Resumed datasets**: existing results are kept whatever made them. If the last call in a result
+  folder (its ``parameters.json``) had other settings for results that this call keeps, one
+  warning names the folder and the settings that differ
+  (``petakit5d:decon:resumedWithOtherSettings``; parity row DC6); MATLAB says nothing.
+- **An older mask of the first time point** that isn't of this call's settings is removed before any
+  file starts, if the first file is still to be made: the others wait for the new one. MATLAB's take
+  the older one (parity row DC8).
 - **Local mode** (no Slurm, or ``parse_cluster`` False): each file in turn, with MATLAB's
   ``.tmp`` markers (a marker younger than ``unit_wait_time`` minutes is another process's file),
   up to ``max_trial_num`` tries per file.
@@ -52,24 +66,31 @@ in Slurm jobs.
   the other datasets.
 - **In-place large files on the cluster**: a job per volume runs its block jobs (R07's
   ``decon_large_in_place``), with ``in_place_controller_resources`` for its CPUs and memory,
-  ``coordinator_nice`` for its priority, the caller's ``master_compute`` (when False) and
-  ``job_log_dir``; a volume another call's controller still makes is waited for, without a try.
+  ``coordinator_nice`` for its priority, the caller's ``master_compute`` (when False; a job
+  computes CPU blocks whatever it is, see ``coordinator_computes``) and ``job_log_dir``; a
+  volume another call's controller still makes is waited for, without a try. A GPU decon's volume
+  of one GPU task (up to 20 batches) has a direct job instead: the GPU job itself, with the GPU
+  config file's options, at most its ``maxJobNum`` at once (``_direct_gpu_settings``; its
+  ``coordinatorCompute`` false: a controller; parity row J6).
 
 The MATLAB function's quirks are kept (each has a test): the background defaults to 100;
 ``skew_angle`` reaches the files through ``%d``; ``mask_fullpaths`` empty reaches them as
 ``{''}``; the job log names come from the last dataset's folder; ``.zarr`` results have the marker
-``<name>..tmp``; a finished zarr result without its first-time-point mask is not deleted (MATLAB's
-``delete`` of a folder only warns). Where MATLAB's function string would be garbled (a vector
-where it formats a scalar, a file of two channels), the port raises ``DeconDatasetError``.
+``<name>..tmp``. Where MATLAB's function string would be garbled (a vector where it formats a
+scalar, a file of two channels), the port raises ``DeconDatasetError``.
 """
 
 from __future__ import annotations
 
+import contextlib
+import json
 import math
 import os
 import re
 import shutil
+import sys
 import time
+import uuid as _uuid
 import warnings
 from collections.abc import Sequence
 from typing import Any
@@ -78,7 +99,9 @@ import numpy as np
 
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
+from petakit5d.decon.edges import EDGE_FILL_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
+from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -99,6 +122,9 @@ AUTO_BATCH_MAX = 8
 AUTO_BATCH_JOBS = 16
 # CPUs of a GPU job (with a GPU config file)
 GPU_JOB_CPUS = 4
+# the job of an in-place volume that is one GPU task is its GPU job, where the GPU config file has
+# no coordinatorCompute (parity row J6)
+DIRECT_GPU_JOBS = True
 
 # XR_decon_data_wrapper's function string of a file (lines 547-555), MATLAB's quotes undone
 FRAME_FORMAT = (
@@ -352,8 +378,10 @@ def _delete(path: str) -> None:
             f"'{path}' is a directory.  Use rmdir to delete directories.",
             "MATLAB:DELETE:DirectoryDeletion",
         )
-    elif os.path.lexists(path):
-        os.remove(path)
+    else:
+        # (another process of the call may remove it first)
+        with contextlib.suppress(FileNotFoundError):
+            os.remove(path)
 
 
 def _msize(shape: Sequence[int]) -> list[int]:
@@ -371,12 +399,307 @@ def _channel_hits(path: str, patterns: Sequence[str]) -> list[bool]:
     return [matlab_regex(p, True).search(path) is not None for p in patterns]
 
 
-def _save_parameters(decon_path: str, pr: dict[str, Any]) -> None:
+def _save_parameters(decon_path: str, pr: dict[str, Any], own: dict[str, Any]) -> None:
+    """parameters.mat and parameters.json (MATLAB's); ``own``: the port's options of this call
+    (``_own_settings``), after MATLAB's fields in parameters.json"""
     from petakit5d.core.textfiles import write_json_file
     from petakit5d.io import write_mat
 
     write_mat(decon_path + "/parameters.mat", {"pr": pr})
-    write_json_file(pr, decon_path + "/parameters.json")
+    write_json_file({**pr, **own}, decon_path + "/parameters.json")
+
+
+# ---------------------------------------------------------------------------------------------
+# a dataset resumed with other settings (parity row DC6)
+# ---------------------------------------------------------------------------------------------
+
+# the parameters.json settings that a file's result depends on (MATLAB's names): of the call, one
+# per channel (with its value where none is given), and those of one method or mode only
+_CALL_SETTINGS = (
+    "dz", "dzPSF", "xyPixelSize", "skewAngle", "save16bit", "edgeErosion", "dampFactor",
+    "deconOffset", "flipZstack", "parseSettingFile", "psfGen", "maskFullpaths", "deconRotate",
+    "largeFile",
+)  # fmt: skip
+_CHANNEL_SETTINGS = {"psfFullpaths": None, "background": 100, "scaleFactor": 1}
+_OMW_SETTINGS = ("hannWinBounds", "skewed")
+_OMW_CHANNEL_SETTINGS = {"wienerAlpha": None, "OTFCumThresh": None}
+_LARGE_SETTINGS = ("largeMethod", "batchSize")
+# the port's own options, with the values that are MATLAB's way: recorded when a call's differ (else
+# the file is MATLAB's, byte for byte), so a record without one ran MATLAB's way, or is of a version
+# that didn't record them
+_OWN_SETTINGS = {"fftPadding": "none", "gpuSpectra": "full", "edgeFill": "none"}
+
+
+# the reads of a parameters.json that isn't whole, and the seconds between them
+PARAMETER_READS = 5
+PARAMETER_PAUSE = 0.2
+
+
+def _own_settings(
+    method: str, gpu_job: bool, fft_padding: Any, gpu_spectra: Any, edge_fill: Any
+) -> dict[str, str]:
+    """what the port's options do in a call (the defaults resolved), where it isn't MATLAB's way;
+    ``gpu_spectra`` does nothing on the CPU"""
+    from petakit5d.decon import edges, padding, spectra
+
+    did = (
+        padding.resolve(fft_padding, method),
+        spectra.resolve(gpu_spectra, method) if gpu_job else "full",
+        edges.resolve(edge_fill),
+    )
+    pairs = zip(_OWN_SETTINGS.items(), did, strict=True)
+    return {name: v for (name, matlabs), v in pairs if v != matlabs}
+
+
+def _read_parameters(decon_path: str) -> dict[str, Any] | None:
+    """the settings that the last call left in a result folder (None: none that can be read)"""
+    for _ in range(PARAMETER_READS):
+        try:
+            with open(decon_path + "/parameters.json", encoding="utf-8") as f:
+                pr = json.load(f)
+        except FileNotFoundError:
+            return None
+        except (OSError, ValueError, RecursionError):
+            # (another process of the call may be writing it)
+            time.sleep(PARAMETER_PAUSE)
+            continue
+        return pr if isinstance(pr, dict) else None
+    return None
+
+
+# the settings that the first time point's mask depends on, beside its raw file
+_MASK_SETTINGS = ("edgeErosion", "flipZstack", "parseSettingFile")
+
+
+def _masks_there(decon_path: str) -> dict[str, os.stat_result]:
+    """the masks of first time points in a result folder, as they are now"""
+    out = {}
+    for name in sorted(_listing(f"{decon_path}Masks")):
+        if name.endswith("_eroded.zarr"):
+            with contextlib.suppress(OSError):
+                out[name] = os.lstat(f"{decon_path}Masks/{name}")
+    return out
+
+
+def _remove_older_mask(
+    masks: dict[str, os.stat_result],
+    old: dict[str, Any] | None,
+    new: dict[str, Any],
+    raw: str,
+    decon_path: str,
+    ext: str,
+) -> None:
+    """Removes the mask of a dataset's first file (``raw``) that is still to be made (without a
+    result) if it isn't of this call: the last call there (parameters ``old``) had other settings
+    for it, was for other channels or left none that can be read, or the raw file is newer. Else
+    the other files would start with the older mask, before the first file's job replaces it
+    (parity row DC8).
+
+    ``masks`` (``_masks_there``) is of before ``old`` was read, and this call records its settings
+    after this: another process of the same call submits its jobs after it recorded them, so a mask
+    that one of these made is not in ``masks`` unless ``old`` has the same settings. A mask that
+    took the place of the one in ``masks`` since is kept."""
+    from petakit5d.core.textfiles import jsonencode
+    from petakit5d.jobs import publish
+
+    fsname = os.path.splitext(os.path.basename(raw))[0]
+    st = masks.get(f"{fsname}_eroded.zarr")
+    # (a call that doesn't erode with it removes it too: it would pass for one of this call later)
+    used = new.get("erodeByFTP") and not new.get("largeFile")
+    new = json.loads(jsonencode({k: new.get(k) for k in _MASK_SETTINGS}))
+    erodes = any(float(v) > 0 for v in _items(new["edgeErosion"]))
+    if st is None or not erodes or fsname + ext in _listing(decon_path):
+        return
+    if old is None:
+        why = "the settings it was made with are not known"
+    elif not any(_channel_hits(raw, [str(c) for c in _items(old.get("channelPatterns"))])):
+        # (each channel with a call of its own: the record says nothing about this one's mask)
+        why = "the last call was for other channels"
+    elif other := [
+        f"{k} {_setting_text(old[k]) if k in old else 'not recorded'} (now {_setting_text(new[k])})"
+        for k in _MASK_SETTINGS
+        if k not in old or _one_form(k, old[k]) != _one_form(k, new[k])
+    ]:
+        why = "the last call had other settings: " + ", ".join(other)
+    elif _newer_raw(raw, st):
+        why = "its raw file has changed since"
+    else:
+        return
+    mask = f"{decon_path}Masks/{fsname}_eroded.zarr"
+    # (renamed away first, so that no reader sees a part of it)
+    away = f"{mask}_{_uuid.uuid4().hex[:8]}"
+    try:
+        if not publish._is_same(mask, st):
+            return
+        os.rename(mask, away)
+    except OSError as e:
+        if os.path.isdir(mask):
+            _warn(f"The older mask {mask} can't be removed ({e}): other files may start with it.")
+        return
+    if not publish._is_same(away, st) and publish.rename_no_replace(away, mask):
+        # (another process had just replaced it)
+        return
+    publish.remove_path(away)
+    again = " and made again with its file" if used else ""
+    print(f"The mask {mask} is removed{again}, since {why}.", flush=True)
+
+
+def _newer_raw(raw: str, mask: os.stat_result) -> bool:
+    """whether a raw file was written after its mask, by the time of the storage (the modification
+    time that a copy keeps can be older)"""
+    try:
+        st = os.stat(raw)
+    except OSError:
+        return False
+    if os.name == "nt":
+        return st.st_mtime_ns > mask.st_mtime_ns
+    return st.st_ctime_ns > mask.st_ctime_ns
+
+
+def _items(v: Any) -> list[Any]:
+    return v if isinstance(v, list) else [] if v is None else [v]
+
+
+def _one_form(name: str, v: Any) -> Any:
+    """a setting's value in one form: files by their real path without empty names, a list of one
+    value (the pixel size as (0.1, 0.1)) as that value"""
+    v = _items(v)
+    if name in ("psfFullpaths", "maskFullpaths"):
+        v = [os.path.realpath(x) for x in v if isinstance(x, str) and x]
+    return v[0] if v and all(x == v[0] for x in v) else v
+
+
+def _file_settings(pr: dict[str, Any], path: str, channel: str) -> dict[tuple[str, str], Any]:
+    """{(setting, channel or ''): value} for the files of a dataset folder and a channel in a call
+    with parameters ``pr``; a setting that isn't recorded, or not for this folder or channel, is
+    left out"""
+    out: dict[tuple[str, str], Any] = {}
+    channels = _items(pr.get("channelPatterns"))
+    if channel not in channels:
+        return out
+    k = channels.index(channel)
+    method = str(pr.get("RLMethod")).lower()
+    names = list(_CALL_SETTINGS)
+    per_channel = dict(_CHANNEL_SETTINGS)
+    if method == "omw":
+        names += _OMW_SETTINGS
+        per_channel.update(_OMW_CHANNEL_SETTINGS)
+    if pr.get("largeFile"):
+        names += _LARGE_SETTINGS
+    if pr.get("edgeErosion"):
+        names.append("erodeByFTP")
+    out["RLMethod", ""] = method
+    iters = _items(pr.get("deconIter"))
+    folders = [os.path.realpath(str(p)) for p in _items(pr.get("dataPaths"))]
+    path = os.path.realpath(path)
+    if len(iters) == 1:
+        out["deconIter", ""] = iters[0]
+    elif len(iters) == len(folders) and path in folders:
+        out["deconIter", ""] = iters[folders.index(path)]
+    for name in names:
+        if name in pr:
+            out[name, ""] = _one_form(name, pr[name])
+    for name, default in per_channel.items():
+        if name in pr:
+            v = _items(pr[name]) or [default]
+            if len(v) == 1 and name != "psfFullpaths":
+                v = v * len(channels)
+            if k < len(v) and v[k] is not None:
+                out[name, channel] = _one_form(name, v[k])
+    for name, matlabs in _OWN_SETTINGS.items():
+        # (on the CPU the spectra are half ones whatever the option says)
+        if name != "gpuSpectra" or pr.get("GPUJob"):
+            out[name, ""] = pr.get(name, matlabs)
+    return out
+
+
+def _setting_text(v: Any) -> str:
+    if isinstance(v, str):
+        return f"'{v}'"
+    if isinstance(v, list):
+        return "[" + ", ".join(_setting_text(x) for x in v) + "]"
+    return json.dumps(v)
+
+
+def _other_settings(
+    before: Sequence[dict[str, Any] | None],
+    paths: Sequence[str],
+    decon_paths: Sequence[str],
+    channels: Sequence[str],
+    fnames: Sequence[str],
+    fd_inds: Sequence[int],
+    ftp_inds: Sequence[int],
+    ext: str,
+) -> str:
+    """the text of the warning that results of this call's files exist already, in folders whose
+    last call (parameters ``before``) had other settings for them; '' if there are none"""
+    folders = []
+    for d, old in enumerate(before):
+        new = _read_parameters(decon_paths[d])
+        files = [fnames[i] for i in range(len(fnames)) if fd_inds[i] == d]
+        if old is None or new is None or not files:
+            continue
+        listing = _listing(decon_paths[d])
+        kept = [f for f in files if os.path.splitext(f)[0] + ext in listing]
+        # (each file's channel: the first pattern that it matches)
+        of = [([*_channel_hits(paths[d] + f, channels), True]).index(True) for f in kept]
+        found: dict[tuple[str, str], list[str]] = {}  # (setting, its values) -> channels
+        n_other = 0
+        for k, c in enumerate(channels):
+            n = of.count(k)
+            was, now = (_file_settings(p, paths[d], c) for p in (old, new))
+            # (their defaults follow the method, which is named then)
+            other = [
+                key
+                for key in now
+                if key in was
+                and was[key] != now[key]
+                and (
+                    key[0] not in ("fftPadding", "gpuSpectra")
+                    or was["RLMethod", ""] == now["RLMethod", ""]
+                )
+            ]
+            if not n or not other:
+                continue
+            n_other += n
+            for name, ch in other:
+                unknown = name in _OWN_SETTINGS and name not in old
+                text = _setting_text(was[name, ch]) + (" or not recorded" if unknown else "")
+                text += f" (now {_setting_text(now[name, ch])})"
+                found.setdefault((name, text), []).extend([ch] if ch else [])
+        if found:
+            names = [
+                f"{name} {text}" + (f" for {', '.join(chs)}" if chs else "")
+                for (name, text), chs in found.items()
+            ]
+            folders.append(
+                f"{decon_paths[d]} ({n_other} of {len(files)} results exist): {', '.join(names)}"
+            )
+            # (a first file that has its result keeps its mask, DC8)
+            first = fnames[ftp_inds[d]]
+            mask = f"{decon_paths[d]}Masks/{os.path.splitext(first)[0]}_eroded.zarr"
+            if (
+                any(name in _MASK_SETTINGS for name, _ in found)
+                and new.get("erodeByFTP")
+                and not new.get("largeFile")
+                and any(float(v) > 0 for v in _items(new.get("edgeErosion")))
+                and first in kept
+                and len(kept) < len(files)
+                and os.path.isdir(mask)
+            ):
+                folders[-1] += (
+                    f" (the missing ones are eroded with the older mask {mask}; if it is "
+                    "removed, the next call makes it with its own settings)"
+                )
+    if not folders:
+        return ""
+    return (
+        "Existing results are kept, and only the missing ones are made with this call's settings. "
+        "The last call there had others, so the kept results may differ from the new ones: "
+        + "; ".join(folders)
+        + ". To have one set of results, use the settings the kept ones were made with, or make "
+        "all again (overwrite, or another result_dir_name)."
+    )
 
 
 def _write_psfgen(psf: np.ndarray, final: str, uuid_name: str) -> None:
@@ -401,12 +724,51 @@ def _read_single(fn: str) -> np.ndarray:
     return np.ascontiguousarray(dtypes.single(read_tiff(fn)))
 
 
-def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
+def _in_place_resources(
+    size, kw: dict[str, Any], block_mem: float | None = None
+) -> tuple[float, float]:
     from petakit5d import decon
 
     return decon.in_place_controller_resources(
-        size, kw["batch_size"], kw["block_size"], **kw["opts"]
+        size, kw["batch_size"], kw["block_size"], block_mem=block_mem, **kw["opts"]
     )
+
+
+def _direct_gpu_settings(s: dict[str, Any]) -> dict[str, Any] | None:
+    """The GPU jobs' settings (the framework's parameters with the GPU config file's values) if the
+    job of an in-place volume of one GPU task is that GPU job (J6); None if every volume has a job
+    that submits its GPU jobs: ``coordinatorCompute`` false in the GPU config file, whole-node GPU
+    jobs, a local pool in the volume's job, no GPU config file (nothing says how to get a GPU).
+    ``cpu_launch``: the CPU config file's PythonLaunchStr."""
+    from petakit5d.jobs import framework
+
+    if not (s["gpu_job"] and s["gpu_config_file"]) or s["static"]["parse_parfor"]:
+        return None
+    base = {p.python: p.default for p in framework.RUN_TASKS_PARAMS}
+    base.update(cpus_per_task=GPU_JOB_CPUS, coordinator_compute=DIRECT_GPU_JOBS)
+    gpu = framework.apply_config(base, s["gpu_config_file"])
+    if not gpu["coordinator_compute"] or gpu["whole_node_job"]:
+        return None
+    cpu = framework.apply_config(base, s["config_file"]) if s["config_file"] else base
+    return {**gpu, "cpu_launch": cpu["python_launch_str"]}
+
+
+def _direct_resources(size, kw, block_mem, gpu: dict[str, Any]) -> tuple[float, float]:
+    """the CPUs and GB of a volume's direct GPU job: those of its GPU task's job, and at least the
+    memory that the merge of the MIPs takes"""
+    from petakit5d.jobs.shapes import job_cpus
+
+    # (as the job of a volume that computes a block itself)
+    opts = {
+        **kw["opts"],
+        "gpu_job": False,
+        "config_file": "",
+        "cpus_per_task": gpu["cpus_per_task"],
+    }
+    cpus, mem = _in_place_resources(size, {**kw, "opts": opts}, block_mem)
+    limits = (gpu["mem_per_cpu"], gpu["min_cpu_num"], gpu["max_cpu_num"])
+    # (with SlurmAlternatives the submission shapes the request for each place)
+    return cpus if gpu["slurm_alternatives"] else job_cpus(cpus, mem, *limits, True), mem
 
 
 # ---------------------------------------------------------------------------------------------
@@ -466,7 +828,7 @@ def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
     Param("maskFullpaths", "@iscell", "2D masks (xy, xz, yz) of the regions to deconvolve."),
     Param("parseCluster", "@islogical", "Deconvolve the files in Slurm jobs."),
     Param("parseParfor", "@islogical", "Use a local pool (large files)."),
-    Param("masterCompute", "@islogical", "The in-place controllers deconvolve blocks too."),
+    Param("masterCompute", "@islogical", "Passed to the in-place files' tasks."),
     Param("jobLogDir", "@ischar", "Folder of the job logs."),
     Param("cpusPerTask", "@isnumeric", "CPUs of a file's job."),
     Param("taskBatchNum", "@isnumeric", "Files per job (None: automatic for GPU jobs)."),
@@ -487,6 +849,8 @@ def _in_place_resources(size, kw: dict[str, Any]) -> tuple[float, float]:
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
     keep_unmatched=True,
     task="R06",
 )
@@ -542,15 +906,25 @@ def decon_dataset(
     gpu_config_file="",
     matlab_quirks: bool = False,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
 ) -> None:
     """Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
     (z, y, x)."""
     # (the method's default and its iterations, DC3: resolved before the parameters are recorded)
     rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     values = dict(locals())
+    from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import check_fft_padding
 
     fft_padding = check_fft_padding(fft_padding)
+    # (a default that isn't MATLAB's is named in the tasks' function strings, DC4)
+    gpu_spectra = (
+        spectra.named(gpu_spectra, rl_method)
+        if gpu_job
+        else spectra.check_gpu_spectra(gpu_spectra, rl_method)
+    )
+    edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     from petakit5d.core.ids import get_uuid
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs.publish import remove_path
@@ -559,6 +933,7 @@ def decon_dataset(
     from petakit5d.pipeline.filenames import parse_dataset_filenames
 
     pr = {k: to_plain(v) for k, v in matlab_results(decon_dataset, values).items()}
+    own = _own_settings(str(rl_method), bool(gpu_job), fft_padding, gpu_spectra, edge_fill)
     if not uuid:
         uuid = get_uuid()
     paths = _as_list(data_paths)
@@ -593,6 +968,8 @@ def decon_dataset(
 
     decon_name = result_dir_name or "matlab_decon"
     decon_paths = []
+    before = []  # (the settings of the last call in each folder)
+    there = []  # (the masks in each folder)
     for d in range(nd):
         decon_path = f"{paths[d]}{decon_name}/"
         if ow[0] and os.path.isdir(decon_path):
@@ -601,11 +978,9 @@ def decon_dataset(
             os.makedirs(decon_path, exist_ok=True)
             group_writable(decon_path)
         decon_paths.append(decon_path)
-        _save_parameters(decon_path, pr)
-
-    _generate_psfs(
-        psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid, matlab_quirks=matlab_quirks
-    )
+        # (in this order: see _remove_older_mask)
+        there.append(_masks_there(decon_path))
+        before.append(_read_parameters(decon_path))
 
     if large_file and large_method == "inplace":
         save_zarr = True
@@ -613,12 +988,32 @@ def decon_dataset(
     parsed = parse_dataset_filenames(
         paths, channels, parse_setting_file, flip_zstack, True, decon_paths, False, 1, zarr_file
     )
+    for d in range(nd):
+        first = int(parsed.ftp_inds[d]) if parsed.fnames else -1
+        if first >= 0:
+            raw = paths[d] + parsed.fnames[first]
+            ext = ".zarr" if save_zarr else ".tif"
+            _remove_older_mask(there[d], before[d], pr, raw, decon_paths[d], ext)
+        _save_parameters(decon_paths[d], pr, own)
+
     fnames = list(parsed.fnames)
     fd_inds = [int(v) for v in parsed.fd_inds]
     flips = [bool(v) for v in parsed.flip_zstack]
     ftp_inds = [int(v) for v in parsed.ftp_inds]
     mask_paths = list(parsed.mask_fullpaths)
     n_files = len(fnames)
+    other = _other_settings(
+        before, paths, decon_paths, channels, fnames, fd_inds, ftp_inds,
+        ".zarr" if save_zarr else ".tif",
+    )  # fmt: skip
+    if other:
+        _warn(other, "petakit5d:decon:resumedWithOtherSettings")
+
+    # (after the warning: a call that ends here has recorded its settings, so the next one with
+    # them has nothing to warn of)
+    _generate_psfs(
+        psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid, matlab_quirks=matlab_quirks
+    )
 
     if parse_cluster and method == "omw" and not large_file:
         _premake_backprojectors(
@@ -702,6 +1097,8 @@ def decon_dataset(
         "block_size": block_size,
         "matlab_quirks": bool(matlab_quirks),
         "fft_padding": fft_padding,
+        "gpu_spectra": gpu_spectra,
+        "edge_fill": edge_fill,
     }
     loop.run(settings)
 
@@ -818,12 +1215,42 @@ class _Loop:
         self.job_task_ids = [0] * n_files
         self.active = [False] * n_files
         self.other_writer = [False] * n_files
+        self.refused = [False] * n_files  # given up, since Slurm refuses their jobs
+        # (files.overdue) by dataset: how long no mask can come any more
+        self.mask_lost: dict[int, tuple[float, float]] = {}
+        self.mask_given_up: set[int] = set()  # the datasets whose files that waited are given up
+        # the first files that have a result but no mask, which their job makes (parity row DC9)
+        self.mask_only: set[int] = set()
+        self.kept_said: set[int] = set()  # those named, whose result is of before this call
+        # how long a file without a result is not there
+        self.raw_lost: dict[int, tuple[float, float]] = {}
+        self.raw_gone: set[int] = set()  # the files given up, since they are not there
+        self.psf_shapes: dict[str, tuple[int, ...]] = {}  # (the borders' PSFs)
+        self.gpu: dict[str, Any] | None = None  # the GPU jobs' settings, if volumes may be direct
+        self.direct: dict[int, bool] = {}
+        self.held = False  # volumes wait for a place under the GPU config file's maxJobNum
+
+    def tries(self, f: int) -> float:
+        """the most jobs of a file; for a volume with direct GPU jobs as many as its controllers
+        submitted (each one twice the GPU config file's maxTrialNum)"""
+        return self.max_trial * (2 * self.gpu["max_trial_num"] if self.direct.get(f) else 1)
 
     def settled(self) -> bool:
         return all(
-            self.done[i] or (self.trials[i] >= self.max_trial and not self.active[i])
+            (self.done[i] and i not in self.mask_only)
+            or (self.trials[i] >= self.tries(i) and not self.active[i])
             for i in range(self.n)
         )
+
+    def _lacks_mask(self, s: dict[str, Any], f: int) -> bool:
+        """whether a file is its dataset's first one, whose mask others need, without that mask"""
+        fd = s["fd_inds"][f]
+        if f != s["ftp_inds"][fd] or s["large_file"]:
+            return False
+        if not (s["edge_erosion"] > 0 and s["erode_by_ftp"]):
+            return False
+        mask = s["mask_paths"][fd] or ""
+        return not os.path.isdir(mask) and not (self.cluster and _in_listing(mask))
 
     def run(self, s: dict[str, Any]) -> None:
         from petakit5d.jobs import single
@@ -861,6 +1288,7 @@ class _Loop:
                     "cpus_per_task": s["cpus_per_task"],
                 },
             }
+            self.gpu = _direct_gpu_settings(s)
         auto_batch = s["task_batch_num"] is None or np.size(s["task_batch_num"]) == 0
         batch_num = 1
         if not auto_batch:
@@ -876,25 +1304,45 @@ class _Loop:
             cands: list[dict[str, Any]] = []
             listings = [_listing(p) for p in s["decon_paths"]] if self.cluster else []
             awaited: list[str] = []
+            # (by dataset: why no mask comes any more, and the files that wait for it)
+            no_mask: dict[int, str] = {}
+            lost: dict[int, list[int]] = {}
+            gone: list[int] = []
             for f in range(self.n):
-                if self.done[f]:
+                # (a finished first file is looked at while its mask is not there)
+                if f in self.raw_gone or (self.done[f] and not self._lacks_mask(s, f)):
+                    self.mask_only.discard(f)
                     continue
                 fname = s["fnames"][f]
                 fsname = fileparts(fname)[1]
                 fd = s["fd_inds"][f]
                 frame = s["paths"][fd] + fname
-                if not _exist(frame):
-                    self.done[f] = True
-                    continue
                 task_id = (f + 1) % ARRAY_ID_MODULUS
                 decon_path = s["decon_paths"][fd]
                 result = f"{decon_path}/{fsname}{out_ext}"
                 tmp_marker = result[:-4] + ".tmp"
                 rname = fsname + out_ext
+                if not _exist(frame):
+                    # done if its result is there; else gone once it has been away for
+                    # files.LATE_FILE_TIME and no job of it is left
+                    if F.batch_file_exist([result])[0] or (self.cluster and rname in listings[fd]):
+                        self.done[f] = True
+                        if self._job_status(f) < 0:
+                            self.mask_only.discard(f)
+                    elif self._job_status(f) >= 0:
+                        self.raw_lost.pop(f, None)
+                    elif F.overdue(self.raw_lost, f):
+                        gone.append(f)
+                    continue
+                self.raw_lost.pop(f, None)
                 if _exist(result) or (self.cluster and rname in listings[fd]):
                     self.done[f] = True
-                    if os.path.isfile(tmp_marker):
-                        os.remove(tmp_marker)
+                    # (without its mask, the marker may be of a process that makes the mask)
+                    if os.path.isfile(tmp_marker) and not self._lacks_mask(s, f):
+                        _delete(tmp_marker)
+                elif self.refused[f] or (not self.cluster and self.trials[f] >= self.max_trial):
+                    # (given up; on the cluster the last job of the others is still looked at)
+                    continue
 
                 erode_mask = ""
                 save_mask = False
@@ -902,19 +1350,42 @@ class _Loop:
                     mask_fn = s["mask_paths"][fd] or ""
                     if f == s["ftp_inds"][fd]:
                         save_mask = True
-                        # a result without the mask is computed again, to save the mask
+                        # a result without the mask is kept, and the file's job makes only the
+                        # mask (decon_file), while there are tries left or the last one's job is
+                        # there
+                        self.mask_only.discard(f)
                         if (
                             self.done[f]
-                            and not os.path.isdir(mask_fn)
-                            and not (self.cluster and _in_listing(mask_fn))
+                            and self._lacks_mask(s, f)
+                            and (self.trials[f] < self.max_trial or self._job_status(f) >= 0)
                         ):
-                            self.done[f] = False
-                            _delete(result)
+                            self.mask_only.add(f)
+                            if self.trials[f] == 0 and f not in self.kept_said:
+                                # (the last call's record, DC6, can't always tell how it was made)
+                                self.kept_said.add(f)
+                                print(
+                                    f"{result} is there without its mask {mask_fn}: it is kept as "
+                                    "it was made, and only the mask is made. If it was made with "
+                                    "other settings (without edge_erosion, for example), remove "
+                                    "it to have it made again.",
+                                    flush=True,
+                                )
+                        elif self.done[f]:
+                            # (its last job has ended: _why_no_mask)
+                            self.active[f] = False
                     elif not self.done[f]:
                         erode_mask = mask_fn
                         if not F.batch_file_exist([erode_mask])[0]:
-                            awaited.append(erode_mask)
+                            if fd not in no_mask:
+                                no_mask[fd] = self._why_no_mask(s, fd)
+                            if not no_mask[fd]:
+                                self.mask_lost.pop(fd, None)
+                            if no_mask[fd] and self._job_status(f) < 0:
+                                lost.setdefault(fd, []).append(f)
+                            else:
+                                awaited.append(erode_mask)
                             continue
+                        self.mask_lost.pop(fd, None)
                         from petakit5d.io import get_image_size
 
                         mask_sz = _msize(get_image_size(erode_mask))
@@ -928,10 +1399,11 @@ class _Loop:
                                 "for edge erosion..."
                             )
                             erode_mask = ""
-                if self.done[f]:
+                if self.done[f] and f not in self.mask_only:
                     continue
 
-                func_str = self._func_str(s, f, frame, decon_path, erode_mask, save_mask)
+                direct = self._is_direct(s, f, frame)
+                func_str = self._func_str(s, f, frame, decon_path, erode_mask, save_mask, direct)
                 if os.path.exists(tmp_marker) or self.cluster:
                     if self.cluster:
                         if in_place:
@@ -954,7 +1426,7 @@ class _Loop:
                             self._candidate(s, f, frame, func_str, task_id, rname, controller)
                         )
                         continue
-                    age = (time.time() - os.path.getmtime(tmp_marker)) / 60
+                    age = F.marker_age_minutes(tmp_marker, s["unit_wait_time"])
                     if age < s["unit_wait_time"]:
                         continue
                     _touch(tmp_marker)
@@ -971,7 +1443,18 @@ class _Loop:
                 if _exist(result):
                     self.done[f] = True
                     if os.path.isfile(tmp_marker):
-                        os.remove(tmp_marker)
+                        _delete(tmp_marker)
+                    if not self._lacks_mask(s, f):
+                        self.mask_only.discard(f)
+
+            for fd, files in lost.items():
+                mask_fn = s["mask_paths"][fd]
+                if not F.overdue(self.mask_lost, fd) or F.batch_file_exist([mask_fn])[0]:
+                    # (it may still show up, or was made since this round looked)
+                    awaited.append(mask_fn)
+                else:
+                    self._give_up_waiting(s, files, mask_fn, no_mask[fd])
+            self._give_up_gone(s, gone)
 
             if self.cluster and cands:
                 self._submit(s, cands, batch_files, auto_batch, batch_num, nice)
@@ -984,14 +1467,20 @@ class _Loop:
                 coming = [
                     i
                     for i in range(self.n)
-                    if not self.done[i]
-                    and not (self.trials[i] >= self.max_trial and not self.active[i])
+                    if (not self.done[i] or i in self.mask_only)
+                    and not (self.trials[i] >= self.tries(i) and not self.active[i])
                 ]
                 results = [
-                    f"{s['decon_paths'][s['fd_inds'][i]]}/{fileparts(s['fnames'][i])[1]}{out_ext}"
+                    s["mask_paths"][s["fd_inds"][i]]
+                    if i in self.mask_only
+                    else f"{s['decon_paths'][s['fd_inds'][i]]}/"
+                    f"{fileparts(s['fnames'][i])[1]}{out_ext}"
                     for i in coming
                 ]
                 groups = [results] + [[m] for m in sorted(set(awaited))]
+                if self.held:
+                    # (on as soon as one of the running volumes is done)
+                    groups += [[r] for i, r in zip(coming, results, strict=True) if self.active[i]]
                 F.wait_for_files(groups, wait)
             if n_done < sum(self.done):
                 n_done = sum(self.done)
@@ -1002,8 +1491,37 @@ class _Loop:
                 )
         if all(self.done):
             print(f"All output files ({self.n} / {self.n}) are finished!\n", flush=True)
+        elif self.cluster:
+            from petakit5d.jobs.single import report_not_made
 
-    def _func_str(self, s, f, frame, decon_path, erode_mask, save_mask) -> str:
+            left = [i for i in range(self.n) if not self.done[i]]
+            results = [
+                f"{s['decon_paths'][s['fd_inds'][i]]}/{fileparts(s['fnames'][i])[1]}{out_ext}"
+                for i in left
+            ]
+            report_not_made("The deconvolution ends", results, s["job_error_fname"])
+
+    def _is_direct(self, s, f, frame) -> bool:
+        """whether an in-place volume is one GPU task, which its own job then computes as a GPU job
+        (J6), instead of submitting a GPU job and waiting for it"""
+        if self.gpu is None:
+            return False
+        if f not in self.direct:
+            from petakit5d.decon.large import border_size, in_place_batches, in_place_task_size
+            from petakit5d.io import get_image_size
+
+            try:
+                border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
+            except Exception:  # (a PSF that can't be used: the volume's job fails and says why)
+                self.direct[f] = False
+                return False
+            size = get_image_size(frame)[:3]
+            # (edge_fill can only make fewer batches of them)
+            n = len(in_place_batches(size, s["batch_size"], s["block_size"], border)[0])
+            self.direct[f] = n <= in_place_task_size(n, True, True, s["method"])
+        return self.direct[f]
+
+    def _func_str(self, s, f, frame, decon_path, erode_mask, save_mask, direct=False) -> str:
         fd = s["fd_inds"][f]
         hits = _channel_hits(frame, s["channels"])
         psf_idx = [i for i, h in enumerate(hits) if h]
@@ -1036,6 +1554,9 @@ class _Loop:
         v["flip_zstack"] = s["flips"][f]
         v["erode_mask"] = erode_mask
         v["save_maskfile"] = save_mask
+        if direct:
+            # (the job computes the volume in its own process: it submits no jobs)
+            v.update(parse_cluster=False, gpu_config_file="")
         func_str = frame_task_string(v)
         if s["in_place"] and not s["master_compute"]:
             # (only then, as the controller's default is true)
@@ -1050,6 +1571,10 @@ class _Loop:
         if s["fft_padding"] is not None:
             # (the port's parameter, given, after MATLAB's string)
             func_str = func_str[:-1] + f",'fftPadding','{s['fft_padding']}')"
+        if s["gpu_spectra"] is not None:
+            func_str = func_str[:-1] + f",'gpuSpectra','{s['gpu_spectra']}')"
+        if s["edge_fill"] is not None:
+            func_str = func_str[:-1] + f",'edgeFill','{s['edge_fill']}')"
         return func_str
 
     def _candidate(self, s, f, frame, func_str, task_id, rname, controller) -> dict[str, Any]:
@@ -1066,9 +1591,23 @@ class _Loop:
             # so that every GPU of a node can work
             if not s["large_file"] and s["gpu_config_file"]:
                 cpus = min(cpus, GPU_JOB_CPUS)
-        if controller is not None:
-            cpus, mem = _in_place_resources(size, controller)
+        batch_mem = self._filled_batch_memory(s, frame, size)
+        direct = self.direct.get(f, False)
+        if direct:
+            cfg = s["gpu_config_file"]
+            cpus, mem = _direct_resources(size, controller, batch_mem, self.gpu)
+        elif controller is not None:
+            cpus, mem = _in_place_resources(size, controller, batch_mem)
+        elif batch_mem is not None:
+            # (the volume, its result and its mask beside the batch)
+            mem = max(mem, batch_mem + float(np.prod(size, dtype=np.float64)) * 13 / 2**30)
+        else:
+            mem = max(mem, self._filled_file_memory(s, frame, size))
         fd = s["fd_inds"][f]
+        out_path = s["decon_paths"][fd]
+        if f in self.mask_only:
+            # (the job's output is the mask)
+            out_path, rname = os.path.split(s["mask_paths"][fd])
         return {
             "f": f,
             "frame": frame,
@@ -1076,16 +1615,153 @@ class _Loop:
             "task_id": task_id,
             "size": size,
             "out_name": rname,
-            "decon_path": s["decon_paths"][fd],
+            "out_path": out_path,
             "fd": fd,
             "mem": mem,
             "cpus": cpus,
             "config_file": cfg,
+            "direct": direct,
         }
+
+    def _give_up(self, f: int, output: str = "", err: Exception | None = None) -> None:
+        """a file whose job Slurm refuses for good (err), or whose mask is not made"""
+        from petakit5d.jobs import single
+
+        if err is not None:
+            single.give_up(err, output)
+        self.refused[f] = True
+        self.trials[f] = max(self.trials[f], self.tries(f))
+        self.active[f] = False
+
+    def _job_status(self, f: int) -> int:
+        """the status of a file's last job: 0 queued, above 0 running, below 0 ended or none"""
+        from petakit5d.jobs import single
+
+        if not self.cluster or self.job_ids[f] <= 0:
+            return -1
+        return single.check_single_job_status(self.job_ids[f], self.job_task_ids[f])
+
+    def _why_no_mask(self, s: dict[str, Any], fd: int) -> str:
+        """why the first time point's file of a dataset, whose mask is not there, makes none any
+        more; '' while it still may"""
+        f = s["ftp_inds"][fd]
+        if self.refused[f]:
+            return "Slurm refuses its job"
+        if self.done[f] or f in self.raw_lost:
+            # (its job can still run: the file was removed after the job was submitted)
+            if self._job_status(f) >= 0:
+                return ""
+            if not _exist(s["paths"][fd] + s["fnames"][f]):
+                return "the file is not there any more"
+        if self.trials[f] >= self.max_trial and not self.active[f]:
+            n = self.trials[f]
+            tries = f"{n} {'try' if n == 1 else 'tries'}"
+            if self.done[f]:
+                return (
+                    f"its result is there, but it made no mask in {tries} (a file deconvolved in "
+                    "blocks makes none: set erode_by_ftp to False)"
+                )
+            return f"it made no result in {tries}"
+        return ""
+
+    def _give_up_waiting(self, s: dict[str, Any], files: list[int], mask: str, why: str) -> None:
+        """gives up the files of a dataset that wait for its first time point's mask"""
+        from petakit5d.core.paths import fileparts
+        from petakit5d.jobs.files import name_some
+
+        fd = s["fd_inds"][files[0]]
+        self.mask_given_up.add(fd)
+        names = [fileparts(s["fnames"][f])[1] for f in files]
+        what = "1 file" if len(files) == 1 else f"{len(files)} files"
+        print(
+            f"Warning: the deconvolution of {what} of {s['paths'][fd]} is given up: "
+            f"{name_some(names)}. With edge_erosion and erode_by_ftp they need the "
+            f"mask of the first time point, {mask}, and {s['fnames'][s['ftp_inds'][fd]]} makes "
+            f"none: {why}.",
+            file=sys.stderr,
+            flush=True,
+        )
+        for f in files:
+            self._give_up(f)
+
+    def _give_up_gone(self, s: dict[str, Any], gone: list[int]) -> None:
+        """gives up the files that are not there any more and have no result"""
+        from petakit5d.jobs.files import name_some
+
+        by_dataset: dict[int, list[str]] = {}
+        for f in gone:
+            self.raw_gone.add(f)
+            self.trials[f] = max(self.trials[f], self.tries(f))
+            self.active[f] = False
+            fd = s["fd_inds"][f]
+            # (the warning about the files that waited for its mask names a first file)
+            if not (f == s["ftp_inds"][fd] and fd in self.mask_given_up):
+                by_dataset.setdefault(fd, []).append(s["fnames"][f])
+        for fd, names in by_dataset.items():
+            what = "1 file" if len(names) == 1 else f"{len(names)} files"
+            print(
+                f"Warning: the deconvolution of {what} of {s['paths'][fd]} is given up, since "
+                f"{'it is' if len(names) == 1 else 'they are'} not there any more: "
+                f"{name_some(names)}.",
+                file=sys.stderr,
+                flush=True,
+            )
+
+    def _filled_batch_memory(self, s, frame, size) -> float | None:
+        """GB the largest batch of a large file needs with ``edge_fill`` (whose batches can be
+        larger than the usual ones, parity row DC5); None without it, or not on the cluster"""
+        from petakit5d.decon import edges
+        from petakit5d.decon.large import border_size, filled_batches
+        from petakit5d.io import get_image_dtype
+
+        fill = edges.resolve(s["edge_fill"])
+        if not (self.cluster and s["large_file"]) or fill == "none":
+            return None
+        border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
+        rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
+        block = s["block_size"] if s["in_place"] else None
+        boxes, _ = filled_batches(size, s["batch_size"], block, border, edge_fill=fill, **rule)
+        dtype, reach = get_image_dtype(frame), edges.border_reach(fill, border)
+        return edges.batch_memory(boxes, dtype=dtype, reach=reach, gpu=s["gpu_job"], **rule)
+
+    def _filled_file_memory(self, s, frame, size) -> float:
+        """GB a file in one piece needs with ``edge_fill``, whose pads the usual request doesn't
+        count (parity row DC5; also of a GPU job, which runs a file too large for the GPU on the
+        CPU); 0 without it, or not on the cluster"""
+        from petakit5d.decon import edges
+        from petakit5d.decon.large import border_size
+        from petakit5d.io import get_image_dtype
+
+        fill = edges.resolve(s["edge_fill"])
+        if not self.cluster or s["large_file"] or fill == "none" or len(size) != 3:
+            return 0.0
+        try:
+            border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
+        except Exception:  # noqa: BLE001 (a PSF that can't be used: the file's job says why)
+            return 0.0
+        rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
+        dtype, reach = get_image_dtype(frame), edges.border_reach(fill, border)
+        return edges.one_piece_memory(size, dtype=dtype, reach=reach, **rule)
+
+    def _psf_shape(self, s, frame) -> tuple[int, ...]:
+        """the size of the PSF a large file's border comes from"""
+        from petakit5d.decon.large import border_psf
+
+        psf = s["psfs"][_channel_hits(frame, s["channels"]).index(True)]
+        if psf not in self.psf_shapes:
+            v = s["static"]
+            self.psf_shapes[psf] = border_psf(
+                psf, None, psf_gen=bool(v["psf_gen"]), dz_psf=v["dz_psf"], dz=v["dz"]
+            ).shape
+        return self.psf_shapes[psf]
 
     # -- cluster jobs ------------------------------------------------------------------------
     def _job_params(self, s: dict[str, Any], c: dict[str, Any]) -> dict[str, Any]:
+        # (a direct job's GPU config file without PythonLaunchStr: the CPU config file's, which
+        # started the controllers and so their GPU jobs)
+        launch = {"python_launch_str": self.gpu["cpu_launch"]} if c["direct"] else {}
         return {
+            **launch,
             "job_log_dir": s["job_log_dir"],
             "job_log_fname": s["job_log_fname"],
             "job_error_fname": s["job_error_fname"],
@@ -1122,20 +1798,35 @@ class _Loop:
         )
 
         if not batch_files:
+            # (direct GPU jobs: at most the GPU config file's maxJobNum at once, those that have a
+            # job first)
+            most = self.gpu["max_job_num"] if self.gpu else math.inf
+            if most < math.inf:
+                cands = sorted(cands, key=lambda c: self.job_ids[c["f"]] <= 0)
+            n_direct = 0
+            self.held = False
             for c in cands:
                 f = c["f"]
+                if c["direct"] and self.job_ids[f] <= 0 and n_direct >= max(1, most):
+                    self.held = True
+                    continue
                 known = states.get((self.job_ids[f], self.job_task_ids[f]))
                 submit_status = 0
-                if self.trials[f] < self.max_trial:
-                    job_id, job_status, submit_status = single.submit_single_job(
-                        frame_task(c["func_str"]),
-                        self.job_ids[f],
-                        c["task_id"],
-                        nice=nice,
-                        known_status=known,
-                        output=f"{c['decon_path']}/{c['out_name']}",
-                        **self._job_params(s, c),
-                    )
+                if self.trials[f] < self.tries(f):
+                    output = f"{c['out_path']}/{c['out_name']}"
+                    try:
+                        job_id, job_status, submit_status = single.submit_single_job(
+                            frame_task(c["func_str"]),
+                            self.job_ids[f],
+                            c["task_id"],
+                            nice=0 if c["direct"] else nice,
+                            known_status=known,
+                            output=output,
+                            **self._job_params(s, c),
+                        )
+                    except single.JobRefusedError as err:
+                        self._give_up(f, output, err)
+                        continue
                 else:
                     # the last try: only whether its job (or a task runner of another job that
                     # took its task) is still there
@@ -1143,10 +1834,18 @@ class _Loop:
                     job_status = single.check_single_job_status(
                         job_id, c["task_id"], known_status=known
                     )
+                    # (it may have ended since the listing at the start of the round)
+                    if (
+                        job_status < 0
+                        and self.active[f]
+                        and c["out_name"] in _listing(c["out_path"])
+                    ):
+                        self.done[f] = True
                 self.job_ids[f] = job_id
                 self.job_task_ids[f] = c["task_id"]
                 self.trials[f] += submit_status
                 self.active[f] = submit_status > 0 or job_status >= 0
+                n_direct += c["direct"] and self.active[f]
             return
 
         # files of several per job: those whose job is pending or running wait for it
@@ -1166,10 +1865,10 @@ class _Loop:
                 subs.append(c)
         # a job may have finished since the listing at the start of the round
         if any(self.trials[c["f"]] > 0 for c in subs):
-            listings = [_listing(p) for p in s["decon_paths"]]
+            listings = {p: _listing(p) for p in {c["out_path"] for c in subs}}
             keep = []
             for c in subs:
-                if self.trials[c["f"]] > 0 and c["out_name"] in listings[c["fd"]]:
+                if self.trials[c["f"]] > 0 and c["out_name"] in listings[c["out_path"]]:
                     self.done[c["f"]] = True
                 else:
                     keep.append(c)
@@ -1205,13 +1904,19 @@ class _Loop:
                     func_str = f"{FRAME_NAME}({{{frames}}}{param_strs[bpos[0]]}"
                 first = bfs[0]
                 # (a file submitted again runs as before, without task runners)
-                job_id, _, submit_status = single.submit_single_job(
-                    frame_task(func_str),
-                    -1,
-                    first["task_id"],
-                    task_runner=not retry[bpos[0]],
-                    **{**self._job_params(s, first), "mem_allocate": max(c["mem"] for c in bfs)},
-                )
+                params = {**self._job_params(s, first), "mem_allocate": max(c["mem"] for c in bfs)}
+                try:
+                    job_id, _, submit_status = single.submit_single_job(
+                        frame_task(func_str),
+                        -1,
+                        first["task_id"],
+                        task_runner=not retry[bpos[0]],
+                        **params,
+                    )
+                except single.JobRefusedError as err:
+                    for c in bfs:
+                        self._give_up(c["f"], f"{c['out_path']}/{c['out_name']}", err)
+                    continue
                 for c in bfs:
                     self.job_ids[c["f"]] = job_id
                     self.job_task_ids[c["f"]] = first["task_id"]

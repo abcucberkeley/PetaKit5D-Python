@@ -8,9 +8,11 @@ design is a relative name that MATLAB finds on its path.
 
 from __future__ import annotations
 
+import math
 import os
 import random
 import sys
+import time
 from pathlib import Path
 
 import numpy as np
@@ -487,3 +489,80 @@ def test_patterns_with_more_than_one_star(tmp_path, pauses):
     spy = pauses({1: lambda: (tmp_path / "ab_x_cd.zarr").mkdir()})
     assert wait_for_files([[str(tmp_path / "a*_x_*.zarr")]], 5) is True
     assert spy.waits == [1]
+
+
+# ---------------------------------------------------------------------------------------------
+# the age of markers
+# ---------------------------------------------------------------------------------------------
+
+
+def _opened(monkeypatch) -> list[str]:
+    opened = []
+    real = os.open
+
+    def spy(path, *a, **kw):
+        opened.append(os.fspath(path))
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(os, "open", spy)
+    return opened
+
+
+def test_a_marker_s_time_is_the_opened_file_s(tmp_path, stat_shows):
+    m = tmp_path / "a.tmp"
+    m.touch()
+    os.utime(m, ns=(3000 * 10**9 + 7, 3000 * 10**9 + 7))
+    stat_shows(m, 1000)
+    assert files.marker_time(m) == 3000 * 10**9 + 7
+    assert files.marker_age_minutes(m) == pytest.approx((time.time() - 3000) / 60, abs=1)
+
+
+def test_a_marker_young_by_stat_is_not_opened(tmp_path, monkeypatch, stat_shows):
+    # (a wait for another process looks at its marker again and again)
+    m = tmp_path / "a.tmp"
+    m.touch()
+    opened = _opened(monkeypatch)
+    stat_shows(m, time.time() - 120)
+    assert files.marker_age_minutes(m, 3) == pytest.approx(2, abs=0.5) and opened == []
+    assert files.marker_age_minutes(m, 1) == pytest.approx(0, abs=0.5) and opened == [str(m)]
+
+
+def test_a_marker_that_is_gone_has_no_time(tmp_path):
+    for f in (files.marker_time, files.marker_age_minutes):
+        with pytest.raises(FileNotFoundError):
+            f(tmp_path / "a.tmp")
+
+
+def test_a_marker_that_cannot_be_opened_has_stat_s_time(tmp_path, monkeypatch):
+    # (another user's, without the right to read it)
+    m = tmp_path / "a.tmp"
+    m.touch()
+    os.utime(m, (3000, 3000))
+
+    def refused(*a, **kw):
+        raise PermissionError("no")
+
+    monkeypatch.setattr(files, "_OPEN_FOR_TIME", True)
+    monkeypatch.setattr(os, "open", refused)
+    assert files.marker_time(m) == 3000 * 10**9
+
+
+def test_on_windows_a_marker_is_not_opened(tmp_path, monkeypatch):
+    m = tmp_path / "a.tmp"
+    m.touch()
+    os.utime(m, (3000, 3000))
+    monkeypatch.setattr(files, "_OPEN_FOR_TIME", False)
+    opened = _opened(monkeypatch)
+    assert files.marker_time(m) == 3000 * 10**9 and opened == []
+
+
+def test_a_file_that_is_gone_when_it_is_opened_is_not_finished(tmp_path):
+    paths = make_files(tmp_path, range(2))
+    stats = [(100.0, 0.0), (100.0, 0.0)]
+    os.remove(paths[1])
+    looks = files.Looks()
+    choose = lambda: [i for i in (0, 1) if stats[i][0] >= 100]  # noqa: E731
+    assert files.take_finished(paths, stats, choose, looks) == [0] and math.isnan(stats[1][0])
+    assert looks.taken == {paths[0]}
+    assert files.finished_files(paths, 0, files.Looks()) == ([paths[0]], False)
+    assert files.finished_files(paths, 5, files.Looks()) == ([], True)

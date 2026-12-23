@@ -60,7 +60,9 @@ import numpy as np
 
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
+from petakit5d.decon.edges import EDGE_FILL_PARAM, EDGE_REACH_PARAM, EDGE_ZEROS_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
+from petakit5d.decon.spectra import BLOCK_GPU_SPECTRA_PARAM
 from petakit5d.gpu.io import releases_after
 from petakit5d.params import Param, register
 
@@ -104,23 +106,46 @@ def _overlap_threads(use_gpu: bool) -> tuple[int, int] | None:
     return n - n // 2, n // 2
 
 
-def _no_fit(bi: int, ob, err: BaseException, beside: bool) -> BaseException:
+def _free_gpu() -> None:
+    """give back the GPU memory a decon keeps for the next one: the OTFs, the FFT plans (batches of
+    other sizes may have left theirs) and the pool's cached blocks"""
+    from petakit5d.decon.rl_gpu import clear_otf_cache
+    from petakit5d.gpu import fft
+    from petakit5d.gpu import io as gpu_io
+
+    clear_otf_cache()
+    fft.clear_plan_cache()
+    gpu_io._free_pool()
+
+
+def _no_fit(
+    bi: int, ob, err: BaseException, beside: bool, try_half: bool, fill: bool
+) -> BaseException:
     """the error of a GPU task's batch that ran out of GPU memory again after the retry: the task
     fails, as MATLAB's RLdecon_for_zarr_block (a GPU task's batch is never deconvolved on the
     CPU); a ``GPUOutOfMemoryError`` with the original's identifier, so that it is still a GPU
-    capacity error"""
+    capacity error. ``try_half``: the decon could run on half spectra and doesn't"""
     from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
 
     size = " x ".join(str(int(ob[q + 3]) - int(ob[q])) for q in range(3))
-    freed = "the GPU memory pool's cached blocks" + (
+    freed = "the memory kept from earlier batches" + (
         " and the GPU reads' and writes' buffers" if beside else ""
     )
     ident = getattr(err, "identifier", None) or "parallel:gpu:array:OOM"
     return GPUOutOfMemoryError(
         ident,
         f"Batch {bi + 1} ({size} voxels, z, y, x) does not fit on the GPU even with {freed} "
-        f"freed: use a smaller batch_size or a GPU with more memory, or fft_padding='none' "
-        f"(MATLAB's FFT domain; the padded one can need more memory, parity row DC2) ({err})",
+        "freed: use "
+        + ("gpu_spectra='half' (about two thirds of the memory, DC4), " if try_half else "")
+        + "a smaller batch_size or a GPU with more memory, or "
+        + (
+            # (fft_padding='none' leaves x padded then)
+            "edge_fill='none' (it pads the batch, and can take x as one batch, DC5)"
+            if fill
+            else "fft_padding='none' (MATLAB's FFT domain; the padded one can need more memory, "
+            "parity row DC2)"
+        )
+        + f" ({err})",
     )
 
 
@@ -166,7 +191,7 @@ class _GPUIO:
             gpu_io._say_write(why)
 
     def use_device(self) -> None:
-        """make the task's GPU current in this thread (the reader's and the writer's)"""
+        """make the task's GPU current in this thread (the reader's and the writer's jobs)"""
         if self.dev is not None:
             from petakit5d.gpu import io as gpu_io
 
@@ -383,6 +408,10 @@ class _GPUIO:
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    BLOCK_GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
     task="R07",
 )
 @releases_after  # (the libraries' GPU buffers given back once, at the end of an outermost task)
@@ -424,6 +453,10 @@ def decon_zarr_block(
     wrapper_method: str | None = None,
     file_shapes: Sequence[Sequence[int]] | None = None,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
+    edge_reach: int | Sequence[int] | None = None,
+    edge_zeros: str | None = None,
 ) -> list[bool] | None:
     """``RLdecon_for_zarr_block``: deconvolve the batches of a large zarr file into the result
     zarr and write the task's flag (see the module). Returns the batches' done flags (None if
@@ -442,16 +475,22 @@ def decon_zarr_block(
         masks_empty,
     )
     from petakit5d.gpu.io import is_result, is_tile
-    from petakit5d.io import ReadBuffer, get_image_dtype, read_zarr, write_zarr
+    from petakit5d.io import ReadBuffer, get_image_dtype, get_image_size, read_zarr, write_zarr
     from petakit5d.jobs import writers
     from petakit5d.jobs.files import exist
     from petakit5d.tools.mip import block_mips, save_block_mips
 
     del flip_zstack, fix_iter, uuid, debug
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon import edges
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
+    # (None: MATLAB's, for every method. The controller names what it runs; a record without the
+    # option is one of a file whose other batches ran, or run, on full spectra)
+    gpu_spectra = check_gpu_spectra(gpu_spectra, rl_method) or "full"
+    edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     t0 = time.perf_counter()
     zarr_fullpath = os.fspath(zarr_fullpath)
     decon_fullpath = os.fspath(decon_fullpath)
@@ -484,6 +523,18 @@ def decon_zarr_block(
     ndtype = numpy_dtype(dtype)
     in_boxes = _boxes(batch_bboxes)
     out_boxes = _boxes(region_bboxes)
+    # (half spectra take no double data and no background per voxel: ``half_on_gpu``)
+    can_half = (
+        str(rl_method) in ("omw", "simplified")
+        and get_image_dtype(zarr_fullpath, True) in ("uint16", "single")
+        and np.size(background) <= 1
+    )
+    half = gpu_spectra == "half" and can_half
+    try_half = can_half and not half  # (what an error of the GPU's memory advises)
+    fill = edges.resolve(edge_fill) != "none"
+    if use_gpu and half:
+        # (the job log's record)
+        print("The GPU decon's FFTs run on half spectra (gpu_spectra 'half').", flush=True)
     mbs = None if mip_batch_size is None or len(mip_batch_size) == 0 else _ints(mip_batch_size)
     masks = _use_masks(mask_fullpaths)
     kw = {
@@ -507,7 +558,13 @@ def decon_zarr_block(
         "psf_gen": bool(psf_gen),
         "task_psf": False if matlab_quirks else str(wrapper_method or rl_method),
         "fft_padding": fft_padding,
+        "gpu_spectra": gpu_spectra,
+        "edge_fill": edge_fill,
+        "edge_reach": edge_reach,
+        "edge_zeros": edge_zeros,
     }
+    # (with 'lines' a batch is padded where it holds an end of the volume)
+    size = get_image_size(zarr_fullpath) if edges.resolve(edge_fill) == "lines" else None
     if not matlab_quirks:
         # (the shapes of the file's batches, the controller's or these; DC1)
         kw["file_shapes"] = (
@@ -536,7 +593,10 @@ def decon_zarr_block(
             return tile
         return read_zarr(zarr_fullpath, input_bbox=ib, out=bufs[i % len(bufs)], num_threads=nt)
 
+    # (the reader's and the writer's jobs make the task's GPU current themselves: an error in a
+    # pool's initializer would fail the task without its cause)
     def read_ahead(i: int, nt: int) -> tuple[bool, np.ndarray | None]:
+        gpu.use_device()
         if is_empty(i, nt):
             return True, None
         return False, read(i, nt, True)
@@ -547,6 +607,7 @@ def decon_zarr_block(
             # a result in GPU memory: written from there (its MIPs taken there), else from a
             # host copy by the CPU writer
             try:
+                gpu.use_device()
                 if gpu.write(out, decon_fullpath, ob, nt):
                     if mbs is not None:
                         mips[i] = gpu.mips(out, ob, mbs)
@@ -573,13 +634,8 @@ def decon_zarr_block(
     if io_threads is not None:
         from concurrent.futures import ThreadPoolExecutor
 
-        # (the reader and the writer work on the task's GPU, when they use one)
-        reader = ThreadPoolExecutor(
-            1, thread_name_prefix="pk5d-decon-read", initializer=gpu.use_device
-        )
-        writer = ThreadPoolExecutor(
-            1, thread_name_prefix="pk5d-decon-write", initializer=gpu.use_device
-        )
+        reader = ThreadPoolExecutor(1, thread_name_prefix="pk5d-decon-read")
+        writer = ThreadPoolExecutor(1, thread_name_prefix="pk5d-decon-write")
     rt, wt = io_threads if io_threads is not None else (None, None)
     ahead = None  # (batch, future) of the read ahead
     behind = None  # future of the write behind
@@ -606,6 +662,8 @@ def decon_zarr_block(
                 if reader is not None and i + 1 < n_b:
                     ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
                 ib = [int(v) for v in in_boxes[i]]
+                if size is not None:
+                    kw["edge_ends"] = edges.batch_ends(ib, size)
                 # (whether this batch's decon runs beside the GPU I/O)
                 io_on = gpu.reads or (gpu.writes and gpu._writes_on())
                 args = (decon_fullpath, psf_fullpath, xy_pixel_size, dz, dz_psf, _local_box(ob, ib))
@@ -620,26 +678,28 @@ def decon_zarr_block(
                     fell = e
                 if fell is not None and not io_on:
                     # no GPU I/O beside it (off for the task, or the switch off), the switch off's
-                    # path: the batch, on the host already, runs again on the GPU once the
-                    # pool's cached blocks are given back; if it still doesn't fit, the task
-                    # fails (as MATLAB's): a GPU task's batch never runs on the CPU
+                    # path: the batch, on the host already, runs again on the GPU once the kept
+                    # OTFs and FFT plans and the pool's cached blocks are given back; if it still
+                    # doesn't fit, the task fails (as MATLAB's): a GPU task's batch never runs
+                    # on the CPU
                     if is_tile(in_batch):
                         in_batch.drop()
                         in_batch = read(i, nt)
-                    from petakit5d.gpu import io as gpu_io
-
-                    gpu_io._free_pool()
+                    _free_gpu()
                     try:
                         out = _rl_batch(in_batch, *args, kw)
                     except Exception as e2:
                         if not is_gpu_capacity_error(e2):
                             raise
-                        raise _no_fit(bi, ob, e2, beside=False) from e2
+                        raise _no_fit(
+                            bi, ob, e2, beside=False, try_half=try_half, fill=fill
+                        ) from e2
                 elif fell is not None:
                     # the batch doesn't fit beside the GPU I/O's memory: the write behind ends,
-                    # the read ahead is dropped, the libraries' buffers and the pool's blocks
-                    # are given back, and the batch runs again on the GPU with the GPU I/O off
-                    # for the rest of the task; if it still doesn't fit, the task fails
+                    # the read ahead is dropped, the libraries' buffers, the kept OTFs and FFT
+                    # plans and the pool's blocks are given back, and the batch runs again on the
+                    # GPU with the GPU I/O off for the rest of the task; if it still doesn't
+                    # fit, the task fails
                     print(
                         f"Batch {bi + 1} does not fit on the GPU beside the GPU reads and writes "
                         f"({fell}); run it again without them...",
@@ -661,14 +721,14 @@ def decon_zarr_block(
                     from petakit5d.gpu import io as gpu_io
 
                     gpu_io.release()
-                    gpu_io._free_pool()
+                    _free_gpu()
                     in_batch = read(i, nt)
                     try:
                         out = _rl_batch(in_batch, *args, kw)
                     except Exception as e2:
                         if not is_gpu_capacity_error(e2):
                             raise
-                        raise _no_fit(bi, ob, e2, beside=True) from e2
+                        raise _no_fit(bi, ob, e2, beside=True, try_half=try_half, fill=fill) from e2
                     if ahead is None and reader is not None and i + 1 < n_b:
                         ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
                 if not is_result(out):

@@ -193,3 +193,34 @@ def test_bwdist_does_not_depend_on_the_thread_count():
     ref = D.bwdist(a, threads=1)
     for t in (2, 5):
         assert np.array_equal(D.bwdist(a, threads=t), ref)
+
+
+def test_bwdist_against_every_pair():
+    """random images with long and short stretches between true pixels (the transform's passes
+    work stretch by stretch)"""
+    rng = CounterRNG(5, "bwdist/pairs")
+    shapes = [(1, 37), (41, 1), (23, 31), (2, 40), (40, 3), (5, 13, 11), (17, 1, 9), (9, 12, 1)]
+    for k in range(120):
+        shape = shapes[k % len(shapes)]
+        bw = rng.uniform(shape) < [0.01, 0.05, 0.3, 0.8, 0.97][k // len(shapes) % 5]
+        if k % 3 == 0:
+            bw[: shape[0] // 2] |= rng.uniform(1)[0] < 0.5  # a block of true pixels
+        if not bw.any():
+            bw[tuple(int(v) for v in np.floor(rng.uniform(len(shape)) * shape))] = True
+        want = brute(bw)
+        for nt in (1, 3):
+            assert D.bwdist(bw, threads=nt).tobytes() == want.tobytes(), (k, nt)
+
+
+@pytest.mark.parametrize("n", [65536, 65537, 70000])
+def test_bwdist_of_long_columns(n):
+    """columns up to and above the length from which the divisions are of integers"""
+    rng = CounterRNG(6, f"bwdist/long/{n}")
+    bw = rng.uniform((n, 3)) < 2e-4
+    bw[n // 2 :] = False
+    bw[-1, 0] = True
+    y, x = np.arange(n)[:, None], np.arange(3)[None, :]
+    want = np.full((n, 3), np.iinfo(np.int64).max)
+    for py, px in np.argwhere(bw):
+        want = np.minimum(want, (y - py) ** 2 + (x - px) ** 2)
+    assert D.bwdist(bw, threads=2).tobytes() == np.sqrt(want.astype(np.float32)).tobytes()

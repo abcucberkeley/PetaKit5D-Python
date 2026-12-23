@@ -279,7 +279,7 @@ def _array_node(a: np.ndarray, where: str) -> _Node:
 def _sparse_node(m: Any, where: str) -> _Node:
     import scipy.sparse
 
-    m = scipy.sparse.csc_matrix(m)
+    m = scipy.sparse.csc_array(m)
     if m.dtype == np.bool_:
         cls = "logical"
     elif m.dtype in (np.float64, np.complex128):
@@ -328,6 +328,9 @@ def _to_node(v: Any, where: str) -> _Node:
         return _Node(
             "cell", (1, len(v)), [_to_node(x, f"{where}{{{i + 1}}}") for i, x in enumerate(v)]
         )
+    # (before Mapping: a DOK matrix is a dict)
+    if type(v).__module__.startswith("scipy.sparse") and hasattr(v, "tocsc"):
+        return _sparse_node(v, where)
     if isinstance(v, Mapping):
         fields = tuple(_check_name(k, f"{where}: field") for k in v)
         return _Node(
@@ -341,8 +344,6 @@ def _to_node(v: Any, where: str) -> _Node:
         return _Node("struct", _mshape(v.shape), els, fields)
     if isinstance(v, (np.ndarray, np.generic)):
         return _array_node(np.asarray(v), where)
-    if type(v).__module__.startswith("scipy.sparse") and hasattr(v, "tocsc"):
-        return _sparse_node(v, where)
     raise TypeError(f"{where}: {type(v).__name__} has no MATLAB equivalent")
 
 

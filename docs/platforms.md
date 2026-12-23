@@ -511,6 +511,13 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
   `covariance()` changed it on Linux with the same GCC. The signs carry no information, and
   MATLAB's values for such fits were never measured (parity row D5 compares the nonlinear fits
   at 1e-6). `detection.fit_mex.fits` pins the NaNs' places, not their signs.
+- **A call that stalls in the kernel (Linux).** On a machine whose free memory has no 2 MB blocks
+  left, making NumPy's large arrays can take seconds to minutes: NumPy asks for huge pages, and the
+  kernel compacts memory first. The port's jobs, workers and commands avoid it ([jobs.md](jobs.md),
+  "Huge pages"), but importing `petakit5d` in your own Python changes nothing: there, run
+  `export NUMPY_MADVISE_HUGEPAGE=0` before you start Python. The signs: nearly all of the process's
+  CPU time is system time, the last two columns of `grep Normal /proc/buddyinfo` (free blocks of 2
+  and 4 MB per memory node) are near 0, and `compact_stall` in `/proc/vmstat` rises.
 - **Forked children** (`fork()`: Linux's default start method of `multiprocessing` before Python
   3.14, PyTorch's DataLoader workers) **work on Linux**
   ([decisions/0012](decisions/0012-fork.md)): before every fork the package releases the forking

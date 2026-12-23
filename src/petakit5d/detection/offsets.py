@@ -53,13 +53,13 @@ from __future__ import annotations
 
 import os
 import shutil
-import time
 from collections.abc import Sequence
 from typing import Any
 
 import numpy as np
 
 from petakit5d.core.paths import join_path
+from petakit5d.jobs.files import marker_age_minutes
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -170,10 +170,8 @@ def _warn_every_time(w: Warning, stacklevel: int = 2) -> None:
 
 
 def _warn_locked(source: str, lock: str, minutes: float, marker: str) -> None:
-    import time
-
     try:
-        age = (time.time() - os.path.getmtime(lock)) / 60
+        age = marker_age_minutes(lock)
     except OSError:
         age = 0.0
     _warn_every_time(
@@ -296,13 +294,12 @@ def _read_frame(path: str, flip: bool) -> np.ndarray:
 def _lock_clean(path: str, minutes: float) -> None:
     """MATLAB's ``chunk_lock_clean(path, duration)``: remove the ``*.tmp`` files under
     ``path`` older than ``minutes``."""
-    now = time.time()
     for root, _, files in os.walk(path):
         for f in files:
             if f.endswith(".tmp"):
                 p = join_path(root, f)
                 try:
-                    if (now - os.path.getmtime(p)) / 60 > minutes:
+                    if marker_age_minutes(p, minutes) > minutes:
                         os.remove(p)
                 except OSError:
                     pass

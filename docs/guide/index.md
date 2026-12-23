@@ -13,7 +13,8 @@ covers:
   the demo datasets;
 - [cluster.md](cluster.md): running on a Slurm cluster with a cluster configuration file;
 - [gpu_io.md](gpu_io.md): the GPU deconvolution's reads into GPU memory and writes from it, how
-  the default decides the writes, and `PETAKIT5D_GPU_IO`, which sets or turns them off;
+  the default decides the writes, and `PETAKIT5D_GPU_IO`, which sets or turns them off; the
+  large-file deskew and rotation on a GPU (`gpu_job`);
 - coming from MATLAB, the GUI or PyPetaKit5D: [../migration.md](../migration.md).
 
 ## Three ways to call a function
@@ -49,6 +50,10 @@ crop_dataset(
 )
 ```
 
+On Linux, run `export NUMPY_MADVISE_HUGEPAGE=0` before you start a Python that computes in its own
+process, as here (`parse_cluster=False`): without it, making large arrays can stall for seconds to
+minutes on a busy machine ([platforms.md](../platforms.md), "Known problems").
+
 **2. MATLAB's names and values** (`petakit5d.matlab`), as a MATLAB script or PyPetaKit5D calls
 them: name-value pairs with MATLAB's parameter names in any case and unique prefixes, or keyword
 arguments, and inputParser's errors:
@@ -79,7 +84,7 @@ defaults and MATLAB names.
 | boxes | `(z0, y0, x0, z1, y1, x1)`, 0-based, end-exclusive | `[ymin xmin zmin ymax xmax zmax]`, 1-based, inclusive |
 | sizes and per-axis vectors (block, batch, border sizes, resample factors) | `(z, y, x)` | `[y x z]` (or what MATLAB takes for that parameter) |
 | parameter names | `xy_pixel_size`, `dsr_dir_name`, `save_16bit` | `xyPixelSize`, `DSRDirName`, `save16bit` |
-| defaults | MATLAB's, but the deconvolution's method and iterations (DC3) and FFT domain (DC2) | the same as the Python API |
+| defaults | MATLAB's, but the deconvolution's method and iterations (DC3), FFT domain (DC2) and, for OMW, GPU spectra (DC4) | the same as the Python API |
 
 The registry converts between the two forms at the layer's edge, so a parameter file written by
 the port holds MATLAB's values, as MATLAB writes them. Details: [conventions.md](../conventions.md).
@@ -108,16 +113,15 @@ their mirror image, runs the
 iterations on that size and crops the result back. It is the default for OMW (the lab's method);
 RL ('simplified', MATLAB's wrappers' default method) keeps MATLAB's result unless you pass
 `fft_padding='mirror'`. The padded decon is faster on an A100 and on the CPU (by about 10% on
-average in a benchmark sweep), about even on a Titan V. Its GPU memory can be more or less than the unpadded call's
-(0.80-1.28 times on MATLAB's GPU loop, a few percent more on the half-spectrum path, plus the read
-tile for a batch read into GPU memory): a block batch sized close to the GPU's memory can fail,
+average in a benchmark sweep), about even on a Titan V. Its GPU memory is a few percent more than the unpadded
+call's on half spectra (OMW's default, below), and 0.80-1.28 times it on MATLAB's full ones: a block batch sized close to the GPU's memory can fail,
 with an error that names `fft_padding='none'` and a smaller `batch_size` as the remedies. The result differs
 from MATLAB's near the data's ends: with OMW and 2 iterations by less than a change of the batch
 size does; with RL and many iterations by more, also at the seams between a large file's batches;
 with many iterations on data that have signal up to their ends throughout (the widefield demo's
 20-iteration OMW: about half the voxels, relative L2 0.18) (parity row DC2,
-[parity/decon.md](../parity/decon.md)). `'none'` gives MATLAB's result: pass it
-where results must match MATLAB's, for example to compare with results MATLAB made.
+[parity/decon.md](../parity/decon.md)). `'none'` gives MATLAB's FFT domain: pass it
+(for OMW on a GPU with `gpu_spectra='full'`, below) where results must match MATLAB's, for example to compare with results MATLAB made.
 
 **The deconvolution's default method is OMW with 2 iterations.** The decon functions default to
 `rl_method='omw'` (MATLAB's wrappers: `'simplified'`), and `decon_iter` defaults by the method: 2
@@ -125,8 +129,51 @@ for OMW, 15 for 'simplified' and 'original'; a value you give always wins, and t
 parameters keep MATLAB's defaults. With the padding above, a call that names neither runs OMW with
 2 iterations on the padded FFT domain. For MATLAB's result pass `rl_method='simplified'`,
 `decon_iter=15` and `fft_padding='none'`; to `rl_decon_file` (MATLAB's RLdecon, whose default
-method is 'omw') `decon_iter=15` and `fft_padding='none'` (parity row DC3,
+method is 'omw') `decon_iter=15`, `fft_padding='none'` and
+`gpu_spectra='full'` (parity row DC3,
 [parity/decon.md](../parity/decon.md)).
+
+**On a GPU, OMW runs on half spectra by default**, and empty voxels beside the data can be
+filled (Python-only options of `decon_dataset`, `decon_file`, the large-file functions and
+`rl_decon_file`):
+
+- `edge_fill='lines'` or `'mean'` (`'edgeFill'`; also `decon_lucy`, `decon_lucy_omw`; methods 'omw'
+  and 'simplified'): for volumes with empty voxels (0) beside their data, like stitched ones. The decon
+  takes them for darkness, and the first tens of voxels inside the data come out too bright (up to
+  about three times in a volume looked at), then too dark.
+  `'lines'` fills them at all edges and in gaps between tiles, up to the PSF's reach, from the data at
+  both ends of the lines through them (along the PSF's slant, then y, then x), and pads the volume's
+  ends, which have the same error. It does so for data without empty voxels too, which costs larger
+  FFTs. The first 3 voxels at an edge stay uncertain. The x batches, the memory and the warning about
+  real zeros are those of `'mean'`, described next. In a call that subtracts no background
+  (`background=0`) `'lines'` takes all zeros for real ones and only pads, with a warning: give the
+  data's own offset if they have one (100 for camera data, 1 after a flat-field correction with
+  `const_offset` 1). With a background above 0 a solid band of real zeros is taken for empty, along
+  every axis: leave it off for an object with exact zeros around it. The pads take the data at the
+  volume's ends to go on: for an object that ends there leave it off too, or 20 empty voxels around it.
+  `'mean'` repairs the x edges only: the empty voxels beside a row's data are filled
+  with the row's mean near its edge before the iterations, x is padded, and the filled voxels
+  are 0 in the result. The large-file functions take x as one batch where that has at most 1.5 times
+  the voxels of a usual batch; it then needs up to 1.5 times the memory of the decon without the
+  option. For a volume of 767 x 7147 x 1441 voxels with batches of 1024, about 33 GiB of GPU memory
+  are estimated with the fill on half spectra (OMW's default), 48 with the fill on full ones and 35 on
+  full ones without it (estimates, not measurements): on GPUs of 40 and 48 GB use it on half spectra. The batches, and what is filled, follow from the data and the call: neither the
+  memory nor the GPU, nor whether the CPU or a GPU deconvolves, changes them. Leave it off where
+  zeros are data at the edge of the field of view (a background subtracted and clipped earlier):
+  scattered zeros are recognized, and the data are then padded only, with a warning, but a solid
+  band of real zeros is not. Files without empty voxels at their x edges, like single tiles, are
+  deconvolved as without it
+  (parity row DC5).
+- `gpu_spectra='half'` (OMW's default, off for 'simplified'; `'gpuSpectra'`): the GPU decon's FFTs on half spectra, with half the FFT
+  work and about two thirds of the GPU memory; the results' last bits differ from those with
+  `'full'`, which gives MATLAB's bits (2 to 34 uint16 voxels in a million by 1 count with 2 iterations, more in
+  very bright data and with many iterations; parity row DC4). `decon_lucy` and `decon_lucy_omw` don't take it:
+  called directly they run on MATLAB's full spectra on a GPU, OMW too, unless `use_mex=True`.
+
+A dataset's `parameters.json` names what they do where it isn't MATLAB's way (`fftPadding`,
+`edgeFill`, and `gpuSpectra` of a GPU call), after MATLAB's parameters, and the job logs say what ran. A
+dataset resumed with another setting keeps the files it finished and makes the others with the new
+one, with a warning, so name the setting a run started with.
 
 Process pools (`multiprocessing`, `concurrent.futures.ProcessPoolExecutor`) can use the `fork`
 start method (Linux's default before Python 3.14) on Linux: the workers' kernels, reads and writes
@@ -137,6 +184,15 @@ runtime was loaded can't use a team that came with the fork on its first thread,
 children forked from that thread, and it says so once (`petakit5d:core:forkedBeforeImport`).
 Each worker's calls default to all the CPUs of the process, so pass `num_threads` (workers times
 threads at most the CPUs). A fork waits for native FFTs that other threads are running.
+
+**A known limit of cpp-zarr.** In cpp-zarr 1.7.0 to 1.9.0, a blosc chunk with a damaged header, or
+one in blosc2's own format, could make arrays read later in the same process wrong without an
+error. After such an error the package's own reads put this right by themselves, and
+warn (`petakit5d:io:zarrDecodeState`) where they can't ([jobs.md](../jobs.md), "After a zarr decode
+error"). A chunk that does it without an error (a damaged one read as wrong values, or a sound one in
+blosc2's format) can't be noticed. In code that
+calls `cppzarr` itself, start a new process after a decompression error, or call
+`cppzarr.release_buffers()` when nothing else is reading, and read again what followed.
 
 ## Errors and warnings
 

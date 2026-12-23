@@ -566,10 +566,12 @@ def _interrupt(root: str, keep: int) -> None:
     """the state of a run that stopped during blending: the temporary result back in place, the
     flags of its first ``keep`` tasks, no MIPs"""
     st = f"{root}/matlab_stitch"
-    os.replace(f"{st}/{NAME}.zarr", f"{st}/{NAME}.zarr_u1")
+    (name,) = [f for f in os.listdir(f"{st}/zarr_flags") if f.startswith(f"{NAME}_u1_")]
+    os.replace(f"{st}/{NAME}.zarr", f"{st}/{NAME}.zarr{name.removeprefix(NAME)}")
     shutil.rmtree(f"{st}/MIPs")
-    fdir = f"{st}/zarr_flags/{NAME}_u1"
-    flags = sorted(os.listdir(fdir), key=lambda f: int(f.split("_")[1]))
+    fdir = f"{st}/zarr_flags/{name}"
+    flags = [f for f in os.listdir(fdir) if f.endswith(".mat")]
+    flags = sorted(flags, key=lambda f: int(f.split("_")[1]))
     assert len(flags) > keep
     for f in flags[keep:]:
         os.remove(f"{fdir}/{f}")
@@ -650,6 +652,17 @@ def test_mip_axis_is_matlabs_flag_order_in_the_matlab_name_layer():
     assert "mip_axis" not in task.kwargs
 
 
+def _frame_spy(calls: list):
+    """in place of stitch_volume: notes its keyword arguments and makes the volume's result
+    folder (without a result the wrapper waits 0.1 minutes a tile for it and tries again)"""
+
+    def spy(*_a, **kw):
+        calls.append(kw)
+        os.makedirs(kw["result_path"])
+
+    return spy
+
+
 @pytest.mark.parametrize(
     "axis, text",
     [((1, 0, 0), None), ((0, 1, 1), "[1,1,0]"), ((1, 0, 1), "[0,1,1]"), ((0, 0, 0), "[0,0,0]")],
@@ -659,7 +672,7 @@ def test_the_wrapper_passes_mip_axis_to_the_frame(tmp_path, monkeypatch, axis, t
     from petakit5d.testing.synth import write_stitch_tiles
 
     calls, strings = [], []
-    monkeypatch.setattr(V, "stitch_volume", lambda *a, **kw: calls.append(kw))
+    monkeypatch.setattr(V, "stitch_volume", _frame_spy(calls))
     real = SD.frame_task
     monkeypatch.setattr(SD, "frame_task", lambda s: strings.append(s) or real(s))
     tiles = cut_tiles(_gt("uint16"), STARTS, TILE, (PX, PX, PX))
@@ -668,8 +681,7 @@ def test_the_wrapper_passes_mip_axis_to_the_frame(tmp_path, monkeypatch, axis, t
                       xy_pixel_size=PX, axis_order="x,y,z", xcorr_shift=False,
                       channel_patterns=("CamA_ch0",), primary_ch="CamA_ch0", parse_cluster=False,
                       mip_axis=axis)  # fmt: skip
-    # (the spy makes no result: the wrapper tries the volume again)
-    assert calls and len(strings) == 1
+    assert len(calls) == len(strings) == 1
     if text is None:
         assert "mipAxis" not in strings[0] and "mip_axis" not in calls[0]
     else:
@@ -684,7 +696,7 @@ def test_the_wrapper_passes_mip_axis_with_local_workers(tmp_path, monkeypatch, w
     from petakit5d.testing.synth import write_stitch_tiles
 
     calls, strings = [], []
-    monkeypatch.setattr(V, "stitch_volume", lambda *a, **kw: calls.append(kw))
+    monkeypatch.setattr(V, "stitch_volume", _frame_spy(calls))
     real = SD.frame_task
     monkeypatch.setattr(SD, "frame_task", lambda s: strings.append(s) or real(s))
     tiles = cut_tiles(_gt("uint16"), STARTS, TILE, (PX, PX, PX))
@@ -693,7 +705,7 @@ def test_the_wrapper_passes_mip_axis_with_local_workers(tmp_path, monkeypatch, w
                       xy_pixel_size=PX, axis_order="x,y,z", xcorr_shift=False,
                       channel_patterns=("CamA_ch0",), primary_ch="CamA_ch0", parse_cluster=False,
                       mip_axis=(1, 0, 1), local_worker_num=workers)  # fmt: skip
-    assert calls and len(strings) == 1
+    assert len(calls) == len(strings) == 1
     assert strings[0].endswith(f",'mipAxis',[0,1,1],'localWorkerNum',{workers})")
     assert tuple(bool(v) for v in calls[0]["mip_axis"]) == (True, False, True)
     assert calls[0]["local_worker_num"] == workers

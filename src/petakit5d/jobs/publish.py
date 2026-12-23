@@ -39,6 +39,7 @@ import stat
 import sys
 import time
 import uuid as _uuid
+from collections.abc import Callable
 
 from petakit5d.jobs import files
 
@@ -47,6 +48,7 @@ __all__ = [
     "publish_result",
     "remove_path",
     "rename_no_replace",
+    "replace_result",
     "temp_path",
 ]
 
@@ -63,6 +65,9 @@ RENAME_PAUSE = 0.1
 # removal of a temporary result or a flag folder: tries and the pause between them (s)
 REMOVE_TRIES = 3
 REMOVE_PAUSE = 0.5
+# replacing a result while other writers do: tries and the pause where it is just being replaced (s)
+REPLACE_TRIES = 50
+REPLACE_PAUSE = 0.05
 
 
 def temp_path(final: str | os.PathLike[str], uuid: str | None = None) -> str:
@@ -132,6 +137,55 @@ def publish_result(
     if flag_path:
         remove_path(flag_path, folder_only=True)
     return published
+
+
+def replace_result(
+    tmp_fullpath: str | os.PathLike[str],
+    result_fullpath: str | os.PathLike[str],
+    same: Callable[[str], bool] | None = None,
+) -> bool:
+    """Puts the temporary result (a folder) in the place of the result that is there, if any: for a
+    call that overwrites. The old one is renamed away before it is removed, so that the result's
+    name only ever holds a whole result, whatever other writers and kills come between.
+
+    same : whether the result (its path) equals this one already (``resume.same_array``). Such a
+           result is kept, as the call that made it may be reading it (a chunk that is missing
+           reads as zeros, on another node for seconds after the result was replaced), and the
+           temporary one is removed (False).
+    """
+    tmp = _strip(os.fspath(tmp_fullpath))
+    result = _strip(os.fspath(result_fullpath))
+    _check_not_result(tmp, result)
+    old: list[str] = []
+    for _ in range(REPLACE_TRIES):
+        try:
+            if rename_no_replace(tmp, result):
+                for p in old:
+                    remove_path(p)
+                return True
+        except OSError as err:
+            if not isinstance(err, FileExistsError) and err.errno not in _EXISTS:
+                raise
+            # (another writer renamed the result away after this rename had failed because of it)
+            time.sleep(REPLACE_PAUSE)
+            continue
+        try:
+            st = os.lstat(result)
+            if same is not None and same(result):
+                print(f"The result {result} was made by another job, keep it.", flush=True)
+                for p in (tmp, *old):
+                    remove_path(p)
+                return False
+            # (not if another writer replaced it while it was compared, where files have identities)
+            if same is None or not st.st_ino or _is_same(result, st):
+                away = f"{result}_{_uuid.uuid4().hex[:8]}"
+                # (tried again on Windows while a scanner or a reader has one of its files open)
+                if rename_no_replace(result, away):
+                    old.append(away)
+        except FileNotFoundError:
+            # (another writer renamed it away)
+            time.sleep(REPLACE_PAUSE)
+    raise OSError(errno.EEXIST, "Other writers keep replacing the result", result)
 
 
 def rename_no_replace(src: str | os.PathLike[str], dst: str | os.PathLike[str]) -> bool:

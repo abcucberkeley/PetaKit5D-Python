@@ -23,16 +23,18 @@ The steps, in MATLAB's order:
    the primary's per-block information at another batch size, or whose per-block files are
    incomplete, is refused before its block information and stitched result are made (after the
    tile preparation; ``petakit5d:stitch:batchSizeMismatch``, ``blockInfoIncomplete``, parity
-   row ST1), where MATLAB publishes an empty or wrong result. A primary stitched again with
+   row ST1), where MATLAB publishes an empty or wrong result; so is one whose primary's
+   distance maps are gone (``distanceMapsMissing``, ST6). A primary stitched again with
    another layout organizes its per-block information again, and a blending task whose
    per-block file is missing fails the stitch (``petakit5d:stitch:perBlockInfoMissing``)
    instead of leaving its batches empty (parity row ST2);
-6. **the temporary stitched zarr** ``<name>.zarr_<uuid>``, resumed when one of the same size and
-   chunks exists (a master whose job ran out of time leaves it for the next one);
+6. **the temporary stitched zarr** ``<name>.zarr_<uuid>_<8 hex>`` (a digest of the settings, tiles
+   and shifts, ``jobs.resume``), resumed when it exists (a master whose job ran out of time leaves
+   it for the next one of the same call);
 7. **feather distance maps** (S06's ``distance.compute_tile_distance_transform``) and the stitch
    information file ``stitchInfo/<name>.mat`` of a primary channel;
 8. **blending** (S07's ``block.process_stitch_block``) as tasks of the job framework, flags in
-   ``zarr_flags/<name>_<uuid>/``, retried three times with twice the CPUs and time each;
+   ``zarr_flags/<name>_<uuid>_<8 hex>/``, retried three times with twice the CPUs and time each;
    'separate' writes each tile on a canvas of its own instead (``block.process_separate_tiles``);
 9. **the z MIP** (merged from the tasks' flags when the volume fits half the memory, else from
    the volume, or by the large-file MIPs), then the result is published by one rename. The
@@ -253,12 +255,14 @@ def _mat_has(path: str, name: str) -> bool:
 # this volume's block information and stitched result are made (parity row ST1).
 _BATCH_ADVICE = (
     "Stitch with the batch size the primary channel was stitched with, or stitch the primary "
-    "channel again with this batch size."
+    "channel again with this batch size. (Sizes here are in y, x, z order, as MATLAB's "
+    "batchSize; batch_size takes (z, y, x).)"
 )
 _MISMATCH = "petakit5d:stitch:batchSizeMismatch"
 _INCOMPLETE = "petakit5d:stitch:blockInfoIncomplete"
 _PBI_MISSING = "petakit5d:stitch:perBlockInfoMissing"
 _OTHER_COPY = "petakit5d:stitch:otherCopyFailed"
+_MAPS_MISSING = "petakit5d:stitch:distanceMapsMissing"
 
 
 def _batch_text(batch_size: Sequence[int], bsz: Sequence[int]) -> str:
@@ -272,6 +276,44 @@ def _batch_text(batch_size: Sequence[int], bsz: Sequence[int]) -> str:
         f"The batch size {_size_text(given)} (in effect {_size_text(bsz)}, after the stitched "
         f"size, the tile sizes and the block size)"
     )
+
+
+def _check_distance_maps(stitch_info_fullpath: str) -> None:
+    """The primary's distance maps, which a feather stitch of the same tile sizes blends with,
+    must be there: the stitch information file has their absolute paths, so after the dataset's
+    folder was moved every blending task would fail on them, each with its retries (MATLAB;
+    parity row ST6)"""
+    from petakit5d.jobs.files import batch_file_exist
+
+    maps = read_stitch_info(stitch_info_fullpath, ["imdistFullpaths"])["imdistFullpaths"]
+    there = batch_file_exist(maps) if maps else []
+    missing = [p for p, t in zip(maps, there, strict=True) if not t]
+    if missing:
+        raise StitchVolumeError(
+            f"{len(missing)} of the {len(maps)} distance maps of the primary channel, with which "
+            f"this stitch blends, are not there, e.g. {missing[0]}. Their full paths are in the "
+            f"stitch information file {stitch_info_fullpath}: the folder of the primary's "
+            f"results was probably moved or renamed after it was stitched (or the maps in "
+            f"imdist/ were deleted). Move the folder back or make a link to it at the old path, "
+            f"or stitch the primary channel again where it is now (delete its stitched result "
+            f"first; its registration in xcorr/ is used again), then this volume.",
+            _MAPS_MISSING,
+        )
+
+
+def _tiles_share_a_batch(int_xyz_shift, im_sizes, nv_size, bsz, data_order, stitch_2d) -> bool:
+    """whether two tiles are in one batch, where a feather stitch needs their distance maps (as
+    ``blockinfo.organize_blocks`` gives the batches their tiles)"""
+    from petakit5d.stitch import geometry as G
+
+    boxes, _, valid = G.tile_canvas_boxes(int_xyz_shift, im_sizes, nv_size, data_order, stitch_2d)
+    b = np.asarray(boxes, dtype=np.int64).reshape(-1, 6)[np.asarray(valid, dtype=bool)]
+    bs = np.asarray(bsz, dtype=np.int64)
+    first, last = b[:, :3] // bs, (b[:, 3:] - 1) // bs
+    for i in range(len(b) - 1):
+        if np.any(np.all((first[i + 1 :] <= last[i]) & (first[i] <= last[i + 1 :]), axis=1)):
+            return True
+    return False
 
 
 def _check_primary_block_info(
@@ -908,6 +950,13 @@ def _process_fun_rows(process_fun_path: Any) -> list[list[str]] | None:
         convert="size_yxz",
     ),
     Param("groupFile", "@ischar", "Groups of tiles (csv) for 'group'."),
+    Param(
+        "pairCheck",
+        "@ischar",
+        "Check the measured tile matches against each other: 'warn' names those that contradict "
+        "the others, 'none' does not check; the same results.",
+        python_only=True,
+    ),
     Param("singleDistMap", "@islogical", "One distance map for the tiles of a location."),
     Param("distBboxes", "@isnumeric", "Boxes of the distance maps.", convert="bboxes"),
     Param("zarrFile", "@islogical", "Tiles are zarr."),
@@ -1034,6 +1083,7 @@ def stitch_volume(
     shift_method: str = "grid",
     axis_weight: Sequence[float] = (10, 1, 0.1),
     group_file: str = "",
+    pair_check: str = "warn",
     single_dist_map: bool = True,
     dist_bboxes: Any = None,
     zarr_file: bool = False,
@@ -1074,11 +1124,15 @@ def stitch_volume(
     ``<data>/matlab_stitch/<name>.zarr``, the first tile's name without its last 21
     characters), with its z MIP in ``MIPs/`` (``mip_axis``, Python-only: also its y and x MIPs,
     see ``_blend``). An existing result is kept."""
+    given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.params import matlab_results
     from petakit5d.params.values import to_plain
+    from petakit5d.stitch.pair_check import check_mode
 
+    check_mode(pair_check)
     if save_multires:
         raise NotImplementedError(
             "saveMultires (a multi-resolution result) is not ported (PLAN.md 4.3)"
@@ -1323,6 +1377,13 @@ def stitch_volume(
                 "XR_stitching_frame_zarr_dev_v1:stitchedSize",
             )
         own_block_info = bool(diff_tiles) or list(sv) != list(p_im_sz)
+        # (tiles of other sizes get distance maps of their own)
+        if (
+            blend_method.lower() == "feather"
+            and np.array_equal(im_sizes, p_tile_sizes)
+            and _mat_has(stitch_info_fullpath, "imdistFullpaths")
+        ):
+            _check_distance_maps(stitch_info_fullpath)
         if own_block_info and _mat_has(stitch_info_fullpath, "xyz_orig"):
             xyz_override = read_stitch_info(stitch_info_fullpath, ["xyz_orig"])["xyz_orig"]
             coord_sizes = p_tile_sizes
@@ -1392,6 +1453,7 @@ def stitch_volume(
                 mcc_mode,
                 config_file,
                 int(local_worker_num),
+                pair_check,
             )
             write_xcorr_result(xcorr_tmp, xyz_shift, dxyz_shift)
             os.replace(xcorr_tmp, xcorr_final)
@@ -1471,6 +1533,21 @@ def stitch_volume(
             stitch_info_fullpath, task_size, batch_size, bsz, num_batches,
             int(max_file_num_per_folder), im_sizes, nv_size, tuple(int(v) for v in border_size),
         )  # fmt: skip
+    if (
+        not is_primary_ch
+        and blend_method.lower() == "feather"
+        and not imdist_fullpaths
+        and np.array_equal(im_sizes, p_tile_sizes_si)
+        and _tiles_share_a_batch(pl.int_xyz_shift, im_sizes, nv_size, bsz, data_order, stitch_2d)
+    ):
+        raise StitchVolumeError(
+            f"The stitch information file {stitch_info_fullpath} lists no distance maps, with "
+            f"which a feather stitch blends the tiles where they meet: the primary channel was "
+            f"stitched with another blend_method. Stitch this volume with the primary's, or the "
+            f"primary channel again with blend_method='feather' (delete its stitched result "
+            f"first; its registration in xcorr/ is used again), then this volume.",
+            _MAPS_MISSING,
+        )
     block_info_fullname, per_block_info_fullpaths, block_info_bytes = SBI.process_block_info(
         pl.int_xyz_shift,
         im_sizes,
@@ -1498,48 +1575,43 @@ def stitch_volume(
 
     # the temporary stitched zarr next to the final one, named after it: it is published by a
     # rename, and the large-file MIPs are named after the final one
+    # it and the flags of its blocks are of these settings, tiles and shifts only: a master that ran
+    # out of time leaves them for the next one of the same call (the MIPs are made from the result
+    # where the flags don't hold them)
+    call = Resumable(
+        uuid, "stitch_volume", given,
+        ignore=("local_worker_num", "local_worker_num_tiles", "max_file_num_per_folder",
+                "max_trial_num", "mip_axis", "save_mip", "unit_wait_time"),
+        inputs=[(p, s, dtype) for p, s in zip(zarr_fullpaths, im_sizes, strict=True)],
+        extra={
+            "shifts": pl.int_xyz_shift, "overlaps": pl.overlap_matrix, "pairs": pl.pairs,
+            "half_regions": pl.half_regions, "full_regions": pl.full_regions,
+            "size": nv_size, "batch_size": bsz, "block_size": blk,
+        },
+    )  # fmt: skip
     if os.name == "nt" and len(uuid) > 4:
-        nv_tmp_fullname = f"{nv_fullname}_{uuid[:4]}"
+        nv_tmp_fullname = f"{nv_fullname}_{uuid[:4]}_{call.digest}"
     else:
-        nv_tmp_fullname = f"{nv_fullname}_{uuid}"
-    nv_tmp_raw_fullname = nv_tmp_fullname
-    fresh_stitch = True
-    if _isdir(nv_tmp_raw_fullname):
-        from petakit5d.io import get_zarr_info
+        nv_tmp_fullname = f"{nv_fullname}_{call.id}"
+    from petakit5d.io import create_zarr
 
-        try:
-            info = get_zarr_info(nv_tmp_raw_fullname)
-            same = (
-                len(info.size) == len(nv_size)
-                and list(info.size) == nv_size
-                and list(info.block_size) == blk
-                # (the port writes only into its own layout)
-                and info.axes == "zyx"
-            )
-        except (OSError, ValueError, KeyError):
-            same = False
-        if same:
-            fresh_stitch = False
-        else:
-            shutil.rmtree(nv_tmp_raw_fullname)
-    # an existing temporary result is kept: a master that ran out of time leaves it for the next
-    if fresh_stitch:
-        from petakit5d.io import create_zarr
-
-        sep = (
-            "/"
-            if math.prod(math.ceil(a / b) for a, b in zip(nv_size, blk, strict=True)) > 10000
-            else "."
-        )
-        create_zarr(
-            nv_tmp_raw_fullname,
+    n_chunks = math.prod(math.ceil(a / b) for a, b in zip(nv_size, blk, strict=True))
+    call.start(
+        nv_tmp_fullname,
+        # (separate tiles are no blocks of it)
+        ""
+        if blend_method.lower() == "separate"
+        else f"{result_root}/zarr_flags/{nv_fsname}_{call.id}/",
+        lambda path: create_zarr(
+            path,
             data_size=nv_size,
             block_size=blk,
             shard_size=None if _empty(shard_size) else _ints(shard_size),
             dtype=dtype,
             compressor=compressor,
-            dim_separator=sep,
-        )
+            dim_separator="/" if n_chunks > 10000 else ".",
+        ),
+    )
 
     # feather blending: the tiles' distance maps
     stitch_path = f"{data_path}/{result_dir}/"
@@ -1639,8 +1711,7 @@ def stitch_volume(
         nv_tmp_fullname=nv_tmp_fullname,
         result_root=result_root,
         nv_fsname=nv_fsname,
-        uuid=uuid,
-        fresh_stitch=fresh_stitch,
+        uuid=call.id,
         num_batches=num_batches,
         task_size=task_size,
         max_file_num_per_folder=int(max_file_num_per_folder),
@@ -1690,11 +1761,9 @@ def _blend(**k: Any) -> None:
     num_tasks = math.ceil(num_batches / task_size)
     debug = bool(k["debug"])
 
-    # the flag folder of this run; flags of an earlier run are removed unless it is resumed
+    # the flag folder of this run (``Resumable.start`` removed flags without a temporary result)
     flag_root = f"{k['result_root']}/zarr_flags/"
     flag_path = f"{k['result_root']}/zarr_flags/{k['nv_fsname']}_{k['uuid']}/"
-    if _isdir(flag_path) and k["fresh_stitch"]:
-        shutil.rmtree(flag_path)
     os.makedirs(flag_path, exist_ok=True)
     group_writable(flag_root)
     group_writable(flag_path)

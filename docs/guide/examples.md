@@ -99,6 +99,7 @@ Other variables:
 | `PETAKIT5D_DEMO_TIMINGS` | a file the time of every step is appended to (one JSON object per line) |
 | `PETAKIT5D_DEMO_SAVE_DIR` | a folder the in-memory results are written to: as tiff files (phase 1), as MAT-files (Phase 3: the condition, the PSF sigmas, the lifetime results) |
 | `PETAKIT5D_DEMO_FFT_PADDING` | `none` or `mirror`: the Phase 1 decons' `fft_padding` (unset: the functions' default; `none` is MATLAB's FFT domain, parity row DC2) |
+| `PETAKIT5D_DEMO_GPU_SPECTRA` | the Phase 1 decons' `gpu_spectra` (unset: the functions' default; `full` is MATLAB's, parity row DC4) |
 | `PETAKIT5D_FFT` | `exact` for MATLAB's bits with FFTW libraries built elsewhere (`PETAKIT5D_FFTW`, [install.md](install.md)) |
 
 The generic-framework example writes an example cluster configuration with placeholder values
@@ -180,8 +181,9 @@ trees compared file by file (`compare_demo_trees.py`), before the OMW deconvolut
 padded by default (parity row DC2). The cell dataset's tiles (500 x 1800 x 512) are not padded,
 but the widefield (501 x 571 x 501) and confocal (231 x 551 x 551, padded in y and x) volumes and
 the stitched volumes are;
-set `PETAKIT5D_DEMO_FFT_PADDING=none` (read by the examples' `_common.decon_kw`) to run every
-decon with MATLAB's FFT domain for such a comparison. With the exact FFT backend every output of
+set `PETAKIT5D_DEMO_FFT_PADDING=none` and `PETAKIT5D_DEMO_GPU_SPECTRA=full` (read by the examples'
+`_common.decon_kw`) to run every decon MATLAB's way for such a comparison (the second is OMW's newer
+default on a GPU, DC4). With the exact FFT backend every output of
 every ported step is MATLAB's bit for bit, apart from a few listed file differences. With the
 default FFT backend the deconvolved outputs differ by 1 count in a few thousandths of a percent
 of their voxels. The numbers and every difference are in [parity/demos.md](../parity/demos.md).

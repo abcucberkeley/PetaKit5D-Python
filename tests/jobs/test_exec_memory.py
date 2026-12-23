@@ -1,7 +1,8 @@
 """The port's task processes start with NumPy's huge-page advice off (``NUMPY_MADVISE_HUGEPAGE=0``,
-``jobs.exec.MEMORY_VARIABLES``) unless the user set it: the job entry point, slot task processes
-and local pool workers. (E03: on nodes with fragmented free memory the advice made a fresh
-process stall for seconds in the kernel's compaction at the first touch of large arrays.)"""
+``jobs.exec.MEMORY_VARIABLES``) unless the user set it: the job entry point, slot task processes,
+local pool workers and the commands ``pk5d`` and ``pk5d-master``. A user's own Python is left as it
+is. (On nodes with fragmented free memory the advice makes a process stall for seconds to minutes
+in the kernel's compaction at the first touch of large arrays.)"""
 
 from __future__ import annotations
 
@@ -10,6 +11,8 @@ import os
 import subprocess
 import sys
 from pathlib import Path
+
+import pytest
 
 import petakit5d
 from petakit5d.jobs.tasks import Call, Task, task_record, write_call
@@ -74,3 +77,50 @@ def test_slot_and_pool_worker_environments(monkeypatch):
     monkeypatch.setenv("NUMPY_MADVISE_HUGEPAGE", "1")
     assert "NUMPY_MADVISE_HUGEPAGE" not in slots.slot_env(2, None)
     assert local._worker_env(slot)["NUMPY_MADVISE_HUGEPAGE"] == "1"
+
+
+COMMAND = """
+import json, os, sys
+import petakit5d, petakit5d.io, petakit5d.jobs
+from {module} import main
+
+numpy_before = "numpy" in sys.modules
+sys.argv = ["pk5d", "--help"]
+main({argv})
+import numpy._core.multiarray as m
+
+state = m._set_madvise_hugepage(False) if hasattr(m, "_set_madvise_hugepage") else None
+seen = os.environ.get("NUMPY_MADVISE_HUGEPAGE")
+print(json.dumps([seen, state, numpy_before]))
+"""
+
+
+@pytest.mark.parametrize("module", ["petakit5d.cli.main", "petakit5d.cli.master"])
+@pytest.mark.parametrize(
+    ("argv", "env_value", "seen", "advice"),
+    [
+        ("", None, "0", False),
+        ("", "1", "1", True),  # (the user's setting)
+        ("['--help']", None, None, True),  # (called from a user's Python: nothing is set)
+    ],
+)
+def test_the_commands_turn_the_advice_off_in_their_own_process(
+    module, argv, env_value, seen, advice
+):
+    env = {k: v for k, v in os.environ.items() if k != "NUMPY_MADVISE_HUGEPAGE"}
+    env["PYTHONPATH"] = os.pathsep.join([SRC_ROOT, env.get("PYTHONPATH", "")])
+    if env_value is not None:
+        env["NUMPY_MADVISE_HUGEPAGE"] = env_value
+    r = subprocess.run(
+        [sys.executable, "-c", COMMAND.format(module=module, argv=argv)],
+        capture_output=True,
+        text=True,
+        env=env,
+        timeout=300,
+    )
+    assert r.returncode == 0, r.stderr
+    got_seen, got_advice, numpy_before = json.loads(r.stdout.splitlines()[-1])
+    assert got_seen == seen
+    assert numpy_before is False
+    if got_advice is not None and sys.platform.startswith("linux"):
+        assert got_advice is advice

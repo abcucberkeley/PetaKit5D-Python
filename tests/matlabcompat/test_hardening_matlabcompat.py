@@ -93,10 +93,10 @@ def test_only_rows_of_opposite_pairs_are_difference_rows():
 
     from petakit5d.matlabcompat import lsq
 
-    ok = lsq._difference_rows(sp.csr_matrix(np.array([[1.0, -1.0, 0.0], [0.0, 0.0, 0.0]])))
+    ok = lsq._difference_rows(sp.csr_array(np.array([[1.0, -1.0, 0.0], [0.0, 0.0, 0.0]])))
     assert ok is not None
     ends, vals = ok
     np.testing.assert_array_equal(ends, [[1, 0], [-1, -1]])
     np.testing.assert_array_equal(vals, [1.0, 0.0])
-    bad = sp.csr_matrix(np.array([[1.0, -1.0, 0.0], [0.0, 1.0, 2.0]]))
+    bad = sp.csr_array(np.array([[1.0, -1.0, 0.0], [0.0, 1.0, 2.0]]))
     assert lsq._difference_rows(bad) is None

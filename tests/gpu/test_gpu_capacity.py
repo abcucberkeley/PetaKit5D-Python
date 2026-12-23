@@ -8,6 +8,11 @@
   tile's any-nonzero check failed the task (B2).
 - The plan's 6.2.5: a 250-plane demo tile as zarr still runs on a 12 GB GPU (Titan V) with GPU
   reads and writes on.
+- R2-6: a padded decon of a tile read into GPU memory (OMW and RL, the loop and the half-spectrum
+  paths) completes, with the result of the same call without the ballast, at the check's figure
+  with the tile counted as held. It takes nearly all of the GPU's free memory for each of four
+  calls (it leaves the check's figure plus 80 MiB), so it needs the GPU to itself: another
+  process allocating on the GPU meanwhile can make it fail.
 
 Each run is a fresh process (the libraries' kept buffers and CuPy's pool as in a task).
 """
@@ -64,7 +69,7 @@ _TRIAL = textwrap.dedent(
             decon_file(files, 0.108, 0.3, out, psf_file=os.path.join(work, "psf.tif"), dz_psf=0.3,
                        background=100, rl_method="omw", decon_iter=2, wiener_alpha=0.005,
                        otf_cum_thresh=0.87, skewed=True, edge_erosion=0, parse_cluster=False,
-                       gpu_job=True, reverse=True, save_zarr=True)
+                       gpu_job=True, reverse=True, save_zarr=True, gpu_spectra=sys.argv[4])
     except Exception as e:
         log["error"] = f"{type(e).__name__}: {e}"
     log["lost"] = gio.lost_count()
@@ -77,10 +82,10 @@ _TRIAL = textwrap.dedent(
 )
 
 
-def _trial(work, mode, F):
+def _trial(work, mode, F, spectra="full"):
     env = dict(os.environ)
     p = subprocess.run(
-        [sys.executable, "-c", _TRIAL, str(work), mode, str(int(F))],
+        [sys.executable, "-c", _TRIAL, str(work), mode, str(int(F)), spectra],
         capture_output=True,
         text=True,
         timeout=1800,
@@ -184,7 +189,8 @@ def test_reads_and_writes_never_run_on_the_decons_stream(gpu, tmp_path, monkeypa
 
 @pytest.mark.gpu
 @pytest.mark.slow
-def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path):
+@pytest.mark.parametrize("spectra", ["full", "half"])
+def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path, spectra):
     cp = gpu
     from petakit5d.decon import rl_gpu
 
@@ -204,18 +210,118 @@ def test_near_capacity_every_file_stays_on_the_gpu(gpu, tmp_path):
         shutil.copy(demo_psf, tmp_path / "psf.tif")
     else:
         H.write_tiff(str(tmp_path / "psf.tif"), H.psf())
-    cal = _trial(tmp_path, "on", 0)
+    cal = _trial(tmp_path, "on", 0, spectra)
     assert "error" not in cal and cal["calls"] == [True] * 3, cal
     need = cal["needs"][0]
     n = int(np.prod(SHAPE))
+    # (half spectra, OMW's default: the points start at 3 bytes per voxel, since beside the previous
+    # file's result a decon there takes up to 2 bytes per voxel more than its check says)
     # (the review's points and around them: B1 from need + 0.17 GB, B2 at about need + 1.68 GB
     # with the demo tile's crops)
     for x in (1.5, 3, 4, 6, 9, 12, 16, 18, 20, 22, 24, 26, 28, 32):
+        if spectra == "half" and x < 3:
+            continue
         F = need + rl_gpu._SLACK + x * n
-        r = _trial(tmp_path, "on", F)
+        r = _trial(tmp_path, "on", F, spectra)
         assert "error" not in r, (x, r)
         assert r["calls"] == [True] * 3, (x, r)  # (no CPU rerun)
         assert r["lost"] == 0 and r["offs"] == ["", ""] and r["lost_libs"] == [], (x, r)
+
+
+_PADDED = textwrap.dedent(
+    """
+    import hashlib, json, os, sys
+    os.environ["PETAKIT5D_GPU_IO"] = "required"
+    os.environ["PETAKIT5D_GPU_IO_MIN_BYTES"] = "0"
+    import cupy as cp
+    from petakit5d.decon import rl_gpu
+    from petakit5d.gpu import device, fft, io as gio, memory, zarr as gzarr
+    from petakit5d.testing.synth import decon_psf
+    device.select_device()
+    fn = sys.argv[1]
+    pf = decon_psf((21, 41, 41), (3.0, 2.0))
+    pb = decon_psf((21, 41, 41), (2.0, 1.4))
+    real_check = rl_gpu._check_memory
+    st = {}
+    def check(need, cached):
+        # the GPU's free memory cut to the check's figure with the tile held (a ballast outside
+        # CuPy's pool): need, less what is cached and the tile, plus the slack and 16 MiB; the
+        # libraries' kept buffers given back first (else the check would give them back)
+        cp.cuda.Device().synchronize()
+        gio.release()
+        st["cached"] = int(cached)
+        if st["ballast"]:
+            own = rl_gpu._cached_otf_bytes(st["method"]) + fft.cached_plan_bytes()
+            b = memory.available_bytes() - (need.total - own - st["tile"]) - rl_gpu._SLACK
+            st["ptr"] = cp.cuda.runtime.malloc(b - (16 << 20))
+        return real_check(need, cached)
+    rl_gpu._check_memory = check
+    out = {}
+    for method in ("omw", "simplified"):
+        for use in (False, True):
+            for ballast in (False, True):
+                rl_gpu.clear_otf_cache(); fft.clear_plan_cache()
+                memory.release_cached(plans=True)
+                tile = gzarr.read_tile(fn)
+                st.update(ballast=ballast, method=method, tile=int(tile.nbytes))
+                key = f"{method} {'mex' if use else 'loop'} {ballast}"
+                try:
+                    f = rl_gpu.decon_lucy_omw if method == "omw" else rl_gpu.decon_lucy
+                    a = (tile, pf, pb, 2) if method == "omw" else (tile, pf, 2)
+                    r = f(*a, background=100.0, use_gpu=True, use_mex=use, edge_erosion=4,
+                          fft_padding="mirror")
+                    out[key] = hashlib.sha1(cp.asnumpy(r[0]).tobytes()).hexdigest()
+                except Exception as e:
+                    out[key] = f"error {type(e).__name__}: {e}"
+                finally:
+                    if "ptr" in st:
+                        cp.cuda.runtime.free(st.pop("ptr"))
+                    del tile
+    print("RESULT " + json.dumps(out), flush=True)
+    """
+)
+
+
+@pytest.mark.gpu
+def test_padded_gpu_read_batch_fits_the_check_with_the_tile_held(gpu, tmp_path):
+    """R2-6: a padded decon of a tile read into GPU memory (OMW and RL, the loop and the
+    half-spectrum paths) completes, with the same result, on a GPU whose free memory is cut to
+    the check's figure with the tile counted as held (the tile is retired right after the pad);
+    with the tile counted as new memory on top (the check before) the check would refuse it"""
+    cp = gpu
+    from petakit5d.decon import padding as FP
+    from petakit5d.decon import rl_gpu
+
+    # (y and x not 7-smooth: padded to (96, 1050, 540). The tile, 105 MB, must exceed the slack
+    # plus 16 MiB (80 MiB) left over the check's figure: then a check that counted it on top would
+    # refuse here, and a call that kept the tile past the pad would run out of memory)
+    shape = (96, 1032, 530)
+    pads = FP.fft_pads(shape, "mirror")
+    assert pads is not None
+    assert int(np.prod(shape)) * 2 > rl_gpu._SLACK + (16 << 20)
+    # (the largest of the four calls' needs, with one spectrum as the plan's work area, and 1 GiB
+    # for the CUDA context and the libraries' buffers)
+    padded = FP.padded_shape(shape, pads)
+    most = max(
+        rl_gpu.memory_need(m, padded, np.uint16, use_mex=u, mask=True).total
+        for m in ("omw", "simplified")
+        for u in (False, True)
+    )
+    if cp.cuda.Device().mem_info[0] < most + (1 << 30):
+        pytest.skip(f"needs {(most >> 20) + 1024} MiB of free GPU memory")
+    fn = str(tmp_path / "a.zarr")
+    io.write_zarr(np.tile(H.frame(1, (48, 258, 265)), (2, 4, 2)), fn)
+    p = subprocess.run(
+        [sys.executable, "-c", _PADDED, fn], capture_output=True, text=True, timeout=900
+    )
+    lines = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT ")]
+    assert p.returncode == 0 and lines, (p.stderr or p.stdout)[-3000:]
+    out = json.loads(lines[-1][7:])
+    for method in ("omw", "simplified"):
+        for path in ("loop", "mex"):
+            free, cut = out[f"{method} {path} False"], out[f"{method} {path} True"]
+            assert not cut.startswith("error"), (method, path, cut)
+            assert cut == free, (method, path)
 
 
 @pytest.mark.gpu
@@ -344,7 +450,7 @@ _BLOCK = textwrap.dedent(
                 ib.tolist(), ob.tolist(), 0.108, 0.3, save_16bit=True, background=100, dz_psf=0.3,
                 decon_iter=2, rl_method="omw", wiener_alpha=0.005, otf_cum_thresh=0.87,
                 skewed=True, edge_erosion=0, use_gpu=True, psf_gen=True,
-                mip_batch_size=(128, 256, 256))
+                mip_batch_size=(128, 256, 256), gpu_spectra=sys.argv[4])
         log["done"] = list(map(bool, done))
         log["hash"] = hashlib.sha256(io.read_zarr(res).tobytes()).hexdigest()[:16]
     except Exception as e:
@@ -358,9 +464,9 @@ _BLOCK = textwrap.dedent(
 )
 
 
-def _block_trial(work, mode, F):
+def _block_trial(work, mode, F, spectra="full"):
     p = subprocess.run(
-        [sys.executable, "-c", _BLOCK, str(work), mode, str(int(F))],
+        [sys.executable, "-c", _BLOCK, str(work), mode, str(int(F)), spectra],
         capture_output=True, text=True, timeout=1800, env=dict(os.environ),
     )  # fmt: skip
     lines = [ln for ln in p.stdout.splitlines() if ln.startswith("RESULT ")]
@@ -392,7 +498,8 @@ def _big_block_data(work):
 
 @pytest.mark.gpu
 @pytest.mark.slow
-def test_block_task_near_capacity_completes_with_offs_voxels(gpu, tmp_path):
+@pytest.mark.parametrize("spectra", ["half", "full"])
+def test_block_task_near_capacity_completes_with_offs_voxels(gpu, tmp_path, spectra):
     """Z8-B2: a block task (called as a task process calls it, batches 256 x 512 x 512) on a GPU
     whose free memory is a little above the first batch's memory need (the review's points):
     every point completes, with the voxels of the switch off at that point"""
@@ -402,14 +509,14 @@ def test_block_task_near_capacity_completes_with_offs_voxels(gpu, tmp_path):
     if cp.cuda.Device().mem_info[1] < (24 << 30):
         pytest.skip("needs a GPU of 24 GB or more (the review's points: an A100)")
     _big_block_data(str(tmp_path))
-    cal = _block_trial(tmp_path, "on", 0)
-    off0 = _block_trial(tmp_path, "off", 0)
+    cal = _block_trial(tmp_path, "on", 0, spectra)
+    off0 = _block_trial(tmp_path, "off", 0, spectra)
     assert "error" not in cal and cal["hash"] == off0["hash"], (cal, off0)
     base = cal["need"] + rl_gpu._SLACK
     for x in (2, 4, 6, 8, 10, 12, 14, 16, 24, 32, 48):
         F = base + x * cal["nvox0"]
-        off = _block_trial(tmp_path, "off", F)
-        auto = _block_trial(tmp_path, "on", F)
+        off = _block_trial(tmp_path, "off", F, spectra)
+        auto = _block_trial(tmp_path, "on", F, spectra)
         assert "error" not in off, (x, off)
         assert "error" not in auto, (x, auto)
         assert all(auto["done"]) and auto["hash"] == off["hash"], (x, auto, off)

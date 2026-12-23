@@ -16,6 +16,7 @@ from pathlib import Path
 
 import pytest
 
+from petakit5d import fft as P
 from petakit5d.core import dtypes
 
 sys.path.insert(0, str(Path(__file__).parent))
@@ -94,8 +95,12 @@ def test_every_binding_is_covered(monkeypatch):
             if not n.startswith("__") and not n.isupper() and callable(getattr(m, n))
         ]
         _record(monkeypatch, m, names, f"{g}.", called)
-    for name in kc.CASES:
-        kc.run(name)
+    # the cases on the permissive backend whatever the session's: with PETAKIT5D_FFT=exact the
+    # decon kernels take FFTW's route and the native RL and OMW steps go uncalled (the cases that
+    # need the exact backend name it; its own bindings are exempt where it is not installed)
+    with P.using("permissive"):
+        for name in kc.CASES:
+            kc.run(name)
     monkeypatch.undo()
     names = set(kc.binding_names())
     exempt = set(kc.EXEMPT_BINDINGS) | set(kc.exact_only_bindings())

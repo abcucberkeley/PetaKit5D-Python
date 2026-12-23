@@ -1,4 +1,5 @@
-"""File checks of the job framework: batch_file_exist and wait_for_files.
+"""File checks of the job framework: batch_file_exist, wait_for_files, and the
+times of markers and of files that another machine writes.
 
 batch_file_exist gives the result of MATLAB's ``exist(path, 'file') > 0`` (files and folders;
 trailing separators don't matter) for many paths at once. On Linux each parent folder is
@@ -14,11 +15,14 @@ MATLAB's exist.
 
 from __future__ import annotations
 
+import math
 import os
 import re
 import sys
 import time
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
+from stat import S_ISREG
+from typing import Any
 
 # more paths than this in a folder: list it instead of checking each path (MATLAB's value)
 MAX_NAME_CHECK_NUM = 100
@@ -48,6 +52,32 @@ def slash_path(path: str | os.PathLike) -> str:
 _pause = time.sleep
 _clock = time.monotonic
 
+# seconds for which a file has to stay away, with nothing left that makes it, before those that wait
+# for it are given up: shared storage can show a file some time after it was made, and fail to look
+# at one for a moment (the deconvolution's masks, the stitching's information files, the pipeline's
+# tiles). An input file counts as gone after the same time.
+LATE_FILE_TIME = 120.0
+# the most that the time between two looks counts for it: a round that makes files itself can take
+# hours, and two failed looks that far apart don't say that the file was away between them
+LOOK_GAP = 60.0
+
+
+def overdue(since: dict[Any, tuple[float, float]], key: Any) -> bool:
+    """whether ``key`` was looked for in vain for LATE_FILE_TIME, by the calls for it: ``since``
+    keeps the time so far and that of the last call (the caller removes the key when the file is
+    seen or can come again)"""
+    now = _clock()
+    away, last = since.get(key, (0.0, now))
+    away += min(now - last, LOOK_GAP)
+    since[key] = (away, now)
+    return away >= LATE_FILE_TIME
+
+
+def name_some(names: Sequence[str], most: int = 20) -> str:
+    """the first names of a list, for a message"""
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(names[:most]) + more
+
 
 def fileparts(path: str) -> tuple[str, str, str]:
     """MATLAB's fileparts: (folder, name, extension). The folder of ``'/a'`` is ``'/'``; the
@@ -76,6 +106,129 @@ def exist(path: str) -> bool:
         path = os.path.expanduser(path)
     stripped = path.rstrip(_SEPS)
     return os.path.exists(stripped or path[0])
+
+
+# an opened file has the server's time (on Windows an open file could not be removed by the
+# process that made it: there stat's time)
+_OPEN_FOR_TIME = os.name != "nt"
+
+
+def opened_stat(path: str | os.PathLike) -> os.stat_result:
+    """``os.stat`` of a file or folder as the file server has it. On NFS ``os.stat`` can give the
+    time and size before another machine's write for the attribute cache time (up to about a
+    minute); opening the file asks the server. FileNotFoundError when it is gone; what can't be
+    opened for another reason has stat's values."""
+    if _OPEN_FOR_TIME:
+        try:
+            fd = os.open(path, os.O_RDONLY)
+        except FileNotFoundError:
+            raise
+        except OSError:
+            pass
+        else:
+            try:
+                return os.fstat(fd)
+            finally:
+                os.close(fd)
+    return os.stat(path)
+
+
+def marker_time(path: str | os.PathLike) -> int:
+    """The modification time (ns) of a marker or lock file as the file server has it
+    (``opened_stat``)"""
+    return opened_stat(path).st_mtime_ns
+
+
+def marker_age_minutes(path: str | os.PathLike, limit: float = -math.inf) -> float:
+    """The age of a marker or lock file in minutes, to decide whether another process still
+    works (``marker_time``; OSError when it is gone). The file is opened only when stat's age
+    is ``limit`` or more: a time that stat still has is an earlier one, so a marker that is
+    young by it is young, and a wait for another process costs no open a look."""
+    now = time.time()
+    age = (now - os.stat(path).st_mtime) / 60
+    if age < limit:
+        return age
+    return (now - marker_time(path) / 1e9) / 60
+
+
+class Looks:
+    """What the looks of one run for files that another machine writes have found: ``taken``, the
+    files taken (not opened again), ``times``, the file server's times and sizes of the files
+    opened, and since when each file is as it is (``age``). ``begin`` starts each look of a run"""
+
+    def __init__(self) -> None:
+        self.taken: set[str] = set()
+        self.times: dict[str, tuple[float, float]] = {}
+        self._before = self._start = -math.inf
+        self._since: dict[str, dict[tuple[float, float], float]] = {}
+
+    def begin(self) -> None:
+        self._before, self._start = self._start, time.time()
+
+    def age(self, path: str, mtime: float, size: float, now: float) -> float:
+        """The minutes since a file was changed, by its time; from the first look that saw this
+        time and size where that time can't be right: one ahead of this machine's clock, or, of a
+        file that is new or other than at the look before, one older than that look (the file
+        server's clock is behind, or a copy gave the file its old time)"""
+        if math.isnan(mtime):
+            return math.nan
+        states = self._since.setdefault(path, {})
+        since = states.get((mtime, size))
+        if since is None:
+            since = states[mtime, size] = mtime if self._before <= mtime <= now else now
+        return (now - since) / 60
+
+
+def _time_and_size(st: os.stat_result) -> tuple[float, float]:
+    return st.st_mtime, float(st.st_size) if S_ISREG(st.st_mode) else 0.0
+
+
+def take_finished(
+    paths: Sequence[str],
+    stats: list[tuple[float, float]],
+    choose: Callable[[], Sequence[int]],
+    looks: Looks,
+) -> list[int]:
+    """The files to take while another machine still writes files into the folder: ``choose()``
+    gives the indices of the files that are finished by ``stats``, their ``os.stat`` times (s)
+    and sizes. Each one, unless it was taken at an earlier look, is opened once, its entry of
+    ``stats`` replaced by the file server's values, and the choice made again with them, until
+    every chosen file was opened: one that ``os.stat`` only shows as old is left for a later
+    look. A file that is gone gets the time NaN."""
+    opened: set[int] = set()
+    while True:
+        chosen = list(choose())
+        ask = [i for i in chosen if i not in opened and paths[i] not in looks.taken]
+        if not ask:
+            looks.taken.update(paths[i] for i in chosen)
+            return chosen
+        opened.update(ask)
+        for i in ask:
+            try:
+                st = opened_stat(paths[i])
+            except OSError:
+                stats[i] = (math.nan, 0.0)
+            else:
+                stats[i] = looks.times[paths[i]] = _time_and_size(st)
+
+
+def finished_files(paths: Sequence[str], minutes: float, looks: Looks) -> tuple[list[str], bool]:
+    """The files not changed in the last ``minutes`` minutes, by the file server's times
+    (``take_finished``), and whether others are there that are only too young"""
+    now = time.time()
+    stats = []
+    for p in paths:
+        try:
+            stats.append(_time_and_size(os.stat(p)))
+        except OSError:
+            stats.append((math.nan, 0.0))
+
+    def old_enough() -> list[int]:
+        return [i for i, p in enumerate(paths) if looks.age(p, *stats[i], now) >= minutes]
+
+    chosen = take_finished(paths, stats, old_enough, looks)
+    there = sum(t == t for t, _ in stats)
+    return [paths[i] for i in chosen], len(chosen) < there
 
 
 def batch_file_exist(

@@ -15,7 +15,7 @@ no longer a step of it: ``decon.dataset.decon_dataset`` is its own wrapper):
 - **Files**: XR_parseImageFilenames (``pipeline.filenames.parse_dataset_filenames``): the files of
   the channel patterns with their partial files, sizes and z flips (setting files with
   ``parse_setting_file``); in streaming mode files changed in the last ``min_modify_time``
-  minutes are left for a later round.
+  minutes are left for a later round (by the file server's times: parity row PL2).
 - **Values in transit**: MATLAB hands each file to XR_deskewRotateFrame and each dataset to
   XR_matlab_stitching_wrapper as a function string that it evaluates, here and in its jobs,
   so every value goes through ``sprintf`` (``%.20d`` for the pixel size, z step, angle and
@@ -48,8 +48,13 @@ no longer a step of it: ``decon.dataset.decon_dataset`` is its own wrapper):
   waited for. The wait between rounds is 0.3 s per unfinished file (3 to 30 s; 30 s locally),
   returning within a second of the results still to come.
 - **Streaming** (``streaming``): new files are added each round; the run ends when every file
-  is done, the newest file of each folder is ``max_modify_time`` minutes old and
-  ``max_wait_loop_num`` idle rounds (30 s each) have passed. With ``generate_image_list``
+  is done, ``max_wait_loop_num`` idle rounds (30 s each) have passed and no new file has come to
+  any data folder for ``max_modify_time`` minutes: no look found one, or left one out as too
+  recent (``min_modify_time``). A folder whose newest files are that old at the start counts as
+  complete until a new one comes. MATLAB goes by the newest files' age at the last look that
+  found new ones: it can end while files still come, or never, and then looks for files without
+  a pause (parity row PL1). A data folder without any file yet is waited for until the run is
+  stopped, as in MATLAB. With ``generate_image_list``
   (``'from_encoder'``, ``'from_sqlite'``) a dataset's image list is made again before its
   stitching.
 
@@ -73,6 +78,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import sys
 import time
 import warnings
 from collections.abc import Sequence
@@ -340,6 +346,18 @@ def _pause(seconds: float) -> None:
     files._pause(seconds)
 
 
+def _marker_age(path: str, limit: float) -> float:
+    from petakit5d.jobs import files
+
+    return files.marker_age_minutes(path, limit)
+
+
+def _minutes() -> float:
+    """a clock of this computer in minutes (not the files' times, which can come from another
+    computer or from before a copy)"""
+    return time.monotonic() / 60
+
+
 def _wait_for_files(groups: list[list[str]], wait_time: float) -> None:
     from petakit5d.jobs import files
 
@@ -468,7 +486,12 @@ def update_deskew_markers(marker_fullpaths: Sequence[str], fd_inds, deskewing) -
     Param("uuid", "@ischar", "Id of the temporary names."),
     Param("maxTrialNum", "@isnumeric", "Tries per file."),
     Param("unitWaitTime", "@isnumeric", "Minutes a local .tmp marker counts as another's."),
-    Param("minModifyTime", "@isnumeric", "Minutes a file must be unchanged (streaming)."),
+    Param(
+        "minModifyTime",
+        "@isnumeric",
+        "Minutes a file must be unchanged before it is taken (streaming): more than the longest "
+        "pause of the program that writes it.",
+    ),
     Param("maxModifyTime", "@isnumeric", "Minutes to wait for new files (streaming)."),
     Param("maxWaitLoopNum", "@isnumeric", "Idle rounds before the end (streaming)."),
     Param("mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; passed on, ignored)."),
@@ -573,6 +596,15 @@ class _State:
         ow = [bool(x) for x in np.atleast_1d(np.asarray(m["overwrite"])).reshape(-1)]
         self.overwrite = ow * 3 if len(ow) == 1 else ow
         self.streaming = bool(m["streaming"])
+        if self.streaming and not math.isfinite(float(_number(m["minModifyTime"]))):
+            raise AutomaticProcessingError(
+                f"min_modify_time is {_number(m['minModifyTime'])}: with streaming no file would "
+                "ever be old enough, and the run would not end.",
+                "petakit5d:pipeline:badValue",
+            )
+        from petakit5d.jobs.files import Looks
+
+        self.looks = Looks()  # (the files opened and taken so far)
         self.channels = [str(c) for c in m["channelPatterns"]]
         self.save16 = [bool(x) for x in np.atleast_1d(np.asarray(m["save16bit"])).reshape(-1)]
         # (one value for both deskew/rotate and stitch)
@@ -721,6 +753,7 @@ class _State:
     def _parse(self):
         from petakit5d.pipeline.filenames import parse_dataset_filenames
 
+        self.looks.begin()
         return parse_dataset_filenames(
             self.paths,
             self.channels,
@@ -731,6 +764,7 @@ class _State:
             self.streaming,
             float(_number(self.m["minModifyTime"])),
             bool(self.m["zarrFile"]),
+            looks=self.looks,
         )
 
     # -- the rounds (lines 393-795) --------------------------------------------------------
@@ -742,10 +776,21 @@ class _State:
         self.partialvols = [bool(v) for v in parsed.partialvols]
         self.data_sizes = [float(v) for v in parsed.data_sizes]
         self.flips = [bool(v) for v in parsed.flip_zstack]
+        # the age of each data path's newest files at the start (MATLAB's latest_modify_times, that
+        # of the N-th newest file for N channel patterns); 0 once a new file comes
         self.latest = [float(v) for v in parsed.latest_modify_times]
+        # the start of the last look for files, and the end of the last one that found new files
+        # of a data path or left some out as too recent (minutes)
+        self.look = _minutes()
+        self.last_new = [self.look] * self.nd
+        self.left_out = [bool(v) for v in parsed.left_out]
         n = len(self.fnames)
         self.done = [[False, False] for _ in range(n)]
         self.trials = [[0, 0] for _ in range(n)]
+        # how long a tile that was made, and a raw file still needed, are not there (files.overdue)
+        self.gone_since: dict[int, tuple[float, float]] = {}
+        self.raw_lost: dict[int, tuple[float, float]] = {}
+        self.raw_gone: list[int] = []  # the files a round gave up, since they are not there
         self.active = [[False, False] for _ in range(n)]
         self.job_ids = [[-1, -1] for _ in range(n)]
         self.wait_loop = 0
@@ -787,6 +832,18 @@ class _State:
             for k in (0, 1)
         )
 
+    def _files_may_come(self, d: int, max_modify: float) -> bool:
+        """(streaming) whether data path d may still get files: it has none yet, or the last
+        look left one out as too recent, or a look found a new one, or left one out, in the last
+        max_modify minutes. The start counts as such a look unless its newest files were
+        max_modify minutes old then, as in MATLAB, which goes by that age at the last look with
+        new files for the whole run (parity rows PL1, PL2)"""
+        if self.left_out[d]:
+            return True
+        if self.latest[d] >= max_modify:
+            return False
+        return d not in self.fd_inds or self.look - self.last_new[d] < max_modify
+
     def _deskewing(self) -> list[bool]:
         return [
             not self.done[f][0] and (self.trials[f][0] < self.max_trial or self.active[f][0])
@@ -803,7 +860,7 @@ class _State:
             self.streaming
             and (
                 len(self.fnames) == 0
-                or any(t < max_modify for t in self.latest)
+                or any(self._files_may_come(d, max_modify) for d in range(self.nd))
                 or self.wait_loop < max_wait_loops
             )
         ):
@@ -817,6 +874,7 @@ class _State:
                 if all(self.done[f]):
                     continue
                 self._file(f)
+            self._say_gone()
 
             if not self.parse_cluster and self.stitch:
                 # a later file's stitching can finish the dataset of files checked before it
@@ -839,10 +897,33 @@ class _State:
             elif self.streaming:
                 if self.wait_loop < max_wait_loops:
                     self.wait_loop += 1
-                    _pause(30)
+                # (MATLAB pauses in the first maxWaitLoopNum idle rounds only, and then looks for
+                # new files without a pause: parity row PL1)
+                _pause(30)
             else:
                 break
             self._new_files()
+        self._report_not_made()
+
+    def _report_not_made(self) -> None:
+        """at the end of a run: the files' results not made (given up)"""
+        from petakit5d.core.paths import fileparts
+        from petakit5d.jobs import single
+
+        results = []
+        for f in range(len(self.fnames)):
+            name = f"{fileparts(self.fnames[f])[1]}{self.ext}"
+            fd = self.fd_inds[f]
+            if not self.done[f][0]:
+                results.append(f"{(self.dsr_paths if self.rotate else self.ds_paths)[fd]}{name}")
+        # (a volume's stitched result has the name of its first tile: named by its pattern)
+        left = {
+            self._stitch_pattern(f): None for f in range(len(self.fnames)) if not self.done[f][1]
+        }
+        results += [p for p in left if not _dir_names(p)]
+        single.report_not_made(
+            "The processing ends", results, self.job_error_fname, jobs=self.parse_cluster
+        )
 
     def _stitch_pattern(self, f: int) -> str:
         """the stitched result of a file's volume (a pattern for dir): the file's name up to its
@@ -889,13 +970,19 @@ class _State:
 
     def _new_files(self) -> None:
         """the files that came since the last look (streaming)"""
+        self.look = _minutes()
         parsed = self._parse()
+        self.left_out = [bool(v) for v in parsed.left_out]
         new_names = list(parsed.fnames)
-        if not new_names:
-            return
         # (new: no listed file of that name in its data folder)
         listed = set(zip(self.fnames, self.fd_inds, strict=True))
         new = [(x, int(fd)) not in listed for x, fd in zip(new_names, parsed.fd_inds, strict=True)]
+        coming = {int(fd) for fd, k in zip(parsed.fd_inds, new, strict=True) if k}
+        coming.update(int(d) for d in np.flatnonzero(parsed.left_out))
+        now = _minutes()
+        for d in coming:
+            self.last_new[d] = now
+            self.latest[d] = 0.0
         if not any(new):
             return
         for i, k in enumerate(new):
@@ -911,9 +998,6 @@ class _State:
             self.trials.append([0, 0])
             self.active.append([False, False])
             self.job_ids.append([-1, -1])
-        self.latest = [
-            max(a, float(b)) for a, b in zip(self.latest, parsed.latest_modify_times, strict=True)
-        ]
 
     # -- one file --------------------------------------------------------------------------
     def _file(self, f: int) -> None:
@@ -926,8 +1010,9 @@ class _State:
         data_path = self.paths[fd]
         frame = data_path + fname
         if not _exist(frame):
-            self.done[f] = [True, True]
+            self._raw_missing(f, fsname, fd)
             return
+        self.raw_lost.pop(f, None)
         task_id = (f + 1) % ARRAY_ID_MODULUS
         ds_full = dsr_full = tmp = ""
 
@@ -990,11 +1075,30 @@ class _State:
 
         if self.done[f][1]:
             return
-        if not self.parse_cluster and (not _exist(frame) or not _exist(dsr_full)):
-            # (a file whose deskew was given up has no tile to stitch: its stitching is given
-            # up too, so that a run whose deskews were all given up ends)
-            if not self.done[f][0] and self.trials[f][0] >= self.max_trial:
-                self.trials[f][1] = max(self.trials[f][1], self.max_trial)
+        if self.parse_cluster or (_exist(frame) and _exist(dsr_full)):
+            self.gone_since.pop(f, None)
+        else:
+            # (a file whose deskew was given up, or whose tile was removed after it was made, has
+            # no tile to stitch: its stitching is given up too, so that the run ends)
+            from petakit5d.jobs import files
+
+            if not self.done[f][0]:
+                gone = self.trials[f][0] >= self.max_trial
+            elif _exist(frame) and _batch_exist(dsr_full):
+                # (exist() can miss a tile another node just made: that one is waited for)
+                gone = False
+                self.gone_since.pop(f, None)
+            else:
+                gone = files.overdue(self.gone_since, f)
+            if gone and self.trials[f][1] < self.max_trial:
+                what = f"its deskewed tile {dsr_full}" if _exist(frame) else "the file"
+                print(
+                    f"Warning: the stitching of {data_path}{fname} is given up: {what} is not "
+                    "there.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.trials[f][1] = self.max_trial
             return
         # (locally, the dataset's stitching was tried and gave no result)
         if not self.parse_cluster and self.trials[f][1] >= self.max_trial:
@@ -1028,7 +1132,10 @@ class _State:
                 from petakit5d.deskew_rotate.file import release_kept_buffers
 
                 release_kept_buffers()
-            self._run_here(func_str)
+            from petakit5d.stitch.dataset import caller_names_results
+
+            with caller_names_results():
+                self._run_here(func_str)
             # a try once the deskew of the dataset's files is done or given up (before, the
             # stitching waits for its tiles), so that a stitching without result isn't run every
             # round
@@ -1040,6 +1147,48 @@ class _State:
             self.done[f][1] = True
             if os.path.isfile(stch_tmp):
                 _delete(stch_tmp)
+
+    def _raw_missing(self, f: int, fsname: str, fd: int) -> None:
+        """a raw file that is not there: done if its results are; else given up once it has been
+        away for files.LATE_FILE_TIME and no job of it is left"""
+        from petakit5d.jobs import files, single
+
+        stitched = self.stitch and bool(_dir_names(self._stitch_pattern(f)))
+        ds_full = f"{self.ds_paths[fd]}{fsname}{self.ext}" if self.ds_paths else ""
+        dsr_full = f"{self.dsr_paths[fd]}{fsname}{self.ext}" if self.dsr_paths else ""
+        if stitched or not self.deskew or self._deskewed(ds_full, dsr_full):
+            self.done[f][0] = True
+        if stitched or not self.stitch:
+            self.done[f][1] = True
+        if all(self.done[f]):
+            return
+        first = self.fd_inds.index(fd)
+        for k, i in ((0, f), (1, first)):
+            job_id = self.job_ids[f][k]
+            if self.done[f][k] or job_id <= 0:
+                continue
+            if single.check_single_job_status(job_id, (i + 1) % ARRAY_ID_MODULUS) >= 0:
+                self.raw_lost.pop(f, None)
+                return
+        if files.overdue(self.raw_lost, f):
+            self.done[f] = [True, True]
+            self.raw_gone.append(f)
+
+    def _say_gone(self) -> None:
+        """one warning per data folder names the raw files that a round gave up"""
+        from petakit5d.jobs.files import name_some
+
+        for fd in sorted({self.fd_inds[f] for f in self.raw_gone}):
+            names = [self.fnames[f] for f in self.raw_gone if self.fd_inds[f] == fd]
+            what = "1 file" if len(names) == 1 else f"{len(names)} files"
+            print(
+                f"Warning: the processing of {what} of {self.paths[fd]} is given up, since "
+                f"{'it is' if len(names) == 1 else 'they are'} not there any more: "
+                f"{name_some(names)}.",
+                file=sys.stderr,
+                flush=True,
+            )
+        self.raw_gone = []
 
     def _set_list(self, fd: int, fn: str) -> None:
         while len(self.lists) <= fd:
@@ -1118,7 +1267,7 @@ class _State:
                 self.active[f][0] = submit_status > 0 or job_status >= 0
             else:
                 try:
-                    age = (time.time() - os.path.getmtime(tmp)) / 60
+                    age = _marker_age(tmp, float(_number(m["unitWaitTime"])))
                 except OSError:
                     age = math.inf
                 if age < float(_number(m["unitWaitTime"])):
@@ -1209,20 +1358,25 @@ class _State:
         from petakit5d.jobs import single
 
         if trials < self.max_trial:
-            return single.submit_single_job(
-                task_of(func_str),
-                job_id,
-                task_id,
-                job_log_dir=self.job_log_dir,
-                job_log_fname=self.job_log_fname,
-                job_error_fname=self.job_error_fname,
-                master_compute=bool(self.m["masterCompute"]),
-                cpus_per_task=_number(self.m["cpusPerTask"]),
-                mem_allocate=mem,
-                mcc_mode=self.mcc_mode,
-                config_file=self.m["configFile"],
-                output=output,
-            )
+            try:
+                return single.submit_single_job(
+                    task_of(func_str),
+                    job_id,
+                    task_id,
+                    job_log_dir=self.job_log_dir,
+                    job_log_fname=self.job_log_fname,
+                    job_error_fname=self.job_error_fname,
+                    master_compute=bool(self.m["masterCompute"]),
+                    cpus_per_task=_number(self.m["cpusPerTask"]),
+                    mem_allocate=mem,
+                    mcc_mode=self.mcc_mode,
+                    config_file=self.m["configFile"],
+                    output=output,
+                )
+            except single.JobRefusedError as err:
+                # (its tries are used up; the next round sees that it has no job)
+                single.give_up(err, output or f"the stitching of file {task_id}'s dataset")
+                return job_id, single.GONE, self.max_trial - trials
         return job_id, single.check_single_job_status(job_id, task_id), 0
 
 

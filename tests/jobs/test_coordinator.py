@@ -11,6 +11,7 @@ The cluster test submits a coordinating job and its block jobs to a real Slurm.
 
 from __future__ import annotations
 
+import contextlib
 import json
 import math
 import os
@@ -26,13 +27,14 @@ from petakit5d.core.dtypes import NAN
 from petakit5d.jobs import coordinator, framework
 from petakit5d.jobs.coordinator import (
     PROCESS_MEMORY,
+    coordinator_computes,
     coordinator_nice,
     coordinator_resources,
     master_fit,
     master_task_fits,
 )
 from petakit5d.jobs.framework import run_tasks
-from petakit5d.jobs.tasks import Task
+from petakit5d.jobs.tasks import Call, Task, in_job_process, job_process, task_record, write_call
 from petakit5d.testing import oracle, slurm_fake
 from petakit5d.testing.cases import Case, In, Value
 
@@ -116,13 +118,15 @@ class VirtualClock:
     """time of the cluster loop that passes only in its pauses (as J03's tests use it)"""
 
     def __init__(self) -> None:
-        self.now = 1000.0
+        self.now, self.pauses = 1000.0, 0
 
     def clock(self) -> float:
         return self.now
 
     def sleep(self, seconds: float) -> None:
         self.now += seconds + 0.01
+        self.pauses += 1
+        assert self.pauses < 5000, "The loop doesn't end."
 
 
 @pytest.fixture
@@ -364,6 +368,243 @@ def test_master_outside_a_job_runs_tasks_as_before_cluster_loop(tmp_path, slurm_
     log_fn, outs = run_framework(tmp_path, 3, mem_allocate=400)
     assert read_log(log_fn) == [outs[2]]
     assert cluster_loop.call_count("sbatch") == 2
+
+
+# --- coordinatorCompute: the coordinating jobs' own switch ------------------------------------
+
+
+def _config(folder: Path, **keys) -> str:
+    fn = folder / "config.json"
+    fn.write_text(json.dumps(keys))
+    return str(fn)
+
+
+def test_coordinators_have_their_own_switch(tmp_path):
+    # the config's coordinatorCompute, on when left out; masterCompute doesn't count
+    assert coordinator_computes("") is True
+    assert coordinator_computes(_config(tmp_path, masterCompute=False)) is True
+    assert coordinator_computes(_config(tmp_path, coordinatorCompute=True)) is True
+    for master in (False, True):
+        cfg = _config(tmp_path, masterCompute=master, CoordinatorCompute=False)
+        assert coordinator_computes(cfg) is False
+
+
+@pytest.mark.parametrize(
+    ("in_job", "keys", "params", "want"),
+    [
+        # the caller's own process follows masterCompute alone
+        (False, {"masterCompute": False}, {}, False),
+        (False, {"masterCompute": False, "coordinatorCompute": True}, {}, False),
+        (False, {"masterCompute": True, "coordinatorCompute": False}, {}, True),
+        # the framework's jobs follow coordinatorCompute alone, on when left out
+        (True, {"masterCompute": False}, {}, True),
+        (True, {}, {"master_compute": False}, True),
+        (True, {"masterCompute": True}, {}, True),
+        (True, {"masterCompute": False, "coordinatorCompute": False}, {}, False),
+        (True, {"masterCompute": True, "coordinatorCompute": False}, {}, False),
+        # GPU tasks: masterCompute, as before (a CPU coordinator has no GPU)
+        (True, {"masterCompute": False}, {"gpu_job": True}, False),
+        (True, {"masterCompute": True, "coordinatorCompute": False}, {"gpu_job": True}, True),
+        # still only tasks that fit its job
+        (True, {"masterCompute": False}, {"mem_allocate": 40}, False),
+    ],
+)
+def test_only_the_frameworks_jobs_use_coordinator_compute(
+    in_job, keys, params, want, tmp_path, slurm_job, recording_cluster
+):
+    slurm_job("4242", 21)
+    cfg = _config(tmp_path, **keys)
+    (tmp_path / "a").mkdir()
+    with job_process() if in_job else contextlib.nullcontext():
+        assert in_job_process() is in_job
+        run_framework(tmp_path / "a", 2, config_file=cfg, **params)
+    assert not in_job_process()
+    assert [s["master_compute"] for _, s in recording_cluster.calls] == [want]
+    # the call's files (call.json, the run's metrics) have the settings they had
+    assert "coordinator_compute" not in recording_cluster.calls[0][1]
+
+
+def test_coordinator_compute_is_checked(tmp_path):
+    with pytest.raises(TypeError, match="coordinatorCompute"):
+        run_framework(tmp_path, 1, config_file=_config(tmp_path, coordinatorCompute="on"))
+
+
+def test_slots_are_job_processes(tmp_path):
+    # (whole-node jobs run their tasks through jobs.slots)
+    from petakit5d.jobs import slots
+
+    out = tmp_path / "in_job.txt"
+    rec = task_record(Task.of(write_in_job, str(out)), "python")
+    folder = write_call(Call(["a"], [str(out)], [rec], {}), tmp_path / "c")
+    assert slots.run_task(folder, 0) == 0
+    assert out.read_text() == "True"
+
+
+def write_in_job(out: str) -> None:
+    Path(out).write_text(str(in_job_process()))
+
+
+def coordinating_task(folder: str, config: str, tries: int) -> None:
+    """the task of a coordinating job: three tasks of its own, as jobs"""
+    run_framework(Path(folder), 3, master_compute=False, max_trial_num=tries, config_file=config)
+
+
+@posix_only
+@pytest.mark.parametrize("tries", [1, 3])
+@pytest.mark.parametrize("keys", [{}, {"coordinatorCompute": False}])
+def test_coordinator_finishes_when_no_job_can_start(
+    keys, tries, tmp_path, slurm_job, cluster_loop, monkeypatch
+):
+    """coordinating jobs that hold every CPU: the jobs they wait for stay pending. With
+    masterCompute off a coordinator does the work; one that only waits (coordinatorCompute
+    false, MATLAB's) waits for ever"""
+    from petakit5d.jobs import cluster, exec
+
+    slurm_job("4242", 64)
+    for k in range(20):
+        for b in (1, 2, 3):
+            cluster_loop.set_job_states(f"{1000 + k}_{b}", ["PD"])
+    pause, rounds = cluster._sleep, []
+
+    def sleep(seconds):
+        rounds.append(seconds)
+        if len(rounds) > 100:
+            raise RuntimeError("stalled")
+        pause(seconds)
+
+    monkeypatch.setattr(cluster, "_sleep", sleep)
+    cfg = _config(tmp_path, masterCompute=False, **keys)
+    rec = task_record(Task.of(coordinating_task, str(tmp_path / "w"), cfg, tries), "python")
+    folder = write_call(Call(["a"], ["b"], [rec], {}), tmp_path / "call")
+    status = exec.main([folder, "1"])
+    outs = sorted(x.name for x in (tmp_path / "w" / "out").iterdir())
+    if not keys:
+        assert status == 0
+        assert outs == ["out_1.txt", "out_2.txt", "out_3.txt"]
+    else:
+        assert status == 1 and len(rounds) > 100
+        assert outs == []
+
+
+# --- slot mode: no more tasks at once than the memory holds -----------------------------------
+
+
+def test_memory_slots(monkeypatch, slurm_job):
+    from petakit5d.core import memory
+    from petakit5d.jobs.coordinator import memory_slots
+
+    monkeypatch.setattr(memory, "cgroup_memory_limit", lambda: math.nan)
+    slurm_job("4242", 32)
+    assert [memory_slots(8, k) for k in (1, 2, 3, 4, 5)] == [4, 2, 1, 1, 1]
+    assert memory_slots(40) == 1  # (whether it fits is master_fit's to say)
+    # memPerCPU is often a rounded value: 24 CPUs of 20.9 GB in a job of 480 GB
+    slurm_job("4242", 480)
+    assert memory_slots(20.9) == 24
+    slurm_job("4242", math.nan)
+    assert memory_slots(8) == math.inf
+    slurm_job("", 32)
+    assert memory_slots(8) == 4 and memory_slots(math.nan) == math.inf
+    # outside Slurm a container's own limit
+    monkeypatch.setattr(memory, "cgroup_memory_limit", lambda: 16.0)
+    assert memory_slots(8) == 2
+
+
+@posix_only
+@pytest.mark.parametrize(
+    ("job", "memory", "share", "params", "want"),
+    [
+        ("4242", 32, "4242:3", {}, 1),  # three coordinators in one whole-node job
+        ("4242", 32, "4242:2", {}, 2),
+        ("4242", 32, "", {}, 3),  # one alone: MATLAB's P - 1
+        ("4242", 32, "4241:3", {}, 3),  # (another job's variable)
+        ("4242", 16, "", {}, 2),
+        ("4242", 8, "4242:3", {}, None),  # its share holds none
+        ("4242", 32, "4242:3", {"mem_allocate": 16}, None),  # (a retry's doubled memory)
+        # (whole-node jobs: a task's own memory, whatever paraJobNum says)
+        ("4242", 32, "4242:3", {"mem_allocate": 16, "para_job_num": 4}, None),
+        ("4242", 32, "4242:2", {"mem_allocate": 16}, 1),
+        ("4242", 32, "", {"mem_allocate": 16}, 1),
+        ("4242", 32, "", {"mem_allocate": None, "cpus_per_task": 2}, 3),
+        ("4242", 24, "", {"mem_allocate": None, "cpus_per_task": 2}, 3),
+        ("4242", 24, "4242:2", {"mem_allocate": None, "cpus_per_task": 2}, 1),
+        # the caller's own process, outside Slurm
+        ("", 16, "", {}, 2),
+        ("", math.nan, "", {}, 3),  # unknown memory: P - 1
+        ("", 4, "", {"mem_allocate": None}, 7),  # a task's is unknown: P - 1
+        # GNUparallel alone: the call's memory is that of a job's 4 tasks
+        ("4242", 8, "", {"whole_node_job": False, "para_job_num": 4}, 3),
+        ("4242", 8, "4242:2", {"whole_node_job": False, "para_job_num": 4}, 2),
+        ("4242", 8, "4242:4", {"whole_node_job": False, "para_job_num": 4}, 1),
+        ("4242", 8, "4242:5", {"whole_node_job": False, "para_job_num": 4}, None),
+    ],
+)
+def test_a_master_runs_as_many_slots_as_its_memory_holds(
+    job, memory, share, params, want, tmp_path, slurm_job, cluster_loop, monkeypatch
+):
+    from petakit5d.core import memory as core_memory
+    from petakit5d.jobs import slots
+
+    slurm_job(job, memory)
+    monkeypatch.setattr(core_memory, "cgroup_memory_limit", lambda: math.nan)
+    monkeypatch.setenv("PETAKIT5D_JOB_SHARE", share)
+    seen = []
+    monkeypatch.setattr(slots, "run_batch", lambda f, b, n, **kw: seen.append(n))
+    args = {
+        "whole_node_job": True,
+        "gnu_parallel": True,
+        "max_cpu_num": 8,
+        "mem_per_cpu": 4,
+        "cpus_per_task": 1,
+        "mem_allocate": 8,
+        **params,
+    }
+    run_framework(tmp_path / "a", 9, **args)
+    assert set(seen) == (set() if want is None else {want})
+
+
+def test_a_task_must_fit_the_share_of_the_job(slurm_job, monkeypatch):
+    slurm_job("4242", 32)
+    monkeypatch.setenv("PETAKIT5D_JOB_SHARE", "4242:3")
+    assert master_task_fits(11.2, 1, 40) is True  # 32 / 3 GB, up to 5% over
+    assert master_fit(11.3, 1, 40) == (False, 11.3, 32)
+    assert master_task_fits(11.3, 1, 40, master_mem=34) is True
+    # mem_allocate for several tasks: the share holds one, the job all of them (MATLAB's)
+    assert master_fit(32, 1, 40, tasks_in_mem=3).fits is True
+    assert master_fit(32, 1, 40, tasks_in_mem=2).fits is False
+    assert master_fit(34, 1, 40, tasks_in_mem=9).fits is False
+    # (another job's variable; outside Slurm every task fits)
+    monkeypatch.setenv("PETAKIT5D_JOB_SHARE", "4241:3")
+    assert master_task_fits(32, 1, 40) is True
+    slurm_job("", 32)
+    monkeypatch.setenv("PETAKIT5D_JOB_SHARE", ":3")
+    assert master_task_fits(100, 1, 40, 24) is True
+
+
+@posix_only
+def test_tasks_over_the_share_run_in_jobs_of_their_own(
+    tmp_path, slurm_job, cluster_loop, monkeypatch, capsys
+):
+    """three coordinators in one 32 GB job, blocks tried again with 16 GB: this one computes none
+    of them, submits them all and ends when their jobs have made the outputs"""
+    from petakit5d.jobs import slots
+
+    slurm_job("4242", 32)
+    monkeypatch.setenv("PETAKIT5D_JOB_SHARE", "4242:3")
+    monkeypatch.setattr(slots, "run_batch", lambda *a, **k: pytest.fail("computed here"))
+    outs = [tmp_path / "a" / "out" / f"out_{k}.txt" for k in range(1, 5)]
+    for b in (1, 2):
+        for j in (1000, 1001):  # (two tasks of 16 GB to a job)
+            cluster_loop.set_job_states(f"{j}_{b}", ["PD", "PD", "R"], outs[2 * b - 2 : 2 * b])
+    run_framework(
+        tmp_path / "a", 4, whole_node_job=True, gnu_parallel=True, max_cpu_num=8, mem_per_cpu=4,
+        mem_allocate=16,
+    )  # fmt: skip
+    assert all(o.exists() for o in outs)
+    assert len(cluster_loop.calls("sbatch")) == 2
+    assert (
+        "The tasks (16.0 GB) do not fit this job (32.0 GB, shared by 3 processes), so the master "
+        "computes none of them." in capsys.readouterr().out
+    )
 
 
 # --- MasterComputeFitTest: oracle cases -----------------------------------------------------

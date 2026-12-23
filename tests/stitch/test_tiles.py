@@ -735,6 +735,29 @@ def test_zarr_tile_order_of_steps(tmp_path):
     np.testing.assert_array_equal(got, cast(want, "uint16"))
 
 
+def test_a_function_that_changes_the_class_is_cast_back_with_all_threads(tmp_path, monkeypatch):
+    from petakit5d.core.dtypes import cast
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.io import zarr as Z
+
+    odd = np.float32([0.49999997, 0.5, 2.5, -0.5, -3, 65534.5, 65535.5, 1e9, np.nan, np.inf])
+    f = np.resize(np.concatenate([odd, -odd]), SHAPE)
+    seen, convert = [], Z._convert
+
+    def spy(data, want, n):
+        seen.append((data.dtype.name, want.name, n))
+        return convert(data, want, n)
+
+    monkeypatch.setattr(Z, "_convert", spy)
+    write_zarr(str(tmp_path / "t.zarr"), volume(), (4, 8, 8))
+    # (a result in C order, and a reversed view)
+    for k, r in enumerate((f, f[::-1, :, ::-1])):
+        out = str(tmp_path / f"o{k}.zarr")
+        T.process_zarr_tile(str(tmp_path / "t.zarr"), out, usr_fcn=lambda a, r=r: r)
+        np.testing.assert_array_equal(read_zarr(out), cast(r, "uint16"))
+    assert seen == [("float32", "uint16", resolve_threads(None))] * 2
+
+
 def test_an_image_tile_is_an_image_for_the_function(tmp_path):
     write_zarr(str(tmp_path / "t.zarr"), volume(shape=(1, 6, 7), holes=False), (1, 4, 4), "matlab")
     shapes = []

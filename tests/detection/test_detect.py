@@ -740,6 +740,126 @@ def test_noise_gives_no_detection():
     assert ps["x"].size == 0
 
 
+def _background_ref(v, seed, half=(10, 10, 2), n_blocks=200):
+    """estimate_background with the bounding box from the list of all nonzero voxels"""
+    from petakit5d.matlabcompat import reduce, stats
+
+    v0 = np.where(np.isnan(v), 0.0, v)
+    box = tuple(slice(int(a.min()), int(a.max()) + 1) for a in np.nonzero(v0))
+    crop, nan = v0[box], np.isnan(v)[box]
+    n = np.array([crop.shape[1], crop.shape[2], crop.shape[0]])
+    rs, rows = np.random.RandomState(seed), []
+    while len(rows) < n_blocks:
+        c = np.zeros(3, dtype=np.int64)
+        for ax in (1, 0, 2):
+            ends = sorted((half[ax], int(np.floor(0.3 * n[ax] + 0.5))))
+            c[ax] = ends[0] + int(rs.random_sample() * (ends[1] - ends[0] + 1))
+        r = rs.random_sample(3)
+        for ax, t in ((0, r[1]), (1, r[0]), (2, r[2])):
+            if t > 0.5:
+                c[ax] = n[ax] - (r[0] > 0.5)
+        if nan[c[2] - 1, c[0] - 1, c[1] - 1]:
+            continue
+        lo, hi = np.maximum(c - half, 1) - 1, np.minimum(c + half, n)
+        blk = tuple(slice(lo[k], hi[k]) for k in (2, 0, 1))
+        x = crop[blk].transpose(0, 2, 1).ravel()[~nan[blk].transpose(0, 2, 1).ravel()]
+        rows.append([np.asarray(f(x)).item() for f in (reduce.mean, stats.median, stats.std)])
+    return np.array([float(stats.median(c)) for c in np.array(rows).T])
+
+
+def _corrected_ref(v):
+    """background_corrected from the medians of the sorted values"""
+    from petakit5d.matlabcompat import stats
+
+    med = np.array([float(stats.median(p.ravel(), omitnan=True)) for p in v])
+    return v - med[:, None, None] + float(stats.median(v.ravel(), omitnan=True))
+
+
+def _background_volumes():
+    r = _rng("background")
+    a = 100 + 5 * r.normal((21, 60, 50))
+    yield "noise", a
+    yield "integers", np.round(a)
+    b = np.round(a)
+    b[:, :7] = b[:, :, 41:] = b[:3] = b[19:] = np.nan  # an empty frame around the data
+    b[4, 9, 2], b[8, 5, 20], b[12, 58, 44], b[17, 30, 0] = 1.0, 2.0, 3.0, 4.0
+    b[7] = np.nan
+    yield "nan frame", b
+    c = np.where(np.isnan(b), 0.0, b)
+    c[0, 0, 0], c[9, 20:40, 10:30] = np.nan, np.nan
+    yield "zero frame", c
+    y, x, z = np.meshgrid(np.arange(60), np.arange(50), np.arange(21), indexing="ij")
+    d = np.where((x < z + 3) | (x > z + 25), np.nan, np.transpose(a, (1, 2, 0)))
+    yield "slanted", np.ascontiguousarray(np.transpose(d, (2, 0, 1)))
+    e = np.round(a - 100)  # medians at zeros of both signs, and Inf
+    e[e == 0] = np.where(r.uniform((int(np.sum(e == 0)),)) < 0.5, -0.0, 0.0)
+    e[3, :2], e[5, 4] = np.inf, -np.inf
+    yield "around zero", e
+    yield "one value", np.full((5, 30, 30), 7.0)
+    f = np.full((6, 30, 31), 3.0)
+    f[3:] = 4.0  # an even count whose middle values differ
+    yield "two values", f
+
+
+def test_the_background_steps_are_bit_for_bit_the_plain_ones():
+    for name, v in _background_volumes():
+        keep = v.copy()
+        if v.shape[0] > 6:
+            got = detect.estimate_background(v, 3)
+            assert got.tobytes() == _background_ref(v, 3).tobytes(), name
+        for nt in (1, 4):
+            with np.errstate(invalid="ignore"):
+                got, ref = detect.background_corrected(v, num_threads=nt), _corrected_ref(v)
+            assert got.tobytes() == ref.tobytes(), (name, nt)
+        assert v.tobytes() == keep.tobytes(), name
+
+
+def test_the_bounding_box_is_that_of_the_nonzero_voxels():
+    r = _rng("box")
+    for k in range(40):
+        v = np.zeros((6, 9, 8))
+        v[r.uniform(v.shape) < 0.1] = np.nan
+        n = 1 + k % 5
+        at = tuple((r.uniform((n,)) * s).astype(int) for s in v.shape)
+        v[at] = 1.0 - 2.0 * (r.uniform((n,)) < 0.5)
+        idx = np.nonzero(np.where(np.isnan(v), 0.0, v))
+        want = [int(i.min()) for i in idx], [int(i.max()) + 1 for i in idx]
+        assert detect._bounding_box(v) == want
+    for empty in (np.zeros((3, 4, 5)), np.full((3, 4, 5), np.nan), np.zeros((0, 4, 5))):
+        with pytest.raises(ValueError, match="no nonzero voxel"):
+            detect.estimate_background(empty)
+
+
+def test_the_first_finite_value_is_found_plane_by_plane():
+    a = np.full((4, 3, 5), np.nan)
+    assert np.isnan(detect._first_finite(a))
+    a[2, 1, 3], a[2, 2, 0], a[1, 0, 0], a[3, 0, 0] = 5.0, 6.0, np.inf, 7.0
+    assert detect._first_finite(a) == 5.0
+
+
+def test_the_volume_s_median_is_stats_median_whatever_the_sample_says():
+    from petakit5d.matlabcompat import stats
+
+    a = 100 + 5 * _rng("median").normal((8, 160, 170))
+    step = a.size // 100_003
+    assert step > 1  # the bounds come from a sample, as for every real volume
+    vols = [a]
+    for x in (1e6, -1e6, np.nan, 100.0):  # samples that say nothing about the median
+        vols.append(a.copy())
+        vols[-1].reshape(-1)[::step] = x
+    for n in (3, 4, 5, 6):  # zeros of both signs in the middle
+        zeros = np.where(_rng(f"zeros{n}").uniform((n, 7, 9)) < 0.5, -0.0, 0.0)
+        zeros[0], zeros[-1] = 1.0, -1.0
+        vols.append(zeros)
+    big = np.full((2, 5, 6), 1e308)  # (their sum overflows, their mean does not)
+    big[1] = 1.5e308
+    vols.append(big)
+    for k, v in enumerate(vols):
+        want = np.float64(stats.median(v.ravel(), omitnan=True))
+        for nt in (1, 3):
+            assert np.float64(detect._median_of_volume(v, nt)).tobytes() == want.tobytes(), k
+
+
 def test_the_t_threshold_is_cached_per_alpha():
     detect.clear_threshold_cache()
     v = _spots_volume("cache", SPOTS[:2])
@@ -1525,7 +1645,12 @@ def test_frame_parallel_raises_for_frames_without_a_result(tmp_path, monkeypatch
     import pytest
 
     from petakit5d.detection import run
-    from petakit5d.jobs import framework
+    from petakit5d.jobs import files, framework
+
+    # (the looks for the missing input, without waiting)
+    now = [0.0]
+    monkeypatch.setattr(files, "_pause", lambda t: now.append(now.pop() + t))
+    monkeypatch.setattr(files, "_clock", lambda: now[0])
 
     REF.make_condition(tmp_path)
     m = _movie(tmp_path)

@@ -34,7 +34,10 @@ def solve_assignment(rows: np.ndarray, cols: np.ndarray, vals: np.ndarray, n: in
     vals = np.asarray(vals, dtype=np.float64)
     if (vals == 0).any():
         vals = np.where(vals == 0, _TINY, vals)
-    m = sp.csr_matrix((vals, (rows, cols)), shape=(n, n))
+    # (32-bit indices, as SciPy's graph routines take them: a sparse array keeps the type given)
+    t = np.int32 if max(n, vals.size) < 2**31 else np.int64
+    ij = np.asarray(rows).astype(t), np.asarray(cols).astype(t)
+    m = sp.csr_array((vals, ij), shape=(n, n))
     m.sort_indices()
     r, c = min_weight_full_bipartite_matching(m)
     x = np.empty(n, np.int64)

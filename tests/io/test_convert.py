@@ -1005,7 +1005,9 @@ def test_tiff_to_zarr_writes_private_result_in_place(tmp_path, monkeypatch):
     private = len(get_uuid()) >= 32
     for path, flag in calls[:4]:
         assert flag is (not private), path
-    assert calls[4] == (slash_path(tmp_path / "given.zarr") + "_" + given, True)
+    # (each writer's array has 8 random hex digits after the uuid: jobs.resume.whole_temporary)
+    path, flag = calls[4]
+    assert path[:-9] == slash_path(tmp_path / "given.zarr") + "_" + given and flag is True
 
 
 def test_results_are_moved_into_place(tmp_path):

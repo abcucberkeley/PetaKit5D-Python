@@ -330,6 +330,16 @@ def _logical(x: Any) -> bool:
     return bool(np.asarray(x).reshape(-1)[0]) if np.size(x) else False
 
 
+def _say_interpolated(dz: float, geo) -> None:
+    """MATLAB's lines of a combined deskew and rotation with interpolated slices"""
+    print(
+        "The step size is greater than the threshold, use skewed space interpolation "
+        "for combined deskew rotate...",
+        flush=True,
+    )
+    print(f"Input dz: {float(dz):f} , interpolated dz: {geo.dz_out:f}", flush=True)
+
+
 def _deskew_rotate(
     vol,
     angle,
@@ -385,12 +395,7 @@ def _deskew_rotate(
         matlab_layout, to_matlab_layout = False, True
     vol_1 = v
     if geo.do_interp:
-        print(
-            "The step size is greater than the threshold, use skewed space interpolation "
-            "for combined deskew rotate...",
-            flush=True,
-        )
-        print(f"Input dz: {float(dz):f} , interpolated dz: {geo.dz_out:f}", flush=True)
+        _say_interpolated(dz, geo)
         if not geo.use_fast_method:
             import time
 

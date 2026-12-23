@@ -267,7 +267,7 @@ def _crop3d_cases():
 def _sparse(m, n):
     from scipy import sparse
 
-    return sparse.csc_matrix((m, n))
+    return sparse.csc_array((m, n))
 
 
 # ---------------------------------------------------------------------------------------------

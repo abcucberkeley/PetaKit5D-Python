@@ -44,6 +44,9 @@ The passes run in C++ (``petakit5d._ext.resize``): each output value is one thre
 fixed order, so results do not depend on the thread count. ``imresize3_fast`` (the lab's
 ``imresize3_fast.m``) uses the same weights and passes, without the passes of dimensions that
 keep their size and, with ``out_bbox``, only on the input region the output region needs.
+``imresize3_average`` adds each block in one pass over the input, in the order of MATLAB's sums
+(so it is exact for every class, NaN and Inf included); blocks so long that MATLAB adds them in
+lanes or chunks (above 43 voxels along y, 1,024 along x or z) take ``matlabcompat.reduce``.
 """
 
 from __future__ import annotations
@@ -636,21 +639,63 @@ def _squeeze_matlab(m: np.ndarray) -> np.ndarray:
     "imresize3_average",
     Param("im", None, "Volume (z, y, x).", convert="volume"),
     Param("resampleFactor", None, "Block size (z, y, x) to average.", convert="size_yxz"),
+    Param("num_threads", None, "Threads (None: all available).", python_only=True),
     task="N01",
 )
-def imresize3_average(im, resample_factor: Sequence[int]) -> np.ndarray:
+def imresize3_average(
+    im, resample_factor: Sequence[int], *, num_threads: int | None = None
+) -> np.ndarray:
     """PetaKit5D's ``imresize3_average(im, resampleFactor)``: the single mean of each block of
     ``resample_factor`` ``(z, y, x)`` voxels; sizes that the factor does not divide are padded
     with zeros at the end and the edge blocks divided by their voxels inside the image. The
     result has MATLAB's squeezed shape (a factor that leaves one plane along an axis drops it).
     A NaN result has the NaN MATLAB's sum gives it (``reduce.sum``): for blocks of up to 43
     values along y the first NaN of the block in MATLAB's order (y fastest, then x, z)."""
-    from petakit5d.core.arrays import from_matlab, to_matlab
-    from petakit5d.matlabcompat import reduce
+    from petakit5d.core.arrays import from_matlab, numpy_dtype, to_matlab
 
     v = np.asarray(im)
     v = v.reshape((1,) * (3 - v.ndim) + v.shape) if v.ndim < 3 else v
     rz, ry, rx = (int(r) for r in resample_factor)
+    nt = resolve_threads(num_threads)
+    if not _adds_in_index_order(v.shape, (rz, ry, rx)):
+        return _average_by_reductions(v, (rz, ry, rx), nt)
+    cls = next((c for c in _RESIZE_CLASSES if v.dtype == numpy_dtype(c)), "single")
+    if cls == "single":  # (also logical data, and 64-bit integers, which single() rounds twice)
+        v = np.asarray(v if v.dtype == np.float32 else dtypes.single(v))
+    out = np.empty([-(-n // r) for n, r in zip(v.shape, (rz, ry, rx), strict=True)], np.float32)
+    getattr(_ext(), "block_mean_" + cls)(np.ascontiguousarray(v), out, rz, ry, rx, nt)
+    if 1 in out.shape:
+        return from_matlab(_squeeze_matlab(to_matlab(out)))
+    return out
+
+
+def _adds_in_index_order(shape: Sequence[int], factor: Sequence[int]) -> bool:
+    """whether ``reduce``'s rules add the values of every block along y, then the sums along x,
+    then those along z, each in index order (as the C++ kernel does): up to 43 values by the
+    vector rule, which holds along y and where MATLAB's dimensions before are singletons, up to
+    1,024 by the slice rule; and the voxels of a block are exact in single"""
+    from petakit5d.matlabcompat import reduce
+
+    if len(shape) != 3 or 0 in shape or min(factor) < 1:
+        return False
+    rz, ry, rx = factor
+    my, mx = -(-shape[1] // ry), -(-shape[2] // rx)
+    vector, slices = reduce.SEQUENTIAL_UPTO, reduce.SLICE_CHUNK
+    return (
+        ry <= vector
+        and rx <= (slices if my > 1 else vector)
+        and rz <= (slices if my * mx > 1 else vector)
+        and rz * ry * rx <= 2**24
+    )
+
+
+def _average_by_reductions(v: np.ndarray, factor: Sequence[int], nt: int) -> np.ndarray:
+    """``imresize3_average`` of any class and factor as its MATLAB code writes it, with
+    ``reduce``'s sums (NumPy, several copies of the volume)"""
+    from petakit5d.core.arrays import from_matlab, to_matlab
+    from petakit5d.matlabcompat import reduce
+
+    rz, ry, rx = factor
     rs = (ry, rx, rz)
     nz, ny, nx = v.shape
     sz = (ny, nx, nz)
@@ -665,12 +710,12 @@ def imresize3_average(im, resample_factor: Sequence[int]) -> np.ndarray:
         shp6 = (rs[0], sz1[0] // rs[0], rs[1], sz1[1] // rs[1], rs[2], sz1[2] // rs[2])
         p6 = to_matlab(p).reshape(shp6, order="F")
         c6 = to_matlab(c).reshape(shp6, order="F")
-        num = reduce.sum(p6, axis=(0, 2, 4), keepdims=True, matlab_layout=True)
-        cnt = reduce.sum(c6, axis=(0, 2, 4), keepdims=True, matlab_layout=True)
+        num = reduce.sum(p6, axis=(0, 2, 4), keepdims=True, matlab_layout=True, num_threads=nt)
+        cnt = reduce.sum(c6, axis=(0, 2, 4), keepdims=True, matlab_layout=True, num_threads=nt)
         r = dtypes.rdivide(_squeeze_matlab(np.asarray(num)), _squeeze_matlab(np.asarray(cnt)))
     else:
         shp6 = (rs[0], sz[0] // rs[0], rs[1], sz[1] // rs[1], rs[2], sz[2] // rs[2])
         s6 = to_matlab(s).reshape(shp6, order="F")
-        r = reduce.mean(s6, axis=(0, 2, 4), keepdims=True, matlab_layout=True)
+        r = reduce.mean(s6, axis=(0, 2, 4), keepdims=True, matlab_layout=True, num_threads=nt)
         r = _squeeze_matlab(np.asarray(r))
     return from_matlab(np.asarray(r))

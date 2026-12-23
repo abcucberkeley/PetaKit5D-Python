@@ -185,7 +185,70 @@ def test_stale_task_flag_from_crashed_run_is_ignored(tmp_path):
     assert not tmp_fn.exists(), "The stale flag file should be removed."
 
 
-def test_missing_input_is_skipped_and_reported_done(tmp_path):
+@pytest.fixture
+def late(monkeypatch):
+    """the clock of the looks for late files, which their pauses move, with things to do at given
+    times"""
+    from types import SimpleNamespace
+
+    from petakit5d.jobs import files
+
+    c = SimpleNamespace(now=0.0, at=[])
+
+    def pause(t):
+        c.now += t
+        for item in [x for x in c.at if x[0] <= c.now]:
+            c.at.remove(item)
+            item[1]()
+
+    monkeypatch.setattr(files, "_pause", pause)
+    monkeypatch.setattr(files, "_clock", lambda: c.now)
+    return c
+
+
+@pytest.mark.parametrize("lists", [False, True])
+def test_an_input_that_a_look_misses_is_looked_for(tmp_path, late, capsys, lists):
+    # shared storage shows two inputs 60 s late, and the result of a third task, whose input is
+    # gone, 80 s late: the tasks run, and nothing is said
+    in_fns, out_fns, log_fn = make_tasks(tmp_path, 4)
+    texts = [Path(p).read_text() for p in in_fns]
+    for k in (0, 1, 2):
+        os.remove(in_fns[k])
+    for k in (0, 1):
+        late.at.append((60, lambda k=k: Path(in_fns[k]).write_text(texts[k])))
+    late.at.append((80, Path(out_fns[2]).touch))
+    inputs = [[in_fns[3], p] for p in in_fns] if lists else in_fns
+    flags = run_tasks(inputs, out_fns, task_list(in_fns, out_fns, log_fn, "copy"), **LOCAL)
+    assert flags == [True] * 4 and late.now == 80
+    assert sorted(read_log(log_fn)) == sorted([out_fns[0], out_fns[1], out_fns[3]])
+    assert "not run" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("lists", [False, True])
+def test_inputs_that_are_gone_are_looked_for_once_and_named(tmp_path, late, capsys, lists):
+    in_fns, out_fns, log_fn = make_tasks(tmp_path, 4)
+    for k in (0, 1, 2):
+        os.remove(in_fns[k])
+    Path(out_fns[2]).touch()  # (its result is there: nothing to wait for or to say)
+    inputs = [[in_fns[3], p] for p in in_fns] if lists else in_fns
+    flags = run_tasks(inputs, out_fns, task_list(in_fns, out_fns, log_fn, "copy"), **LOCAL)
+    assert flags == [True] * 4 and read_log(log_fn) == [out_fns[3]]
+    assert late.now == 120, "all missing inputs share one wait"
+    lines = [x for x in capsys.readouterr().err.splitlines() if "not run" in x]
+    assert len(lines) == 1 and lines[0].startswith("Warning: 2 tasks are not run")
+    assert in_fns[0] in lines[0] and in_fns[1] in lines[0] and in_fns[2] not in lines[0]
+
+
+def test_inputs_removed_after_their_results_are_not_waited_for(tmp_path, late, capsys):
+    in_fns, out_fns, log_fn = make_tasks(tmp_path, 3)
+    for k in (0, 1):
+        os.remove(in_fns[k])
+        Path(out_fns[k]).touch()
+    flags = run_tasks(in_fns, out_fns, task_list(in_fns, out_fns, log_fn, "copy"), **LOCAL)
+    assert flags == [True] * 3 and late.now == 0 and not capsys.readouterr().err
+
+
+def test_missing_input_is_skipped_and_reported_done(tmp_path, late):
     # characterizes MATLAB: tasks whose input is missing are not run, and their done flag
     # is true even though no output exists
     in_fns, out_fns, log_fn = make_tasks(tmp_path, 2)
@@ -347,6 +410,23 @@ def test_fresh_marker_of_another_caller_leaves_the_task_to_it(tmp_path, monkeypa
     assert tmp_files(tmp_path / "out") == []
 
 
+def test_a_marker_just_renewed_is_left_though_stat_shows_it_old(tmp_path, monkeypatch, stat_shows):
+    # another machine took task 1 a moment ago, and this one's stat still gives the marker's
+    # earlier time
+    in_fns, out_fns, log_fn = make_tasks(tmp_path, 2)
+    marker = tmp_path / "out" / "out_1.tmp"
+    marker.touch()
+    stat_shows(marker, 1000)
+
+    def fake_sleep(t):
+        Path(out_fns[0]).write_text("by the other caller")
+        os.remove(marker)
+
+    monkeypatch.setattr(framework.time, "sleep", fake_sleep)
+    flags = run_tasks(in_fns, out_fns, task_list(in_fns, out_fns, log_fn, "copy"), **LOCAL)
+    assert flags == [True, True] and read_log(log_fn) == out_fns[1:]
+
+
 def test_a_marker_another_caller_makes_at_the_same_time_leaves_the_task_to_it(
     tmp_path, monkeypatch
 ):
@@ -454,7 +534,7 @@ def test_no_marker_without_the_output_folder(tmp_path):
     assert read_log(log_fn) == out_fns * 2
 
 
-def test_list_inputs_are_all_checked(tmp_path):
+def test_list_inputs_are_all_checked(tmp_path, late):
     in_fns, out_fns, log_fn = make_tasks(tmp_path, 3)
     inputs = [[in_fns[0], in_fns[1]], [in_fns[2], str(tmp_path / "missing.txt")], in_fns[1]]
     flags = run_tasks(inputs, out_fns, task_list(in_fns, out_fns, log_fn, "copy"), **LOCAL)

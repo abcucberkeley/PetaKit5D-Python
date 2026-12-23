@@ -734,6 +734,8 @@ def main(argv: Sequence[str] | None = None) -> int:
             return 0 if r.error is None else 1
         if cmd == "sequence" and len(args) in (4, 5):
             order = [int(x) for x in args[2].split(",") if x]
+            from petakit5d.jobs.tasks import process_spoiled
+
             baseline = None if args[4:] == ["noreset"] else ProcessState.capture()
             status = 0
             with open(args[3], "w", encoding="utf-8") as fh:
@@ -744,6 +746,10 @@ def main(argv: Sequence[str] | None = None) -> int:
                     line["error"] = None if r.error is None else repr(r.error)
                     fh.write(json.dumps(line) + "\n")
                     fh.flush()
+                    why = process_spoiled()
+                    if why and i != order[-1]:
+                        print(f"isolation: {why}; the tasks left don't run", file=sys.stderr)
+                        return 1
             return int(status)
     print(usage, file=sys.stderr)
     return 2

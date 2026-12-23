@@ -19,7 +19,9 @@ first error ends it), as do calls without runner settings.
 
 The job goes on in a new process (``os.execv`` of the same command, with the runner's state
 in PETAKIT5D_RUNNER_STATE, which tasks never see) before its next task when: a task failed (it
-is marked failed, and the job then takes no tasks of other batches); the process holds more
+is marked failed, and the job then takes no tasks of other batches); a zarr decode error came
+up in it, also one the task caught (its later reads can be wrong: if no new process can be
+started, the job ends); the process holds more
 memory than a warm process (after its first task up to twice PETAKIT5D_RUNNER_MEM_GB, 0.5 GB,
 more than at its start, later up to the margin more than after its first task); it has 64
 more open files or 256 more threads than after its first task; or it has run tasks for
@@ -161,6 +163,9 @@ def run(call_folder: str, batch: int) -> int:
             _elapsed(state.t0)
             return state.status
         return run_plain(cf, own)
+    from petakit5d.jobs.exec import _first_task
+
+    _first_task()  # (left by a process that ran without claims: no task may see it)
     return _Runner(cf, batch, own, cfg, store, state).run()
 
 
@@ -170,8 +175,10 @@ def run_plain(cf: Any, indices: Sequence[int]) -> int:
     record each (mode slurm_python)"""
     import traceback
 
+    from petakit5d.jobs.exec import _first_task, next_process_if_spoiled
     from petakit5d.jobs.tasks import run_record
 
+    indices = indices[_first_task() :]
     metrics = _metrics(cf)
     t0 = time.perf_counter()
     status = 0
@@ -193,6 +200,9 @@ def run_plain(cf: Any, indices: Sequence[int]) -> int:
             raise
         if metrics:
             metrics.task_stop(tm, None)
+        if i != indices[-1] and not next_process_if_spoiled(cf, i):
+            status = 1
+            break
     print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.", flush=True)
     return status
 
@@ -335,6 +345,7 @@ class _Runner:
     def run(self) -> int:
         from petakit5d.jobs.files import batch_file_exist
         from petakit5d.jobs.isolation import ProcessState, run_in_process
+        from petakit5d.jobs.tasks import process_spoiled
 
         st = self.state
         metrics = _metrics(self.cf)
@@ -388,7 +399,8 @@ class _Runner:
                 self.store.mark_failed(i, self.me)
                 st.status, st.steal = 1, False
                 self.steal = False
-                self._go_on("a task failed")
+                if not self._go_on("a task failed"):
+                    break
                 continue
             print(
                 f"Task runner {self.name}: task {i + 1} done in {res.seconds:.3f} s, memory "
@@ -400,10 +412,12 @@ class _Runner:
                 limit = start_rss + 2 * self.margin * _GB_KB
             else:
                 limit = warm[0] + self.margin * _GB_KB
-            why = ""
+            why = process_spoiled()
             if rss > limit:
                 rss = _process_numbers(trim=True)[0]
-            if rss > limit:
+            if why:
+                pass
+            elif rss > limit:
                 why = f"memory {rss / _GB_KB:.2f} GB ({start_rss / _GB_KB:.2f} GB at its start)"
             elif ran_here > 1 and fds > warm[1] + MORE_FILES:
                 why = f"{fds} open files, {warm[1]} after its first task"
@@ -411,32 +425,41 @@ class _Runner:
                 why = f"{thr} threads, {warm[2]} after its first task"
             elif time.monotonic() - t_proc >= self.minutes * 60:
                 why = f"tasks for {(time.monotonic() - t_proc) / 60:.1f} min"
-            if why:
-                self._go_on(why)
+            if why and not self._go_on(why):
+                break
         if st.ran == 0:
             print(f"Task runner {self.name}: no task left to run for batch {self.batch}")
         _elapsed(st.t0)
         return st.status
 
-    def _go_on(self, why: str) -> None:
+    def _go_on(self, why: str) -> bool:
         """the job's next task in a new process (exec), if there is one; returns only if the
-        new process can't be started (then this one goes on)"""
+        new process can't be started: True if this one may go on (False after a zarr decode
+        error: the task is given back, and the job ends as failed)"""
+        from petakit5d.jobs.tasks import process_spoiled
+
         nxt = self._next()
         if nxt is None:
-            return
+            return not process_spoiled()
         st = self.state
         st.next, st.next_kind = nxt
         print(f"Task runner {self.name}: {why}, a new process runs task {nxt[0] + 1}", flush=True)
         try:
-            _reexec(self.cf.folder, self.batch, st)
+            _reexec(self.cf.folder, self.batch, STATE_VARIABLE, json.dumps(asdict(st)))
         except OSError as err:
+            if process_spoiled():
+                print(f"Task runner {self.name}: no new process ({err}); this job ends")
+                self.store.give_back(nxt[0], self.me)
+                st.status = 1
+                return False
             print(f"Task runner {self.name}: no new process ({err}); this one goes on")
             st.next, st.next_kind = nxt
+        return True
 
 
-def _reexec(folder: str, batch: int, st: _JobState) -> None:
+def _reexec(folder: str, batch: int, variable: str, state: str) -> None:
     """replaces this process by a new one of the same job entry point (os.execv; the pid, and
-    so the claims' owner, stays)"""
+    so the claims' owner, stays), which finds ``state`` in the environment's ``variable``"""
     import atexit
 
     argv = list(getattr(sys, "orig_argv", None) or [])
@@ -445,7 +468,7 @@ def _reexec(folder: str, batch: int, st: _JobState) -> None:
         argv = [sys.executable, "-u", "-m", "petakit5d.jobs.exec", folder, str(batch)]
     if not sys.executable or not hasattr(os, "execv") or not os.access(sys.executable, os.X_OK):
         raise OSError("this Python can't start itself again")
-    os.environ[STATE_VARIABLE] = json.dumps(asdict(st))
+    os.environ[variable] = state
     try:
         atexit._run_exitfuncs()
     except Exception:
@@ -458,7 +481,7 @@ def _reexec(folder: str, batch: int, st: _JobState) -> None:
     try:
         os.execv(sys.executable, argv)
     finally:
-        os.environ.pop(STATE_VARIABLE, None)
+        os.environ.pop(variable, None)
 
 
 def _process_numbers(trim: bool = False) -> tuple[float, int, int]:
@@ -562,6 +585,9 @@ class NoRunners:
 
     def master_tasks(self, indices: Sequence[int]) -> list[int]:
         return list(indices)
+
+    def held(self, indices: Sequence[int]) -> list[int]:
+        return []
 
     def close(self) -> None:
         pass
@@ -680,6 +706,14 @@ class ClusterRunners:
             if self.store.claim(i, self.me):
                 out.append(i)
         return out
+
+    def held(self, indices: Sequence[int]) -> list[int]:
+        """those of ``indices`` (tasks not done) that live runners of other jobs have (also while
+        Slurm doesn't answer)"""
+        if self.store is None:
+            return []
+        claimed, live = self.store.states(list(indices), self.names(), self._listed)
+        return [i for i, c, lv in zip(indices, claimed, live, strict=True) if c and lv is not False]
 
     def close(self) -> None:
         pass

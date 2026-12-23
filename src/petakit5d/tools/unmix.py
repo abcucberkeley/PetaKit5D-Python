@@ -27,10 +27,10 @@ sigmas one entry per channel, a scalar or ``(z, y, x)``. The MATLAB-name layer c
 MATLAB's values (``[y x z]`` sizes and sigma rows, 1-based numbers and boxes).
 
 Files keep MATLAB's names and contents: ``<data>/<result_dir_name>/<name>.tif`` or ``.zarr``
-(the channel ``channel_ind``'s name), the flags ``zarr_flag/<name>_<uuid>/blocks_<i>_<j>.mat``
-of the block tasks. Zarr results are native arrays. Results are published by one rename of a
-temporary result (``<name>_<uuid>.tif`` / ``.zarr``); a result another writer published is
-kept (MATLAB's movefile replaced a tiff).
+(the channel ``channel_ind``'s name), the flags ``zarr_flag/<name>_<id>/blocks_<i>_<j>.mat`` of the
+block tasks (``<id>``: the ``uuid`` and a digest of the settings, ``jobs.resume``). Zarr results are
+native arrays. Results are published by one rename of a temporary result (``<name>_<uuid>.tif`` /
+``.zarr``); a result another writer published is kept (MATLAB's movefile replaced a tiff).
 
 Values that MATLAB passes to its tasks as text keep MATLAB's rounding: the dataset's factors
 with ``%0.10f``, its sigmas with 10 significant digits (``mat2str``), its backgrounds and offset
@@ -60,6 +60,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -256,7 +257,7 @@ def _single(x: np.ndarray, num_threads: int | None = None) -> np.ndarray:
         return x
     from petakit5d.kernels.ops import convert
 
-    return convert(x, "single", num_threads=num_threads)
+    return convert(x, "single", num_threads=num_threads, bind=False)
 
 
 def unmix_channels_sum(
@@ -284,6 +285,7 @@ def unmix_channels_sum(
     shape to write into (it may be ``im``: the channels are added in place).
     """
     from petakit5d.core import dtypes
+    from petakit5d.kernels.ops import convert
 
     arrs = [np.asarray(x) for x in ims]
     nc = len(arrs)
@@ -333,12 +335,14 @@ def unmix_channels_sum(
         offset = float(o[0])
     dtype = "" if dtype is None else str(dtype)
     # other channel classes: single() first, as MATLAB's code does
-    arrs = [x if _class(x) in _KERNEL else np.asarray(dtypes.to_class(x, "single")) for x in arrs]
+    arrs = [x if _class(x) in _KERNEL else _single(x, num_threads) for x in arrs]
     if not dtype or dtype in _KERNEL:
         return _sum(arrs, f[:nc], bg, offset, dtype, im, out, num_threads)
-    r = np.asarray(
-        dtypes.cast(_sum(arrs, f[:nc], bg, offset, "single", im, None, num_threads), dtype)
-    )
+    r = _sum(arrs, f[:nc], bg, offset, "single", im, None, num_threads)
+    if dtype in dtypes.INT_CLASSES:
+        r = convert(r, dtype, mode="cast", num_threads=num_threads, bind=False)
+    else:
+        r = np.asarray(dtypes.cast(r, dtype))
     if out is None:
         return r
     out[...] = r
@@ -629,7 +633,9 @@ def unmix_channels_file(
         im = unmix_channels_sum([], [], None, const_offset, dtype, im)
 
     if save_zarr:
-        write_zarr(im, tmp, block_size=[int(v) for v in block_size], create=True)
+        tmp = whole_temporary(tmp)
+        with own_write(tmp):
+            write_zarr(im, tmp, block_size=[int(v) for v in block_size], create=True)
     else:
         write_tiff(im, tmp)
     if exist(tmp):
@@ -956,10 +962,11 @@ def unmix_channels_zarr(
     """Unmix large zarr files in blocks (``XR_unmix_channels_zarr``): the batches of the image
     (``batch_size``, whole chunks of ``block_size``, with ``border_size`` in 'gaussian' mode) as
     ``unmix_channels_block`` or ``unmix_channels_gaussian_block`` tasks through the job
-    framework into ``<data path>/<result_dir_name>/<name>_<uuid>.zarr``, then moved into place
+    framework into ``<data path>/<result_dir_name>/<name>_<id>.zarr``, then moved into place
     as ``<name>.zarr``, in the class of the channel ``channel_ind``. Nothing is done if the
     result exists; a result another writer published is kept. Returns the tasks' done flags
     (None if nothing was done)."""
+    given = dict(locals())
     from petakit5d.core.blocks import zarr_chunk_coordinates
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, mkdir_recursive, strip_trailing_sep
@@ -967,6 +974,7 @@ def unmix_channels_zarr(
     from petakit5d.jobs import framework
     from petakit5d.jobs.files import exist
     from petakit5d.jobs.publish import keep_other_result, publish_result
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
 
@@ -980,7 +988,6 @@ def unmix_channels_zarr(
     unmix_path = f"{data_path}/{result_dir_name}/"
     os.makedirs(unmix_path, exist_ok=True)
     full = f"{unmix_path}/{fsname}.zarr"
-    tmp = f"{unmix_path}/{fsname}_{uuid}.zarr"
     if exist(full):
         print("The output results exist, skip it!", flush=True)
         return None
@@ -988,6 +995,13 @@ def unmix_channels_zarr(
     if parse_cluster:
         parse_cluster = bool(check_slurm_cluster(data_path, job_log_dir).parse_cluster)
 
+    # (the temporary result and the flags are of these settings only)
+    call = Resumable(
+        uuid, "unmix_channels_zarr", given,
+        inputs=[(p, get_image_size(p), get_image_dtype(p, True)) for p in paths],
+    )  # fmt: skip
+    uuid = call.id
+    tmp = f"{unmix_path}/{fsname}_{uuid}.zarr"
     flag_path = f"{unmix_path}/zarr_flag/{fsname}_{uuid}/"
     if not os.path.isdir(flag_path):
         mkdir_recursive(flag_path)
@@ -1002,17 +1016,18 @@ def unmix_channels_zarr(
         same_batch_size=False,
         border_size=[int(v) for v in border_size],
     )
-    if not os.path.isdir(tmp):
-        n_chunks = 1
-        for n, b in zip(im_size, block, strict=True):
-            n_chunks *= math.ceil(n / b)
-        create_zarr(
-            tmp,
+    n_chunks = math.prod(math.ceil(n / b) for n, b in zip(im_size, block, strict=True))
+    call.start(
+        tmp,
+        flag_path,
+        lambda path: create_zarr(
+            path,
             data_size=im_size,
             block_size=block,
             dtype=dtype,
             dim_separator="/" if n_chunks > 10000 else ".",
-        )
+        ),
+    )
 
     num_batch = batch_boxes.shape[0]
     task_size = max(1, min(math.ceil(num_batch / 10000), 20))
@@ -1097,6 +1112,7 @@ def unmix_channels_zarr(
         )
     if not all(done):
         raise UnmixError("Some blocks are not finished!")
+    call.refuse_missing(inputs, outputs, full)
 
     # another copy of this task may have published the result: keep it (this copy's
     # temporary result can be incomplete then)

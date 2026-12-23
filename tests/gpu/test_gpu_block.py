@@ -18,6 +18,7 @@ once; a box read equals ``io.read_zarr``'s; the block MIPs on the GPU equal
 from __future__ import annotations
 
 import os
+import shutil
 import sys
 import threading
 from pathlib import Path
@@ -483,12 +484,12 @@ def _block_parts(tmp_path, name):
     return res, str(out / "flags" / f"blocks_1_{ib.shape[0]}.mat"), ib, ob
 
 
-def _task(tmp_path, res, flag, ib, ob, use_gpu=True):
+def _task(tmp_path, res, flag, ib, ob, use_gpu=True, rl_method="omw", **kw):
     return B.decon_zarr_block(
         list(range(ib.shape[0])), str(tmp_path / "data" / "big.zarr"),
         str(tmp_path / "psf" / "psf.tif"), res, flag, ib.tolist(), ob.tolist(), H.XY, H.DZ,
-        background=H.BG, dz_psf=H.DZ, decon_iter=2, rl_method="omw", edge_erosion=0,
-        use_gpu=use_gpu, mip_batch_size=(32, 32, 32),
+        background=H.BG, dz_psf=H.DZ, decon_iter=2, rl_method=rl_method, edge_erosion=0,
+        use_gpu=use_gpu, mip_batch_size=(32, 32, 32), **kw,
     )  # fmt: skip
 
 
@@ -531,10 +532,47 @@ def test_batch_that_still_doesnt_fit_fails_the_task(tmp_path, monkeypatch, capsy
     assert not os.path.exists(flag)
     assert [t.name for t in threading.enumerate() if t.name.startswith("pk5d-decon")] == []
     # the rerun, with the GPU's memory free again: the CPU task's result
+    # half spectra are named first as a remedy where the task ran on full ones (as here)
+    assert "use gpu_spectra='half'" in str(err)
+    calls.clear()
+    with pytest.raises(GPUOutOfMemoryError, match="fft_padding='none'") as info:
+        _task(tmp_path, res, flag, ib, ob, gpu_spectra="half")
+    assert "gpu_spectra" not in str(info.value)
     monkeypatch.setattr(L, "_rl_batch", stand_in)
     done = _task(tmp_path, res, flag, ib, ob)
     assert done and all(done) and os.path.exists(flag)
     H.compare_trees(res0, res, zarr_bytes=True)
+
+
+@pytest.mark.parametrize(
+    ("method", "dtype", "advised"),
+    [("omw", "u2", True), ("simplified", "f4", True), ("original", "u2", False),
+     ("omw", "f8", False)],
+)  # fmt: skip
+def test_half_spectra_are_advised_where_they_can_run(
+    tmp_path, monkeypatch, capsys, method, dtype, advised
+):
+    """not for 'original', which has none, nor for double data, which runs on full spectra"""
+    from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
+
+    _big(tmp_path)
+    fn = str(tmp_path / "data" / "big.zarr")
+    a = io.read_zarr(fn)
+    shutil.rmtree(fn)
+    io.write_zarr(np.asarray(a, dtype), fn, block_size=(16, 32, 32))
+    _block_stand_ins(monkeypatch)
+    _flaky(monkeypatch, {1, 2, 3, 4})
+    res, flag, ib, ob = _block_parts(tmp_path, "gpu")
+    with pytest.raises(GPUOutOfMemoryError) as info:
+        _task(tmp_path, res, flag, ib, ob, rl_method=method)
+    assert ("gpu_spectra='half'" in str(info.value)) == advised
+    # the job log's line, only where they run
+    capsys.readouterr()
+    if method != "original":
+        with pytest.raises(GPUOutOfMemoryError):
+            _flaky(monkeypatch, {1, 2, 3, 4})
+            _task(tmp_path, res, flag, ib, ob, rl_method=method, gpu_spectra="half")
+        assert ("run on half spectra" in capsys.readouterr().out) == advised
 
 
 def test_block_task_releases_once_as_an_outermost_call(tmp_path, monkeypatch):

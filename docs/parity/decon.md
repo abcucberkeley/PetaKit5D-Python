@@ -161,7 +161,13 @@ read. A file passes when its relative L2 difference from the one the task would 
 permissive backend differs by at most 5.4e-8 (the PSF) and 2.3e-7 (the back projector) on
 synthetic PSFs, and on the four demo datasets' measured PSFs (at their dz = dzPSF) not at all for
 the PSF and by at most 8.4e-7 for the back projector, with no OTF mask value flipped; PSFs that
-differ only in a 5% noise by at least 0.011 and 0.044, the cases above by 0.09 to 0.40. A
+differ only in a 5% noise by at least 0.011 and 0.044, the cases above by 0.09 to 0.40. Where
+the wrapper resamples (dz other than dzPSF, as at the demos' own z steps, dz/dzPSF 1.6 and 2), the
+permissive backend's PSF also differs from MATLAB's in which voxels are nonzero: the Fourier
+resampling leaves ringing at rounding level that the final `max(psf, 0)` keeps or zeroes, so 0.8
+to 2.0 million of a demo PSF's voxels differ, each by at most 3.9e-8 of the PSF's maximum (relative
+L2 at most 1.7e-7, within P1; on a 48x44x32 test frame the decon result moves by 1 count in 1
+voxel, as the backend's own FFTs move it). The exact backend gives MATLAB's bits. A
 check costs a PSF generation (2 to 6 ms for a 31^3 PSF) or a back projector generation (about
 0.12 s), once per process for an unchanged file. `wrapper_method` must be
 the method but for the case (`petakit5d:decon:wrapperMethod`; checked in both modes, then not
@@ -185,8 +191,8 @@ FFTs, and cuFFT's work area for them is larger than for smooth sizes.
 **The port.** `fft_padding` (Python-only; `'fftPadding'` in the MATLAB-name layer,
 `--fft-padding` with `pk5d`) chooses the FFT domain. Its default (None) depends on the method
 (`decon.padding.MIRROR_BY_DEFAULT`): **`'mirror'` for OMW, the lab's method and the port's default
-method (DC3, below); RL ('simplified', MATLAB's wrappers' default, and 'original') keeps
-MATLAB's result unless `fft_padding='mirror'` is given** (the user, 2026-12-17). So a call that
+method (DC3, below); RL ('simplified', MATLAB's wrappers' default) keeps MATLAB's result unless
+`fft_padding='mirror'` is given, and 'original' always** (the user, 2026-12-17). So a call that
 names no method runs OMW with the mirror padding. `'mirror'` pads the data at the high end of each axis whose size
 has a prime factor above 13 (`decon.padding.PAD_PRIME_ABOVE`; below) to the next size whose only
 prime factors are 2, 3, 5 and 7 (`decon.padding.smooth_size`: 767 = 13 x 59 to 768, 1072 = 16 x 67
@@ -206,7 +212,7 @@ sizes have no prime factor above 13 (when no axis has one, the data are deconvol
 MATLAB's result bit for bit, as before; every oracle and golden comparison with MATLAB runs with
 it. The job logs say when a decon is padded, with the data's and the padded sizes ("FFT domain
 padded (fft_padding 'mirror'): (z, y, x) -> (z, y, x)"; nothing when no axis is padded); the result's
-`parameters.json` does not (it holds MATLAB's parameters only).
+`parameters.json` holds `fftPadding` 'mirror' then (DC6).
 
 **Which axes are padded.** The rule is fixed (a size's prime factors), so the result never
 depends on the machine, and the same on the CPU and the GPU, so the two keep agreeing. It was
@@ -248,7 +254,7 @@ slower:
 
 | device | largest prime factor up to 13 (24 cells) | 17 and above (42 cells) | 17 and above, cells above 1.05 |
 |---|---|---|---|
-| A100 | 1.024 | 0.912 | 1 |
+| A100 | 1.024 (three A100s, below: 0.995-1.030) | 0.912 (three A100s: 0.901-0.904) | 1 (three A100s: 2, 1064 along z and x) |
 | CPU, default backend (pocketfft) | 0.959 | 0.858 | 0 |
 | CPU, exact backend (FFTW) | 1.035 | 0.860 | 3 (all between 17 and 31, whose mean is 0.959) |
 | Titan V | 1.047 | 0.983 | 11 (z 5 of 14, x 5 of 14; up to 1.49) |
@@ -261,10 +267,30 @@ CPU with 12 cores), no A/A pair, so a cell's noise is not known; the A100 shared
 another session's GPU job; each cell varies one axis with the other two 7-smooth, where real
 batches have two or three such axes; OMW with 2 iterations only.
 
+**Rechecked on three A100s** (2026-12-19 and 20, before the release: an A100 80 GB PCIe, a second one
+in the same machine, and an A100 SXM4 80 GB in another machine; the same sizes, axes and decon, as
+arms in one job per GPU in rotating order: two `'none'` calls at the size (an A/A pair), `'none'`
+at the padded size, and the default `'mirror'` at the size (its pad and crop included); 5 warm
+rounds, each timed call after an untimed one of its own shape, the device synchronized; beside
+other jobs on the machine, except the second PCIe GPU's run, alone on it). A first sweep without
+the untimed calls was discarded: a call after one of another shape took about 5% longer. The padded
+size against the size, geometric means: 0.995-1.030 for largest prime factors up to 13 and
+0.901-0.904 for 17 and above; `'mirror'` against `'none'` for 17 and above 0.893-0.907 (two more
+runs on the SXM4 GPU: padded size 0.900 and 0.903, `'mirror'` 0.895 and 0.893). The A/A pair
+differed by a median of 0.2-1.4% per cell: at most 1.2% on the second PCIe GPU and 6% on the SXM4
+one, but by more than 5% in 14 of the 66 cells, up to 38%, on the first PCIe one. Slower than the
+size by more than 5% and beyond the A/A pair at all three places: among the padded sizes only
+1064 = 8 x 7 x 19, padded to 1080, along z (1.05 and 1.08; 1.23 on the noisy first PCIe GPU, where
+`'mirror'` took 1.05) and x (1.07-1.09; the default `'mirror'` along x 1.09-1.11, along z
+1.03-1.05); among the sizes the rule leaves alone, 1056 along z and x (1.16-1.21) and 936 along z
+(1.29-1.34), as in the sweep above, and at two of the three places 1078 along z and x and 936 along
+x (in the sweep above 1078 along x only). So the A100 figures hold (about 0.90 for the padded
+sizes), with two slower padded cells instead of one.
+
 **Paths.** The padding is inside `decon_lucy` and `decon_lucy_omw` (`decon.rl.lucy`,
 `lucy_omw`, and `decon.rl_gpu`'s body), so every path that deconvolves takes it the same way:
 the CPU's half-spectrum kernels and MATLAB's loop on full spectra; the GPU's loop on full spectra
-(the default), its half spectra (`use_mex`) in MATLAB's and the native layout, data read into GPU
+and its half spectra (OMW's default from files, DC4) in MATLAB's and the native layout, data read into GPU
 memory (padded right after the read, before the OTFs, and the read's array given back); in memory
 (`rl_decon_file` with `rawdata`), per file (`rl_decon_file`, `decon_file`), the large-file batches
 in memory (`decon_large_in_memory`) and in place (`decon_large_in_place`'s block tasks,
@@ -346,21 +372,66 @@ the whole call (reads and writes included):
     area where 1064 needs none (+28%); others drop it (1036, 1044, 1066 along y: -15 to -20%); the
     sweep's median need ratio is 1.006 (the extra voxels). The work areas vary by GPU and cuFFT version.
   - The half-spectrum path (`use_mex`): +0.3 to +3%.
-  - A batch read into GPU memory: the check counts the padded copy as new and the read tile on top,
-    where the unpadded call's data are the tile itself; that adds the tile's bytes (about 2 per voxel
-    for uint16; 6-11% in all on the half-spectrum path, a median of 7% on the loop path). The tile is
-    CuPy memory from the read stream's part of the pool: it is freed during the call (after the pad)
-    but stays cached in that stream's arena, which the decon's own allocations do not reuse. Measured
-    on a real GPU-read batch (256 x 1032 x 1066 padded to 256 x 1050 x 1080, an A100): CuPy's live
-    allocations peaked at the check's figure without the tile (OMW 10.75 GB on the loop path against
-    10.76, 7.28 against 7.28 on the half-spectrum path; RL 11.91 against 11.92), but the device's
-    (with the cached blocks) at 11.93, 7.86 and 13.09 GB, so the tile is still counted. On the loop
-    paths the device's peak is about one tile above the check, unpadded as well as padded: +0.58 GB
-    with `'none'` (rc2's code) and +0.61 GB with `'mirror'`.
+  - A batch read into GPU memory: the check counts the read tile as held, padded or not, so its
+    figure is the need less the tile in both modes. Padded, the padded copy is new (in the need) and
+    the tile is given back right after the pad, before the OTFs (half-spectrum OMW) or the
+    iterations; at the pad (tile, padded copy and mask) the call holds less than the need. In the
+    sweep above the check's padded figure is 0.79-1.30 times the unpadded one on the loop path
+    (median 1.006) and 1.003-1.03 on the half-spectrum path.
+  - **Is the check enough?** Measured for a first call (nothing of another size cached: OTFs, FFT
+    plans and CuPy's pool cleared before each call) on a real GPU-read uint16 batch (256 x 1032 x
+    1066, padded to 256 x 1050 x 1080; OMW and RL, 2 iterations, edge erosion; the loop and
+    half-spectrum paths; `'none'` and `'mirror'`) with the GPU's free memory cut to just the
+    check's figure: at the check, a ballast taken outside CuPy's pool left the call its figure
+    plus 16 MiB. Every call completed (3 each on two A100 80 GB), with the result of the same
+    call without ballast; with
+    `'mirror'` at the check's figure and at the larger one of the check before, which counted the
+    tile on top of the padded need. CuPy's live allocations peak at the check's figure or
+    below (OMW 10.42 GB on the loop path with `'none'`, 10.75 with `'mirror'`; RL 11.55 and 11.91).
+    The device's peak is higher: the pool keeps freed blocks cached, the tile (in the read stream's
+    part of the pool, which the decon's own allocations do not reuse) and, padded on the loop path,
+    the data's copy before the background and the layout (0.56 GB and 0.58 GB here): on the loop
+    path about one tile above the check's figure, two when padded; on the half-spectrum path at
+    most one. When an allocation fails, CuPy's pool gives back the free blocks of every part and
+    tries again: on the loop paths the pool's total dropped during the call by those blocks, and
+    the call went on. So for such a first call what must fit is the live peak, which the check
+    bounds. Memory outside CuPy's pool that the call makes (cuFFT's own buffers) is in the check's
+    64 MiB slack; the buffers cpp-tiff and cpp-zarr keep are given back by the check when the call
+    would not fit otherwise.
+  - **Where the check's figure is not enough** (measured on a V100 32 GB; none of it new with the
+    padding, `'none'` shows it too):
+    - After a call of another size (a block task with batches of unequal sizes) blocks of CuPy's
+      pool can stay split, and a call at the check's figure can still run out of memory: up to
+      between 1 and 1.5 tiles short. The same size again (its OTFs, plan and pool cached)
+      completed, padded and not. Part of that was the kept OTFs of the other size: the check
+      counted their memory as the call's, but a reference kept them while the new ones were
+      made. Since a second fix of 2026-12-22 they are given up before the call allocates. In 384
+      calls with the free memory cut near the check's figure, after one or two calls of other
+      sizes (48, 60 and 30 planes of 1050 x 540, no padding), 131 ran out of memory after a
+      passed check before that fix and 66 since (RTX 6000 Ada); in all 66 the split blocks and the
+      free memory together would have held the array asked for. Called again once the kept memory
+      is given back, as the block tasks do, such calls complete with the usual bits (all 54 of the
+      same trial on a Titan V, the other memory still taken).
+    - With an FFT plan of another size cached, the check counted that plan's work area as held,
+      so it asked for too little by that work area (`'none'`, 48 then 60 planes of the batch
+      above: 204 MB short). Since the fix of 2026-12-22 it counts the call's own plan only, and
+      gives the others up when the call doesn't fit beside them (tested with stand-ins for the
+      GPU, `tests/decon/test_gpu_memory_check.py`; measured on an A100 and an RTX 6000 Ada:
+      of 96 calls with room for their own plan only, 33 completed before the fix, 54 since, and
+      76 with the one above; the split pool is what is left).
+    - double data, and single data with a background per voxel: the check asks for too little,
+      padded or not (OMW: the live peak 28 bytes per voxel above the check's figure for double
+      data, 12-13 for single data with such a background). uint16 data (measured here) and
+      single data with a scalar background were enough.
+    - Then a block task gives back the kept OTFs, the FFT plans and the pool's cached blocks and
+      runs the batch again on the GPU, without the GPU reads and writes, and fails if it still
+      doesn't fit; the one-piece decon deconvolves the file on the CPU. The check before, which
+      asked for the tile's bytes more on the padded paths, refused some of these calls instead;
+      in a block task either outcome leads to the same rerun.
   - The real timepoint's batch, 767 x 1072 x 1143 padded to 768 x 1080 x 1152 (A100 80 GB, a batch read into GPU
-    memory): OMW on the loop path 29.6 GB instead of 34.8 (the unpadded plan's 7.5 GB work area goes),
-    on the half-spectrum path 25.8 instead of 23.5; RL 33.4 instead of 38.5 and 33.5 instead of 31.0:
-    about 50 GB left on an 80 GB GPU.
+    memory; the check's figures): OMW on the loop path 27.7 GB instead of 34.8 (the unpadded plan's
+    7.5 GB work area goes), on the half-spectrum path 23.9 instead of 23.5; RL 31.6 instead of 38.5
+    and 31.6 instead of 31.0: about 50 GB left on an 80 GB GPU.
   - So a block batch sized close to the GPU's memory under rc2 or MATLAB can fail with padding on:
     there is no CPU fallback for block batches, and the batch is not made smaller. Its error gives
     the padded and the unpadded need and the two remedies: `fft_padding='none'` (MATLAB's FFT
@@ -379,7 +450,7 @@ mean and largest change (grey levels), relative L2 change; GPU (A100) results, t
 | one file, OMW 2 | 2.8%, mean 0.038, max 54, 1.7e-2 | 0.005%, max 1, 2.8e-4 | (above) |
 | one file, RL 15 | 3.5%, mean 0.046, max 78, 1.9e-2 | 0.24%, mean 0.002, max 16, 1.9e-3 | 1.04 / 1.00 |
 | one file, RL 50 | 3.5%, mean 0.12, max 395, 4.4e-2 | 0.62%, mean 0.006, max 32, 1.9e-3 | 0.92 / 0.98 |
-| large file in place, RL 15 | 2.9%, mean 0.040, max 140, 2.0e-2 | 0.14%, mean 0.0014, max 23, 1.3e-3 | 0.63 / 0.76 |
+| large file in place, RL 15 | 2.9%, mean 0.040, max 140, 2.0e-2 | 0.14%, mean 0.0014, max 23, 1.3e-3 | 0.63 / 0.85 |
 | large file in place, RL 50 | 2.6%, mean 0.10, max 543, 4.5e-2 | 0.48%, mean 0.005, max 70, 1.6e-3 | 0.62 / 0.83 |
 | large file in place, OMW 2 | 2.5%, mean 0.036, max 174, 2.2e-2 | 0.019%, mean 0.0002, max 11, 4.4e-4 | (above) |
 | for scale: RL 15, batch 512 against 1024, both `'none'` | 6.7%, mean 0.10, max 643, 4.2e-2 | 4.4%, mean 0.045, max 596, 8.4e-3 | |
@@ -420,6 +491,381 @@ an end:
 Not measured: the real timepoint again (no longer at hand when this implementation
 was measured), a B200, other GPU models' timings (the tests ran on a Titan V, a V100 and an A100).
 
+## The GPU decon on half spectra (DC4; default for OMW on a GPU, an option for 'simplified'; approved)
+
+**What MATLAB does.** On the GPU MATLAB's loop runs full complex FFTs. The data are real, so half
+of each spectrum repeats the other half.
+
+**The port.** `gpu_spectra` (Python-only; `'gpuSpectra'`, `--gpu-spectra`; `decon.spectra`) of the
+decon functions of files (`rl_decon_file`, `decon_file`, `decon_large_in_memory`,
+`decon_large_in_place`, `decon_dataset`; the block task `decon_zarr_block`: below): None is the method's default, **`'half'`
+for OMW**, `'full'` for the others; a value given wins. `'full'` is MATLAB's loop, bit for bit; `'half'` runs the same iterations on half
+spectra (`decon_lucy(use_mex=True)`'s kernels) for 'omw' and 'simplified', with about half the FFT
+work and two thirds of the GPU memory (26 against 38 bytes per voxel for OMW on uint16 data without
+a mask). Data those kernels don't take (double data, a background per voxel, `debug`, an axis of one
+voxel) run on full spectra. With 'original' and 'cudagen', which have no such FFTs, `'half'` is an
+error (`petakit5d:decon:gpuSpectra`). No effect on the CPU, whose kernels work on half spectra
+already. A block task that runs out of GPU memory advises `gpu_spectra='half'` only where its decon
+could run so and doesn't.
+The in-place controller resolves the option and passes it to its block tasks, so a task's record
+says what it runs; the block task itself takes None as `'full'`, which a record without the option ran.
+The dataset wrapper names the value in a GPU run's function strings where it is given or not
+MATLAB's, and a GPU call's `'half'` in `parameters.json`. The id of a large file's temporary result and
+flags (J7) holds the resolved value, so the blocks of one file never mix the two, also when a version with another
+default goes on with a `uuid`; on the CPU, where the option does nothing, it changes neither the id nor `parameters.json`. `decon_lucy` and `decon_lucy_omw` don't take the option: on a
+GPU they run MATLAB's loop unless `use_mex=True`. Every comparison with MATLAB runs with `'full'`.
+
+**The difference** is rounding: both ways are single precision, and against the same iterations in
+double precision each is off by about as much (in 56 small generated volumes, dim to very bright, with and
+without empty voxels, odd and even sizes and large prime factors, `'half'` 1.1 times as much as `'full'`). uint16 results, half against full, on an A100
+(synthetic beads of the brightness given, and blocks of a real light-sheet timepoint; 256 x 512 x
+512):
+
+| Data | OMW 2 iterations | OMW 20 | RL 15 |
+|---|---|---|---|
+| real, two channels | 9 and 10 voxels in a million, by 1 | 17 in a million, by 1 (one channel) | 28 in a million, by 1 (one channel) |
+| beads of 300 counts | 5 in a million, by 1 | 0.03%, at most 11 | 9 in a million, by 1 |
+| beads of 3,000 | 0.011%, by 1 | 0.19%, at most 38 | 0.005%, by 1 |
+| beads of 40,000 | 0.74%, at most 9 | 1.7%, at most 1,193 | 0.05%, at most 10 |
+
+A whole timepoint (7.9e9 voxels a channel, OMW, 2 iterations, in place): 2.0 and 4.5 voxels in a
+million, all by 1; with `'full'` none differs from the build without the option.
+
+**Where.** In data without very bright spots the difference follows the brightness, not the position. In a
+generated stitched volume (512 x 1600 x 1441 with gaps and steps, OMW, 2 iterations, 7.0e8 data voxels; the
+same on an A100 and a B200) 34 uint16 voxels in a million differ, all by 1: 0.1 in a million where the
+result is at most 1, 15 at 10-30 counts, 113 at 300-1,000, 458 above 3,000. Within 12 voxels of an empty
+one it is 50 in a million, 120 voxels and farther away 32; mostly because the voxels there are brighter: at the
+same brightness it is 1.0 to 2.2 times as many. Before the
+rounding to uint16 no voxel above 1 count differs by more than 4e-5 of its value there. Beside very bright
+voxels the dim ones change too, since an FFT's rounding is set by the brightest: with beads of 62,000
+counts single voxels above 1 count were up to 13% off the double-precision iterations with `'full'`, 11% with `'half'`.
+
+**Speed and memory.** A volume of 767 x 7147 x 1441 uint16 voxels, in place, time with `'half'` over time
+with `'full'`, on one shared node of each GPU model (in brackets `'full'` run twice, the noise): on an A100
+(80 GB) 0.75 (0.87) with the files in memory, 0.80 (0.98) on network storage read cold and 0.79 (1.00) warm;
+on a B200 0.82 (0.97), 0.95 (0.95: no gain shown) and 0.83 (0.97). A batch's decon needs less GPU memory, but
+a call can hold as much as before at its peak, or more: what is free is used to prepare the next batch. On the
+A100 the first call of a process held 70 GiB at its peak instead of 75 and later calls 70 instead of 60; on the
+B200 71 instead of 76, then 66 instead of 71; on a 48 GB card (batches of 1024 x 1056 x 1024) 46 instead of 42-43 of
+the 47 free. A batch that has no room beside that runs again without it, so a call that fits with `'full'` fits
+with `'half'` (checked with 47, 41 and 5 to 7 GiB free). For files in one piece the memory check of `'half'` is closer: with
+free memory less than about 3 bytes per voxel above what it asks for (where `'full'` doesn't fit at all), a later
+file of a call can be deconvolved on the CPU (its last bits can differ from the GPU's).
+
+## Empty voxels beside the data (DC5; an option, off by default; proposed)
+
+**What MATLAB does.** A stitched volume has empty voxels (0, no tile there) beside its data. The
+iterations take them for darkness and move light to the data's border, which comes out too bright
+and, farther in, too dark. The FFT's circular convolution also joins the ends of x (of a
+batch or of the volume), which have nothing to do with each other. MATLAB's decon and the port's
+default do both. In a real volume the first voxels kept after an edge erosion of 12 were 1.6-3.4 times
+too bright relative to the interior, and it took about 48 voxels to settle. Empty voxels along y and
+z, gaps between tiles and the volume's own ends (also of data without an empty voxel) do the same.
+
+**The port.** `edge_fill` (Python-only; `'edgeFill'`, `--edge-fill`; `decon.edges`) of every decon
+function, for 'omw' and 'simplified'. `'none'` or None (**the default**) is MATLAB's, bit for bit as
+before. `'lines'` repairs all edges and ends, `'mean'` the x edges only.
+
+### `edge_fill='lines'`
+
+Before the iterations:
+
+- **Pads.** z is padded to the next 7-smooth size at least a quarter of the reach larger, y by all of it,
+  x by half of it, half at each end. The reach is the large-file decon's border on each axis
+  (`border_size`: the PSF's support and the erosion). A batch of a large file is padded along an axis
+  only where it holds an end of the volume; along the others it keeps `fft_padding`'s size.
+- **Lines.** Every empty voxel within the reach of the data gets a value from the data at both ends of
+  the line through it: first along z, moved in x from plane to plane as the PSF is slanted (skewed
+  data; an upright PSF gives upright lines), then along y, then along x, each for the voxels that still
+  have none. Each side counts with the mean of the 3 voxels where the data begin (each the mean of the
+  data in the 5 x 5 voxels around it in its plane) and with 1 / distance. A pad is filled in the same
+  way, as one more gap between the data's two ends: the FFT joins them there. Only along y, where large
+  files are cut into batches, each end's half of the pad is filled from that end alone, so that a
+  batch with one of the ends has the pad that the whole volume has.
+- **The slant** is the least-squares line through the PSF's centre, weighted by its squares, over the
+  voxels above 2% of its peak.
+- **Data without an empty voxel** are padded and their pads filled too: their ends have the same error.
+  **That costs a larger FFT**: for a tile of 80 x 512 x 1800 voxels 1.28 times the voxels.
+- **Mask.** What is data is what the raw data say: filled voxels and pads are 0 in the result or cut off,
+  and the edge erosion starts at the raw data's border.
+- **The guard** is that of `'mean'` below (scattered zeros along x, more than 0.1%): then no zero of the
+  data is filled, only the pads, with the warning.
+- **Without a background the data's zeros are real.** A solid band of real zeros looks like an empty edge,
+  along every axis. A call that subtracts no background says that its data begin at 0, so a zero is a
+  value there: no zero is filled, only the pads, with a warning. That is `background=0`, and in
+  `decon_lucy`, `decon_lucy_omw` and `rl_decon_file` also a call that gives none; `decon_file`,
+  `decon_dataset` and the large-file functions subtract 100 then. For a function that takes `edge_zeros`
+  (these three), that parameter goes first.
+    - **What the rule costs**: stitched or cut data whose offset was removed, deconvolved with
+      background 0, keep the error of their gaps (in the table never more than without the option). If such
+      data have an offset above 0, give it, for example 1 after a flat-field correction with
+      `const_offset` 1.
+    - **Leave room around an object that ends by itself.** The pads take the data at the volume's ends to go
+      on. A complete object in exact zeros that is cropped to its size is worse off than without the option:
+      32% against 20% for a box-shaped one (OMW; 19% against 14% with `'simplified'`), 22% against 10% (18%
+      against 9%) with 1 voxel around it, as well off with 4 (OMW; 3.0% against 1.3% with `'simplified'`, 0.7%
+      against 0.4% with 8), without an error with 20. So are data of isolated bright spots with 97-98% zeros
+      (OMW: 9-10% against 7%).
+    - **What it doesn't see**: exact zeros in a call with a background above 0. They are taken for empty
+      **without a warning** (the job log has their number): right for a mask that cuts through tissue,
+      wrong for an object with nothing around it (9-43% with OMW, 2-15% with `'simplified'`). Leave the
+      option off for such data, or give background 0.
+- **A camera's defects are no real zeros.** One dead column is more than 0.1% of rows shorter than 1000 voxels,
+  and so are some hundred dead pixels. Scattered zeros at a (y, x) that is 0 in every plane looked at
+  (at least 16 planes) don't count for the guard with `'lines'`, as long as all scattered zeros are at
+  most 1%; the defects are then filled like gaps. An error of 5.3% without a defect is 5.4-5.9% with one
+  or two dead columns or 200 dead pixels (28-33% when the guard tripped on them). Of 1440
+  generated data sets with real zeros at random places on which the guard trips, none is taken for empty by
+  this. **A mask that all planes share looks the same**: of 150 data sets cut out with such a mask (of the
+  projection, with holes or a jagged edge) on which the guard tripped, 121 are filled now, which the job log
+  says. Leave the option off for them. A
+  defect that moves from plane to plane (deskewed data) still trips it.
+
+  | mean error over the data, OMW, 2 iterations / `'simplified'`, 20 | background | without | all zeros filled | zeros real | `'lines'` does |
+  |---|---|---|---|---|---|
+  | stitched, a missing tile and a hole | 100, or 1 after a flat-field | 58 / 34 | 8.9 / 7.9 | 51 / 30 | fills |
+  | the same data, called without their offset | 0 | 58-64 / 34-37 | 6-9 / 5-8 | 51-56 / 29-31 | **pads only, warns** |
+  | raw camera data, no empty voxel | 100 | 18 / 13 | 7.1 / 5.9 | 7.1 / 5.9 | pads |
+  | raw camera data, no empty voxel | 0 | 13 / 9.6 | 5.1 / 4.0 | 5.1 / 4.0 | pads |
+  | deskewed and rotated, slanted outline | 100, or 1 after a flat-field | 20 / 14 | 6.0 / 5.0 | 11 / 7.9 | fills |
+  | the same data, called without their offset | 0 | 18-20 / 12-14 | 4-6 / 3-5 | 11 / 7-8 | **pads only, warns** |
+  | a mask that cuts through tissue | 100 or 1 | 43 / 23 | 7.0 / 6.4 | 33 / 17 | fills |
+  | the same, offset removed | 0 | 43 / 23 | 7.0 / 6.5 | 33 / 17 | **pads only, warns** |
+  | one object in exact zeros | 0 | 0.0 / 0.0 | 16-30 / 6-11 | 0.0 / 0.0 | **pads only, warns** |
+  | one object masked at half its signal | 0 | 0.0 / 0.0 | 43 / 15 | 0.0 / 0.0 | **pads only, warns** |
+  | one object in exact zeros | 1 or 100 | 0.0 / 0.0 | 9-16 / 2-6 | 0.0 / 0.0 | fills (wrong) |
+  | one object masked at half its signal | 1 | 0.0 / 0.0 | 43 / 15 | 0.0 / 0.0 | fills (wrong) |
+- **One decision per file**, from the same 16 places as for `'mean'`: whether its zeros are real. Else every
+  batch fills what is empty in it, also a gap that none of the places has.
+- **x batches and memory**: the rules of `'mean'` below, with these pads.
+- The CPU, with any number of threads, and the GPU fill the same bytes. uint16 data are filled with
+  whole counts, by rounding, so the same data as uint16 and as single differ in the result by 1e-4 to
+  4e-4 of the light, up to about 160 counts at a bright voxel (without the option: not at all).
+
+**Checked, `'lines'`** (OMW, 2 iterations, uint16; generated light-sheet volumes of 80 x 400 x 640 voxels
+with a slanted PSF, cut; the truth is the decon of the uncut volume; mean absolute error over the mean
+truth, all data voxels / those more than 12 voxels from any empty voxel or end):
+
+| | without | `'mean'` | `'lines'` |
+|---|---|---|---|
+| stepped tiles | 62% / 14% | 51% / 11% | 6.3% / 1.7% |
+| a missing tile and a hole | 67% / 16% | 55% / 12% | 6.9% / 1.9% |
+| a gap of 30 rows | 39% / 9.8% | 29% / 6.6% | 6.5% / 1.7% |
+| no empty voxel, only the ends | 26% / 7.2% | 26% / 7.2% | 6.4% / 1.7% |
+| stepped tiles, a dim, sparse scene | 43% / 8.7% | 37% / 7.9% | 11.9% / 3.0% |
+
+- **What stays wrong**: the first 3 voxels at an edge (10-49% in the first scene, up to 62% in the sparse
+  one; without the option 40-230%), worst beside bright structure that the edge cuts through. Where the
+  data are noise without structure, the row's mean of `'mean'` is the better guess at straight x edges
+  (5.7 against 8.6%).
+- **Where it is worse than no fill**: beside compact, very bright structure (tens of thousands of counts)
+  that an edge or a volume's end cuts through, OMW is less exact 4-7 voxels from the cut than without
+  the option in 1-5% of the blocks of 4 x 10 x 10 voxels (7% in a volume of 11 planes), by 1% of the
+  light in all (3%); the voxels 4-6 from a cut then are 10-20% too bright on average. The mean over such
+  a volume is still 2-3 times nearer to the truth with the option.
+- **z ends, `'simplified'` with 20 iterations** (no erosion, background 100, the first scene; brightness of
+  planes 1-6 from an end against the truth's, both ends): without empty voxels 51-57, 75-78, 109-113,
+  130-143, 129-147 and 114-128% without the option and with `'mean'`, 96-109% with `'lines'`, whose
+  error is 23-28% in planes 1-2 and at most 9% from plane 5 on. Where empty voxels lie beside the data
+  too (stepped tiles), the planes at the far end are nearly empty without the option (6, 11 and 22% of the
+  light, 75-90% of the voxels 0) and planes 5-7 have 1.7-2.2 times the light; with `'lines'` 98-108%.
+- **Real data**, with a trial version of the same rule: 432 cuts inside eight volumes, 10-14% instead
+  of 39-135% without a fill, and better than `'mean'` at every y, z and gap cut.
+- **Batches** (a volume of 900 rows in 2 and 3 batches along y against one): 1.3e-4 to 3.9e-4 of the light
+  differs (without the option 4e-3 to 8e-3), half or more of it in the last 24 rows at the volume's y
+  ends, by at most 348 (on a voxel of 45,656). It is more where OMW's back projector rings farther than
+  the pad; 'simplified' with 3 iterations or more also differs through its acceleration, whose step
+  is one number for each batch. That is for cuts along y. **Batches cut along z differ by 1-3%** of the
+  light (a volume of 96 planes in batches of 64, OMW; without the option 5-6%), since the pad at the
+  volume's z ends joins the batch's own two ends, and batches cut along x, where x is not made one
+  batch, by 0.5-0.8% (1.3-1.7%).
+- **The CPU and a GPU** fill the same bytes; the decons agree as without the option.
+
+**Cost.** The fill takes 0.3-0.7 s per 8e9 voxels on a GPU. A volume of 767 x 7147 x 1441 voxels, whose x
+the option takes as one batch, took 0.93 times (A100) and 0.84 times (B200) as long as without it, and
+0.87 times on 12 CPU cores (256 x 1200 x 1441), with 54 GiB of GPU memory in the pool against up to 64.
+(These were measured with full spectra, `gpu_spectra='full'`, not with OMW's default, half spectra.)
+A single tile, where the option only makes the FFTs larger, takes longer: the GPU decon of 80 planes
+1.3-1.8 times as long as without it, with half and full spectra alike (reading and writing not counted).
+
+### `edge_fill='mean'`
+
+Before the iterations:
+
+- **Fill.** In each row (one z, one y) the empty voxels outside its first and last nonzero voxel
+  get the mean of the row's last 16 data voxels on that side, background subtracted, up to the reach:
+  the large-file decon's border along x (`border_size`: the PSF's support and the erosion). Rows
+  without data and zeros inside a row stay. uint16 data get whole counts whose mean over any 16
+  neighbours is the row's mean (an ordered dither: exactly for rows with 16 data voxels or more, or
+  8, 4, 2 or 1; within 1/16 count for the other narrow rows), so dim data are not biased. The CPU
+  and the GPU fill the same values.
+- **Padding.** x is padded to the next 7-smooth size at least the reach larger, half at each end, with
+  the mirror image of that end. y and z keep `fft_padding`'s rule.
+- **Data without empty x edges** (a single camera tile) are deconvolved as without the option, bit for
+  bit: no padding, the usual batches.
+- **Mask.** What is data is still what the raw data say: the edge erosion starts at their border, and
+  filled voxels are 0 in the result.
+- **The guard.** Where a background was subtracted and clipped earlier, zeros are data, and filling
+  them is worse than leaving them. When zeros in runs shorter than 16 voxels between the rows' first and
+  last nonzero voxels are more than 0.1% of the voxels there, the data are
+  padded, not filled, with the warning `petakit5d:decon:edgeFillRealZeros`. Longer runs are gaps
+  between tiles and don't count. **A solid band of real zeros at the edge of data without
+  scattered zeros can't be told from an empty edge**: it is filled.
+- **One decision per file.** Whether a large file has empty edges, and whether its zeros are real, is
+  decided once, before its batches, and passed to all of them (`edge_zeros`); no batch decides by
+  itself. In memory the whole file is looked at; in place the controller reads 16 places of the
+  zarr, evenly spread over its chunks along z and y, all of x (up to 256 x 256 rows and 256 MiB
+  each: 2.8 of the 15 GiB of a stitched volume, 2 s with 4 threads and 6.5 s with one), and the
+  rows of all of them count together. So empty edges that none of the 16 places has are not seen
+  (the file is then deconvolved as without the option). **The check can err the other way too**: real
+  zeros that lie outside the 16 places, or are at most 0.1% over all of them, are filled in every
+  batch without a warning. The filled voxels are 0 in the result all the same; only values near the
+  edge change. Each channel and time point is a file of its own.
+- **One x batch.** The large-file functions take all of x as one batch, where it is cut otherwise, if
+  that batch has at most 1.5 times the voxels of the volume's largest usual batch (both as the FFTs
+  take them, borders and padding included) and at most 2^31 - 1; else the usual batches, each filled
+  and padded. Without the fill the batches are never merged.
+- **Memory.** Such a batch needs up to 1.5 times the memory of a usual batch without the option; on a GPU
+  on half spectra (OMW's default, DC4: 26 against 38 bytes per voxel) about that of a usual batch on full ones. The cluster jobs ask for
+  the host memory that their largest batch needs: 1 GB and, per voxel of its FFTs, 40 bytes on the
+  CPU (120 for double data) or 16 beside a GPU. For a file in one piece MATLAB's request, 40 bytes per
+  voxel of the data, doesn't count the pads: where it is less, the job asks for 32 (OMW) or 38
+  (`'simplified'`) bytes per voxel of the FFTs (120 for double data; measured 24-32 and 32-37 for data of
+  50 million voxels or more), and `decon_file` compares that with `cpu_max_mem`: a file that fits without the
+  option can then be a large one, with other values where its batches meet, without a DSR result, and with
+  `large_method` 'inplace' only from a zarr file. A warning says so. A tile of
+  80 x 512 x 1800 voxels took 34 bytes per voxel of the data with OMW and 45 with `'simplified'`. A batch that does not fit on the GPU is an error, as
+  without the option: use a smaller `batch_size`, or `gpu_spectra='half'` where the call runs on full spectra.
+- **The result does not depend on the machine.** The batches, and what is filled, follow from the data and
+  the call: neither the memory nor the GPU, nor whether the CPU or a GPU deconvolves, changes them.
+
+**Cost.** The fill itself takes about a second per 8e9 voxels on an A100. With full spectra the padded batches
+make the GPU's part somewhat longer and leave less room for GPU reads beside it, so the decon step can
+take longer than without the option; on half spectra (OMW's default) it was faster than full spectra
+without the option there.
+
+Neither fill is for 'original' and 'cudagen', nor for a background per voxel
+(`petakit5d:decon:edgeFill`). `'mean'` is for x only: the effect of empty voxels along y and z stays.
+
+**Checked**, `'mean'` (OMW, 2 iterations, uint16; four stitched light-sheet volumes of two channels each, two
+of them not used to choose the rule):
+
+- **Without the option** the results are those of the build before it bit for bit: every method,
+  class and post-processing option on the CPU, the same on an A100 but for 'original', and a whole
+  volume.
+- **Whole volumes, decon / raw by the distance from the border** (12 to 100 voxels, relative to the
+  interior): 0.69-3.35 without the fill, 0.97-1.03 with it, at both ends of all eight channels.
+- **Known truth** (the volumes' own edge columns put on a cut inside the data; the truth is the decon of
+  the uncut data; mean absolute error over the signal, 12-24 voxels inside): mean 0.27-1.07 without
+  the fill, 0.05-0.09 with it, at most 0.18; lower than without the fill in each of the 88 cuts.
+- **Dim single tiles cut the same way** (96 cuts; tested when the option still padded such tiles, which it
+  now leaves alone): padding x gave 0.14-0.26 against 0.23-0.42, but was worse in 12 cuts.
+- **Real zeros** (a background clipped so that 30-98% of the voxels are 0): recognized, padded only,
+  error 0.07-0.29 against 0.32-1.31 without the option. A band of 60 columns of real zeros is
+  not recognized: 0.57-0.65 against 0.01-0.02 without the option.
+- **One x batch against two, both filled**: 0.07% and 0.55% of the voxels of two channels differ, by
+  1.5e-4 and 6.6e-4 of the light. In a separate check without erosion (one channel, two batches along
+  y) it was 0.63% and 0.94% of the voxels, 0.1% by more than 1, at most 833 on a voxel of 48,828, all
+  at the data's x ends and at the batches' cut.
+
+**Resuming.** Like the method (DC3): files finished before keep their setting, the others get the new
+one, and the wrapper warns (DC6). No file mixes the two: the temporary result and the flags of a
+call belong to its settings, also when it names the `uuid` of an earlier call (J7), and a retry of
+the same call makes the same batches.
+
+## Files that wait for a mask that never comes (DC7; bug fix)
+
+With `edge_erosion` above 0 and `erode_by_ftp`, the first time point's file of each dataset saves
+the mask of its edges, and the dataset's other files wait for it.
+
+**What MATLAB does.** The files wait for the mask without an end, also when the first file can't
+make it any more. The wrapper never returns, and a job that runs it holds its node until its time
+limit.
+
+**What the port does.** It gives up the files that wait once one of these has held for 120 s and the
+mask is still not there (shared storage can show a file late, or fail to look at one for a moment):
+- the first file's tries (`max_trial_num`) are used up and no job of it is left;
+- Slurm refuses its job (parity row J4);
+- the file was removed during the run, and no job of it is left;
+- its result is there, and its tries for the mask (DC9) are used up: a file that its job
+  deconvolves in blocks makes no mask, so set `erode_by_ftp` to False for such files.
+
+One warning per dataset names the files, the mask, the first file and the reason; in cluster mode
+the end of the run lists them as not made. Files of other datasets go on, and so does a file whose
+own job is still queued or runs. A first file that another process or call makes is waited for while
+this run has tries left for it, and for the 120 s after that; MATLAB waits for it without an end.
+Locally, a file whose tries are used up is not run again while others still wait.
+
+A raw file that is not there (also without a mask): MATLAB counts it as done at the first
+look that misses it, and says nothing, so a look that fails for a moment loses the file's result.
+The port counts it as done at once only if its result is there. Otherwise it is given up once it has
+been away for 120 s and no job of it is left, with one warning per dataset that names such files.
+
+Tests, in `tests/decon/test_dataset.py`: each of the ways above in cluster mode, and all but the
+refusal and the tiff result in local mode; a mask seen 60 s late, a mask that goes while a waiting
+file's own job runs, a first file missed by one look, and an earlier try's late result.
+
+## A finished first time point without its mask (DC9; bug fix)
+
+**What MATLAB does.** With `edge_erosion` above 0 and `erode_by_ftp`, a first time point's file that
+has its result but not its mask (an earlier call without erosion, or a mask that was removed) loses
+the result: MATLAB deletes it, and the file's job makes both again. If that job fails, or the raw
+file has gone, a finished result is lost. A zarr result is a folder, which `delete` leaves: the job
+then finds the result and does nothing, and the other files wait for the mask for ever.
+
+**What the port does.** It keeps the result. The file's job (`decon_file` with `save_maskfile`) makes
+only the mask, by the same function and so the same as a full job's, and the other files wait for
+it. The run also waits for that job when no other file needs the mask. With the raw file gone,
+nothing is made; files that need the mask are given up as DC7 says.
+
+The first result stays as an earlier call made it. With the same settings that is what MATLAB makes
+again. With other settings it is kept like every other result of the folder: a result made without
+erosion keeps its edges, while the other files are eroded. DC6's warning names the settings if the
+last call there had them. It says nothing if there is no readable record, or if a call since then
+had this call's settings (one that was stopped, or one for another channel). So the run also names
+each first result for which it makes only the mask. To have it made again, remove it.
+
+Tests: `tests/decon/test_dataset.py` (tiff and zarr, local and with jobs, the job failing, the raw
+file going) and `tests/decon/test_direct_gpu.py` (real job commands, direct GPU jobs on and off).
+
+## An older mask of the first time point (DC8; bug fix)
+
+**What MATLAB does.** The files that need the first time point's mask start once a mask is there.
+After a run that was stopped and started again with another `edge_erosion`, that is the older one:
+they are eroded with it, or, while the first file's job replaces it, with a part of it or by their
+own edges, without a word.
+
+**What the port does.** Before any file starts, the call removes the mask of a dataset's first file
+that has no result yet if
+- the last call in the result folder (`parameters.json`) had another `edge_erosion`, `flip_zstack` or
+  `parse_setting_file`;
+- there is no such record, it can't be read, or that call was for other channels: a wrong mask would
+  not be noticed, and a right one is made again in the time of one file;
+- or the raw file was written after the mask.
+
+The log names the mask and the reason, and the other files wait for the new one. With the same
+settings the mask is kept, as jobs may be reading it. So is one that another process of the same
+call has just made: the masks are looked at before the last call's settings are read, and these are
+recorded after the mask is removed. A first file with a result keeps its mask and is not made
+again: the missing files are eroded with that mask, and DC6's warning says so (if the mask is
+removed, the next call makes it with its own settings, DC9). A call without
+`erode_by_ftp`, or of large files, removes an older mask too (it would pass for one of that call
+later) and makes none.
+
+Not covered: two live calls with different `edge_erosion` in one result folder can mix their masks,
+without a word, as in MATLAB: each one's first file's job replaces the mask, and the other files of
+both take the one that is there (give each call its own `result_dir_name`);
+jobs of the stopped run that still run can make their mask later (cancel them first);
+a raw zarr folder counts as written when files were added to it or removed from it; and the record is
+of the last call only: if a call with other settings kept the first file's result (DC6 warns) and that
+result is removed afterwards, its older mask passes for one of that call. If that call was stopped,
+the next one with its settings erodes the missing files with the older mask too, and DC6 doesn't
+warn again.
+
+Tests, in `tests/decon/test_dataset.py`: the restart in cluster and in local mode, which masks are
+kept, and two processes that start together.
+
 ## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
 
 **What MATLAB does.** XR_decon_data_wrapper, XR_RLdeconFrame3D, RLdecon_large_in_memory,
@@ -451,13 +897,13 @@ controller's block tasks. So what a run records is what it ran, and a task never
 own default. The MATLAB-name layer, `pk5d` and `pk5d-master` take the port's defaults, as they do
 for DC2's `fftPadding`; the mapping table shows MATLAB's default beside the port's.
 
-**With DC2.** OMW pads axes with a prime factor above 13 by default, so the default call is OMW
-with 2 iterations on the mirror-padded FFT domain.
+**With DC2 and DC4.** OMW pads axes with a prime factor above 13 and on a GPU runs on half spectra by
+default, so the default call is OMW with 2 iterations with both.
 
 **MATLAB's result.** Pass `rl_method='simplified'`, `decon_iter=15` and `fft_padding='none'`
 (`'RLMethod', 'simplified', 'deconIter', 15, 'fftPadding', 'none'`; `--rl-method simplified
 --decon-iter 15 --fft-padding none` with `pk5d`). For RLdecon (`rl_decon_file`), whose MATLAB
-default method is already 'omw', pass `decon_iter=15` and `fft_padding='none'`. Every oracle,
+default method is already 'omw', pass `decon_iter=15`, `fft_padding='none'` and `gpu_spectra='full'`. Every oracle,
 golden and demo comparison with MATLAB that left them out passes MATLAB's values (RLdecon's cases:
 `deconIter` 15 only; `petakit5d.testing.matlab_defaults`); the comparisons are unchanged and stay
 bit for bit.
@@ -467,7 +913,21 @@ method under MATLAB or a port before this change ran RL with 15 iterations; call
 again on it without naming the method deconvolves the files left with OMW and 2 iterations (and a
 new generated PSF, `psfgen/<psf>_omw.tif`), so the result folder mixes the two methods, and its
 `parameters.json` then names OMW. Name the method (and the iterations) the run started with to
-resume it. The task records a cluster run left behind name their method and iterations, so jobs
+resume it. A call that keeps results in a folder whose last call had other settings warns once
+(DC6; `petakit5d:decon:resumedWithOtherSettings`): it names the folder, how many results
+it keeps, and each setting that differs with its old and new value. It compares the settings that
+the results depend on in the folder's `parameters.json` (the method, the iterations, the PSFs, the
+background, the steps and pixel size, the erosion and masks, the output class, scale, offset and
+damping, the flips, OMW's parameters, the large-file mode), per dataset and channel, before the
+file is overwritten; not paths of logs, cluster settings or a method's unused parameters. So it
+sees the last call only. The port's own options are recorded there too where they are not MATLAB's way (`fftPadding`
+'mirror', OMW's default; `edgeFill` 'mean' or 'lines'; `gpuSpectra` 'half', of GPU calls and compared
+between them), after MATLAB's fields; a call that runs MATLAB's way writes MATLAB's file byte for byte, and
+`parameters.mat` always is MATLAB's. MATLAB's code only writes the file (its tests read single fields). A record without them ran MATLAB's way or
+was made by 1.0.0rc3 or earlier, which didn't record them: the warning then says "'none' or not
+recorded". So an OMW dataset that 1.0.0rc3 padded and this version resumes warns once about
+`fftPadding`, though both pad; one of 1.0.0rc2 or MATLAB, which don't pad, is really mixed.
+`matlab_quirks` is not recorded (a difference in it is not seen). The task records a cluster run left behind name their method and iterations, so jobs
 of such a run that are still queued run what they were submitted with.
 
 **Checked.** A call without the method or the iterations equals an explicit `'omw'` call with 2

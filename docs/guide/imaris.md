@@ -12,8 +12,7 @@ The conversion needs Parallel_Imaris_Writer 1.4.0 or newer, the `imaris` extra:
 pip install "petakit5d[imaris]"
 ```
 
-(For a release candidate of PetaKit5D-Python, `pip install --pre "petakit5d[imaris]"`; from a clone,
-`pip install ".[imaris]"`: [install.md](install.md).)
+(From a clone, `pip install ".[imaris]"`: [install.md](install.md).)
 
 Parallel_Imaris_Writer 1.4.0 is on PyPI as wheels for CPython 3.9 to 3.15 on Linux x86-64
 (manylinux_2_28), macOS ARM (13 or newer) and Windows x86-64, and for the free-threaded 3.14t and
@@ -87,10 +86,35 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
   `truncate=True`, any stack) is converted with all its slices. Parallel_Imaris_Writer 1.3.1 and
   earlier converted its first slice only, with no error, so `.ims` files made from such stacks
   before 1.4.0 (with an earlier PetaKit5D-Python or Parallel_Imaris_Writer) hold one slice:
-  convert them again.
+  remove them and convert again (an existing result is kept).
 - **Types:** uint8, uint16, uint32 and single (float32). Other types raise before anything is
   written: convert them to uint16 or single first.
-- **A box** (`input_bbox`) crops every time point and channel, TIFF and zarr alike.
+- **A box** (`input_bbox`) crops every time point and channel, TIFF and zarr alike. The files may
+  then differ in size, as long as each contains the box.
+- **TIFF files of different heights or widths, with a box:** Parallel_Imaris_Writer's conversion
+  (1.2.0 to 1.4.0) scrambles every file whose height or width differs from the first file's, with
+  no error. PetaKit5D-Python goes around it: such a dataset is converted volume by volume through
+  the writer's cluster steps, within its one task, and the result is right. This takes uint8 and
+  uint16 data on Linux and macOS; other types, and Windows, are refused
+  (`petakit5d:imaris:boxOfDifferentSizes`): crop the files first (`petakit5d.tools.crop_dataset`)
+  and convert the cropped ones without a box. The result folder must then be on storage as
+  "One task per volume" describes, a killed conversion can leave the same files, and the job needs
+  the memory of a volume's task (beside the volume, its compressed part).
+  Not affected: zarr arrays, files that differ in planes only, 2D files that differ in width only,
+  `task_per_volume`.
+- **`.ims` files made by PetaKit5D-Python 1.0.0rc3 or earlier** from TIFF files with a box are wrong
+  if the files differ in height or width: the volumes of the files that differ from the first one
+  (the first channel's first time point) are scrambled, the others are right. To find them: in the
+  result folder, `parameters.json` has an `inputBbox` and `zarrFile` false, and `timepoints.txt`
+  lists the files whose sizes to compare. Convert those datasets again with this version, after
+  removing the old `.ims` (or with `overwrite=True`, which removes the whole result folder): a
+  result that exists is kept, without a message that it is wrong. With 1.0.0rc3 itself, which has
+  no `task_per_volume`, crop the files first and convert the cropped ones without a box.
+- **Known limits of Parallel_Imaris_Writer 1.4.0 and earlier** (a later version fixes both):
+  - In rare cases Imaris and h5py misread a chunk of the `.ims` file, with no error.
+  - The conversion of single or uint32 data can run without end if the data hold infinities or
+    values around 1e30 and more, or are 1.0 almost everywhere with a few values just below it
+    (masks, ratios). Cancel it and convert to uint16 first.
 
 ## Memory, threads and the cluster
 
@@ -103,8 +127,66 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
 - The writer holds one time point of one channel at a time, plus compressed blocks waiting to
   be written. `process_block_size` (Python only) bounds the voxels of a time point held at once
   (TIFF files only along z), for data whose time points do not fit the job's memory.
-- Writing one file from many jobs (Parallel_Imaris_Writer's cluster steps, one job per time
-  point and channel) is not part of this function yet.
+- By default one job converts the whole time series of a dataset. `task_per_volume=True` splits it
+  into one task per time point and channel (next section).
+- Calls from several threads of one process are safe: the port lets one conversion (a dataset's, or
+  a volume's) run at a time in a process, since in Parallel_Imaris_Writer 1.4.0 the volume tasks of
+  two datasets in two threads can swap their data. To convert datasets side by side, use processes
+  or jobs. Your own direct calls of `parallel_imaris_writer.cluster_task` are not covered.
+
+## One task per volume
+
+```python
+imaris_conversion_dataset(
+    "/mnt/projects/embryo_2024/DSR/",
+    channel_patterns=("CamA_ch0", "CamB_ch0"),
+    pixel_sizes=(0.108, 0.108, 0.108),
+    zarr_file=True,
+    task_per_volume=True,
+    cpus_per_task=8,  # of a volume's job
+    config_file="/mnt/projects/configs/cluster_cpu.json",
+)
+```
+
+`task_per_volume` (Python only, off by default) converts the volumes of a dataset as separate
+tasks, through Parallel_Imaris_Writer's cluster steps: Slurm jobs of `cpus_per_task` CPUs (set it:
+with the default of 24, 40 volumes ask for 960 CPUs), or without a cluster
+(`parse_cluster=False`) `local_worker_num` local processes at once (1: one after another in this
+process), each with its share of the CPUs. The tasks write into one file, and the result is the
+one-process conversion's: the same compressed chunks, histograms, attributes and thumbnail.
+
+- **Data:** uint8 and uint16, TIFF and zarr, on Linux and macOS. single (float32) data are refused:
+  the voxels would be the same, but the histograms and the display range can differ. uint32
+  data and Windows are refused because the writer's cluster steps do not take them.
+- **Storage:** the tasks write in `<result folder>/<name>_<uuid>_<8 hex>.volumes`, so every node must
+  see the result folder, on storage that takes writes to one file from several machines (POSIX, such
+  as NFS) and supports hard links. The calling process then completes the file and publishes it. The
+  folder is removed at the end, also after a failure.
+- **A killed call:** every call has a folder of its own, also with the same `uuid`. If the calling
+  process is killed, its folder stays and a new call converts every volume again. A kill just before
+  the file is published also leaves the whole file under its temporary name,
+  `<name>_<uuid>_<8 hex>.ims`, beside the folder. Each can be as large as the finished file: once no
+  call or job on that dataset is running, find them with
+  `ls -d <result folder>/*.volumes <result folder>/*_????????.ims` and remove those with that name.
+- **Memory:** a task holds its volume (or a piece of `process_block_size`) and its compressed part
+  in `/dev/shm`, or in the working folder where memory is short. The call asks for the volume's
+  size (or the piece's, rounded up to whole blocks) + 1.15 x the volume's size + up to 8 GB per
+  task (with a box, the box's size, but the first term of a TIFF file counts whole planes, which
+  are read before they are cropped): Slurm jobs get more CPUs than `cpus_per_task` when that memory
+  needs them, and no more local processes run than fit in half of the memory. Set
+  `process_block_size` for large volumes.
+- **Failures:** a volume whose job failed or was killed is converted again (the framework's
+  three tries on a cluster) and writes the same bytes to the same place. If one keeps failing the
+  call raises `petakit5d:imaris:notConverted` with the number of volumes missing and the first
+  one's cause, and leaves no `.ims` of that dataset: its volumes that were converted are discarded
+  with it. Datasets of the call whose volumes are all converted are finished. A volume whose job
+  Slurm refuses for good counts as failed, with `sbatch`'s message as the cause. In
+  local mode a volume that failed on the pool is tried once more in the calling process. A task
+  killed outright can leave its compressed part (`/dev/shm/piw_part_*`) in its machine's memory. The
+  next volume task there that stages its part in memory removes it; a large leftover can take the
+  room that task needs, so that it works in the working folder and the leftover stays: remove it by
+  hand once none of your volume tasks runs there. Where each job has a `/dev/shm` of its own, later
+  jobs neither see nor remove a leftover, and clearing it is up to the cluster.
 
 ## Errors
 
@@ -120,7 +202,9 @@ of them:
 | `petakit5d:imaris:mixedLayouts` | a dataset has zarr arrays of both layouts |
 | `petakit5d:imaris:unsupportedLayout` | a Zarr v3 array whose axes the port does not tell (a transpose codec other than the identity and the reversal, or one cpp-zarr does not read) |
 | `petakit5d:imaris:badBbox` | a box the writer cannot crop to (a start below 0, an end not after its start, an open end, a single file smaller than the box) |
-| `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers, `block_size` or `process_block_size` not three whole numbers of at least 1 |
+| `petakit5d:imaris:boxOfDifferentSizes` | TIFF files of different heights or widths with a box, of a type other than uint8 and uint16, or on Windows ("The call" above) |
+| `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers, `block_size` or `process_block_size` not three whole numbers of at least 1, `local_worker_num` not a number, or given without `task_per_volume` (through `petakit5d.matlab` it is then ignored, as MATLAB ignores names it does not know) |
+| `petakit5d:imaris:taskPerVolume` | `task_per_volume` with data that are not uint8 or uint16, or on Windows |
 | `petakit5d:imaris:inputFiles` | the writer's rules for the file set: a pattern without files, a file of two patterns, channels with different numbers of files |
 
 A folder without any matching file gives MATLAB's warning and is skipped.
@@ -128,7 +212,9 @@ A folder without any matching file gives MATLAB's warning and is skipped.
 A conversion that fails anyway (a truncated chunk, a full disk) runs once wherever it runs in the
 calling process (local mode, and on a cluster a single dataset with `master_compute`); as Slurm
 jobs it gets the framework's three tries. The call then raises `petakit5d:imaris:notConverted`, naming
-each `.ims` that was not written and its cause, in local and cluster mode alike. The result folder
+each `.ims` that was not written and its cause, in local and cluster mode alike. Only if Slurm
+refuses the jobs of whole datasets for good (one job per dataset, without `task_per_volume`) does it
+raise `SlurmSubmitError` instead, with `sbatch`'s message. The result folder
 keeps its `parameters.json` and `parameters.mat`; there is no `.ims` and no new `timepoints.txt`
 line, and the writer removes its temporary file. A conversion killed from outside (a job's time
 limit) can leave the writer's `<name>_<uuid>_<8 hex>.ims` and `.ims.partial`: remove them before

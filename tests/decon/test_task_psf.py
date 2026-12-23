@@ -610,6 +610,17 @@ def _wrapper_psfs(d: str, method: str, decon: str = "decon") -> None:
     D._generate_psfs([d + "psf/PSF_CamA.tif"], [d[:-1]], decon, method, DZ_PSF, DZ, True, "u0")
 
 
+def _permissive_psf(*args, **kwargs) -> np.ndarray:
+    """``wrapper_psf`` on the permissive backend, the one ``_frame`` and the lone tasks run on:
+    both sides of a comparison on one backend, whatever the session's (the 'masked' generation
+    keeps the voxels above a threshold near rounding level, so the two backends' PSFs can differ
+    by whole voxels, not only in their last bits)"""
+    from petakit5d.decon.rl_file import wrapper_psf
+
+    with P.using("permissive"):
+        return wrapper_psf(*args, **kwargs)
+
+
 @pytest.mark.parametrize("variant", BLOCK_VARIANTS, ids=[v[0] for v in BLOCK_VARIANTS])
 def test_lone_block_makes_the_wrappers_filters(tmp_path, variant):
     """a block task without the wrapper's generated PSF makes it as the wrapper does, and its
@@ -618,7 +629,8 @@ def test_lone_block_makes_the_wrappers_filters(tmp_path, variant):
     _, opts = variant
     method = opts[1]
     d1, d2, d3 = (_root(tmp_path, n, zarr=True) for n in ("wrapper", "lone", "quirks"))
-    _wrapper_psfs(d1, method)
+    with P.using("permissive"):
+        _wrapper_psfs(d1, method)
     for d, quirks in ((d1, False), (d2, False), (d3, True)):
         run_block(d, FSN + ".zarr", XY, DZ, *BLOCK_BASE, *opts, backend="permissive", quirks=quirks)
     assert os.path.isfile(f"{d2}decon/psfgen/PSF_CamA_{method}.tif")
@@ -698,7 +710,6 @@ def test_quirks_keep_matlabs_lone_frame_task(tmp_path):
     """XR_RLdeconFrame3D without the wrapper's file: the port's writes the wrapper's PSF file;
     with matlab_quirks RLdecon's own (at dz sind(angle)), as MATLAB's"""
     from petakit5d import matlab
-    from petakit5d.decon.rl_file import wrapper_psf
     from petakit5d.io import read_tiff
 
     shapes = {}
@@ -713,7 +724,7 @@ def test_quirks_keep_matlabs_lone_frame_task(tmp_path):
                 "DeconIter", 2, "RLMethod", "simplified", matlab_quirks=quirks,
             )  # fmt: skip
         shapes[name] = read_tiff(d + "data/matlab_decon/psfgen/PSF_CamA_simplified.tif")
-    assert np.array_equal(shapes["port"], wrapper_psf(psf_raw(), DZ_PSF, DZ, "simplified"))
+    assert np.array_equal(shapes["port"], _permissive_psf(psf_raw(), DZ_PSF, DZ, "simplified"))
     assert shapes["quirks"].shape[0] > shapes["port"].shape[0]
 
 
@@ -892,7 +903,6 @@ def test_a_method_in_another_case_uses_the_wrappers_psf(tmp_path):
     wrapper's file under that name (psfgen/PSF_CamA_Simplified.tif, at dz), so its result is the
     one with 'simplified'; with matlab_quirks it looks for the lower-case name and makes RLdecon's
     own PSF (more planes), as MATLAB's (DC1)"""
-    from petakit5d.decon.rl_file import wrapper_psf
     from petakit5d.io import read_tiff
 
     roots = {}
@@ -907,7 +917,7 @@ def test_a_method_in_another_case_uses_the_wrappers_psf(tmp_path):
     g = "data/matlab_decon/psfgen/"
     assert os.listdir(roots["capital"] + g) == ["PSF_CamA_Simplified.tif"]
     port = read_tiff(roots["capital"] + g + "PSF_CamA_Simplified.tif")
-    assert np.array_equal(port, wrapper_psf(psf_raw(), DZ_PSF, DZ, "Simplified"))
+    assert np.array_equal(port, _permissive_psf(psf_raw(), DZ_PSF, DZ, "Simplified"))
     assert os.listdir(roots["quirks"] + g) == ["PSF_CamA_simplified.tif"]
     assert read_tiff(roots["quirks"] + g + "PSF_CamA_simplified.tif").shape[0] > port.shape[0]
     _same_files(roots["lower"], roots["capital"], "data/matlab_decon", ignore=[r"(^|.*/)psfgen/.*"])
@@ -936,7 +946,6 @@ def _flaky_write(monkeypatch):
 def test_a_failed_write_of_the_task_psf_raises(tmp_path, monkeypatch):
     """the task's PSF can't be written: the task fails (no decon with RLdecon's own PSF, no other
     PSF left under the wrapper's name), and a later run makes the wrapper's"""
-    from petakit5d.decon.rl_file import wrapper_psf
     from petakit5d.io import read_tiff
 
     d = _root(tmp_path, "r")
@@ -949,7 +958,7 @@ def test_a_failed_write_of_the_task_psf_raises(tmp_path, monkeypatch):
     assert not os.path.exists(folder + FSN + ".tif")
     _frame(d)
     psf = read_tiff(folder + "psfgen/PSF_CamA_simplified.tif")
-    assert np.array_equal(psf, wrapper_psf(psf_raw(), DZ_PSF, DZ, "simplified"))
+    assert np.array_equal(psf, _permissive_psf(psf_raw(), DZ_PSF, DZ, "simplified"))
 
 
 @pytest.mark.skipif(
@@ -1320,7 +1329,8 @@ def test_a_lone_task_replaces_a_stale_cropped_omw_psf(tmp_path):
         matlab.XR_RLdeconFrame3D(
             stale + "data/" + FSN + ".tif", XY, DZ_PSF, "", "PSFfile", stale + "psf/PSF_CamA.tif",
             "dzPSF", DZ_PSF, "Background", BG, "EdgeErosion", 0, "parseCluster", False,
-            "DeconIter", 2, *_OMW_UPPER, "fftPadding", "none",  # (as run_wrapper's)
+            "DeconIter", 2, *_OMW_UPPER, "fftPadding", "none",
+            "gpuSpectra", "full",  # (as run_wrapper's)
         )  # fmt: skip
     ids = [getattr(w.message, "identifier", "") for w in rec]
     assert ids.count("petakit5d:decon:stalePsf") == 1
@@ -1332,14 +1342,14 @@ def test_the_wrappers_psf_file_check(tmp_path, scale, kept):
     """a lone default task with an existing wrapper's file: one within FILE_CHECK_REL_L2 of the
     wrapper's PSF (e.g. MATLAB's, which differs at most by its FFTs' rounding) is read as it is,
     one beyond it made again"""
-    from petakit5d.decon.rl_file import FILE_CHECK_REL_L2, wrapper_psf
+    from petakit5d.decon.rl_file import FILE_CHECK_REL_L2
     from petakit5d.io import read_tiff
 
     assert 1e-5 < FILE_CHECK_REL_L2 < 1e-2
     d = _root(tmp_path, "r")
     fn = d + "data/matlab_decon/psfgen/PSF_CamA_simplified.tif"
     os.makedirs(os.path.dirname(fn))
-    want = wrapper_psf(psf_raw(), DZ_PSF, DZ, "simplified")
+    want = _permissive_psf(psf_raw(), DZ_PSF, DZ, "simplified")
     have = (want.astype(np.float64) * scale).astype(np.float32)
     write_tiff(fn, have)
     st = os.stat(fn).st_mtime_ns

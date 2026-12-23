@@ -8,7 +8,10 @@ petakit5d[formats]``):
 
 - ``.nd2``: ``nd2`` (BSD-3-Clause; with dask, ome-types, pydantic and xsdata: BSD-3 and MIT);
 - ``.czi``: ``czifile`` (BSD-3-Clause) with ``imagecodecs`` (BSD-3-Clause; its bundled codec
-  libraries under permissive licences).
+  libraries under permissive licences), on Python 3.12 and newer: czifile's releases with the API
+  used here need it, so on Python 3.11 the extra has ``nd2`` alone and a ``.czi`` raises.
+  (``nd2`` decodes the JPEG 2000 frames of ND2 files in the legacy format with imagecodecs too:
+  add it there with ``pip install imagecodecs``.)
 
 Other formats raise ``BioformatsError`` naming the supported ones. Each file is one task of the
 job framework (in this process by default, as MATLAB converts file after file).
@@ -30,10 +33,12 @@ from __future__ import annotations
 
 import math
 import os
+import sys
 from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, same_array, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -121,6 +126,11 @@ def _nd2_series(path: str) -> Iterator[np.ndarray]:
 
 
 def _czi_series(path: str) -> Iterator[np.ndarray]:
+    if sys.version_info < (3, 12):
+        raise ImportError(
+            f"{path}: CZI files need Python 3.12 or newer (their reader czifile does; this "
+            f"is Python {sys.version_info[0]}.{sys.version_info[1]}). ND2 files can be read here"
+        )
     czifile = _import("czifile")
     with czifile.CziFile(path, squeeze=False) as f:
         for key in list(f.scenes.keys()):
@@ -171,6 +181,7 @@ def bioformats_to_tiff_or_zarr_file(
     tiff or zarr into ``result_path``, then the task's flag."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import write_tiff, write_zarr
+    from petakit5d.jobs.publish import publish_result, replace_result
 
     uuid = uuid or get_uuid()
     ext = ".zarr" if save_zarr else ".tif"
@@ -187,6 +198,7 @@ def bioformats_to_tiff_or_zarr_file(
             if not over_write and os.path.lexists(fnout):
                 continue
             if save_zarr:
+                tmpout = whole_temporary(tmpout)
                 b = [int(v) for v in block_size]
                 if vc.ndim != len(b):
                     raise BioformatsError(
@@ -196,14 +208,15 @@ def bioformats_to_tiff_or_zarr_file(
                 block = [min(s, k) for s, k in zip(vc.shape, b, strict=True)]
                 nchunks = math.prod(s / k for s, k in zip(vc.shape, block, strict=True))
                 sep = "/" if nchunks > 10000 else "."
-                write_zarr(vc, tmpout, block_size=block, dim_separator=sep)
+                with own_write(tmpout):
+                    write_zarr(vc, tmpout, block_size=block, dim_separator=sep)
+                if over_write:
+                    replace_result(tmpout, fnout, same_array(vc, tmpout))
+                else:
+                    publish_result(tmpout, fnout)
             else:
                 write_tiff(vc, tmpout)
-            if os.path.isdir(fnout) and over_write:
-                import shutil
-
-                shutil.rmtree(fnout)
-            os.replace(tmpout, fnout)
+                os.replace(tmpout, fnout)
     with open(flag_fullname, "w"):
         pass
 
@@ -248,11 +261,13 @@ def bioformats_to_tiff_or_zarr_dataset(
     (``XR_bioformats_to_tiff_or_zarr_wrapper``, without Bio-Formats: the readers of the
     ``formats`` extra), one task per file through the job framework (in this process unless
     ``parse_cluster``)."""
+    given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import simplify_path
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.publish import remove_path
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline.filenames import parse_image_filenames
 
@@ -275,6 +290,8 @@ def bioformats_to_tiff_or_zarr_dataset(
         result_paths.append(rp)
     if not uuid:
         uuid = get_uuid()
+    # (the flags are of these settings only)
+    uuid = Resumable(uuid, "bioformats_to_tiff_or_zarr_dataset", given).id
 
     info = parse_image_filenames(paths, False, list(channel_patterns), data_formats)
     fnames, fsns, fd_inds = info.fnames, info.fsns, info.fd_inds

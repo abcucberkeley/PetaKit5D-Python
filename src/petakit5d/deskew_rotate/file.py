@@ -18,9 +18,9 @@ repository does not have: the port raises MATLAB's error, known issue) and the i
 After it: the output axis order, the MIP, the rescale and the 16-bit or single conversion.
 
 Files and names are MATLAB's: the folders ``<dir>/<DSDirName><surffix>/`` (MATLAB's text, a
-doubled separator included), the temporary results ``<name>_<uuid>.tif`` (``.zarr``) in the
-result's folder and the DSR MIP's ``<name>_MIP_z.tiff_<uuid>`` (``.zarr_<uuid>``); the DS MIP is
-written under its final name, as in MATLAB. Each task writes its MIP before its result and
+doubled separator included), the temporary results ``<name>_<uuid>.tif`` (``.zarr_<8 hex>``) in the
+result's folder and the DSR MIP's ``<name>_MIP_z.tiff_<uuid>`` (``.zarr_<uuid>_<8 hex>``); the DS
+MIP is written under its final name, as in MATLAB. Each task writes its MIP before its result and
 publishes the result with one rename (``jobs.publish``): a result another writer published
 first is kept, also with ``overwrite``, which removes an existing DS before it is made again.
 Without ``save_3d_stack`` the result is an empty file. An existing DSR is never made again (as
@@ -70,6 +70,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = ["deskew_rotate_file", "rotate_file", "scale_contrast"]
@@ -296,7 +297,8 @@ def _to_class(vol: np.ndarray, cls: str, n: int) -> np.ndarray:
     if vol.size < _CHUNK:
         return np.ascontiguousarray(dtypes.to_class(vol, cls))
     if ops.extension_available():
-        return ops.convert(vol, cls, mode="class", num_threads=n)
+        # (files run side by side in pools and slots: the threads are not pinned)
+        return ops.convert(vol, cls, mode="class", num_threads=n, bind=False)
     return _elementwise(vol, lambda x: dtypes.to_class(x, cls), numpy_dtype(cls), n)
 
 
@@ -445,11 +447,20 @@ def _make_folder(path: str) -> None:
             group_writable(path)
 
 
-def _write(data: np.ndarray, path: str, zarr: bool, block_size, private: bool, n: int) -> None:
+def _write(
+    data: np.ndarray, path: str, zarr: bool, block_size, private: bool, n: int, sparse: bool = False
+) -> None:
     from petakit5d.io import write_tiff, write_zarr
 
     if zarr:
-        write_zarr(data, path, block_size=block_size, uuid=not private, num_threads=n)
+        write_zarr(
+            data,
+            path,
+            block_size=block_size,
+            uuid=not private,
+            sparse_data=sparse,
+            num_threads=n,
+        )
     else:
         write_tiff(data, path, num_threads=n)
 
@@ -702,6 +713,12 @@ def _pre_resample(frame, resample, px, dz, angle):
     Param("surffix", "@ischar", "Suffix of the result folders."),
     Param("uuid", "@ischar", "Id of the temporary results (empty: a new one, private)."),
     Param(
+        "saveZeroChunks",
+        "@islogical",
+        "Zarr DSR result: write the all-zero chunks too (else left out: read as zeros).",
+        python_only=True,
+    ),
+    Param(
         "numThreads",
         None,
         "Threads of the reads, kernels and writes (None: the CPUs available).",
@@ -755,6 +772,7 @@ def deskew_rotate_file(
     interp_method: str = "linear",
     surffix: str = "",
     uuid: str = "",
+    save_zero_chunks: bool = False,
     num_threads: int | None = None,
     read_buffer: Any = None,
 ) -> None:
@@ -764,7 +782,8 @@ def deskew_rotate_file(
     ``frame_path``: a tiff or zarr file, or a list of tiff files concatenated along z.
     ``read_buffer``: a ``petakit5d.io.ReadBuffer`` the input is read into, so that a loop over
     files reuses its memory (inside ``keep_buffers``, the kept buffers are used without it).
-    A missing input warns and returns.
+    ``save_zero_chunks``: a zarr DSR result with its all-zero chunks, which are left out by
+    default (parity row F11). A missing input warns and returns.
     """
     from petakit5d.core.axes import axis_permutation
     from petakit5d.core.ids import get_uuid
@@ -885,8 +904,11 @@ def deskew_rotate_file(
                 del mip
             t0 = time.perf_counter()
             tmp = f"{ds_path}{fsname}_{uuid}{ext}"
+            if save_zarr:
+                tmp = whole_temporary(tmp)
             if save_3d_stack:
-                _write(_to_output_class(ds, save_16bit, n), tmp, save_zarr, block, private, n)
+                with own_write(tmp if save_zarr else ""):
+                    _write(_to_output_class(ds, save_16bit, n), tmp, save_zarr, block, private, n)
             else:
                 _empty_file(tmp)
             _publish(tmp, ds_fullname)
@@ -974,8 +996,12 @@ def deskew_rotate_file(
         if ml_layout:
             mip = np.ascontiguousarray(mip.T)  # (x, y) -> (y, x)
         final = f"{mip_path}{fsname}_MIP_z{ext}"
-        tmp = f"{final}_{uuid}" if save_zarr else f"{mip_path}{fsname}_MIP_z.tiff_{uuid}"
-        _write(mip, tmp, save_zarr, (500, 500, 500), False, n)
+        if save_zarr:
+            tmp = whole_temporary(f"{final}_{uuid}")
+        else:
+            tmp = f"{mip_path}{fsname}_MIP_z.tiff_{uuid}"
+        with own_write(tmp if save_zarr else ""):
+            _write(mip, tmp, save_zarr, (500, 500, 500), False, n)
         if save_zarr:
             _publish(tmp, final)
         else:
@@ -984,6 +1010,8 @@ def deskew_rotate_file(
 
     t0 = time.perf_counter()
     tmp = f"{dsr_path}{fsname}_{uuid}{ext}"
+    if save_zarr:
+        tmp = whole_temporary(tmp)
     if _logical(rescale_rotate):
         from petakit5d.matlabcompat import reduce
 
@@ -999,7 +1027,8 @@ def deskew_rotate_file(
     if ml_layout:
         dsr = dsr.transpose(0, 2, 1)  # the (z, y, x) view of MATLAB's layout
     if save_3d_stack:
-        _write(dsr, tmp, save_zarr, block, private, n)
+        with own_write(tmp if save_zarr else ""):
+            _write(dsr, tmp, save_zarr, block, private, n, not _logical(save_zero_chunks))
     else:
         _empty_file(tmp)
     _publish(tmp, dsr_fullname)
@@ -1167,13 +1196,14 @@ def rotate_file(
     """
     import warnings
 
-    from petakit5d.core import dtypes
     from petakit5d.core.ids import get_uuid
+    from petakit5d.core.threads import resolve_threads
     from petakit5d.deskew_rotate.geometry import _sin
     from petakit5d.deskew_rotate.volume import rotate_volume
     from petakit5d.io import read_tiff, write_tiff
 
     _ = s_cmos_camera_flip
+    n = resolve_threads(None)
     paths = [frame_paths] if isinstance(frame_paths, str) else list(frame_paths)
     uid = uuid if uuid else get_uuid()
     if _logical(objective_scan):
@@ -1199,7 +1229,7 @@ def rotate_file(
         if os.path.exists(rt_fullname) and not _logical(overwrite):
             continue
         print(f"Rotate frame {frame_path}...", flush=True)
-        im = dtypes.double(read_tiff(frame_path))
+        im = _to_class(read_tiff(frame_path), "double", n)
         im_rt = rotate_volume(
             im,
             skew_angle,
@@ -1212,6 +1242,6 @@ def rotate_file(
         if box is not None:
             im_rt = _crop_box(im_rt, box)
         tmp = f"{rt_path}{fsname}_{uid}.tif"
-        out = dtypes.uint16(im_rt) if _logical(save_16bit) else dtypes.single(im_rt)
+        out = _to_class(im_rt, "uint16" if _logical(save_16bit) else "single", n)
         write_tiff(np.ascontiguousarray(out), tmp)
         os.replace(tmp, rt_fullname)

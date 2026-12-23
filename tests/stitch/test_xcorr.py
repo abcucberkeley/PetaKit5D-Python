@@ -339,7 +339,7 @@ def test_normxcorr2_errors_have_matlabs_identifiers():
 
     T = np.arange(20.0).reshape(4, 5)
     with pytest.raises(sx.RegistrationError) as e:
-        sx.normxcorr2(sp.csr_matrix(T), np.ones((9, 9)))
+        sx.normxcorr2(sp.csr_array(T), np.ones((9, 9)))
     assert e.value.identifier == "MATLAB:normxcorr2:expectedNonsparse"
     with pytest.raises(sx.RegistrationError) as e:
         sx.normxcorr2(np.array([[{}]], dtype=object), np.ones((9, 9)))

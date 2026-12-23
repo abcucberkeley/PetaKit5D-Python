@@ -16,8 +16,9 @@ commit `tests/oracle_matlab/ORACLE_COMMIT` names (`docs/testing.md`).
 PetaKit5D-Python replaces PyPetaKit5D, the Python wrapper of the compiled MATLAB package (PyPI
 `pypetakit5d`), and the compiled package itself: `pk5d mcc-shim` lets PetaKit5D-GUI and
 PyPetaKit5D run the port in place of the MATLAB Runtime, and `pk5d-master` takes the compiled
-master's calls (`docs/migration.md`, "PetaKit5D-GUI and PyPetaKit5D: the switch"). The user
-guide starts at `docs/guide/index.md`.
+master's calls (`docs/migration.md`, "PetaKit5D-GUI and PyPetaKit5D: the switch"). The
+deconvolution's defaults are the port's own (OMW with 2 iterations, on a padded FFT domain);
+`docs/migration.md` says how to get MATLAB's. The user guide starts at `docs/guide/index.md`.
 
 ## Speed
 
@@ -81,23 +82,23 @@ slower than MATLAB.
 From PyPI, as wheels (no compiler needed):
 
 ```
-pip install --pre petakit5d        # while only the release candidates of 1.0.0 are out
-pip install petakit5d              # from 1.0.0 on
+pip install petakit5d
 ```
 
 It runs on Python 3.11 to 3.14: there are wheels for CPython 3.11 and for 3.12 and newer (one
 stable-ABI wheel) on Linux x86-64 (glibc 2.28 or newer), macOS on Apple silicon (13 or newer) and
-Windows x86-64. Python 3.15 needs h5py wheels for it, which don't exist yet, so
-PetaKit5D-Python does not install there. `--pre` also lets
-pip take pre-releases of the dependencies; `pip install "petakit5d>=1.0.0rc2"` takes a candidate
-of `petakit5d` alone, and is the form for the GPU extra (`"petakit5d[gpu]>=1.0.0rc2"`), whose CuPy
-and CUDA packages should stay releases. The optional extras go in brackets, quoted for the
-shell: `pip install --pre "petakit5d[figures,n5,imaris]"`. The extras, the GPU packages and the
-FFT backends are in `docs/guide/install.md`, the supported systems in `docs/platforms.md`.
+Windows x86-64. Python 3.15 needs h5py wheels for it, which don't exist yet, so PetaKit5D-Python
+does not install there. While only the release candidates of 1.0.0 are out, `pip install petakit5d`
+takes the newest candidate in a fresh environment (over an older one, add `-U`);
+`pip install "petakit5d>=1.0.0rc3"` asks for this one or a newer version. Leave out `--pre`: it
+also takes pre-releases of the dependencies, NumPy's and SciPy's among them. The optional extras
+go in brackets, quoted for the shell: `pip install "petakit5d[figures,n5,imaris]"`. The extras, the
+GPU packages and the FFT backends are in `docs/guide/install.md`, the supported systems in
+`docs/platforms.md`.
 
 From source, from a clone of this repository, on the same systems (the cpp-tiff and cpp-zarr
-wheels it needs exist for those only). It needs Python 3.11 to 3.14 and a C/C++17 compiler with
-OpenMP:
+wheels it needs exist for those only). It needs Python 3.11 to 3.14 with its headers (on Linux
+distributions the `python3-dev` or `python3-devel` package) and a C/C++17 compiler with OpenMP:
 
 | System | Compiler | Before `pip install .` |
 |---|---|---|

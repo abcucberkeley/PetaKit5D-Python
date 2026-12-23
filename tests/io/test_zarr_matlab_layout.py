@@ -51,6 +51,19 @@ def test_reads_into_out_and_a_read_buffer(zarr_file):
     np.testing.assert_array_equal(b, np.swapaxes(vol[2:5, 1:9, 1:12], 1, 2))
 
 
+def test_some_rows_of_a_box(zarr_file):
+    """the deskew/rotation's read of a batch without its border rows: nothing else is written"""
+    path, vol = zarr_file
+    out = np.full((4, 9, 12), 7, np.uint16)
+    box = (1, 2, 2, 5, 14, 11)
+    assert read_zarr_matlab_layout(path, input_bbox=box, out=out, rows=(1, 10)) is out
+    np.testing.assert_array_equal(out[:, :, 1:10], np.swapaxes(vol[1:5, 3:12, 2:11], 1, 2))
+    assert np.all(out[:, :, :1] == 7) and np.all(out[:, :, 10:] == 7)
+    for rows in ((-1, 3), (4, 4), (0, 13)):
+        with pytest.raises(ValueError, match="rows"):
+            read_zarr_matlab_layout(path, input_bbox=box, rows=rows)
+
+
 def test_wrong_out_and_missing_files_are_refused(zarr_file, tmp_path):
     path, _ = zarr_file
     with pytest.raises(ValueError):

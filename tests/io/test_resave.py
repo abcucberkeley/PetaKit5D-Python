@@ -328,7 +328,12 @@ def test_resave_keeps_result_of_another_copy(tmp_path, framework_spy):
     # delete the result the first moved into place
     path, _, names = write_dataset(tmp_path / "d")
     out = f"{path}resaved.zarr"
-    framework_spy["on_call"] = lambda: os.rename(out + "_test", out)
+
+    def publish():
+        (tmp,) = Path(path).glob("resaved.zarr_test_????????")
+        os.rename(tmp, out)
+
+    framework_spy["on_call"] = publish
     resave.resave_zarr(
         f"{path}{names[0]}.zarr", out, block_size=(4, 8, 8), parse_cluster=False, uuid="test"
     )
@@ -344,7 +349,7 @@ def test_resave_keeps_result_of_another_run(tmp_path, framework_spy):
         f"{path}{names[0]}.zarr", out, block_size=(4, 8, 8), parse_cluster=False, uuid="test"
     )
     assert_same(read_zarr(out), ims[0])
-    assert not os.path.isdir(out + "_test"), "the temporary result was left behind"
+    assert not list(Path(path).glob("resaved.zarr_*")), "the temporary result was left behind"
 
 
 def test_resave_large_zarr_in_batches(tmp_path):
@@ -453,28 +458,40 @@ def test_local_batch_size_reads_the_node_and_meminfo(monkeypatch):
 
 
 def test_resave_grouped_batches_do_not_take_other_flags(tmp_path, monkeypatch):
-    # a run that groups batches, with the uuid of an interrupted run that wrote one batch at a
-    # time (and finished its first task, batches 1-5), must not take that task's flag for its
-    # own first task (groups 1-5)
+    # a run that groups batches, with the settings of an interrupted run that wrote one batch at a
+    # time (another machine; it finished its first task, batches 1-5), must not take that task's
+    # flag for its own first task (groups 1-5)
     from petakit5d.io import create_zarr
+    from petakit5d.jobs import framework
 
     path, ims, names = write_dataset(tmp_path / "d")
     out = f"{path}resumed.zarr"
-    create_zarr(out + "_u", data_size=IM_SIZE, block_size=(4, 8, 8))
-    write_zarr(ims[0][:4, :, :8], out + "_u", bbox=(0, 0, 0, 4, 40, 8), create=False)
-    flag_path = f"{path}zarr_flag/resumed_u/"
-    os.makedirs(flag_path)
+
+    def run():
+        resave.resave_zarr(
+            f"{path}{names[0]}.zarr",
+            out,
+            block_size=(4, 8, 8),
+            batch_size=(4, 8, 8),
+            parse_cluster=False,
+            uuid="u",
+        )
+
+    def stopped(*a, **k):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m:
+        m.setattr(framework, "run_tasks", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            run()
+    (tmp,) = Path(path).glob("resumed.zarr_u_????????")
+    create_zarr(str(tmp), data_size=IM_SIZE, block_size=(4, 8, 8))
+    write_zarr(ims[0][:4, :, :8], str(tmp), bbox=(0, 0, 0, 4, 40, 8), create=False)
+    flag_path = f"{path}zarr_flag/resumed_{tmp.name.removeprefix('resumed.zarr_')}/"
     open(flag_path + "batches_1_5.mat", "w").close()
     monkeypatch.setattr(resave, "_memory_gb", lambda: 64.0)
     monkeypatch.setattr(resave, "_comp_threads", lambda: 6)
-    resave.resave_zarr(
-        f"{path}{names[0]}.zarr",
-        out,
-        block_size=(4, 8, 8),
-        batch_size=(4, 8, 8),
-        parse_cluster=False,
-        uuid="u",
-    )
+    run()
     assert_same(read_zarr(out), ims[0])
     assert not os.path.isdir(flag_path), "the flag folder was left"
 

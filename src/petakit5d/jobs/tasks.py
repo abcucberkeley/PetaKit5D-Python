@@ -33,6 +33,7 @@ This module imports only the standard library: the job entry point reads it at s
 
 from __future__ import annotations
 
+import contextlib
 import contextvars
 import importlib
 import json
@@ -40,7 +41,7 @@ import math
 import os
 import sys
 import time
-from collections.abc import Callable, Iterable, Mapping, Sequence
+from collections.abc import Callable, Iterable, Iterator, Mapping, Sequence
 from typing import Any
 
 from petakit5d.jobs.files import join_path, slash_path
@@ -56,6 +57,8 @@ LANGUAGES = ("python", "bash")
 _IN_JOB_TASK: contextvars.ContextVar[bool] = contextvars.ContextVar(
     "petakit5d_in_job_task", default=False
 )
+# whether this process is a job of the framework (its entry points set it)
+_JOB_PROCESS = [False]
 
 
 class Task:
@@ -214,6 +217,33 @@ def in_job_task() -> bool:
     return _IN_JOB_TASK.get()
 
 
+def in_job_process() -> bool:
+    """True in a process that a job of the framework runs (``jobs.exec``, a slot of
+    ``jobs.slots``); False in the caller's own process, also while it runs a task itself and
+    also in a Slurm job the framework didn't submit."""
+    return _JOB_PROCESS[0]
+
+
+@contextlib.contextmanager
+def job_process() -> Iterator[None]:
+    """``in_job_process()`` is True inside (the framework's job entry points)"""
+    before = _JOB_PROCESS[0]
+    _JOB_PROCESS[0] = True
+    try:
+        yield
+    finally:
+        _JOB_PROCESS[0] = before
+
+
+def process_spoiled() -> str:
+    """why this process must not run another task ('' if it may): a zarr decode error, after
+    which its later reads can be wrong (``io.zarr.decode_error_seen``; parity row J8)"""
+    zarr = sys.modules.get("petakit5d.io.zarr")
+    if zarr is not None and zarr.decode_error_seen():
+        return "a zarr decode error, after which this process's reads can be wrong"
+    return ""
+
+
 def run_record(rec: Mapping[str, Any]) -> Any:
     """Calls a Python task record in this process and returns what the callable returns
     (``in_job_task()`` is True during the call)."""
@@ -256,6 +286,8 @@ class Call:
         self.records = list(records)
         self.settings = dict(settings)
         self.folder: str | None = None
+        # the tasks given up since their input stayed away (framework.look_for_inputs)
+        self.no_input: set[int] = set()
 
     @property
     def n(self) -> int:

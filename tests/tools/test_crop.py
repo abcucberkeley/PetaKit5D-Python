@@ -1070,7 +1070,10 @@ def test_large_zarr_jobs_ask_for_what_they_hold(tmp_path, framework_spy):
     )
     off = tmp_path / "cpu_config.json"
     off.write_text('{"masterCompute": false}', newline="\n")
-    for i, (mc, cfg) in enumerate([(True, ""), (False, ""), (True, str(off))]):
+    # (coordinatorCompute false: jobs that only wait, as MATLAB's with masterCompute off)
+    wait = tmp_path / "wait_config.json"
+    wait.write_text('{"coordinatorCompute": false}', newline="\n")
+    for i, (mc, cfg) in enumerate([(True, ""), (False, ""), (True, str(off)), (False, str(wait))]):
         crop.crop_dataset(
             str(tmp_path),
             (0, 0, 0, 512, 4096, 4096),
@@ -1085,9 +1088,10 @@ def test_large_zarr_jobs_ask_for_what_they_hold(tmp_path, framework_spy):
     c = framework_spy.calls
     assert c[0]["cpus_per_task"] == 2
     assert c[0]["mem_allocate"] == pytest.approx(crop.BLOCK_MEMORY_FACTOR, abs=1e-9)
-    for i in (1, 2):
-        assert c[i]["cpus_per_task"] == 1, i
-        assert c[i]["mem_allocate"] < crop.BLOCK_MEMORY_FACTOR, i
+    for k in ("cpus_per_task", "mem_allocate"):
+        assert c[1][k] == c[2][k] == c[0][k]
+    assert c[3]["cpus_per_task"] == 1
+    assert c[3]["mem_allocate"] < crop.BLOCK_MEMORY_FACTOR
     assert all("master_compute" not in t.kwargs for t in c[0]["tasks"])
     assert all(t.kwargs["master_compute"] is False for t in c[1]["tasks"])
 
@@ -1302,6 +1306,25 @@ def test_moving_crop_of_a_single_time_point_uses_the_box(tmp_path):
         **LOCAL_KW,
     )
     same_bits(read_tiff(f"{path}Cropped/scan_CamA_ch0_t0000.tif"), cut(im, box))
+
+
+def test_a_folder_that_does_not_exist_is_an_error_and_nothing_is_made(tmp_path):
+    # (MATLAB, and the port before, made the folder with parameters.mat in it and then failed on
+    # its empty file list)
+    data = tmp_path / "data"
+    write_dataset(str(data), "tif")
+    missing, a_file = tmp_path / "dta", tmp_path / "file.tif"
+    a_file.touch()
+    before = sorted(tmp_path.rglob("*"))
+    for paths, bad in (
+        (str(missing), [missing]),
+        ([str(data) + "/", str(missing), str(a_file)], [missing, a_file]),
+    ):
+        with pytest.raises(crop.CropError, match="not a folder") as e:
+            crop.crop_dataset(paths, (0, 0, 0, 2, 4, 4), parse_cluster=False)
+        assert e.value.identifier == "petakit5d:crop:folderNotFound"
+        assert all(str(b) in str(e.value) for b in bad) and f"{data}/" not in str(e.value)
+        assert sorted(tmp_path.rglob("*")) == before
 
 
 def test_existing_output_is_not_overwritten(tmp_path):

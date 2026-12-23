@@ -665,6 +665,31 @@ def test_large_zarr_files_are_cropped_in_batches(tmp_path):
     assert e.value.identifier == "XR_chromatic_shift_correction_data_wrapper:padValue"
 
 
+def test_large_zarr_jobs_ask_for_a_batchs_cpus_only_if_they_compute(tmp_path, monkeypatch):
+    # (they do, whatever masterCompute is, unless coordinatorCompute is false)
+    from petakit5d.jobs import framework
+    from petakit5d.tools import crop
+
+    path = write_dataset(tmp_path / "d", fmt="zarr")
+    calls = []
+
+    def spy(inputs, outputs, tasks, **kw):
+        calls.append((kw["cpus_per_task"], kw["mem_allocate"]))
+        return [True] * len(inputs)
+
+    monkeypatch.setattr(framework, "run_tasks", spy)
+    kw = {"zarr_file": True, "large_file": True, "cpus_per_task": 3}
+    for name, text in (("off", ""), ("wait", ', "coordinatorCompute": false')):
+        cfg = tmp_path / f"{name}.json"
+        cfg.write_text(f'{{"masterCompute": false{text}}}', newline="\n")
+        run(path, "valid", config_file=str(cfg), result_dir_name=name, **kw)
+    assert [c for c, _ in calls] == [3, 1]
+    # and for at least the memory crop_zarr's batches ask for
+    monkeypatch.setattr(crop, "BLOCK_MEMORY_FACTOR", 1e9)
+    run(path, "valid", result_dir_name="mem", **kw)
+    assert calls[-1][1] > 1e3 > calls[0][1]
+
+
 def test_zarr_data_with_offsets_from_psfs(tmp_path):
     # (ChromaticShiftCorrectionTest/zarrDataWithOffsetsFromPSFs) the PSFs are read as tiff, the
     # data as zarr

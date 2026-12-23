@@ -161,6 +161,10 @@ def main(
     stderr: TextIO | None = None,
 ) -> int:
     """Run one task as the compiled master does; returns the exit status (0 or 249)."""
+    if argv is None:  # (the command's own process; a user's Python passes argv)
+        from petakit5d.jobs.exec import set_memory_variables
+
+        set_memory_variables()
     argv = list(sys.argv[1:] if argv is None else argv)
     out = stdout if stdout is not None else sys.stdout
     err = stderr if stderr is not None else sys.stderr

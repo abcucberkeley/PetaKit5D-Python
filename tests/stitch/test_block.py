@@ -38,7 +38,7 @@ from __future__ import annotations
 import math
 import os
 import shutil
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 
 import numpy as np
 import pytest
@@ -1202,6 +1202,37 @@ def test_done_task_is_skipped_and_redone_with_overwrite(tmp_path, monkeypatch, c
     )
 
 
+@pytest.mark.parametrize("have", ["uint8", "int16", "uint16", "single", "double"])
+def test_tiles_of_another_class_are_cast_as_matlab_with_the_tasks_threads(have, monkeypatch):
+    from petakit5d.core import dtypes
+    from petakit5d.core.arrays import numpy_dtype
+    from petakit5d.kernels import ops
+
+    v = np.arange(-60, 60) * 1000.0 + 0.5
+    v[:9] = [0.49999997, 2.5, -0.5, 65535.5, 65534.5, 1e9, np.nan, np.inf, -np.inf]
+    a = np.resize(np.asarray(dtypes.cast(v, have)), (5, 31, 17))
+    seen, convert = [], ops.convert
+
+    def spy(*args, num_threads=None, bind=True, **kw):
+        seen.append((num_threads, bind))
+        return convert(*args, num_threads=num_threads, bind=bind, **kw)
+
+    monkeypatch.setattr(ops, "convert", spy)
+    for x in (a, a[:, ::2, ::-1], np.asfortranarray(a[0])):
+        for want in ("uint8", "uint16", "single"):
+            seen.clear()
+            got = SB._as_class(x, want, 1)
+            if want == have:
+                assert got is x and seen == []
+                continue
+            ref = np.asarray(dtypes.cast(x, want))
+            assert got.dtype == numpy_dtype(want) and got.flags.c_contiguous
+            assert got.tobytes() == ref.tobytes()
+            # (a strided view into single is converted without the kernel)
+            strided = not (x.flags.c_contiguous or x.flags.f_contiguous)
+            assert seen == ([] if strided and want == "single" else [(1, False)])
+
+
 def test_a_batch_without_tiles_is_zeros_and_its_mip_too(tmp_path, monkeypatch):
     from petakit5d.io import read_mat
 
@@ -1349,7 +1380,25 @@ def test_writes_beside_the_next_batch_give_the_results_of_writes_in_turn(
         assert got[1].tobytes() == want[1].tobytes()
 
 
-def test_the_next_batch_is_blended_while_a_batch_is_written(tmp_path, monkeypatch):
+# (batches of whole chunks, of which two may be written at a time)
+OWN_CHUNKS = Blend(
+    replace(SCENES["grid2x2"], chunk=(5, 12, 13)),
+    "feather", "uint16", "uint16", task_size=36,
+)  # fmt: skip
+
+
+@pytest.mark.parametrize(
+    ("b", "writes"),
+    [
+        (BLENDS["blend.single_batches.none.uint16"], 1),
+        (Blend(SCENES["grid2x2"], "feather", "uint16", "uint16", task_size=36), 1),
+        (replace(OWN_CHUNKS, method="median"), 1),
+        (OWN_CHUNKS, 2),
+    ],
+    ids=["none", "shared_chunks", "stacks", "own_chunks"],
+)
+def test_the_next_batch_is_blended_while_a_batch_is_written(b, writes, tmp_path, monkeypatch):
+    """(two writes at a time only of batches of whole chunks, blended without stacks)"""
     events = []
     _slow_writes(monkeypatch, 0.05, events)
     real = SB._blend_batch
@@ -1359,13 +1408,40 @@ def test_the_next_batch_is_blended_while_a_batch_is_written(tmp_path, monkeypatc
         return real(*a, **k)
 
     monkeypatch.setattr(SB, "_blend_batch", blend)
-    _blend_in(tmp_path / "w", BLENDS["blend.single_batches.none.uint16"], monkeypatch)
-    kinds = [e[0] for e in events]
-    # (a blend between a write's start and its end, and one write at a time, in order)
-    assert any(kinds[k : k + 3] == ["write", "blend", "written"] for k in range(len(kinds)))
-    order = [e for e in events if e[0] != "blend"]
-    assert all(order[k][0] == ("write", "written")[k % 2] for k in range(len(order)))
-    assert all(order[2 * k][1] == order[2 * k + 1][1] for k in range(len(order) // 2))
+    _blend_in(tmp_path / "w", b, monkeypatch)
+    # (a blend between a write's start and its end; at most `writes` writes at a time)
+    hand, most, during = 0, 0, 0
+    for kind, _ in events:
+        hand += {"write": 1, "written": -1, "blend": 0}[kind]
+        most = max(most, hand)
+        during += kind == "blend" and hand > 0
+    assert during and most == writes
+    begun = [box for kind, box in events if kind == "write"]
+    ended = [box for kind, box in events if kind == "written"]
+    assert sorted(begun) == sorted(ended) and len(set(begun)) == len(begun)
+    if writes == 1:
+        assert begun == ended
+        order = [kind for kind, _ in events if kind != "blend"]
+        assert order == ["write", "written"] * len(begun)
+
+
+def test_two_writes_at_a_time_only_into_chunks_of_their_own(tmp_path):
+    """two batches that share a chunk (or a shard) would each read it, change it and write it"""
+    from petakit5d.io import create_zarr
+
+    def own(chunk, bs, size=(20, 30, 40), **kw):
+        p = str(tmp_path / f"{len(os.listdir(tmp_path))}.zarr")
+        create_zarr(p, data_size=size, block_size=chunk, dtype="uint16", **kw)
+        return SB._own_chunks(p, bs, size)
+
+    assert own((4, 8, 8), (4, 8, 8)) and own((4, 8, 8), (8, 16, 40))
+    assert not own((4, 8, 8), (6, 16, 16)) and not own((4, 8, 8), (8, 16, 12))
+    # (block_size is the shard, a file; shard_size its chunks)
+    shard = {"shard_size": (4, 8, 8)}
+    assert own((8, 16, 16), (8, 16, 16), **shard) and not own((8, 16, 16), (4, 8, 8), **shard)
+    # (one batch along an axis)
+    assert own((8, 8, 8), (20, 16, 16)) and own((8, 8, 8), (25, 30, 40))
+    assert not SB._own_chunks(str(tmp_path / "none.zarr"), (4, 8, 8), (20, 30, 40))
 
 
 def test_a_failed_write_is_raised_and_the_task_has_no_flag(tmp_path, monkeypatch):
@@ -1426,6 +1502,7 @@ def test_a_failed_batch_waits_for_the_write_in_flight(tmp_path, monkeypatch):
     _slow_writes(monkeypatch, 0.2, events)
     real = SB._blend_batch
     n = []
+    monkeypatch.setattr(SB, "_AHEAD", 1)  # (the batches are blended in order)
 
     def blend(*a, **k):
         n.append(1)
@@ -1467,6 +1544,218 @@ def test_kept_batch_tiles_are_zero_where_the_tiles_do_not_go():
     bufs.release()
 
 
+def _map_reads(monkeypatch) -> list[tuple]:
+    """the boxes read of the distance maps' files, as they are read"""
+    reads: list[tuple] = []
+    read = SB._read
+
+    def spy(path, box, buf=None, nt=None):
+        if "imdist" in str(path):
+            reads.append((os.path.basename(path), *box))
+        return read(path, box, buf, nt)
+
+    monkeypatch.setattr(SB, "_read", spy)
+    return reads
+
+
+def _regions_from_the_file(self, tile, box, nt, buf=None):
+    """the reference: every region of a map read from its file (the port before)"""
+    buf = self.buf if buf is None else buf
+    return SB._read(self.paths[self.index(tile)], box, buf, nt), None
+
+
+@pytest.mark.parametrize(
+    "b",
+    [
+        Blend(SCENES["grid2x2"], "feather", "uint16", "uint16"),
+        Blend(SCENES["grid2x2"], "feather", "single", "single", task_size=36),
+        Blend(SCENES["grid2x2"], "feather", "uint8", "uint8", border=(1, 1, 1), task_size=36),
+        Blend(SCENES["row3_batches"], "feather", "single", "single"),
+        Blend(SCENES["two_d"], "feather", "uint16", "uint16", task_size=16),
+    ],
+    ids=["shared", "one_task", "border", "per_tile", "two_d"],
+)
+def test_kept_distance_maps_give_the_same_volume(tmp_path, monkeypatch, b):
+    """the part of a distance map that a task reads more than once is read once and kept: the
+    volume and MIP of a task that reads each region from the file, with fewer reads"""
+    # (tasks of these tiny batches keep a few KB; here as much as they can use)
+    monkeypatch.setattr(SB, "_map_memory", lambda *a: math.inf)
+    with monkeypatch.context() as m:
+        m.setattr(SB._Maps, "region", _regions_from_the_file)
+        before = _map_reads(m)
+        want = _blend_in(tmp_path / "file", b, m)
+    with monkeypatch.context() as m:
+        after = _map_reads(m)
+        got = _blend_in(tmp_path / "kept", b, m)
+    assert want[0].any()
+    assert got[0].dtype == want[0].dtype and got[0].tobytes() == want[0].tobytes()
+    assert got[1].tobytes() == want[1].tobytes()
+    assert 0 < len(after) < len(before)
+
+
+def test_without_room_the_distance_maps_are_read_region_by_region(tmp_path, monkeypatch):
+    # (batch after batch, for the reads in one order)
+    b = Blend(SCENES["grid2x2"], "feather", "uint16", "uint16", task_size=36)
+    with monkeypatch.context() as m:
+        m.setattr(SB._Maps, "region", _regions_from_the_file)
+        before = _map_reads(m)
+        want = _blend_in(tmp_path / "file", b, m, beside=False, num_threads=1)
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_map_memory", lambda *a: 0)
+        after = _map_reads(m)
+        got = _blend_in(tmp_path / "none", b, m, beside=False, num_threads=1)
+    assert got[0].tobytes() == want[0].tobytes()
+    assert after == before
+
+
+def _two_maps(tmp_path):
+    """two maps of 16 x 32 x 32 in chunks of 8, and a _Maps of them (tiles 0 and 1)"""
+    maps = []
+    for k in range(2):
+        a = np.arange(16 * 32 * 32, dtype=np.float32).reshape(16, 32, 32) + 1e5 * k
+        maps.append(a)
+        write_zarr(tmp_path / f"d{k}.zarr", a, (8, 8, 8), "native")
+    return maps, SB._Maps([str(tmp_path / f"d{k}.zarr") for k in range(2)], [0, 1], None)
+
+
+def test_the_plan_keeps_what_saves_reading_within_its_memory(tmp_path):
+    maps, _ = _two_maps(tmp_path)
+    paths = [str(tmp_path / f"d{k}.zarr") for k in range(2)]
+    whole = (0, 0, 0, 16, 32, 32)
+    part = (0, 0, 0, 8, 16, 16)
+    regions = [(0, part), (0, part), (1, whole), (1, whole), (1, whole)]
+    nbytes = {0: 4 * 8 * 16 * 16, 1: 4 * 16 * 32 * 32}
+
+    def kept(regions, limit):
+        m = SB._Maps(paths, [0, 1], None)
+        m.plan(regions, lambda: limit)
+        return {d: tuple(u) for d, u in m.kept.items()}
+
+    assert kept(regions, sum(nbytes.values())) == {0: part, 1: whole}
+    # the largest saving first, then what still fits; never more than the limit
+    assert kept(regions, sum(nbytes.values()) - 1) == {1: whole}
+    assert kept(regions, nbytes[1] - 1) == {0: part}
+    assert kept(regions, nbytes[0] - 1) == {}
+    # read once, or two far corners (the box around them has more chunks than they have)
+    assert kept([(0, whole)], math.inf) == {}
+    assert kept([(0, (0, 0, 0, 8, 8, 8)), (0, (8, 24, 24, 16, 32, 32))], math.inf) == {}
+    # two regions in the same chunk: it would be decoded twice
+    assert kept([(0, (0, 0, 0, 2, 2, 2)), (0, (4, 4, 4, 8, 8, 8))], math.inf) == {
+        0: (0, 0, 0, 8, 8, 8)
+    }
+    # empty and improper regions, and a tile without a map, are left to the batches
+    odd = [(0, (0, 0, 0, 0, 4, 4))] * 3 + [(0, (0, 0, 0, 99, 4, 4))] * 3 + [(7, part)] * 3
+    assert kept(odd, math.inf) == {}
+
+
+def test_the_plan_asks_for_the_memory_only_when_it_can_save_reads(tmp_path):
+    _, m = _two_maps(tmp_path)
+    m.plan([(0, (0, 0, 0, 8, 8, 8))], lambda: pytest.fail("The memory was read for nothing."))
+
+
+def test_regions_come_from_the_kept_box_or_the_file(tmp_path, monkeypatch):
+    maps, m = _two_maps(tmp_path)
+    box = (0, 0, 0, 8, 16, 16)
+    m.plan([(1, box), (1, box)], lambda: math.inf)
+    assert m.kept == {1: list(box)}
+
+    def values(tile, b):
+        a, inner = m.region(tile, b, 1)
+        if inner is not None:
+            a = a[inner[0] : inner[3], inner[1] : inner[4], inner[2] : inner[5]]
+        return inner is not None, np.array(a)
+
+    def want(tile, b):
+        return maps[tile][b[0] : b[3], b[1] : b[4], b[2] : b[5]]
+
+    for tile, b, kept in [
+        (1, (2, 3, 4, 8, 16, 15), True),
+        (1, (2, 3, 4, 9, 16, 15), False),  # one slice beyond the kept box
+        (0, (2, 3, 4, 8, 16, 15), False),
+    ]:
+        got = values(tile, b)
+        assert got[0] is kept
+        np.testing.assert_array_equal(got[1], want(tile, b))
+
+    # no memory for the kept box when it is read: region by region
+    m = SB._Maps(m.paths, [0, 1], None)
+    m.plan([(1, box), (1, box)], lambda: math.inf)
+    read = SB._read
+
+    def no_memory(path, b, buf=None, nt=None):
+        if buf is None:
+            raise MemoryError
+        return read(path, b, buf, nt)
+
+    monkeypatch.setattr(SB, "_read", no_memory)
+    b = (2, 3, 4, 8, 16, 15)
+    got = values(1, b)
+    assert got[0] is False and m.kept == {}
+    np.testing.assert_array_equal(got[1], want(1, b))
+
+
+def test_the_memory_for_distance_maps_is_bounded(monkeypatch):
+    from petakit5d.core import memory
+    from petakit5d.jobs import slots
+
+    gb = 2**30
+    monkeypatch.setattr(memory, "cgroup_memory_limit", lambda: math.nan)
+    monkeypatch.setattr(slots, "job_share", lambda: 1)
+
+    def limit(mem, bs=(512, 512, 512), dtype="uint16"):
+        monkeypatch.setattr(memory, "get_system_memory", lambda: mem)
+        return SB._map_memory(bs, dtype) / gb
+
+    # as much as the task asks for (5 GB), and a quarter of what it leaves
+    assert limit(500.0) == 5
+    assert limit(500.0, dtype="uint8") == 2.5
+    assert limit(21.0) == 4
+    assert limit(9.0) == 1
+    assert limit(5.0) == limit(2.0) == 0
+    assert limit(math.nan) == 0
+    # a container's limit, and the share of a job that several processes use
+    monkeypatch.setattr(memory, "cgroup_memory_limit", lambda: 21.0)
+    assert limit(500.0) == limit(math.nan) == 4
+    monkeypatch.setattr(slots, "job_share", lambda: 3)
+    assert limit(500.0) == 0.5
+
+
+@pytest.mark.parametrize(
+    "dtype", ["float32", np.float32, "int16"], ids=["float32", "type", "int16"]
+)
+def test_a_direct_call_takes_numpy_s_type_names(tmp_path, monkeypatch, dtype):
+    """process_stitch_block's dtype is MATLAB's class name or its NumPy type, also where the
+    memory for the distance maps is worked out from it"""
+    from petakit5d.io import create_zarr, read_zarr
+
+    cls = "uint16" if dtype == "int16" else "single"
+    b = Blend(SCENES["grid2x2"], "feather", cls, cls, task_size=36)
+    want = _blend_in(tmp_path / "matlab_name", b, monkeypatch)[0]
+    limits = []
+    memory_for = SB._map_memory
+    monkeypatch.setattr(SB, "_map_memory", lambda *a: limits.append(memory_for(*a)) or limits[-1])
+    L = b.layout
+    d = tmp_path / "numpy_type"
+    d.mkdir()
+    make_root(b.scene, b.cls)(d / "root")
+    monkeypatch.chdir(d)
+    os.makedirs("stitchInfo")
+    os.makedirs("flags")
+    bf, pf, _ = TB.run_block_info(L, "stitchInfo", tile_prefix="root/tiles/")
+    create_zarr("vol.zarr", data_size=L.nv_size, block_size=b.scene.chunk, dtype=cls)
+    maps, idx = _imdist(b)
+    assert len(pf) == 1 and len(maps) == 1
+    SB.process_stitch_block(
+        list(range(_num_batches(L))), bf, pf[0], "flags/blocks.mat", "vol.zarr",
+        im_size=list(L.nv_size), batch_size=list(L.batch_size), dtype=dtype,
+        blend_method="feather", imdist_fullpaths=maps, imdist_file_idx=[0],
+    )  # fmt: skip
+    assert len(limits) == 1
+    got = np.asarray(read_zarr("vol.zarr"))
+    assert want.any() and want.max() < 32768
+    np.testing.assert_array_equal(got, want)
+
+
 def test_results_do_not_depend_on_the_thread_count(tmp_path, monkeypatch):
     out = []
     for nt in (1, 3):
@@ -1498,3 +1787,206 @@ def test_in_process_and_mip_memory(monkeypatch, tmp_path):
     assert not SB.in_process(4, (2048, 2048, 2048), "uint16", "none", [[10, 10, 10]], True)
     assert not SB.in_process(4, (64, 64, 64), "uint16", "feather", [[600, 1800, 1800]], True)
     assert SB.in_process(4, (64, 64, 64), "uint16", "none", [[600, 1800, 1800]], True)
+
+
+@pytest.mark.parametrize("name", sorted(n for n in BLENDS if "eather" in n or n.startswith("lf.")))
+def test_the_feather_blend_in_place_gives_the_blend_of_the_stacks(name, tmp_path, monkeypatch):
+    """a batch blended from its tiles' reads and their maps where they lie: the volume and MIP
+    of the stacks of tiles and weights (MATLAB's way, and the port's before), which other
+    classes and pooled maps still take"""
+    b = BLENDS[name]
+    calls = []
+    real = SB._feather_in_place
+
+    def spy(*a, **k):
+        r = real(*a, **k)
+        calls.append(r is not None)
+        return r
+
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_feather_in_place", spy)
+        got = _blend_in(tmp_path / "in_place", b, m)
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_feather_in_place", lambda *a, **k: None)
+        want = _blend_in(tmp_path / "stacks", b, m)
+    assert got[0].dtype == want[0].dtype and got[0].tobytes() == want[0].tobytes()
+    assert got[1].tobytes() == want[1].tobytes()
+    if b.scene.maps != "pooled" and b.dtype in ("uint16", "single"):
+        assert calls and all(calls)
+    else:
+        assert not any(calls)
+
+
+@pytest.mark.parametrize("ahead", [1, 2, 3])
+@pytest.mark.parametrize(
+    "b",
+    [
+        Blend(SCENES["grid2x2"], "feather", "uint16", "uint16", task_size=36),
+        Blend(SCENES["grid2x2"], "feather", "single", "uint16", task_size=36),
+        Blend(SCENES["row3_batches"], "feather", "single", "single"),
+        Blend(SCENES["grid2x2"], "feather", "uint8", "uint8", border=(1, 1, 1), task_size=36),
+        Blend(SCENES["grid2x2"], "median", "uint16", "uint16", task_size=36),
+        BLENDS["lf.lf_major_holes.uint16"],
+        OWN_CHUNKS,
+    ],
+    ids=["feather", "cast", "single", "stacks", "median", "pooled", "own_chunks"],
+)
+def test_batches_blended_ahead_give_the_results_of_one_after_the_other(
+    b, ahead, tmp_path, monkeypatch
+):
+    """batches blended side by side: the volume and MIP of batches read, blended and written one
+    after the other"""
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_write_beside", lambda nt: False)
+        want = _blend_in(tmp_path / "in_turn", b, m, beside=False)
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_AHEAD", ahead)
+        got = _blend_in(tmp_path / "ahead", b, m)
+    assert want[0].any()
+    assert got[0].dtype == want[0].dtype and got[0].tobytes() == want[0].tobytes()
+    assert got[1].tobytes() == want[1].tobytes()
+
+
+def test_the_loop_takes_the_batches_in_order_and_ends_at_an_error(capsys):
+    import threading
+
+    inds = [4, 5, 6, 7, 8, 9]
+    taken, begun, hand, most = [], [], [0], [0]
+    lock = threading.Lock()
+
+    def prepare(i):
+        import time
+
+        with lock:
+            begun.append(i)
+            hand[0] += 1
+            most[0] = max(most[0], hand[0])
+        time.sleep(0.03 if i % 2 == 0 else 0.0)  # (the odd ones end first)
+        with lock:
+            hand[0] -= 1
+        if i == bad:
+            raise RuntimeError(f"batch {i}")
+        return None, None, None, None, 0.5
+
+    bad = -1
+    SB._blend_ahead(6, 2, prepare, lambda i, made: taken.append(i), inds)
+    assert taken == list(range(6)) and sorted(begun) == taken and most[0] <= 2
+    lines = capsys.readouterr().out.splitlines()
+    assert lines == [f"Process batch {k + 1}... Elapsed time is 0.500000 seconds." for k in inds]
+    taken.clear()
+    begun.clear()
+    bad = 3
+    with pytest.raises(RuntimeError, match="batch 3"):
+        SB._blend_ahead(6, 2, prepare, lambda i, made: taken.append(i), inds)
+    # the batches before it are taken, none after the ones in hand is begun, no thread is left
+    assert taken == [0, 1, 2] and max(begun) <= 4 and hand[0] == 0
+    assert not [t for t in threading.enumerate() if t.name.startswith("petakit5d-stitch")]
+
+
+@pytest.mark.parametrize(
+    ("cls", "dtype", "scene"),
+    [
+        ("single", "uint16", "grid2x2"),
+        ("uint8", "single", "grid2x2"),
+        # (batches of one tile, all of whose MIPs are taken after the blend)
+        ("uint16", "single", "single_batches"),
+    ],
+)
+def test_the_blend_in_place_and_its_mip_are_cast_with_the_tasks_threads(
+    cls, dtype, scene, tmp_path, monkeypatch
+):
+    """tiles of another class: the blend from their reads and the MIP that is not taken with it
+    both go through the cast to the result's class, in the task's threads, and give the result
+    of the stacks"""
+    import sys
+
+    b = Blend(SCENES[scene], "feather", cls, dtype, task_size=36)
+    calls = []
+    real = SB._as_class
+
+    def spy(a, want, nt):
+        calls.append((sys._getframe(1).f_code.co_name, a.dtype == SB._ndtype(want), nt))
+        return real(a, want, nt)
+
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_as_class", spy)
+        got = _blend_in(tmp_path / "in_place", b, m, num_threads=3)
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_feather_in_place", lambda *a: None)
+        want = _blend_in(tmp_path / "stacks", b, m, num_threads=3)
+    assert want[0].any()
+    assert got[0].tobytes() == want[0].tobytes() and got[1].tobytes() == want[1].tobytes()
+    tiles = [c for c in calls if c[0] == "_feather_in_place"]
+    assert tiles and not any(same for _, same, _ in tiles)
+    assert dtype == "uint16" or any(name == "prepare" for name, _, _ in calls)
+    assert {nt for _, _, nt in calls} == {3}
+
+
+@pytest.mark.parametrize("where", ["blend", "write"])
+@pytest.mark.parametrize("k", [1, 2, 5, 9])
+def test_an_error_with_two_batches_in_hand_ends_the_task_without_a_flag(
+    where, k, tmp_path, monkeypatch
+):
+    """the k-th blend or write of a task with two batches blended and two written at a time
+    fails: that error is raised once the others are done, no flag is written, no thread is left"""
+    import threading
+
+    from petakit5d import io as Z
+
+    mod, name = (SB, "_feather_in_place") if where == "blend" else (Z, "write_zarr")
+    real, lock, calls, hand = getattr(mod, name), threading.Lock(), [0], [0]
+
+    def failing(*a, **kw):
+        with lock:
+            calls[0] += 1
+            n = calls[0]
+            hand[0] += 1
+        try:
+            if n == k:
+                raise OSError(f"call {n} failed")
+            return real(*a, **kw)
+        finally:
+            with lock:
+                hand[0] -= 1
+
+    monkeypatch.setattr(mod, name, failing)
+    with pytest.raises(OSError, match=f"call {k} failed"):
+        _blend_in(tmp_path / "e", OWN_CHUNKS, monkeypatch, num_threads=2)
+    assert hand[0] == 0 and os.listdir("flags") == []
+    assert not [t for t in threading.enumerate() if t.name.startswith("petakit5d-stitch")]
+
+
+# (room for the map, of 4992 voxels, and no more: 20,000 bytes)
+@pytest.mark.parametrize(
+    ("tiles", "room", "side_by_side"),
+    [(2, 20000, True), (2, 0, False), (9, 20000, False), (9, 1 << 30, True)],
+)
+def test_batches_are_blended_side_by_side_only_where_their_memory_fits(
+    tiles, room, side_by_side, tmp_path, monkeypatch
+):
+    """where the reads of two batches at a time (many tiles over each other, or maps that there is
+    no memory to keep) take more than half of the memory the task asks for (20 B per voxel of a
+    batch and byte of the class), one batch is blended at a time, unless there is memory beside
+    (``_map_memory``); the same volume"""
+    scene = Scene(
+        _L([[8, 24, 26]] * tiles, [[k % 3, k // 3, 0] for k in range(tiles)],
+           (8, 26, 28), (4, 13, 14), task_size=8),
+        chunk=(4, 13, 14), maps="shared",
+    )  # fmt: skip
+    b = Blend(scene, "feather", "uint16", "uint16")
+    real, seen = SB._blend_ahead, []
+
+    def spy(n, ahead, *a):
+        seen.append(ahead)
+        return real(n, ahead, *a)
+
+    monkeypatch.setattr(SB, "_map_memory", lambda *a: room)
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_blend_ahead", spy)
+        got = _blend_in(tmp_path / "a", b, m)
+    assert seen == [2 if side_by_side else 1]
+    with monkeypatch.context() as m:
+        m.setattr(SB, "_write_beside", lambda nt: False)
+        want = _blend_in(tmp_path / "b", b, m, beside=False)
+    assert want[0].any() and got[0].tobytes() == want[0].tobytes()
+    assert got[1].tobytes() == want[1].tobytes()

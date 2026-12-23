@@ -1,0 +1,162 @@
+# The microscope pipeline: differences from MATLAB
+
+`petakit5d.pipeline.automatic_processing` (`XR_microscopeAutomaticProcessing`). The quirks it
+keeps are listed in its module's docstring. The rows are indexed in [index.md](index.md).
+
+## The end of a streaming run (PL1; approved under the user's standing approval of bug fixes, 2026-12-21)
+
+With `streaming` (the default) the pipeline looks for new files after each round, and is meant to
+end once an acquisition is over. MATLAB ends when every file is done, `maxWaitLoopNum` rounds
+without work (default 10) have passed and its newest files are `maxModifyTime` minutes old (default
+10). But it takes that age only when a look finds new files, and it is the age of the N-th newest
+file for N channel patterns (the third newest with the default ones). So:
+- when the files were younger at that look and no other comes, the run never ends. MATLAB pauses
+  (30 s) only in the first `maxWaitLoopNum` rounds without work: after them it looks for files
+  again and again, on a full core, and prints lines at each look. A run started before its first
+  files come does so too;
+- when they were older, the run ends after the rounds without work, also while files still come:
+  with the default patterns, one channel and a file every 5.5 minutes, after 3 of 13 files.
+
+1.0.0rc2 did the same. The port ends a run when every file is done, `max_wait_loop_num` rounds
+without work have passed and no new file has come to any data folder for `max_modify_time`
+minutes: no look found one, or left one out as too recent (younger than `min_modify_time`, times
+the files of a volume in parts). The minutes are those of the computer's clock, not of the files'
+times, so files copied in with their old times count from when they come. Every round without work
+waits 30 s. So:
+- with the defaults, a run ends once no new file has come for 10 minutes, and files that come less
+  than `max_modify_time` minutes apart are all processed;
+- as in MATLAB, a data folder whose newest files (the N-th newest) are `max_modify_time` minutes old
+  at the start counts as complete until a new file comes: such a run ends after
+  `max_wait_loop_num` rounds without work (5 minutes);
+- where a run of MATLAB's ends with all files processed, the port's processes the same files,
+  unless more than `max_modify_time` minutes passed between two of them, and can end up to about
+  `max_modify_time` minutes later;
+- an acquisition with more than `max_modify_time` minutes between two files can end between them
+  (when everything is processed by then), and later files are not processed; MATLAB's may go on,
+  for the reason above. Give such an acquisition a larger `max_modify_time`;
+- a data folder without any file yet, also one of several, is waited for until the run is
+  stopped, as in MATLAB;
+- a run whose raw files are moved away ends, too. In a folder whose only files are removed before
+  they were taken, the run waits for the next one, as in any folder without files;
+- for data that are complete, `streaming=False` ends as soon as they are processed.
+
+Measured on one small file, just written, with the default settings: the port before the change
+was stopped after 25 minutes with 21 million printed lines. On a virtual clock, 320 random
+acquisitions with less than 10 minutes between the files that come to a folder during the run (1
+to 3 patterns, 1 or 2 folders, volumes in parts, late copies, slow rounds, queued jobs, the jobs of
+172 of them simulated): before the change 114 ended, 6 of them with files left; after it all end
+with every file processed.
+
+Tests, in `tests/pipeline/test_automatic.py`:
+- `test_streaming_ends_when_no_new_file_comes`;
+- `test_streaming_ends_as_matlabs_when_the_files_are_old`;
+- `test_streaming_goes_on_when_files_come_after_old_ones`;
+- `test_streaming_goes_on_while_files_come`;
+- `test_streaming_goes_on_after_a_gap_while_files_are_processed`;
+- `test_streaming_ends_in_a_gap_longer_than_max_modify_time`;
+- `test_streaming_ends_when_the_raw_files_are_moved_away`;
+- `test_streaming_waits_for_the_first_files`.
+
+## Files that another machine still writes (PL2)
+
+A streaming run must leave alone a file that the microscope's computer is still writing. MATLAB
+leaves the files that changed in the last `minModifyTime` minutes for a later look, but takes such
+a file in these cases:
+- **the N-th newest file is old enough** (N channel patterns): then it takes every file. With the
+  default 3 patterns, one channel and a file every 40 s, that is each look, the file of this second
+  included;
+- **the listing shows an old time:** on network storage it can be that of up to about a minute ago;
+- **SIM deskew:** it leaves out the newest file only, whatever the age of the others;
+- **stitching with `streaming`:** a tile is taken as soon as it exists.
+
+What a TIFF file cut short gives depends on its layout. With 60 slices cut to a third of the
+bytes: written slice by slice, each with its directory after it, it reads as 19 slices without an
+error; with the first directory before the slices and the others after them, as one slice; a
+compressed stack of the port's own writer stops the run with an error. In the first two cases the
+result was wrong without a word.
+
+In the port:
+- no file younger than `min_modify_time` is taken (SIM: `unit_wait_time`, both stages; raw tiles
+  of `stitch.dataset`: 1 minute, as MATLAB's function has no parameter for it). MATLAB's rule for
+  the N-th newest file is kept beside it, so a volume in several parts still waits longer;
+- the age is the file server's: each file about to be taken is opened, and the choice is made
+  again with its time and size. This happens once in a run for each file, not at each look
+  (again only if it was found too recent);
+- the run does not end while a file is only too young, whatever `max_modify_time`,
+  `max_wait_loop_num` or the stitching's limit of rounds without new tiles;
+- a time that can't be right doesn't count: a file dated ahead of this machine's clock, or one that
+  came or changed after the look before and is dated earlier than that look (the file server's clock
+  is behind, or a copy gave it its old time), counts from the first look that saw this time and
+  size;
+- a file just begun, whose header can't be read yet, is left for later; it ended the run before;
+- a zarr folder's time is that of the last change of its own entries (the chunk files directly
+  in it, or their first folders), also in MATLAB: it says nothing about deeper folders, and
+  neither does the time of `.zarray`, which is written first;
+- processed tiles (`processed_dir_str`) are published by a rename: they are taken when they
+  exist;
+- on Windows the times stay those of the listing.
+
+`min_modify_time` 0 takes every file at once; an infinite one is refused (MATLAB's run never ends).
+Without `streaming` every file is taken as it is, as in MATLAB.
+
+What the port can't see, so that a file still being written is taken:
+- **a writer that pauses** for longer than `min_modify_time` (a slow scan that writes each slice when
+  it comes, a copy that stalls). Give a `min_modify_time` longer than the longest pause;
+  `stitch.dataset`'s minute is fixed: for a slower writer stitch when the tiles are complete;
+- **a writer that shows neither in the file's time nor in its size:** the file has its whole size
+  and an old time from the start, and is filled in after. It waits `min_modify_time`, not longer;
+- **a file that is there at the start of the run and is dated old while it is still written:** the
+  file server's clock is behind this machine's (a microscope's own computer that shares its disk,
+  for example), or a copy gave the file its old time first. Such a run is started before the first
+  file comes, or when the acquisition or the copy is done. (`cp -p`, `rsync` and Python's
+  `shutil.copy2` set the time last: their system calls on Linux were looked at. Other programs,
+  those of Windows too, were not.)
+
+Tests: in `tests/pipeline/test_filenames.py`
+`test_no_file_younger_than_the_limit_is_taken`,
+`test_a_file_dated_ahead_of_the_clock_is_not_waited_for_until_then`,
+`test_a_file_just_begun_does_not_end_a_streaming_run`,
+`test_a_file_still_written_waits_though_stat_shows_it_old`,
+`test_a_part_still_written_leaves_its_volume_though_stat_shows_it_old`,
+`test_a_zarr_folder_just_changed_waits_though_stat_shows_it_old`,
+`test_files_that_become_the_choice_are_opened_too` and `test_old_files_are_opened_once_in_a_run`;
+in `tests/pipeline/test_automatic.py`
+`test_streaming_takes_every_file_and_none_too_young`,
+`test_streaming_waits_for_a_file_still_written_though_stat_shows_it_old`,
+`test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came` and
+`test_streaming_opens_each_file_once`; in `tests/sim/test_sim_recon.py`
+`test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came`,
+`test_streaming_takes_no_file_too_young_and_ends_with_every_file`,
+`test_streaming_leaves_a_file_still_written_though_stat_shows_it_old` and
+`test_streaming_opens_old_files_once`; in `tests/stitch/test_dataset.py`
+`test_streaming_waits_until_raw_tiles_are_a_minute_old`,
+`test_streaming_a_raw_tile_that_stat_shows_old_waits` and
+`test_streaming_takes_processed_tiles_at_once`.
+
+## A deskewed tile that is gone before its stitching (PL3; bug fix)
+
+Without jobs (`parse_cluster=False`) the pipeline stitches a file's volume once its deskewed tile
+is there.
+
+**What MATLAB does.** A tile that was removed after its deskew is waited for without an end: the
+file counts as deskewed, so nothing makes the tile again. The same holds for a file whose deskew
+used up its tries.
+
+**What the port does.** Such a file's stitching is given up, with one warning that names the file
+and the tile, and the run ends. A tile that was made has to be away for 120 s first, since shared
+storage can show a file late or fail to look at one for a moment. In a dataset with several tiles,
+a file whose own tile is there still runs the dataset's stitching, without a result; once every
+file's deskew is done, that uses up the stitching's one try, and the run ends without the 120 s and
+this warning. In every case the end of the run names the results not made ("The processing ends:
+`<n>` results not made: `<names>`"), as with jobs.
+
+Test: `test_local_run_ends_when_a_deskewed_tile_is_removed` in `tests/pipeline/test_automatic.py`,
+also with tiles that are there again after 60 s.
+
+**A raw file that is not there** (with and without jobs). MATLAB counts it as done at the
+first look that misses it, and says nothing. The port does so at once only if its results are there
+(the stitched one, or the deskewed one where nothing is stitched). Otherwise the file is given up
+once it has been away for 120 s and no job of it is left, with one warning per data folder that
+names such files.
+
+Test: `test_a_raw_file_that_is_not_there`.

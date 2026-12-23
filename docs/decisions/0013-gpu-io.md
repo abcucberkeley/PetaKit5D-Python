@@ -7,10 +7,12 @@ the CPU writer's bytes, and the block tasks of large files are in the same relea
 from GPU memory wherever the rules hold, cpp-zarr's GPUDirect Storage default is kept with a guard
 on the reads, section 10); extended on 2026-12-17 (section 11: zarr arrays in MATLAB's layout read
 on the GPU too, the host's all-zero check by pieces, the all-zero checks with MATLAB's NaN rule, and
-the write rule's one-time cost from its lower timings, capped and aging out). In 1.0.0rc2, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on
-1.8.2 and 1.8.4; the lock file has cpp-tiff 1.9.1 since 2026-12-10, whose GPU changes need none
-of the port's code: [release.md](../release.md), checklist item 1). Measured on NVIDIA Titan V
-(compute capability 7.0), A100 (8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15
+the write rule's one-time cost from its lower timings, capped and aging out) and on 2026-12-21
+(section 12: the large-file deskew and rotation). Sections 1 to 10 are in 1.0.0rc2, section 11 in
+1.0.0rc3, on cpp-tiff 1.9.0 and cpp-zarr 1.9.0 (first built on 1.8.2 and 1.8.4; the lock file has
+cpp-tiff 1.9.1 since 2026-12-10, whose GPU changes need none of the port's code:
+[release.md](../release.md), checklist item 1). Measured on NVIDIA Titan V (compute capability
+7.0), A100 (8.0) and B200 (10.0), Python 3.12, Linux x86-64, nvCOMP 6.1.0.15
 (`nvidia-libnvcomp-cu12`). The user's side: [guide/gpu_io.md](../guide/gpu_io.md).
 
 ## Context
@@ -218,8 +220,11 @@ cell measured on the A100 (4, 8 and 16 threads; zarr and tiff in and out; the bl
 Titan V with 8 threads or more (1.00-1.18 times `off`), a call that writes one result at 16
 threads (+0.16 to +0.41 s: the libraries' set-up at a call's first GPU write and the release at
 its end), and in principle any GPU whose compression is slow against the host's cores. GPU reads
-alone (`read`) were never slower than `off` (0.79-1.00), except in a block task of one batch at
-16 threads, timed later on a Titan V (1.02-1.06 times `off`).
+alone (`read`) were never slower than `off` in these runs (0.79-1.00). Timed later, two cases at 16
+threads were: a block task of one batch on a Titan V (1.02-1.06 times `off`), and calls of one file
+on an A100 server shared with other jobs (the second call of a process, 8 rounds on one GPU: 1.16
+for zarr, 1.08 for LZW tiff). `auto`, which leaves such a result to the CPU writer, took 1.26 and
+1.17 times `off`'s time there, as 1.0.0rc2's did (1.23 and 1.17).
 
 **The write rule** (`gpu.io_rule.WriteRule`, one per library and process; asked by
 `gpu.io.plan_write` before each decon, so that a result stays in GPU memory only when it is to be
@@ -271,11 +276,13 @@ would otherwise have written from GPU memory, and a cost that is truly high is t
 4 such calls (before, one 3.9 s release, or one slow first write, kept a process on the CPU writer
 to its end). The trial costs at most the set-up of the call's first GPU write plus one result's
 difference, and is made only where the results left could earn the one-time cost back; without a
-timing and without a prior the rule is `read`, which was never slower than `off` except in a
-block task of one batch at 16 threads (2-6% slower). In block tasks
+timing and without a prior the rule is `read`, which was slower than `off` only in calls with a
+single read at 16 threads (a block task of one batch by 2-6%; a call of one file on a shared A100
+server, above). In block tasks
 of 3 batches or more on compute capability 7.0 and 8.0, `auto` is `on`: its bound there is `on`'s
 measured behaviour (A100 and Titan V, 4 and 16 CPUs, tasks of 4 and 16 batches: 0.65-0.89 x
-`off`); tasks of 1 or 2 batches are left to the rule, as `on` would pay the one-time cost there
+`off` on machines without other work; 0.71-1.06 on an A100 server shared with other jobs, where
+1.06 was within the noise); tasks of 1 or 2 batches are left to the rule, as `on` would pay the one-time cost there
 (up to +0.25 s, as for one-result file calls at 16 threads). A trial of the
 rule (A100 and Titan V, 8 files) followed the better way in all 8 steady cells and was never
 slower than `off` (0.42-1.00 of its time; one-file calls at most +0.04 s). The campaign that
@@ -386,9 +393,9 @@ memory keeps the GPU check of section 10.
 are all 0; -0 is 0; subnormals and Inf are 1 (measured, Update 5). 1.0.0rc2 counted NaN in both
 checks (the host's `a != 0`, the GPU kernel's bits), so a single or double input of zeros and NaN
 (a file, or a block batch outside the sample of data with a NaN background) was deconvolved,
-where MATLAB's `RLdecon` returns it as it is; the FFTs spread the NaN over the whole result. Both
-checks follow MATLAB now: the host's as above, the GPU kernel by an element's masked bits
-not 0 and not above Inf's (a complex element as a pair: a part nonzero and neither part NaN),
+where MATLAB's `RLdecon` returns it as it is; the background subtraction makes the NaN 0, so the
+result was all zeros. Both checks follow MATLAB now: the host's as above, the GPU kernel by an
+element's masked bits not 0 and not above Inf's (a complex element as a pair: a part nonzero and neither part NaN),
 and its host fallback as the host's. The oracle cases `file.nan_data_single` and
 `file.nan_data_double` (`RLdecon` of zeros with one NaN, single and double, single results) hold
 MATLAB's results.
@@ -431,6 +438,50 @@ release, so this says little about the rule; the block task's writes are by prio
 file run printed a change of decision). MATLAB-layout against native input 0.95-1.02, but one
 block run at 1.06 (A/A 3.0%; one round 1.33 x `off`). Still one GPU of one node: not release
 numbers.
+
+Checked before the release at three places (2026-12-19 and 20; the same cells and method, 5 rounds;
+the build that also pads the OMW FFT domain, parity row DC2, with `fft_padding='none'`, as the
+figures above were measured; three A100 80 GB GPUs on two machines, one PCIe and two SXM4, each
+beside other jobs' GPU work): block task `auto` 0.82-0.84 x `off` (A/A 0.5-3.6%), 0.86-0.93 of
+rc2's `auto`, native input 0.83-0.86; `decon_file` `auto` 0.51-0.55 x `off` (A/A 0.2-3.6%),
+0.72-0.73 of rc2's `auto` on the two SXM4 GPUs and 0.59 on the PCIe one, where rc2's arm was slower
+in every round (cause not found), native input 0.52-0.56. MATLAB-layout against native input
+0.96-1.02. `auto` was faster than `off` and than rc2's `auto` in both cells at all three places.
+The noise between arms is larger than the A/A pair on the PCIe GPU: in the file cell `auto` and the
+arm with DC2's default padding do the same work (the 500 x 1800 x 512 tiles are not padded), yet
+differed by 16% there (0.5% on the SXM4 GPUs). There the write rule also sent one result to the CPU
+writer in one call of three arms: rc2's, and this build's with native input and with the default
+padding; the next result was written from GPU memory again. A slow timing in a process's first
+calls can still do that; the rule above only keeps it from lasting. Against the one-GPU figures
+above, the block task gained a little more (against `off` and rc2) and the file cell a little less;
+these three-place ranges are the ones to quote. With DC2's default padding the block task's batches
+are padded and took 0.61-0.67 of `auto`'s time without it (0.50-0.56 x `off`).
+
+### 12. The large-file deskew and rotation on a GPU (2026-12-21)
+
+An option of the block tasks (`deskew_rotate_block`'s `use_gpu`, from `gpu_job` of
+`deskew_rotate_zarr` and `deskew_rotate_dataset`), off by default: `deskew_rotate.gpu`.
+
+- **The same bits.** The CPU path of such a block is one kernel (`cpp/deskew/ml/skewed_warp.hpp`).
+  Its coordinates and interpolation grid are computed on the host in double, as there
+  (`kernels.deskew_gpu.warp_tables`, the same for every row), and its sums on the GPU in single,
+  without fused multiply-adds. The CPU's SIMD code adds the four terms of a voxel in pairs in the
+  first `floor(n / 16) * 16` of a line's `n` rows and from left to right in the rest, once for the
+  lines of the input and once for those of the result. The GPU kernel takes each row's number in
+  both lines and does the same, so that a batch can be computed in parts or from a slab with only
+  the rows it needs. It is an exact copy, not a tolerance: no parity row.
+- **Scope:** what that kernel does (uint16 to uint16, linear, no resampling, no z flip, the x step
+  above the threshold). Another case is the CPU path's.
+- **A failure is finished on the CPU,** unlike a decon batch (section 7): the CPU path gives the
+  same voxels and takes no more memory than the job asked for (the estimate stays the CPU's).
+- **No write rule:** section 10 weighs a write against the CPU writer beside a decon that runs
+  either way. Here the option is asked for, and `read` keeps the CPU writer.
+- **A reader thread and two writer threads,** each writer with a stream of its own (section 5) and
+  each with all the task's threads. Parts share no chunk. The threads have no initializer: a CUDA
+  error there would end the thread and leave the task waiting for it; each job makes the device
+  current itself, where its errors are caught.
+- **All-zero chunks** are left out of the result by the CPU and the GPU writer alike
+  (parity F11), and the file of a chunk that is now all zero is removed; blocks share no chunk.
 
 ## Measurements
 
@@ -558,8 +609,7 @@ After a read of the demo tile cpp-zarr keeps about 3.1 GiB, cpp-tiff about 1 GiB
   library already holds): today a write can go to the CPU writer although it would have fit.
 - **Block tasks:** a batch's time is the decon's GPU time; a further gain needs a shorter decon or
   no host synchronization at a batch's start (the all-zero check's read of its flag).
-- **Release-grade speed numbers for section 11** on several A100s, on different machines, and on a
-  B200.
+- **Speed numbers for section 11 on a B200.**
 - **MATLAB's layout straight to the kernels** (section 11): the decon's kernels work on MATLAB's
   layout inside (`kernels.decon_gpu`, layout `"matlab"`), so a tile read in order F is already
   their internal array; handing it over as such would save the transpose here and theirs. A

@@ -39,6 +39,7 @@ __all__ = [
     "check_major_tile_valid",
     "feather_blend",
     "feather_blend_into",
+    "feather_blend_tiles",
     "feather_blending_3d",
     "feather_distance_map_resize_3d",
     "integral_image",
@@ -228,6 +229,51 @@ def feather_blend_into(
         raise ValueError("out must be writeable")
     _ext().feather_blending_3d(
         _flat(f, "tiles"), _flat(d, "weights"), _flat(o, "out"), dims, odims, b[:3],
+        _threads(num_threads),
+    )  # fmt: skip
+
+
+def feather_blend_tiles(
+    tiles: Sequence[tuple[np.ndarray, Sequence[int]]],
+    boxes: Sequence[Sequence[int]],
+    weights: Sequence[tuple[np.ndarray, Sequence[int]]],
+    out: np.ndarray,
+    region: Sequence[int],
+    *,
+    paste: bool,
+    num_threads: int | None = None,
+) -> None:
+    """A batch blended from its tiles where they lie (Python only): what ``feather_blend`` (not
+    ``paste``) or pasting the tiles in order and ``feather_blend_into`` (``paste``) give for
+    stacks of the tiles and weights, 0 outside each tile, without making the stacks.
+
+    ``boxes``: the tiles' boxes in ``out`` (``(z, y, x)``, uint16 or single, written in full,
+    whatever it held); ``tiles``: per tile a ``(z, y, x)`` array of that class and the place
+    ``(z, y, x)`` in it of the box's first voxel. ``region``: the box of ``out`` that is
+    blended (an empty one: none is); ``weights``: per tile a single array and the place in it of
+    the first voxel of the tile's part of the region. Outside the region, and in it where the
+    weights add up to 0, ``out`` gets the last tile there with ``paste``, else 0; 0 where no
+    tile is."""
+    o = _array(out, "out")
+    if not o.flags.writeable:
+        raise ValueError("out must be writeable")
+    if not tiles or not len(tiles) == len(boxes) == len(weights):
+        raise ValueError("as many boxes and weights as tiles are needed, and at least one")
+    if o.dtype not in (np.uint16, np.float32):
+        raise StitchKernelTypeError(_FB_TYPE, "Data type not suppported")
+    geometry: list[int] = []
+    fs, ds = [], []
+    for (f, at), b, (d, start) in zip(tiles, boxes, weights, strict=True):
+        if f.dtype != o.dtype or d.dtype != np.float32:
+            raise TypeError("the tiles must be of the output's class and the weights single")
+        if f.ndim != 3 or d.ndim != 3:
+            raise ValueError("the tiles and the weights must be (z, y, x) volumes")
+        for v in (b, f.shape, at, d.shape, start):
+            geometry += [int(q) for q in v]
+        fs.append(_flat(f, "tiles"))
+        ds.append(_flat(d, "weights"))
+    _ext().feather_blend_tiles(
+        fs, ds, geometry, _flat(o, "out"), list(o.shape), [int(v) for v in region], bool(paste),
         _threads(num_threads),
     )  # fmt: skip
 

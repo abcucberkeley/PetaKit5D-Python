@@ -209,12 +209,12 @@ def grid_systems(p):
     dw = sw[:, None] * p["ash"][~filt, 2:5]
     rows = np.arange(neq)
     if nF > 400:
-        R = sp.csr_matrix(
+        R = sp.csr_array(
             (np.r_[-np.ones(neq), np.ones(neq)], (np.r_[rows, rows], np.r_[ni, nj])),
             shape=(neq, nF),
         )
         r2 = np.arange(nP)
-        C = sp.diags(sw) @ sp.csr_matrix(
+        C = sp.diags_array(sw) @ sp.csr_array(
             (np.r_[-np.ones(nP), np.ones(nP)], (np.r_[r2, r2], np.r_[s, t])), shape=(nP, nF)
         )
         A = sp.vstack([R, -R]).tocsr()
@@ -723,7 +723,7 @@ d = round(x);
 def lsqlin_solution(p):
     import scipy.sparse as sp
 
-    C = sp.csr_matrix(p["C"]) if p["sp"] else p["C"]
+    C = sp.csr_array(p["C"]) if p["sp"] else p["C"]
     res = lsq.solve(C, p["d"], p["A"], p["b"], p["Aeq"], p["beq"], half_tol=p["ht"] or None)
     d = mround(res.x)[:, None] + 0.0
     fr = res.free[:, None]
@@ -840,7 +840,7 @@ ASSIGN_TOL = tol(
 def _triplets(M):
     import scipy.sparse as sp
 
-    M = sp.coo_matrix(M)
+    M = sp.coo_array(M)
     return (M.row + 1.0)[:, None], (M.col + 1.0)[:, None], M.data.astype(np.float64)[:, None]
 
 
@@ -880,7 +880,7 @@ def py_system(s):
 
     def mat(k, rows):
         i, j, v = (np.asarray(s[k + c]).ravel() for c in "ijv")
-        return sp.csr_matrix((v, (i.astype(np.int64) - 1, j.astype(np.int64) - 1)), shape=(rows, n))
+        return sp.csr_array((v, (i.astype(np.int64) - 1, j.astype(np.int64) - 1)), shape=(rows, n))
 
     C, A = mat("C", m), mat("A", pp)
     Aeq = mat("E", q) if q else None
@@ -1245,7 +1245,7 @@ def test_generic_rows_without_lineality_have_no_free_values():
     import scipy.sparse as sp
 
     p = generic_problem(321, 10, 20, 15, eq=1)
-    for C in (p["C"], sp.csr_matrix(p["C"])):
+    for C in (p["C"], sp.csr_array(p["C"])):
         res = lsq.solve(C, p["d"], p["A"], p["b"], p["Aeq"], p["beq"])
         assert not res.free.any()
         assert np.unique(res.groups).size == 1
@@ -1461,7 +1461,7 @@ def test_sparse_form_with_two_groups_is_free():
 
     p = grid_problem(14, 4, 4, two_groups=True)
     (C, d, A, b) = grid_systems(p)[0][0]
-    res = lsq.solve(sp.csr_matrix(C), d, sp.csr_matrix(A), b)
+    res = lsq.solve(sp.csr_array(C), d, sp.csr_array(A), b)
     assert res.form == "sparse" and res.free.all()
     dense = lsq.solve(C, d, A, b)
     assert not dense.free.any()
@@ -1534,10 +1534,10 @@ def test_dense_and_sparse_inputs_give_the_same_solution(seed):
     p = grid_problem(20 + seed, 6, 7, filt=0.3, free_tiles=1, max_off=(9, 9, 3))
     for C, d, A, b in grid_systems(p)[0]:
         a = lsq.solve(C, d, A, b)
-        s = lsq.solve(sp.csr_matrix(C), d, sp.csr_matrix(A), b)
+        s = lsq.solve(sp.csr_array(C), d, sp.csr_array(A), b)
         assert np.array_equal(a.x, s.x)
         x = lsq.assignment(C, d, A, b)
-        assert np.array_equal(x, lsq.assignment(sp.csr_matrix(C), d, sp.csr_matrix(A), b))
+        assert np.array_equal(x, lsq.assignment(sp.csr_array(C), d, sp.csr_array(A), b))
         assert np.array_equal(x, a.x)
 
 
@@ -1765,7 +1765,7 @@ def test_sparse_inputs_with_explicit_zeros_or_unsorted_columns(monkeypatch):
     (C, d, A, b), _, _ = grid_systems(grid_problem(21, 4, 3, filt=0.2, max_off=(5, 5, 2)))[0]
 
     def messy(M, zeros):
-        M = sp.csr_matrix(M)
+        M = sp.csr_array(M)
         data, ind, ptr = [], [], [0]
         for i in range(M.shape[0]):
             cols = list(M.indices[M.indptr[i] : M.indptr[i + 1]])
@@ -1778,7 +1778,7 @@ def test_sparse_inputs_with_explicit_zeros_or_unsorted_columns(monkeypatch):
             ind += cols
             data += vals
             ptr.append(len(ind))
-        out = sp.csr_matrix((data, ind, ptr), shape=M.shape)
+        out = sp.csr_array((data, ind, ptr), shape=M.shape)
         assert out.has_canonical_format == zeros and out.data.all() != zeros
         return out
 
@@ -1795,6 +1795,30 @@ def test_sparse_inputs_with_explicit_zeros_or_unsorted_columns(monkeypatch):
 
     for got in _three_ways(monkeypatch, run):
         assert all(_same(x, want) and _same(y, want) for x, y in got)
+
+
+@pytest.mark.filterwarnings("ignore:.*is being replaced by:DeprecationWarning")
+@pytest.mark.parametrize("small", [lsq.SMALL, -1], ids=["default", "scipys_objects"])
+@pytest.mark.parametrize("fmt", ["csr", "csc", "coo"])
+def test_scipys_matrices_and_arrays_give_the_same_bits(monkeypatch, fmt, small):
+    """C and A as SciPy's sparse matrices (deprecated in SciPy 2.0) and as its sparse arrays,
+    with 32- and 64-bit indices: the same solution bit for bit, on both paths"""
+    import scipy.sparse as sp
+
+    monkeypatch.setattr(lsq, "SMALL", small)
+    (C, d, A, b), _, _ = grid_systems(grid_problem(21, 4, 3, filt=0.2, max_off=(5, 5, 2)))[0]
+    want = lsq.assignment(C, d, A, b)
+    for kind in ("matrix", "array"):
+        for t in (np.int32, np.int64):
+            mats = []
+            for M in (C, A):
+                r, c = np.nonzero(M)
+                ij = r.astype(t), c.astype(t)
+                M = sp.coo_array((M[r, c], ij), shape=M.shape)
+                mats.append(getattr(sp, f"{fmt}_{kind}")(M))
+            assert sp.issparse(mats[0]) and isinstance(mats[0], sp.sparray) == (kind == "array")
+            assert _same(lsq.assignment(mats[0], d, mats[1], b), want)
+            assert _same(lsq.solve(mats[0], d, mats[1], b).x, want)
 
 
 def test_shared_steps():
@@ -1827,7 +1851,7 @@ def _random_csr(seed, m, n, per_row):
         rows += [i] * c.size
         cols += list(c[::-1])  # unsorted
     indptr = np.r_[0, np.cumsum(np.bincount(rows, minlength=m))].astype(np.int32)
-    return sp.csr_matrix((r.randn(len(rows)), np.array(cols, np.int32), indptr), shape=(m, n))
+    return sp.csr_array((r.randn(len(rows)), np.array(cols, np.int32), indptr), shape=(m, n))
 
 
 def _arrays(M):
@@ -1890,18 +1914,18 @@ def test_lean_matrices_run_scipys_operations(seed):
     LC = lsq._as_lean(C)
     assert _same(_arrays(lsq._vstack(LA, LC)), _arrays(sp.vstack([A, C]).tocsr()))
     H = (A.T @ A).tocsr()
-    blocks = [[H + 1e-3 * sp.identity(7), C.T], [C, -1e-3 * sp.identity(5)]]
+    blocks = [[H + 1e-3 * sp.eye_array(7), C.T], [C, -1e-3 * sp.eye_array(5)]]
     LH = (LA.T @ LA).tocsr()
     lblocks = [[LH + 1e-3 * lsq._identity(7, LH), LC.T], [LC, -1e-3 * lsq._identity(5, LH)]]
-    K, LK = sp.bmat(blocks, format="csc"), lsq._bmat(lblocks)
+    K, LK = sp.block_array(blocks, format="csc"), lsq._bmat(lblocks)
     K.sum_duplicates()
     assert _same(_arrays(LK), _arrays(K))
     D = np.abs(r.randn(7)) + 0.5
     D[2] = 0.0
-    assert _same(_arrays(LH @ lsq._diags(D, LH)), _arrays(H @ sp.diags(D)))
-    assert _same(_arrays(lsq._diags(D, LH)), _arrays(sp.diags(D).tocsr()))
+    assert _same(_arrays(LH @ lsq._diags(D, LH)), _arrays(H @ sp.diags_array(D)))
+    assert _same(_arrays(lsq._diags(D, LH)), _arrays(sp.diags_array(D).tocsr()))
     # the factorizations: the same solutions bit for bit
-    for M, LM in [(K, LK), ((H + sp.identity(7)).tocsc(), (LH + lsq._identity(7, LH)).tocsc())]:
+    for M, LM in [(K, LK), ((H + sp.eye_array(7)).tocsc(), (LH + lsq._identity(7, LH)).tocsc())]:
         lu, llu = lsq._splu(M.copy(), symmetric=False), lsq._splu(LM, symmetric=False)
         rhs = r.randn(M.shape[0])
         assert _same(llu.solve(rhs), lu.solve(rhs))
@@ -1925,11 +1949,11 @@ def test_interior_point_matrix_is_scipys(seed):
     LG, LC = lsq._as_lean(G), lsq._as_lean(C)
     LH, LGt = (LC.T @ LC).tocsr(), LG.T.tocsr()
     gram = lsq._IpmMatrix(LH, LGt, LG)
-    I_r = sp.identity(6, format="csr")
+    I_r = sp.eye_array(6, format="csr")
     for k in range(3):
         D = np.abs(r.randn(15)) * 10.0 ** (k - 1)
         reg = 1e-12 * 10.0 ** (4 * k)
-        want = (H + Gt @ sp.diags(D) @ G + reg * I_r).tocsr()
+        want = (H + Gt @ sp.diags_array(D) @ G + reg * I_r).tocsr()
         assert _same(_arrays(gram(D, reg)), _arrays(want))
         rhs = r.randn(6)
         assert _same(gram.lu(D, reg).solve(rhs), lsq._splu(want).solve(rhs))
@@ -1948,7 +1972,7 @@ def test_components_and_first_members():
         e = r.randi(0, n - 1, 2 * m).astype(np.int64).reshape(m, 2)
         got = lsq._components(n, e)
         _, lab = connected_components(
-            sp.csr_matrix((np.ones(m), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False
+            sp.csr_array((np.ones(m), (e[:, 0], e[:, 1])), shape=(n, n)), directed=False
         )
         first = np.full(lab.max() + 1, n)
         np.minimum.at(first, lab, np.arange(n))
@@ -2286,7 +2310,7 @@ def test_ready_checks_the_arrays_not_scipys_flag():
 
     (C, d, A, b), _, _ = grid_systems(grid_problem(21, 4, 3, filt=0.2, max_off=(5, 5, 2)))[0]
     want = lsq.assignment(C, d, A, b)
-    Cs = sp.csr_matrix(C)
+    Cs = sp.csr_array(C)
     assert Cs.has_canonical_format
     for i in range(Cs.shape[0]):  # columns reversed within each row, the flag left as it was
         a, z = Cs.indptr[i], Cs.indptr[i + 1]
@@ -2299,7 +2323,7 @@ def test_ready_checks_the_arrays_not_scipys_flag():
 def test_lean_lu_refuses_a_matrix_not_square():
     import scipy.sparse as sp
 
-    M = lsq._as_lean(sp.csr_matrix(np.eye(3)[:2])).tocsc()
+    M = lsq._as_lean(sp.csr_array(np.eye(3)[:2])).tocsc()
     with pytest.raises(ValueError):
         lsq._lean_splu(M, True)
 
@@ -2320,8 +2344,8 @@ def test_a_changed_canonical_check_kernel_breaks_nothing(fresh_gate, version, ki
     def run():
         return [
             lsq.solve(C, d, A, b).x,
-            lsq.solve(sp.csr_matrix(C), d, sp.csr_matrix(A), b).x,
-            lsq.assignment(sp.csr_matrix(C), d, sp.csr_matrix(A), b),
+            lsq.solve(sp.csr_array(C), d, sp.csr_array(A), b).x,
+            lsq.assignment(sp.csr_array(C), d, sp.csr_array(A), b),
             lsq.assignment(*big[0]),
         ]
 
@@ -2356,14 +2380,14 @@ def test_ready_takes_canonical_csr_only():
     zero entries, a valid indptr"""
     import scipy.sparse as sp
 
-    good = sp.csr_matrix(np.array([[-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, -2.0, 2.0]]))
+    good = sp.csr_array(np.array([[-1.0, 1.0, 0.0], [0.0, 0.0, 0.0], [0.0, -2.0, 2.0]]))
     assert lsq._ready(good) is good
     for ind, ptr, data in [
         ([1, 0, 1, 2], [0, 2, 2, 4], [1.0, -1.0, -2.0, 2.0]),  # unsorted
         ([0, 0, 1, 2], [0, 2, 2, 4], [1.0, -1.0, -2.0, 2.0]),  # duplicate
         ([0, 1, 1, 2], [0, 2, 2, 4], [1.0, 0.0, -2.0, 2.0]),  # an explicit zero
     ]:
-        M = sp.csr_matrix(
+        M = sp.csr_array(
             (np.array(data), np.array(ind, np.int32), np.array(ptr, np.int32)), shape=(3, 3)
         )
         assert lsq._ready(M) is None

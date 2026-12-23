@@ -47,7 +47,7 @@ one-time cost even at the most a GPU write of the library was measured to save:
 ``left x GAIN_MAX x c x MARGIN > once`` (``GAIN_MAX``: cpp-tiff encodes LZW on the host, so its
 GPU write saved at most 22% of the CPU way at 4 and 16 threads, and a quarter is used; at 2
 threads it saved about 60-70%, where the gate can only forfeit a trial, so that ``auto`` writes as
-``read`` does, never slower than ``off``; cpp-zarr compresses on the GPU, so no bound). The
+``read`` does; cpp-zarr compresses on the GPU, so no bound). The
 trial pays the set-up of the call's first GPU write, so its worst case is that set-up plus one
 result's difference; the gate keeps it to calls whose results could repay it.
 A wrong prior costs at most one result's difference (then the timing replaces it). A wrong timing

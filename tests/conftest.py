@@ -16,6 +16,7 @@ PETAKIT5D_TEST_FFTW.
 import functools
 import os
 import sys
+from types import SimpleNamespace
 
 import pytest
 
@@ -78,6 +79,50 @@ def _demo_folder_skip_reason(item) -> str | None:
     return None
 
 
+@pytest.fixture
+def stat_shows(monkeypatch):
+    """stat_shows(path, mtime, size=None): os.stat gives the file's time as mtime (s), and its
+    size as size, as on NFS, where a machine can see another one's write only a minute later (an
+    opened file has the server's values)"""
+    if os.name == "nt":
+        pytest.skip("The time of a marker is stat's on Windows.")
+    shown: dict[str, tuple] = {}
+    stat = os.stat
+
+    def cached(path, *a, **kw):
+        st = stat(path, *a, **kw)
+        if shown and isinstance(path, (str, os.PathLike)):
+            t, size = shown.get(os.path.normpath(os.fspath(path)), (None, None))
+            if t is not None:
+                size = st.st_size if size is None else size
+                return SimpleNamespace(
+                    st_mode=st.st_mode, st_size=size, st_mtime=t, st_mtime_ns=int(t * 1e9)
+                )
+        return st
+
+    def show(path, mtime, size=None):
+        shown[os.path.normpath(os.fspath(path))] = (mtime, size)
+
+    monkeypatch.setattr(os, "stat", cached)
+    return show
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """the files opened to ask the file server for their times (names, in order)"""
+    if os.name == "nt":
+        pytest.skip("The time of a file is stat's on Windows.")
+    names: list[str] = []
+    real = os.open
+
+    def spy(path, *a, **kw):
+        names.append(os.path.basename(os.fspath(path)))
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(os, "open", spy)
+    return names
+
+
 def pytest_collection_modifyitems(config, items):
     reasons = {}
     for item in items:
@@ -108,3 +153,24 @@ def pytest_report_header(config):
         + (", ".join(v for v in SITE_VARIABLES if os.environ.get(v)) or "none"),
     ]
     return lines
+
+
+@pytest.fixture(autouse=True)
+def _zarr_decode_state():
+    """a test's zarr decode error is not the next test's (jobs.tasks.process_spoiled: a job run in
+    this process would start itself again)"""
+    yield
+    zarr = sys.modules.get("petakit5d.io.zarr")
+    if zarr is not None:
+        zarr._decode_failed = zarr._suspect = False
+
+
+@pytest.fixture
+def late_looks_at_once(monkeypatch):
+    """the looks for late files (files.LATE_FILE_TIME) on a clock that their pauses move, so that a
+    test of missing files doesn't wait"""
+    from petakit5d.jobs import files
+
+    now = [0.0]
+    monkeypatch.setattr(files, "_pause", lambda t: now.append(now.pop() + t))
+    monkeypatch.setattr(files, "_clock", lambda: now[0])

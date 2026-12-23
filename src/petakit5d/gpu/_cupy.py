@@ -30,7 +30,7 @@ def cupy_or_none() -> tuple[ModuleType | None, str]:
                     _state = (
                         None,
                         "CuPy is not installed (the GPU code needs it: "
-                        'pip install "petakit5d[gpu]" or see the GPU section of the README).',
+                        'pip install "petakit5d[gpu]" or see docs/guide/install.md, "GPU").',
                     )
                 else:
                     _state = (None, f"CuPy failed to import: {e}")

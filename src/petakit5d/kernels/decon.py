@@ -39,6 +39,9 @@ multiply-adds, the update ``max(v .* J, 0)`` (which makes -0 +0).
 **Mask erosion**: ``mask_edge_erosion`` (decon_mask_edge_erosion_mex): numeric neighborhoods are
 converted as MATLAB's ``logical`` does (the mex called back into MATLAB for it).
 
+**Line fill** (Python-only): ``fill_lines``, the empty voxels of a padded array filled from the data
+at both ends of the lines through them (``petakit5d.decon.edges``, 'lines').
+
 **OMW back projector steps** (omw_backprojector_mex's modes): ``omw_convhull`` (with N03's
 ``bwconvhull_slices``, the mex's algorithm), ``omw_window`` (the window bounds), ``omw_components``
 (``bwareaopen`` and the largest components), ``omw_sortdesc``, ``omw_medfilt3`` (N03's
@@ -62,7 +65,9 @@ __all__ = [
     "accel_lambda",
     "accel_predict",
     "fft1",
+    "fill_lines",
     "from_matlab_layout",
+    "line_offsets",
     "mask_edge_erosion",
     "omw",
     "omw_components",
@@ -673,6 +678,53 @@ def mask_edge_erosion(
         v.view(np.uint8), start, dr, dc, pu, pl, int(rzv), clear, _threads(threads)
     )
     return out.reshape(a.shape)
+
+
+# ---------------------------------------------------------------------------------------------
+# the line fill (petakit5d.decon.edges)
+# ---------------------------------------------------------------------------------------------
+
+LINE_RUN = 3  # (lines.cpp's kRun: the voxels of a side whose mean counts)
+
+
+def line_offsets(slope: float, planes: int, reach: int) -> np.ndarray:
+    """the x offsets of a z line at the planes -(reach + 3) .. planes + reach + 2, for ``slope``
+    voxels a plane: rounded, halves up (int32)"""
+    w = int(reach) + LINE_RUN
+    return np.floor(float(slope) * np.arange(-w, int(planes) + w) + 0.5).astype(np.int32)
+
+
+def fill_lines(
+    a: np.ndarray,
+    raw: np.ndarray,
+    origin: Sequence[int],
+    reach: Sequence[int],
+    ring: Sequence[bool],
+    slope: float,
+    background: float,
+    real: bool,
+    *,
+    threads: int | None = None,
+) -> int:
+    """Fills, in place, the voxels of the (z, y, x) array ``a`` that are 0 (``real``: only those
+    outside the data) along lines in z (moved in x by ``slope`` voxels a plane), then y, then x
+    (cpp/decon/lines.cpp): ``raw`` are the data (uint16, single or double, as ``a``, which holds
+    them from the voxel ``origin`` on), ``reach`` the voxels filled beside a voxel with a value
+    per axis (0: no lines along it), ``ring`` whether the axis is closed. Returns the number of
+    voxels filled inside the data."""
+    name = {"uint16": "uint16", "float32": "single", "float64": "double"}[a.dtype.name]
+    reach = [int(r) for r in reach]
+    return getattr(_ext(), f"fill_lines_{name}")(
+        a,
+        np.ascontiguousarray(raw),
+        [int(v) for v in origin],
+        reach,
+        [bool(v) for v in ring],
+        line_offsets(slope, a.shape[0], reach[0]).tolist(),
+        float(background),
+        bool(real),
+        _threads(threads),
+    )
 
 
 # ---------------------------------------------------------------------------------------------

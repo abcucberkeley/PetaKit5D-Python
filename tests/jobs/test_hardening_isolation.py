@@ -54,6 +54,9 @@ NOT_RUN = {
     "petakit5d.tools.psf_analysis:_noop": "does nothing (the task of a file without a PSF)",
     "petakit5d.tools.imaris:convert_dataset_to_ims": "calls Parallel_Imaris_Writer (the "
     "optional imaris extra), which writes the file in one call",
+    "petakit5d.tools.imaris:convert_volume_to_ims": "calls Parallel_Imaris_Writer (the "
+    "optional imaris extra); tests/tools/test_imaris.py runs a dataset's volumes one after another "
+    "in one process and compares the file with the one-process conversion's",
     "petakit5d.jobs.files:batch_file_exist": "the rsync wrapper's file check in cluster mode only",
     "petakit5d.stitch.assignment:global_grid_assignment": "made only by the group assignment "
     "in cluster mode (a pure function of its group's .mat file)",

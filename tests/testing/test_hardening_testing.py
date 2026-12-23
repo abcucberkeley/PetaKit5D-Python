@@ -65,7 +65,7 @@ def test_sparse_matrices_of_v73_mat_files_are_read(tmp_path):
 
     from petakit5d.io.matfile import write_mat
 
-    s = sp.csc_matrix(np.array([[0.0, 2.5, 0.0], [1.0, 0.0, 0.0]]))
+    s = sp.csc_array(np.array([[0.0, 2.5, 0.0], [1.0, 0.0, 0.0]]))
     path = tmp_path / "s.mat"
     write_mat(path, {"s": s}, version="7.3")
     got = C.read_mat(path).items[0]["s"]

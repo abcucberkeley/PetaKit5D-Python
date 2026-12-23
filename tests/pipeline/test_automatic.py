@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import struct
 import time
 from pathlib import Path
 
@@ -507,6 +508,50 @@ def wait_pauses(pauses, n: int) -> None:
     assert pauses == [1.0] * n, pauses
 
 
+def refuse_task(monkeypatch, task_id: int) -> list[int]:
+    """Slurm refuses the job of one task for good, and takes the others (parity row J4); the list
+    of the times it was asked for"""
+    from petakit5d.jobs.refusals import JobRefusedError
+
+    real, asked = single.submit_single_job, []
+
+    def spy(task, job_id, tid, **kw):
+        if tid == task_id:
+            asked.append(tid)
+            raise JobRefusedError("Requested node configuration is not available")
+        return real(task, job_id, tid, **kw)
+
+    monkeypatch.setattr(single, "submit_single_job", spy)
+    return asked
+
+
+@POSIX
+def test_a_refused_file_does_not_end_the_pipeline(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys
+):
+    fns = small_tiles(tmp_path / "data", 3)
+    asked = refuse_task(monkeypatch, 2)
+    cluster(dp(tmp_path / "data"), tmp_path / "logs", max_trial_num=2)
+    assert asked == [2], "the refused file was submitted again"
+    assert fake_slurm.call_count("sbatch") == 4
+    said = capsys.readouterr()
+    assert said.err.count("is given up") == 1 and Path(dsr_of(fns[1])).name in said.err
+    # (the fake jobs of the others make no results)
+    names = ", ".join(Path(f).stem for f in fns)
+    assert f"The processing ends: 3 results not made: {names}" in said.out
+
+
+@POSIX
+def test_a_refused_file_ends_with_any_limit_of_tries(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys
+):
+    small_tiles(tmp_path / "data", 1)
+    asked = refuse_task(monkeypatch, 1)
+    cluster(dp(tmp_path / "data"), tmp_path / "logs", max_trial_num=np.inf)
+    assert asked == [1], "the refused file was submitted again"
+    assert "The processing ends: 1 result not made" in capsys.readouterr().out
+
+
 @POSIX
 def test_cluster_mode_wait_grows_with_unfinished_files(tmp_path, fake_slurm, monkeypatch):
     """(clusterModeWaitGrowsWithUnfinishedFiles) 0.3 s per unfinished file, for their results"""
@@ -657,6 +702,18 @@ def test_local_stitching_finishes_without_waiting(tmp_path, monkeypatch):
     run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z")
     assert os.path.isdir(stitched(data)), "The stitched result is missing."
     assert not any(t >= 30 for t in calls), f"The pipeline waited {calls} s."
+
+
+def test_local_stitching_names_no_volume_still_to_come(tmp_path, monkeypatch, capsys):
+    """(local mode) the stitching is called after each file's deskew, the other volumes' tiles
+    still to come: they are not reported as results not made"""
+    data, raw = dp(tmp_path / "data"), raw_volume()
+    for it in range(3):
+        _, csv = write_stitch_tiles(data, tiles_of(raw), iter=it)
+    monkeypatch.setattr(jfiles, "_pause", lambda t: None)
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z")
+    assert all(os.path.isdir(stitched(data, it)) for it in range(3)), "A result is missing."
+    assert "not made" not in capsys.readouterr().out
 
 
 def _stitch_args(csv, n):
@@ -860,10 +917,15 @@ def test_streaming_processes_new_files(tmp_path, monkeypatch):
             shutil.move(staged, new)
 
     monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(A, "_minutes", _clock_of(calls))
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + sum(calls))
     run(dp(data), streaming=True, max_modify_time=1, max_wait_loop_num=2)
     assert os.path.isfile(dsr_of(new)), "The new file was not processed."
     assert os.path.isfile(dsr_of(tile_fn(data)))
-    assert calls == [30, 30], calls
+    # (moved in with its old time, it is taken a minute after the look that found it, which
+    # followed the first wait, parity row PL2; max_modify_time later the run ends, PL1)
+    assert calls == [30] * 5, calls
 
 
 @POSIX
@@ -957,6 +1019,351 @@ def test_image_lists_stay_with_their_datasets(tmp_path, strings, monkeypatch):
         assert csv == f"{data}ImageList.csv", f"Dataset {data} got another image list."
 
 
+def _clock_of(pauses: list):
+    """a virtual clock that only the pauses (s) advance; a run that goes on without one fails"""
+    asked = [0]
+
+    def minutes():
+        asked[0] += 1
+        assert asked[0] <= 1000, "The run looks for files without a pause."
+        return sum(pauses) / 60
+
+    return minutes
+
+
+class _Acquisition:
+    """a streaming run on a virtual clock: pauses advance it, files come at their times (minutes
+    from the start; copied in ``lag`` minutes after they were written), and a run that goes on
+    after ``limit`` minutes fails"""
+
+    def __init__(self, monkeypatch, limit=200):
+        real = time.time
+        self.t, self.start, self.limit = 0.0, real(), limit
+        self.files, self.pauses, self.looks = [], [], 0
+        monkeypatch.setattr(time, "time", lambda: real() + self.t * 60)
+        monkeypatch.setattr(A, "_minutes", lambda: self.t)
+        monkeypatch.setattr(jfiles, "_pause", self._pause)
+        from petakit5d.pipeline import filenames
+
+        parse = filenames.parse_dataset_filenames
+
+        def look(*a, **k):
+            self.looks += 1
+            assert self.looks <= 2 * limit + 2, "The run looks for files without a pause."
+            return parse(*a, **k)
+
+        monkeypatch.setattr(filenames, "parse_dataset_filenames", look)
+
+    def add(self, t, fn, lag=0.0):
+        self.files.append((t, fn, t - lag))
+
+    def _come(self):
+        for f in [f for f in self.files if f[0] <= self.t]:
+            self.files.remove(f)
+            os.makedirs(os.path.dirname(f[1]), exist_ok=True)
+            synth.write_tiff(f[1], np.zeros(SMALL, np.uint16))
+            when = self.start + f[2] * 60
+            os.utime(f[1], (when, when))
+
+    def _pause(self, seconds):
+        self.pauses.append(seconds)
+        self.t += seconds / 60
+        assert self.t <= self.limit, f"The run did not end in {self.limit} minutes."
+        self._come()
+
+    def run(self, paths, **kw):
+        self._come()
+        run(paths, streaming=True, **kw)
+
+
+def test_streaming_ends_when_no_new_file_comes(tmp_path, monkeypatch):
+    """(parity row PL1) the newest file is 2 minutes old at the start and no other comes: with
+    the default settings the run ends after 10 minutes, a pause of 30 s before each look
+    (MATLAB, and the port before, kept the age of the last look with new files, so the run
+    never ended, and looked for files without a pause after the 10th idle round)"""
+    acq = _Acquisition(monkeypatch)
+    fn = tile_fn(tmp_path / "data")
+    acq.add(-2, fn)
+    acq.run(dp(tmp_path / "data"))
+    assert os.path.isfile(dsr_of(fn))
+    assert acq.pauses == [30] * 20 and acq.looks == 21, (acq.pauses, acq.looks)
+
+
+def test_streaming_ends_as_matlabs_when_the_files_are_old(tmp_path, monkeypatch):
+    """(MATLAB's rule, kept) the files are older than max_modify_time at the start: the run ends
+    after max_wait_loop_num idle rounds"""
+    acq = _Acquisition(monkeypatch)
+    acq.add(-20, tile_fn(tmp_path / "data"))
+    acq.run(dp(tmp_path / "data"))
+    assert acq.pauses == [30] * 10 and acq.looks == 11, (acq.pauses, acq.looks)
+
+
+def test_streaming_opens_each_file_once(tmp_path, monkeypatch, opened):
+    """(parity row PL2) the files' times on the server are asked once a run, not at each look"""
+    acq = _Acquisition(monkeypatch)
+    fns = [tile_fn(tmp_path / "data", yi=i) for i in range(5)]
+    for t, fn in zip([-20, -20, -20, 3, 8], fns, strict=True):
+        acq.add(t, fn)
+    acq.run(dp(tmp_path / "data"))
+    assert acq.looks > 20 and all(os.path.isfile(dsr_of(fn)) for fn in fns)
+    raw = {os.path.basename(fn) for fn in fns}
+    assert sorted(x for x in opened if x in raw) == sorted(raw)
+
+
+def _write_page_by_page(path, vol):
+    """an uncompressed TIFF as a camera program writes it: each slice, then its directory"""
+    nz, ny, nx = vol.shape
+    out, link = bytearray(b"II" + struct.pack("<HI", 42, 0)), 4
+    for page in vol.astype("<u2"):
+        data, n = len(out), 8
+        out += page.tobytes()
+        struct.pack_into("<I", out, link, len(out))
+        out += struct.pack("<H", n)
+        for tag, value in ((256, nx), (257, ny), (258, 16), (259, 1), (262, 1), (273, data),
+                           (278, ny), (279, page.nbytes)):  # fmt: skip
+            out += struct.pack("<HHII", tag, 4, 1, value)
+        link = len(out)
+        out += struct.pack("<I", 0)
+    Path(path).write_bytes(out)
+
+
+def test_streaming_waits_for_a_file_still_written_though_stat_shows_it_old(
+    tmp_path, monkeypatch, stat_shows
+):
+    """(parity row PL2) at the start a third of the second file is there, and stat gives an old
+    time; the rest comes 2 minutes later. The result is that of the whole stack, not of the cut
+    one, which reads as a shorter stack without an error"""
+    acq = _Acquisition(monkeypatch)
+    raw = raw_volume()
+    whole, data = tmp_path / "whole", tmp_path / "data"
+    for d in (whole, data):
+        d.mkdir()
+        for y in range(2):
+            _write_page_by_page(tile_fn(d, yi=y), raw)
+            _age(tile_fn(d, yi=y), 20)
+    run(dp(whole))
+    fn = tile_fn(data, yi=1)
+    content = Path(fn).read_bytes()
+    Path(fn).write_bytes(content[: len(content) // 3])
+    assert 1 <= read_tiff(fn).shape[0] <= raw.shape[0] // 3
+    stat_shows(fn, acq.start - 1200)
+    come = acq._come
+
+    def rest():
+        come()
+        if acq.t <= 2:  # (written to until then)
+            Path(fn).write_bytes(content if acq.t == 2 else content[: len(content) // 3])
+            os.utime(fn, (acq.start + acq.t * 60,) * 2)
+
+    monkeypatch.setattr(acq, "_come", rest)
+    acq.run(dp(data))
+    for y in range(2):
+        same(read_tiff(dsr_of(tile_fn(data, yi=y))), read_tiff(dsr_of(tile_fn(whole, yi=y))))
+
+
+@pytest.mark.parametrize(
+    ("times", "channels", "kw"),
+    [
+        # one of the three default patterns has files, one every 40 s
+        ([i * 2 / 3 for i in range(8)], 1, {}),
+        ([0], 1, {}),
+        # nothing else keeps the run going until the only file is old enough
+        ([0], 1, {"max_modify_time": 0, "max_wait_loop_num": 0}),
+        # an old file, and a last one that is too young when the old one is done
+        ([-60, 0], 1, {"max_modify_time": 0, "max_wait_loop_num": 0}),
+        ([i * 1.5 for i in range(4)], 3, {}),
+        ([i * 1.5 for i in range(4)], 3, {"min_modify_time": 3, "max_modify_time": 2}),
+    ],
+    ids=["every_40_s", "one", "one_no_wait", "last", "three_channels", "limit_over_the_end"],
+)
+def test_streaming_takes_every_file_and_none_too_young(tmp_path, monkeypatch, times, channels, kw):
+    """(parity row PL2) no file is taken before min_modify_time, and none is left at the end"""
+    from petakit5d.pipeline import filenames
+
+    acq = _Acquisition(monkeypatch)
+    patterns = ["CamA_ch0", "CamA_ch1", "CamB_ch0"]
+    written = {}
+    for i, t in enumerate(times):
+        for ch in patterns[:channels]:
+            fn = tile_fn(tmp_path / "data", ch, i)
+            acq.add(t, fn)
+            written[os.path.basename(fn)] = t
+    first, look = {}, filenames.parse_dataset_filenames
+
+    def spy(*a, **k):
+        r = look(*a, **k)
+        for x in r.fnames:
+            first.setdefault(x, acq.t)
+        return r
+
+    monkeypatch.setattr(filenames, "parse_dataset_filenames", spy)
+    acq.run(dp(tmp_path / "data"), channel_patterns=patterns, **kw)
+    assert first.keys() == written.keys()
+    waits = [first[x] - t for x, t in written.items() if t >= 0]
+    limit = kw.get("min_modify_time", 1)
+    # (30 s between looks; the files come at a look, up to 30 s after they were written)
+    assert min(waits) >= limit and max(waits) <= limit + 1, waits
+    assert all(os.path.isfile(dsr_of(tile_fn(tmp_path / "data", ch, i)))
+               for i in range(len(times)) for ch in patterns[:channels])  # fmt: skip
+
+
+def test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came(tmp_path, monkeypatch):
+    """(parity row PL2) a file that comes during the run and is dated two days back (a copy with
+    its old time, a file server whose clock is behind), and grows for 2 minutes, is taken a
+    minute after its last change"""
+    acq = _Acquisition(monkeypatch)
+    old, new = (tile_fn(tmp_path / "data", yi=i) for i in range(2))
+    acq.add(-20, old)
+    come, taken = acq._come, []
+
+    def copied():
+        come()
+        if 1 <= acq.t <= 3:
+            synth.write_tiff(new, np.zeros((2, 4, round(2 * acq.t)), np.uint16))
+            os.utime(new, (acq.start - 2 * 86400,) * 2)
+
+    def here(self, fs):
+        taken.append((os.path.basename(re.search(r"'([^']*\.tif)'", fs)[1]), acq.t))
+        synth.write_tiff(dsr_of(old if taken[-1][0] in old else new), np.zeros(SMALL, np.uint16))
+
+    monkeypatch.setattr(acq, "_come", copied)
+    monkeypatch.setattr(A._State, "_run_here", here)
+    acq.run(dp(tmp_path / "data"))
+    assert taken == [(os.path.basename(old), 0), (os.path.basename(new), 4)]
+
+
+def test_streaming_without_an_end_is_refused(tmp_path, monkeypatch):
+    """with min_modify_time=inf no file is ever old enough, and the run waits for them (MATLAB
+    never ends)"""
+    acq = _Acquisition(monkeypatch)
+    acq.add(-20, tile_fn(tmp_path / "data"))
+    with pytest.raises(A.AutomaticProcessingError, match="min_modify_time is inf"):
+        acq.run(dp(tmp_path / "data"), min_modify_time=float("inf"))
+    assert acq.pauses == []
+
+
+@pytest.mark.parametrize("first", [2, 4.8], ids=["taken", "left_out"])
+def test_streaming_goes_on_when_files_come_after_old_ones(tmp_path, monkeypatch, first):
+    """(parity row PL1) old files at the start, then one every 6 minutes: a new file, also one
+    left out as too recent at the last look before the end, makes the run go on (MATLAB, and the
+    port before, ended after 5 minutes)"""
+    acq = _Acquisition(monkeypatch)
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=i) for i in range(5)]
+    for t, fn in zip([-60, *(first + 6 * i for i in range(4))], fns, strict=True):
+        acq.add(t, fn)
+    acq.run(dp(data))
+    assert [os.path.isfile(dsr_of(fn)) for fn in fns] == [True] * 5, f"Ended at {acq.t} min."
+
+
+@pytest.mark.parametrize(
+    ("every", "parts", "lag", "kw"),
+    [
+        # one of the three default channel patterns has files: MATLAB's age of the newest files
+        # is that of the third newest, here 8 to 11 minutes and more while files still come
+        (4, 0, 0, {"channel_patterns": ["CamA_ch0", "CamA_ch1", "CamB_ch0"]}),
+        (4.8, 0, 0, {"channel_patterns": ["CamA_ch0", "CamA_ch1", "CamB_ch0"]}),
+        (5.5, 0, 0, {"channel_patterns": ["CamA_ch0", "CamA_ch1", "CamB_ch0"]}),
+        # a volume is left for later until it is min_modify_time x its number of files old
+        (5, 11, 0, {}),
+        (5, 0, 0, {"min_modify_time": 12}),
+        # copied in with their old modification times
+        (5, 0, 6, {}),
+        (5, 0, 12, {}),
+        (9.5, 0, 0, {}),
+    ],
+    ids=[
+        "third_newest_4",
+        "third_newest_4.8",
+        "third_newest_5.5",
+        "partial_files",
+        "min_modify_time",
+        "copied_6_min_late",
+        "copied_12_min_late",
+        "every_9.5_min",
+    ],
+)
+def test_streaming_goes_on_while_files_come(tmp_path, monkeypatch, every, parts, lag, kw):
+    """(parity row PL1) files that come less than max_modify_time minutes apart are all
+    processed, whatever their modification times and the files left for later"""
+    acq = _Acquisition(monkeypatch)
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=i) for i in range(6)]
+    for i, fn in enumerate(fns):
+        acq.add(i * every, fn, lag)
+        for k in range(1, parts + 1):
+            acq.add(i * every, f"{fn[:-4]}_part{k:04d}.tif", lag)
+    acq.run(dp(data), **kw)
+    assert [os.path.isfile(dsr_of(fn)) for fn in fns] == [True] * 6, f"Ended at {acq.t} min."
+
+
+def test_streaming_goes_on_after_a_gap_while_files_are_processed(tmp_path, monkeypatch):
+    """(parity row PL1) no file for 15 minutes while the first one's job is queued, then a file
+    every 7 minutes: the gap does not count once files come again"""
+    acq = _Acquisition(monkeypatch)
+    data = tmp_path / "data"
+    times = [0, 15, 22, 29, 36, 43]
+    for i, t in enumerate(times):
+        acq.add(t, tile_fn(data, yi=i))
+    seen = {}
+
+    def job(self, f):
+        """a job in place of the file's processing: 25 minutes for the first file, no time for
+        the others"""
+        t = seen.setdefault(self.fnames[f], acq.t)
+        self.active[f] = [True, False]
+        self.done[f] = [acq.t - t >= (25 if f == 0 else 0), True]
+
+    monkeypatch.setattr(A._State, "_file", job)
+    acq.run(dp(data))
+    assert len(seen) == 6, f"Ended at {acq.t} min with {len(seen)} of 6 files."
+
+
+def test_streaming_ends_in_a_gap_longer_than_max_modify_time(tmp_path, monkeypatch):
+    """(parity row PL1) as documented; a larger max_modify_time waits for the next file"""
+    for name, kw, n in (("a", {}, 1), ("b", {"max_modify_time": 20}, 2)):
+        with monkeypatch.context() as m:
+            acq = _Acquisition(m)
+            data = tmp_path / name
+            for i, t in enumerate((0, 15)):
+                acq.add(t, tile_fn(data, yi=i))
+            acq.run(dp(data), **kw)
+        assert len(list((data / "DSR").glob("*.tif"))) == n
+
+
+def test_streaming_ends_when_the_raw_files_are_moved_away(tmp_path, monkeypatch):
+    """(parity row PL1) MATLAB, and the port before, never ended then"""
+    acq = _Acquisition(monkeypatch)
+    fn = tile_fn(tmp_path / "data")
+    acq.add(-2, fn)
+    pause = jfiles._pause
+
+    def move_away(t):
+        pause(t)
+        if acq.t == 4:
+            os.remove(fn)
+
+    monkeypatch.setattr(jfiles, "_pause", move_away)
+    acq.run(dp(tmp_path / "data"))
+    assert os.path.isfile(dsr_of(fn))
+
+
+@pytest.mark.parametrize("n", [1, 2], ids=["one_folder", "one_of_two_folders"])
+def test_streaming_waits_for_the_first_files(tmp_path, monkeypatch, n):
+    """(parity row PL1) a data folder without files for longer than max_modify_time: the run
+    waits for its first ones, as MATLAB's, and pauses in every idle round (MATLAB, and the port
+    before, looked without a pause after the 10th)"""
+    acq = _Acquisition(monkeypatch)
+    paths = [tmp_path / f"d{d}" for d in range(n)]
+    late = tile_fn(paths[-1])
+    if n == 2:
+        acq.add(-2, tile_fn(paths[0], yi=1))
+    acq.add(40, late)
+    acq.run([dp(p) for p in paths])
+    assert os.path.isfile(dsr_of(late)), "The file that came later was not processed."
+    assert set(acq.pauses) == {30} and acq.looks == len(acq.pauses) + 1
+
+
 def test_a_file_flip_is_the_default_of_files_found_later(tmp_path, monkeypatch):
     """(MATLAB's quirk) flipZstack takes the last deskewed file's flip, and the streaming look
     for new files gets it"""
@@ -992,11 +1399,17 @@ def test_streaming_adds_new_files_named_as_another_datasets_files(tmp_path, monk
         synth.write_tiff(fn, np.zeros(SMALL, np.uint16))
         _age(fn, 5)
 
+    calls = []
+
     def pause(t):
+        calls.append(t)
         if os.path.exists(tile_fn(stage)):
             shutil.move(tile_fn(stage), tile_fn(d2))
 
     monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(A, "_minutes", _clock_of(calls))
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + sum(calls))
     run([dp(d1), dp(d2)], streaming=True, max_modify_time=1, max_wait_loop_num=2)
     assert os.path.isfile(dsr_of(tile_fn(d1)))
     assert os.path.isfile(dsr_of(tile_fn(d2))), (
@@ -1060,10 +1473,33 @@ def test_young_tmp_marker_is_another_process_file(tmp_path, monkeypatch):
     assert os.path.isfile(dsr_of(tile_fn(data))) and not os.path.exists(marker)
 
 
+def test_a_marker_just_renewed_is_left_though_stat_shows_it_old(tmp_path, monkeypatch, stat_shows):
+    """another machine took the file a moment ago and this one's stat still gives the marker's
+    earlier time: the file is left to it"""
+    data = tmp_path / "data"
+    small_tiles(data, 1)
+    os.makedirs(f"{data}/DSR")
+    marker = f"{data}/DSR/{os.path.basename(tile_fn(data))[:-4]}.tmp"
+    Path(marker).touch()
+    stat_shows(marker, 1000)
+    waits = []
+
+    def wait(groups, t):
+        waits.append(os.path.exists(dsr_of(tile_fn(data))))
+        os.utime(marker, (1, 1))
+        return False
+
+    monkeypatch.setattr(jfiles, "wait_for_files", wait)
+    run(dp(data))
+    assert waits == [False] and os.path.isfile(dsr_of(tile_fn(data)))
+
+
 def test_a_file_deleted_during_the_run_is_finished(tmp_path, monkeypatch):
     data = tmp_path / "data"
     fns = small_tiles(data, 2)
-    real = A._State._deskew
+    real, waits = A._State._deskew, []
+    monkeypatch.setattr(A, "_wait_for_files", lambda groups, t: waits.append(t))
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
 
     def deskew(self, f, frame, *a):
         if f == 0:
@@ -1216,6 +1652,198 @@ def test_local_run_ends_when_every_deskew_is_given_up(tmp_path, monkeypatch):
     assert stitches == []
 
 
+@pytest.mark.parametrize("clust", [True, False])
+@pytest.mark.parametrize("what", ["missed", "removed", "with_result"])
+def test_a_raw_file_that_is_not_there(tmp_path, fake_slurm, monkeypatch, capsys, what, clust):
+    """missed by one look, removed without its result (given up after the time for late files, with
+    one warning), and removed with its result there (nothing waits, nothing is said)"""
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=k) for k in (0, 1)]
+    for fn in fns:
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        synth.write_tiff(fn, np.zeros(SMALL, np.uint16))
+    waits, looks, real, real_file = [], [], A._exist, A._State._file
+    for k, fn in enumerate(fns, 1):
+        for j in (1000, 1001):
+            fake_slurm.set_job_states(f"{j}_{k}", ["R", "done"], [dsr_of(fn)])
+
+    def exist(path):
+        if what == "missed" and path == fns[1]:
+            looks.append(path)
+            return len(looks) > 1 and real(path)
+        return real(path)
+
+    def file(self, f):
+        if what != "missed" and os.path.exists(fns[1]):
+            os.remove(fns[1])
+            if what == "with_result":
+                os.makedirs(os.path.dirname(dsr_of(fns[1])), exist_ok=True)
+                Path(dsr_of(fns[1])).touch()
+        return real_file(self, f)
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 100, "the run did not end"
+
+    monkeypatch.setattr(A, "_exist", exist)
+    monkeypatch.setattr(A._State, "_file", file)
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    if clust:
+        cluster(dp(data), tmp_path / "logs")
+    else:
+        run(dp(data))
+    lines = [x for x in capsys.readouterr().err.splitlines() if "is given up" in x]
+    assert os.path.exists(dsr_of(fns[0]))
+    if what == "removed":
+        assert jfiles.LATE_FILE_TIME <= sum(waits) <= jfiles.LATE_FILE_TIME + 30
+        assert len(lines) == 1 and os.path.basename(fns[1]) in lines[0]
+        assert os.path.basename(fns[0]) not in lines[0]
+    else:
+        assert os.path.exists(dsr_of(fns[1])) and not lines and sum(waits) <= 30
+
+
+def test_a_removed_raw_file_whose_job_runs_is_waited_for(tmp_path, fake_slurm, monkeypatch, capsys):
+    """the job read the file before it went, and makes its result after more than the time for late
+    files"""
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=k) for k in (0, 1)]
+    for fn in fns:
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        synth.write_tiff(fn, np.zeros(SMALL, np.uint16))
+    fake_slurm.set_job_states("1000_1", ["R", "done"], [dsr_of(fns[0])])
+    fake_slurm.set_job_states("1001_2", ["R"])
+    waits = []
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 200, "the run did not end"
+        if len(waits) == 1:
+            os.remove(fns[1])
+        if sum(waits) > jfiles.LATE_FILE_TIME + 30:
+            Path(dsr_of(fns[1])).touch()
+
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    cluster(dp(data), tmp_path / "logs")
+    assert sum(waits) > jfiles.LATE_FILE_TIME and os.path.exists(dsr_of(fns[1]))
+    assert "is given up" not in capsys.readouterr().err
+
+
+def test_two_missed_looks_apart_do_not_give_a_raw_file_up(tmp_path, monkeypatch, capsys):
+    """another process makes the file, and the second look at it that fails comes 150 s after the
+    first, after it was seen"""
+    data = tmp_path / "data"
+    fn = tile_fn(data, yi=0)
+    os.makedirs(os.path.dirname(fn), exist_ok=True)
+    synth.write_tiff(fn, np.zeros(SMALL, np.uint16))
+    marker = Path(dsr_of(fn)[:-4] + ".tmp")
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    waits, failed, real = [], [], A._exist
+
+    def exist(path):
+        if path == fn and (not failed or (sum(waits) >= 150 and len(failed) < 2)):
+            failed.append(sum(waits))
+            return False
+        return real(path)
+
+    def wait(groups, t):
+        waits.append(10)
+        assert len(waits) < 100, "the run did not end"
+        if len(waits) == 20:
+            marker.unlink()
+
+    monkeypatch.setattr(A, "_exist", exist)
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    run(dp(data))
+    assert failed[1] - failed[0] > jfiles.LATE_FILE_TIME and len(waits) >= 20
+    assert os.path.exists(dsr_of(fn)) and "is given up" not in capsys.readouterr().err
+
+
+@pytest.mark.parametrize("late", [None, "late", "unseen"], ids=["removed", "late", "unseen"])
+def test_local_run_ends_when_a_deskewed_tile_is_removed(tmp_path, monkeypatch, capsys, late):
+    """the DSR files are gone between their deskew and the stitching: the run ends without it and
+    names them (it waited for the tiles for ever, as their deskew is done); tiles that are there
+    again after 60 s (shared storage), or that only exist() misses for longer, are stitched"""
+    data, csv = two_tiles(tmp_path)
+    real, stitches, waits = A._State._deskewed, [], []
+    run_here = A._State._run_here
+
+    def deskewed(self, ds_full, dsr_full):
+        there = real(self, ds_full, dsr_full)
+        if there and not waits and late != "unseen":
+            os.rename(dsr_full, f"{dsr_full}.away")
+        return there
+
+    def spy(self, func_str):
+        if func_str.startswith("XR_matlab_stitching_wrapper("):
+            stitches.append(func_str)
+            os.makedirs(stitched(data), exist_ok=True)
+            return None
+        return run_here(self, func_str)
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 20, "the run did not end"
+        if late == "late" and sum(waits) == 60:
+            for fn in os.listdir(f"{data}DSR"):
+                os.rename(f"{data}DSR/{fn}", f"{data}DSR/{fn.removesuffix('.away')}")
+
+    def exist(path):
+        if late == "unseen" and "/DSR/" in path and sum(waits) < 180:
+            return False
+        return real_exist(path)
+
+    real_exist = A._exist
+    monkeypatch.setattr(A, "_exist", exist)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    monkeypatch.setattr(A._State, "_deskewed", deskewed)
+    monkeypatch.setattr(A._State, "_run_here", spy)
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", max_trial_num=2)
+    err = capsys.readouterr().err
+    if late:
+        assert len(stitches) == 1 and "is given up" not in err
+        return
+    assert stitches == [] and not os.listdir(f"{data}matlab_stitch")
+    assert sum(waits) == jfiles.LATE_FILE_TIME
+    lines = [x for x in err.splitlines() if "is given up" in x]
+    assert len(lines) == 2
+    for k, line in enumerate(lines):
+        fn = tile_fn(data, yi=k)
+        assert os.path.basename(fn) in line and os.path.basename(dsr_of(fn)) in line
+
+
+@pytest.mark.parametrize("k", [0, 1])
+def test_local_run_without_one_of_two_tiles_names_the_result_not_made(
+    tmp_path, monkeypatch, capsys, k
+):
+    """(parity row PL3) one of the volume's two deskewed tiles is removed: the other's file runs
+    the stitching, which makes nothing, and the end of the run says so"""
+    data, csv = two_tiles(tmp_path)
+    want, real, waits = dsr_of(tile_fn(data, yi=k)), A._State._deskewed, []
+
+    def deskewed(self, ds_full, dsr_full):
+        there = real(self, ds_full, dsr_full)
+        if there and os.path.basename(dsr_full) == os.path.basename(want):
+            os.remove(dsr_full)
+        return there
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 20, "the run did not end"
+
+    monkeypatch.setattr(A._State, "_deskewed", deskewed)
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", max_trial_num=2)
+    out = capsys.readouterr().out
+    assert not os.path.exists(stitched(data))
+    assert out.count("The processing ends: 1 result not made: ") == 1 and ".err" not in out
+
+
 def test_the_result_is_found_with_any_msec_field(tmp_path, strings):
     """(AutomaticProcessingTest/clusterModeFindsTheResultOfTilesWithOtherMsecFields, here
     locally) a stitched volume has its first tile's msec field, which another file of the
@@ -1265,6 +1893,37 @@ def test_local_tries_end_a_file_without_result(tmp_path, monkeypatch):
     monkeypatch.setattr(jfiles, "wait_for_files", wait)
     run(dp(data), max_trial_num=3)
     assert len(runs) == 3 and waits == [30.0, 30.0]
+
+
+@POSIX
+@pytest.mark.parametrize("what", ["deskew", "stitch"])
+def test_a_last_try_that_ends_within_a_round_is_counted(
+    tmp_path, fake_slurm, monkeypatch, capsys, what
+):
+    """the job writes its result and ends between the round's look and the check of its job: it
+    is not reported as not made, nor submitted again"""
+    data, csv = two_tiles(tmp_path)
+    tiles = [dsr_of(tile_fn(data, yi=k)) for k in (0, 1)]
+    if what == "stitch":
+        os.makedirs(f"{data}DSR")
+        for fn in tiles:
+            Path(fn).touch()
+    real = single.check_single_job_status
+
+    def status(*a, **kw):
+        if what == "deskew":
+            for fn in tiles:
+                Path(fn).touch()
+        else:
+            os.makedirs(stitched(data), exist_ok=True)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(single, "check_single_job_status", status)
+    monkeypatch.setattr(jfiles, "wait_for_files", lambda g, t: False)
+    kw = {"stitch": True, "image_list_fullpaths": [csv]} if what == "stitch" else {}
+    cluster(data, tmp_path / "logs", max_trial_num=1, master_compute=False, **kw)
+    assert fake_slurm.call_count("sbatch") == (1 if what == "stitch" else 2)
+    assert "not made" not in capsys.readouterr().out
 
 
 @POSIX

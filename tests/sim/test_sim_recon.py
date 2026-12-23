@@ -16,7 +16,9 @@ from __future__ import annotations
 
 import os
 import re
+import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import numpy as np
 import pytest
@@ -542,6 +544,197 @@ def test_automatic_processing_deskews_then_reconstructs(tmp_path, monkeypatch, c
     assert (tmp_path / "DS" / "sim_recon" / "cell_CamA_recon.tif").exists()
     out = capsys.readouterr().out
     assert "Finished Deskew on 1 file(s)" in out and "Finished Recon on 1 file(s)" in out
+
+
+def _streamed(tmp_path, monkeypatch, stage):
+    """a streaming run of one stage on two files, its tasks replaced (they only make their
+    results): the names each job got, and a list of what to do at each pause: call it, or let
+    that many minutes pass"""
+    from petakit5d.jobs import framework
+    from petakit5d.sim import automatic
+
+    given, at_pause = [], []
+    real, now = time.time, [0.0]
+    monkeypatch.setattr(time, "time", lambda: real() + now[0])
+
+    def run_tasks(inputs, outputs, tasks, **kw):
+        given.append([os.path.basename(p) for p in inputs])
+        for p in outputs:
+            Path(p).write_bytes(b"")  # (deskew's have the raw files' names; no os.open here)
+        return [True] * len(outputs)
+
+    def sleep(_t):
+        do = at_pause.pop(0) if at_pause else 0
+        if callable(do):
+            do()
+        else:
+            now[0] += 60 * do
+
+    monkeypatch.setattr(framework, "run_tasks", run_tasks)
+    monkeypatch.setattr(automatic, "time", SimpleNamespace(time=time.time, sleep=sleep))
+    names = ["a_CamA.tif", "b_CamA.tif"]
+    for n in names:
+        (tmp_path / n).write_bytes(b"x")
+    (tmp_path / "psf.tif").write_bytes(b"x")
+
+    def go(unit_wait_time=2, max_modify_time=5):
+        automatic.sim_recon_automatic_processing(
+            str(tmp_path), psfs=[str(tmp_path / "psf.tif")], channel_patterns=["CamA"],
+            parse_cluster=False, use_gpu=False, par_pool_size=1, xy_pixel_size=0.108, dz=0.3,
+            deskew=stage == "deskew", recon=stage == "recon", streaming=True,
+            unit_wait_time=unit_wait_time, max_modify_time=max_modify_time,
+        )  # fmt: skip
+
+    return names, given, at_pause, go
+
+
+@pytest.mark.parametrize("stage", ["deskew", "recon"])
+def test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came(
+    tmp_path, monkeypatch, stage
+):
+    """(parity row PL2) a file that comes during the run and is dated an hour back (a copy with
+    its old time, a file server whose clock is behind) is left until it has stayed the same for
+    unit_wait_time"""
+    names, given, at_pause, go = _streamed(tmp_path, monkeypatch, stage)
+    new, seen = tmp_path / names[1], []
+    new.unlink()
+    _minutes_ago(tmp_path / names[0], 60)
+
+    def write(n):
+        new.write_bytes(bytes(n))
+        _minutes_ago(new, 60)
+        seen.append(list(given))
+
+    at_pause += [lambda: write(1), 1.5, lambda: write(2), 1.5, lambda: seen.append(list(given)), 1]
+    at_pause += [70]  # (max_modify_time after that the run ends)
+    go(max_modify_time=65)
+    assert seen == [[names[:1]]] * 3 and given == [names[:1], names[1:]]
+
+
+def _minutes_ago(path, minutes):
+    t = time.time() - 60 * minutes
+    os.utime(path, (t, t))
+
+
+@pytest.mark.parametrize("stage", ["deskew", "recon"])
+def test_streaming_leaves_a_file_still_written_though_stat_shows_it_old(
+    tmp_path, monkeypatch, stat_shows, stage
+):
+    """(parity row PL2) another machine writes a file and this one's stat still gives its earlier
+    time: it is left for a later round, and the run goes on until it was taken"""
+    names, given, at_pause, go = _streamed(tmp_path, monkeypatch, stage)
+    for n in names:
+        _minutes_ago(tmp_path / n, 10)
+    os.utime(tmp_path / names[1])
+    stat_shows(tmp_path / names[1], time.time() - 600)
+    at_pause += [0, 3]
+    go()
+    assert given == [names[:1], names[1:]]
+
+
+@pytest.mark.parametrize("stage", ["deskew", "recon"])
+def test_streaming_takes_no_file_too_young_and_ends_with_every_file(tmp_path, monkeypatch, stage):
+    """(parity row PL2) neither file is unit_wait_time old, the older one too (MATLAB's deskew,
+    and the port's before, took it); the run goes on until both are, past max_modify_time"""
+    names, given, at_pause, go = _streamed(tmp_path, monkeypatch, stage)
+    for n, m in zip(names, (1.5, 0), strict=True):
+        _minutes_ago(tmp_path / n, m)
+    seen = []
+    at_pause += [lambda: seen.append(list(given)), 0.6, lambda: seen.append(list(given)), 1.5]
+    go(max_modify_time=0)
+    assert seen == [[], [names[:1]]] and given == [names[:1], names[1:]]
+
+
+@pytest.mark.parametrize("stage", ["deskew", "recon"])
+def test_streaming_without_a_wait_takes_files_at_once(tmp_path, monkeypatch, stage):
+    names, given, at_pause, go = _streamed(tmp_path, monkeypatch, stage)
+    go(unit_wait_time=0, max_modify_time=0)
+    assert given == [names]
+
+
+@pytest.mark.parametrize("streaming", [True, False])
+def test_a_deskew_that_ends_just_after_a_round_s_look_is_reconstructed(
+    tmp_path, monkeypatch, streaming
+):
+    """the deskew's results come after the round looked for them and before it asks whether the
+    job is done: one more round reconstructs them (MATLAB, and the port before, ended there,
+    without a word)"""
+    import concurrent.futures
+
+    from petakit5d.sim import automatic
+
+    class Job(concurrent.futures.Future):
+        def done(self):
+            if not super().done():
+                self.set_result(self.work())
+            return True
+
+    class Pool:
+        def __init__(self, max_workers):
+            pass
+
+        def submit(self, fn, *a, **kw):
+            job = Job()
+            job.work = lambda: fn(*a, **kw)
+            return job
+
+        def shutdown(self, wait):
+            pass
+
+    names, given, _, _ = _streamed(tmp_path, monkeypatch, "both")
+    monkeypatch.setattr(concurrent.futures, "ThreadPoolExecutor", Pool)
+    automatic.sim_recon_automatic_processing(
+        str(tmp_path), psfs=[str(tmp_path / "psf.tif")], channel_patterns=["CamA"],
+        parse_cluster=False, use_gpu=False, xy_pixel_size=0.108, dz=0.3, streaming=streaming,
+        unit_wait_time=0, max_modify_time=0,
+    )  # fmt: skip
+    assert given == [names, names]  # (deskewed, then reconstructed)
+    for n in names:
+        assert (tmp_path / "DS" / "sim_recon" / n.replace(".tif", "_recon.tif")).exists()
+
+
+def test_streaming_goes_on_when_a_file_goes_away_during_a_look(tmp_path, monkeypatch):
+    """a file too young to be taken is removed between a round's listing and the look at its
+    time: the run ended there with FileNotFoundError"""
+    from petakit5d.core import paths
+
+    names, given, at_pause, go = _streamed(tmp_path, monkeypatch, "deskew")
+    listed, listing = [], paths.matlab_dir
+
+    def look(p):
+        entries = listing(p)
+        listed.append(p)
+        if len(listed) == 2:  # (the first round's second listing, for the files' ages)
+            os.remove(tmp_path / names[1])
+        return entries
+
+    monkeypatch.setattr(paths, "matlab_dir", look)
+    at_pause.append(3)
+    go(max_modify_time=0)
+    assert given == [names[:1]] and len(listed) > 2
+
+
+def test_streaming_without_an_end_is_refused(tmp_path, monkeypatch):
+    """with unit_wait_time=inf no file is ever old enough, and the run waits for the young ones"""
+    from petakit5d.sim.recon import SimError
+
+    names, given, at_pause, go = _streamed(tmp_path, monkeypatch, "deskew")
+    at_pause.extend([0] * 3 + [lambda: pytest.fail("The run goes on.")])
+    with pytest.raises(SimError, match="unit_wait_time is inf"):
+        go(unit_wait_time=float("inf"), max_modify_time=0)
+    assert given == []
+
+
+@pytest.mark.parametrize("stage", ["deskew", "recon"])
+def test_streaming_opens_old_files_once(tmp_path, monkeypatch, opened, stage):
+    names, given, at_pause, go = _streamed(tmp_path, monkeypatch, stage)
+    for n in names:
+        _minutes_ago(tmp_path / n, 4)
+    # (4 minutes old: two more rounds, until they are older than max_modify_time)
+    at_pause += [0, 2]
+    go()
+    assert given == [names] and at_pause == []
+    assert sorted(x for x in opened if x in names) == names
 
 
 @pytest.mark.skipif(not hasattr(os, "umask") or os.name != "posix", reason="POSIX modes")

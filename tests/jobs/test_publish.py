@@ -22,6 +22,7 @@ from petakit5d.jobs.publish import (
     publish_result,
     remove_path,
     rename_no_replace,
+    replace_result,
     temp_path,
 )
 from petakit5d.testing import publish_spy
@@ -178,6 +179,93 @@ def test_the_temporary_result_is_never_the_result(tmp_path, bad):
     with pytest.raises(ValueError, match="is the result"):
         keep_other_result(result, t + "/")
     assert listing(result) == ["other.txt"]
+
+
+def _folder(path, text):
+    path.mkdir()
+    (path / "0").write_text(text)
+    return path
+
+
+def test_replace_result(tmp_path):
+    out = tmp_path / "a.zarr"
+    for text in ("1", "2"):
+        assert replace_result(_folder(tmp_path / "t", text), out)
+        assert (out / "0").read_text() == text
+    # an equal one is kept
+    asked = []
+    assert not replace_result(_folder(tmp_path / "t", "3"), out, lambda p: asked.append(p) or True)
+    assert asked == [str(out)] and (out / "0").read_text() == "2"
+    assert os.listdir(tmp_path) == ["a.zarr"]
+
+
+def test_replace_result_compares_a_result_that_comes_meanwhile(tmp_path):
+    """another writer replaces the older result while it is compared: its result is compared too"""
+    out = _folder(tmp_path / "a.zarr", "old")
+
+    def same(path):
+        text = (out / "0").read_text()
+        if text == "old":
+            replace_result(_folder(tmp_path / "other", "new"), out)
+        return text == "new"
+
+    assert not replace_result(_folder(tmp_path / "t", "new"), out, same)
+    assert (out / "0").read_text() == "new" and os.listdir(tmp_path) == ["a.zarr"]
+
+
+def test_replace_result_never_shows_part_of_a_result(tmp_path, monkeypatch):
+    """a writer that is killed while it removes the old result"""
+    out = _folder(tmp_path / "a.zarr", "old")
+
+    def killed(path, *a, **k):
+        assert os.fspath(path) != os.fspath(out)
+        raise KeyboardInterrupt
+
+    monkeypatch.setattr(publish, "remove_path", killed)
+    with pytest.raises(KeyboardInterrupt):
+        replace_result(_folder(tmp_path / "t", "new"), out)
+    assert (out / "0").read_text() == "new"
+
+
+def test_replace_result_when_the_old_one_goes_after_the_rename_failed(tmp_path, monkeypatch):
+    """another writer renames the old result away before this one looks why its rename failed"""
+    out = _folder(tmp_path / "a.zarr", "old")
+    tmp = _folder(tmp_path / "t", "new")
+    real, calls = os.rename, []
+
+    def rename(src, dst):
+        calls.append((os.fspath(src), os.fspath(dst)))
+        if len(calls) == 1:
+            real(out, tmp_path / "b")
+            raise OSError(errno.ENOTEMPTY, "Directory not empty", src)
+        real(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+    assert replace_result(tmp, out)
+    assert (out / "0").read_text() == "new" and len(calls) == 2
+    # (another error is raised)
+    with pytest.raises(FileNotFoundError):
+        replace_result(tmp, out)
+    assert (out / "0").read_text() == "new"
+
+
+@posix_only
+def test_replace_result_on_windows_while_a_file_of_the_result_is_open(tmp_path, monkeypatch):
+    publish_spy.emulate_windows(monkeypatch)
+    out = _folder(tmp_path / "a.zarr", "old")
+    tmp = _folder(tmp_path / "t", "new")
+    denied = []
+
+    def rename(src, dst):
+        if os.fspath(src) == os.fspath(out) and len(denied) < 2:
+            denied.append(dst)
+            raise PermissionError(errno.EACCES, "Access is denied", src)
+        publish_spy.windows_rename(src, dst)
+
+    monkeypatch.setattr(os, "rename", rename)
+    assert replace_result(tmp, out)
+    assert len(denied) == 2 and (out / "0").read_text() == "new"
+    assert os.listdir(tmp_path) == ["a.zarr"]
 
 
 def test_rename_no_replace_onto_a_folder_with_files_keeps_both(tmp_path):

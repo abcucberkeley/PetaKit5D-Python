@@ -80,8 +80,16 @@ import numpy as np
 from petakit5d.core.forks import renew_in_child
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
+from petakit5d.decon.edges import (
+    EDGE_ENDS_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
+)
 from petakit5d.decon.padding import FFT_PADDING_PARAM
+from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.gpu.io import is_result, is_tile, releases_after
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = ["RLDeconResult", "rl_decon_file"]
@@ -360,7 +368,12 @@ def _publish(write: Callable[[str], None], tmp: str, final: str, zarr: bool) -> 
     if zarr and _exist(final):
         print(f"The result {final} exists, keep it.", flush=True)
         return
-    write(tmp)
+    if zarr:
+        tmp = whole_temporary(tmp)
+        with own_write(tmp):
+            write(tmp)
+    else:
+        write(tmp)
     _move(tmp, final)
 
 
@@ -839,6 +852,7 @@ def _backprojector(
 def _decon_call(rawdata, psf, psf_b, n_iter, method, kw, threads):
     """the switch of RLdecon's methods: (result, err_mat or None, iterations, overlap output)"""
     from petakit5d.decon import rl
+    from petakit5d.decon.spectra import half_on_gpu
 
     common = {
         "background": kw["background"],
@@ -854,7 +868,15 @@ def _decon_call(rawdata, psf, psf_b, n_iter, method, kw, threads):
         "save_step": kw["save_step"],
         "overlap_fcn": kw["overlap_fcn"],
         "fft_padding": kw["fft_padding"],
+        "edge_fill": kw["edge_fill"],
+        "edge_reach": kw["edge_reach"],
+        "edge_zeros": kw["edge_zeros"],
+        "edge_ends": kw["edge_ends"],
     }
+    if kw["use_gpu"] is not False and half_on_gpu(
+        kw["gpu_spectra"], method, rawdata, kw["debug"], kw["background"]
+    ):
+        common["use_mex"] = True
     if method == "simplified":
         r = _registered(rl.decon_lucy, (rawdata, psf, n_iter), common)
         return r.decon, r.err_mat, r.iterations, r.overlap_out
@@ -1060,6 +1082,11 @@ def _matlab_out(r: RLDeconResult):
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
+    EDGE_ENDS_PARAM,
     task="R05",
     matlab_out=_matlab_out,
 )
@@ -1114,6 +1141,11 @@ def rl_decon_file(
     task_psf: bool | str = False,
     file_shapes=None,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
+    edge_reach: Any = None,
+    edge_zeros: str | None = None,
+    edge_ends: Any = None,
 ) -> RLDeconResult:
     """Deconvolve a file (or ``rawdata``) and deskew and rotate the result (RLdecon): see the
     module. Arrays are (z, y, x); boxes, sizes and MIP axes in (z, y, x)."""
@@ -1122,6 +1154,7 @@ def rl_decon_file(
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import check_gpu_spectra
     from petakit5d.matlabcompat.elementary import sind
 
     t = _threads()
@@ -1138,6 +1171,10 @@ def rl_decon_file(
             "MATLAB:InputParser:ArgumentFailedValidation",
         )
     method = str(rl_method)
+    from petakit5d.decon.edges import check_edge_fill
+
+    gpu_spectra = check_gpu_spectra(gpu_spectra, method)
+    edge_fill = check_edge_fill(edge_fill, method)
     if n_tapering is not None and _scalar(n_tapering, 0) > 0:
         raise NotImplementedError(
             "nTapering (MATLAB's fspecial and edgetaper) is not ported; no caller of RLdecon "
@@ -1316,6 +1353,11 @@ def rl_decon_file(
                 "save_step": n_save,
                 "overlap_fcn": overlap_fcn,
                 "fft_padding": fft_padding,
+                "gpu_spectra": gpu_spectra,
+                "edge_fill": edge_fill,
+                "edge_reach": edge_reach,
+                "edge_zeros": edge_zeros,
+                "edge_ends": edge_ends,
             }
             # the result written from GPU memory where nothing after the decon needs it on the
             # host (gpu.io's result sink; petakit5d.gpu.zarr and petakit5d.gpu.tiff decide)

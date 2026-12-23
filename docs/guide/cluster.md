@@ -8,10 +8,10 @@ of MATLAB's `generic_computing_frameworks_wrapper`), and takes its parameters:
 |---|---|---|---|
 | `parse_cluster` | `parseCluster` | `True` | submit Slurm jobs; without Slurm (no `sinfo`) the tasks run in this process |
 | `config_file` | `configFile` | `""` | a cluster configuration file (below) |
-| `master_compute` | `masterCompute` | `True` | the calling process runs tasks too |
+| `master_compute` | `masterCompute` | `True` | the calling process runs tasks too (the jobs of large volumes compute blocks either way: `coordinatorCompute`, below) |
 | `cpus_per_task`, `mem_allocate` | `cpusPerTask`, `memAllocate` | per function | what a task needs |
 | `job_log_dir` | `jobLogDir` | `"../job_logs"` | the job logs, and the call folders of the jobs |
-| `gpu_job` | `GPUJob` | `False` | GPU jobs (decon with `gpu_job=True`) |
+| `gpu_job` | `GPUJob` | `False` | GPU jobs (decon, and the blocks of the large-file deskew and rotation, with `gpu_job=True`) |
 
 `parse_cluster=False` runs the tasks in this process (local mode), as in MATLAB;
 `local_worker_num` > 1 runs them on a pool of local processes first. The full list of the
@@ -64,8 +64,9 @@ right; only the work doubles).
 
 The cluster configuration is the JSON file MATLAB PetaKit5D uses (a `.mat` file also works). Its
 keys are the framework's parameters in MATLAB's names, matched without regard to case, and
-override the caller's. Only one key is new: **`PythonLaunchStr`**, what a job runs to start
-Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master.
+override the caller's. Two keys are new: **`PythonLaunchStr`**, what a job runs to start
+Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the optional
+**`coordinatorCompute`** (below).
 
 ```json
 {
@@ -95,13 +96,44 @@ Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master.
 - **`memPerCPU`, `maxCPUNum`, `minCPUNum`**: the memory per core in GB and the CPUs per job,
   which shape the jobs as in MATLAB.
 - **`wholeNodeJob`, `GNUparallel`, `paraJobNum`**: several tasks per job, one process per task
-  (the port's slot manager replaces GNU parallel; `BashLaunchStr` still runs first).
+  (the port's slot manager replaces GNU parallel; `BashLaunchStr` still runs first). A process
+  that computes tasks itself runs at most as many at once as its memory holds, where that is
+  known.
+- **If Slurm refuses the jobs** for a reason that doesn't pass by itself (a wrong partition,
+  account or QOS, more CPUs than a node has, a time limit over the partition's), the run ends after
+  three tries over a minute, with `sbatch`'s message and the options; finished results are kept. If
+  Slurm took such jobs of the run before, it is asked again every 10 minutes for up to 2 hours,
+  since a restarted controller can refuse a good account for up to an hour. Where each file has a
+  job of its own (deconvolution, stitching, the live pipeline), a file whose job is refused is
+  given up with a warning and the others go on; wait for the running jobs before you start again.
+  The files that need a given-up file's result are given up with it (the first time point's edge
+  mask in the deconvolution), after two minutes in which that result could still show up. The live
+  pipeline doesn't stitch a dataset again once its stitching is given up, also not for tiles that
+  come later: run it again to stitch them.
+  With `masterCompute` the block and task calls and the stitching compute the tasks themselves
+  meanwhile, one at a time; the deconvolution with a job per file and the live pipeline don't.
+  Limits that pass, such as the number of jobs you may submit, are waited for.
+- **If a job may never start:** some clusters accept a job that no node can hold and leave it
+  pending. After 10 minutes with such a reason (`squeue` shows e.g. `PartitionConfig`) there is one
+  warning; the run waits for the job.
 - **`jobTimeLimit`** (hours), **`maxJobNum`**, **`SlurmConstraint`**, **`nice`**: as in MATLAB.
+- **`coordinatorCompute`** (optional, default `true`): the job of a large volume submits jobs for
+  its blocks and waits for them, and computes blocks itself meanwhile, also when `masterCompute`
+  is `false` (which then only keeps the calling process from computing). Such a job asks for a
+  block job's CPUs and memory. In MATLAB, with `masterCompute` off, it only waits, with one CPU;
+  many such jobs can take every CPU you may use, so that no block job starts and the run stalls.
+  The port's jobs go on without their block jobs if the blocks fit their memory; a block tried
+  again with doubled memory, a volume larger than the dataset's first, a large tile's distance
+  map, or a job whose memory can't be read may not, and then the job only waits. GPU blocks are
+  left to their jobs unless the GPU config file sets `masterCompute` to true (for the large-file
+  deskew/rotation the job also needs a usable GPU); in the GPU file of a decon the key has a meaning
+  of its own ("GPU jobs", below). `false` gives jobs that only wait, also with
+  `masterCompute` on ([jobs.md](../jobs.md), "Jobs that wait for jobs").
 - **`SlurmAlternatives`**: other partitions to place jobs on, in order of preference
   ([jobs.md](../jobs.md), "Jobs on more than one place").
 - **Ignored keys:** `MatlabLaunchStr`, `MCRParam`, `MCCMasterStr`, `MCRCacheRoot` and `mccMode`
   are accepted and have no effect, so one file can serve MATLAB and Python. MATLAB, in turn,
-  keeps `PythonLaunchStr` as an unused field.
+  keeps `PythonLaunchStr` and `coordinatorCompute` as unused fields.
 
 Pass the file to any dataset function:
 
@@ -136,14 +168,34 @@ compiled master took 3 to 4 s), a job's process runs several tasks, and on Linux
 waiting tasks of other batches with the same resources (task runners; `task_runner=False` turns
 them off). Details: [jobs.md](../jobs.md).
 
+A process that shows nearly all its CPU time as system time may be stalled in the kernel's memory
+compaction: see [platforms.md](../platforms.md), "Known problems". Jobs avoid it; Python that you
+start yourself on a node doesn't.
+
 ## GPU jobs
 
-GPU work (decon with `gpu_job=True`) runs as GPU jobs with a configuration file of its own, as
+GPU work (decon with `gpu_job=True`, and the blocks of the large-file deskew and rotation with
+`gpu_job=True`) runs as GPU jobs with a configuration file of its own, as
 in MATLAB: its `SlurmParam` names the GPU partition and the GPUs (`--gres=gpu:1`), and `GPUNum`
 the GPUs per job. A job without GPUs of its own uses none. In jobs with several slots each task
 gets its own GPU (`CUDA_VISIBLE_DEVICES`). CPU jobs may also use GPU nodes through
 `SlurmAlternatives` entries with `"cpuJobs": true`, which leave each idle GPU its share of the
 node.
+
+In the in-place decon of large files (`large_method='inplace'`) the job of a volume that needs one
+GPU job, that is of at most 20 batches, is that GPU job: it has the options of the GPU file, and
+makes the volume's MIPs too. On Linux such a job goes on with the volumes whose jobs are still
+pending, in the same process, so they don't wait in the queue or start the GPU again. (MATLAB has a
+job for each volume that submits the GPU job and waits for it; the results are the same.)
+
+- Every volume then has a job in the GPU queue from the start. `maxJobNum` in the GPU file limits
+  how many volumes that are not done have a job pending or running. Set it above the number of GPUs
+  you get, so that running jobs find pending ones to go on with.
+- A volume that fails is tried in up to 18 jobs (`max_trial_num` x 2 x the GPU file's `maxTrialNum`),
+  as many as the waiting jobs submitted.
+- `"coordinatorCompute": false` in the GPU file gives each volume MATLAB's waiting job, submitted with
+  `config_file`. Volumes of more than 20 batches, GPU files with `wholeNodeJob` and calls without a
+  GPU file always have one.
 
 On Linux a GPU job's decon reads its files into GPU memory and writes its results from it
 ([gpu_io.md](gpu_io.md)). cpp-tiff and cpp-zarr then keep GiB of GPU memory outside CuPy's pool

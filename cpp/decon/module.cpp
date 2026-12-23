@@ -313,6 +313,29 @@ nb::ndarray<nb::numpy> py_mask_edge_erosion(const nb::ndarray<const uint8_t, nb:
     return wrap_bool(b.release(), {static_cast<size_t>(nz), static_cast<size_t>(ny), static_cast<size_t>(nx)});
 }
 
+template <typename T>
+std::int64_t py_fill_lines(nb::ndarray<T, nb::ndim<3>, nb::c_contig, nb::device::cpu>& a,
+                           const nb::ndarray<const T, nb::ndim<3>, nb::c_contig, nb::device::cpu>& raw,
+                           const std::vector<std::int64_t>& origin, const std::vector<int>& reach,
+                           const std::vector<bool>& ring, const std::vector<int>& off, double bg, bool real,
+                           int threads) {
+    LineGeom g;
+    if (origin.size() != 3 || reach.size() != 3 || ring.size() != 3) throw std::invalid_argument("decon: (z, y, x) values");
+    for (size_t k = 0; k < 3; k++) {
+        g.o[k] = origin[k];
+        g.n[k] = static_cast<idx_t>(raw.shape(k));
+        g.d[k] = static_cast<idx_t>(a.shape(k));
+        g.reach[k] = reach[k];
+        g.ring[k] = ring[k];
+        if (g.o[k] < 0 || g.o[k] + g.n[k] > g.d[k] || g.reach[k] < 0 || g.d[k] + 2 * static_cast<idx_t>(g.reach[k]) > 2000000000)
+            throw std::invalid_argument("decon: the data's place in the padded array");
+    }
+    if (off.size() != static_cast<size_t>(g.d[0]) + 2 * (static_cast<size_t>(g.reach[0]) + 3))
+        throw std::invalid_argument("decon: the z lines' offsets");
+    nb::gil_scoped_release release;
+    return fill_lines(a.data(), raw.data(), g, off, bg, real, threads > 0 ? threads : 1);
+}
+
 std::pair<nb::ndarray<nb::numpy>, nb::ndarray<nb::numpy>> py_omw_window(const std::vector<std::int64_t>& psz,
                                                                         const flat_in<double>& e,
                                                                         const flat_in<double>& r, double l, double u,
@@ -442,6 +465,15 @@ NB_MODULE(decon, m) {
           nb::arg("nx"), nb::arg("threads"));
     m.def("mask_edge_erosion", &py_mask_edge_erosion, nb::arg("a").noconvert(), nb::arg("start"), nb::arg("dr"),
           nb::arg("dc"), nb::arg("pu"), nb::arg("pl"), nb::arg("rz"), nb::arg("clear_border"), nb::arg("threads"));
+    m.def("fill_lines_uint16", &py_fill_lines<uint16_t>, nb::arg("a").noconvert(), nb::arg("raw").noconvert(),
+          nb::arg("origin"), nb::arg("reach"), nb::arg("ring"), nb::arg("off"), nb::arg("bg"), nb::arg("real"),
+          nb::arg("threads"));
+    m.def("fill_lines_single", &py_fill_lines<float>, nb::arg("a").noconvert(), nb::arg("raw").noconvert(),
+          nb::arg("origin"), nb::arg("reach"), nb::arg("ring"), nb::arg("off"), nb::arg("bg"), nb::arg("real"),
+          nb::arg("threads"));
+    m.def("fill_lines_double", &py_fill_lines<double>, nb::arg("a").noconvert(), nb::arg("raw").noconvert(),
+          nb::arg("origin"), nb::arg("reach"), nb::arg("ring"), nb::arg("off"), nb::arg("bg"), nb::arg("real"),
+          nb::arg("threads"));
     m.def("omw_window", &py_omw_window, nb::arg("psz"), nb::arg("e").noconvert(), nb::arg("r").noconvert(),
           nb::arg("l"), nb::arg("u"), nb::arg("threads"));
     m.def("omw_components", &py_omw_components, nb::arg("a").noconvert(), nb::arg("largest"), nb::arg("n"),

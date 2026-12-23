@@ -83,6 +83,7 @@ from dataclasses import dataclass, field, replace
 from datetime import datetime
 from typing import Any
 
+from petakit5d.jobs.refusals import HELD_PAUSE
 from petakit5d.jobs.shapes import (
     TIME_FORMAT_BATCH,
     TIME_FORMAT_MCC,
@@ -1016,6 +1017,11 @@ class Session:
         self.view: _View | None = None
         self.registry: dict[str, _Entry] = {}
         self.disabled: set[str] = set()
+        # the places and shapes whose submissions Slurm refuses in this call (_test_only_key):
+        # (until when they are left out, whether Slurm took such jobs before)
+        self.refused: dict[str, tuple[float, bool]] = {}
+        # the places and CPUs that a line named in this call, for jobs refused elsewhere
+        self.told: set[tuple[int, int | float]] = set()
 
     def reset(self) -> None:
         """as a new session (MATLAB: clear slurm_alternatives)"""
@@ -1227,7 +1233,7 @@ class Session:
         self, v: _View, place: Place, shape: Shape, time_option: str, is_main: bool
     ) -> tuple[bool, int]:
         """whether a place can start a job of a shape now, and the node it takes (-1)"""
-        if not self._usable(place):
+        if not self._usable(place) or self._refuses(place, shape, time_option):
             return False, -1
         slots, j = _place_room(v, place, shape)
         if slots < 1 and place.opts.partition:
@@ -1271,12 +1277,63 @@ class Session:
             # (a shape a shell can't split goes to the main place, as without alternatives)
             if k > 0 and not _shell_splittable(f"{shape.param} {places[k].slurm_constraint}"):
                 k, shape = 0, _place_shape(places, own_cpus, 0, current)
+            # (not a place where Slurm refuses jobs of this shape, while there is another)
+            if self._refuses(places[k], shape, time_options[k]):
+                other = self._other_place(places, own_cpus, time_options)
+                if other is not None:
+                    k, shape = other
+                    if (k, shape.cpus) not in self.told:
+                        self.told.add((k, shape.cpus))
+                        print(
+                            f"Jobs go to {places[k].name} ({_sprintf_d(shape.cpus)} CPUs): Slurm "
+                            "refuses them elsewhere."
+                        )
+                    return k, _int(shape.cpus), shape.param
+                # (none: one that took such jobs before)
+                for i, place in enumerate(places):
+                    other = _place_shape(places, own_cpus, i, current)
+                    key = self._test_only_key(place, other, time_options[i])
+                    if self._usable(place) and self.refused.get(key, (0.0, False))[1]:
+                        return i, _int(other.cpus), other.param
+                return k, _int(shape.cpus), shape.param
             if k > 0:
                 print(
                     f"The job goes to {places[k].name} ({_sprintf_d(shape.cpus)} CPUs): the main "
                     "place has no room for it now."
                 )
             return k, _int(shape.cpus), shape.param
+
+    def _refuses(self, place: Place, shape: Shape, time_option: str) -> bool:
+        until, _ = self.refused.get(self._test_only_key(place, shape, time_option), (0.0, False))
+        return self.clock() < until
+
+    def _other_place(
+        self, places: Sequence[Place], own_cpus: Sequence[int | float], time_options: Sequence[str]
+    ) -> tuple[int, Shape] | None:
+        """the first place where Slurm doesn't refuse such a job"""
+        current = _main_shape(places, own_cpus)
+        for k, place in enumerate(places):
+            shape = _place_shape(places, own_cpus, k, current)
+            if self._usable(place) and not self._refuses(place, shape, time_options[k]):
+                return k, shape
+        return None
+
+    def refuse(
+        self,
+        places: Sequence[Place],
+        own_cpus: Sequence[int | float],
+        k: int,
+        time_options: Sequence[str],
+        may_pass: bool = False,
+    ) -> bool:
+        """sbatch refuses jobs of this shape at place k (the port's; jobs.refusals), which it took
+        before (may_pass): for HELD_PAUSE s they go to the other places. Returns whether there is
+        one"""
+        with self._lock:
+            shape = _place_shape(places, own_cpus, k, _main_shape(places, own_cpus))
+            key = self._test_only_key(places[k], shape, time_options[k])
+            self.refused[key] = (self.clock() + HELD_PAUSE, may_pass)
+            return self._other_place(places, own_cpus, time_options) is not None
 
     def _choose_place(
         self,
@@ -1465,6 +1522,12 @@ def move(job_ids: Sequence[int], array_ids: Sequence[int]) -> None:
     _SESSION.move(job_ids, array_ids)
 
 
+def forget_refusals() -> None:
+    """a new call tries every place again (they may have been put right)"""
+    _SESSION.refused.clear()
+    _SESSION.told.clear()
+
+
 def forget(job_ids: Sequence[int], array_ids: Sequence[int]) -> None:
     """Session.forget of the process's session"""
     _SESSION.forget(job_ids, array_ids)
@@ -1536,6 +1599,14 @@ class ClusterPlaces:
             k, own = choice
             self.session.submitted(job_id, array_id, self.places, own, k, self.time_options)
 
+    def refused(self, batch: int | None = None, may_pass: bool = False) -> bool:
+        """Slurm refuses the job of the last choice (of batch); whether another place is left for
+        it"""
+        choice = self._last if batch is None else self._chosen.get(batch)
+        return choice is not None and self.session.refuse(
+            self.places, choice[1], choice[0], self.time_options, may_pass
+        )
+
     def move(self, job_keys: Sequence[str]) -> None:
         self.session.move(*_split_keys(job_keys))
 
@@ -1560,6 +1631,7 @@ def cluster_places(
     if _is_empty(alternatives) or s.get("whole_node_job"):
         return None
     session = default_session()
+    forget_refusals()
     main = {
         "SlurmParam": s.get("slurm_param", ""),
         "SlurmConstraint": s.get("slurm_constraint", ""),
@@ -1616,6 +1688,10 @@ class SingleJobPlaces:
         if self.nice > 0:
             param = with_nice(param, self.nice)
         return k, cpus, param, self.places[k].slurm_constraint, self.time_options[k]
+
+    def refused(self, k: int, may_pass: bool = False) -> bool:
+        """Slurm refuses the job at place k; whether another place is left for it"""
+        return self.session.refuse(self.places, self.own_cpus, k, self.time_options, may_pass)
 
     def submitted(self, job_id: int, array_id: int, k: int) -> None:
         self.session.submitted(job_id, array_id, self.places, self.own_cpus, k, self.time_options)

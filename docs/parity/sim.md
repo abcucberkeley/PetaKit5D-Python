@@ -43,6 +43,11 @@ MATLAB R2024b on Linux x86-64 (GPU: an A100).
 
 ## Notes
 
+- `simReconAutomaticProcessing` with `Streaming` takes no file younger than `unitWaitTime`, by the
+  file server's times, and does not end while one is only too young: row PL2,
+  [pipeline.md](pipeline.md). With deskew and reconstruction, also without `Streaming`, the port
+  looks for deskewed files once more after each deskew job has ended: results that came just after a
+  round's look were left without a reconstruction and without a word (a bug fix).
 - `simRecon` with `wVer` 2 fails in MATLAB ("Reference to a cleared variable denom.",
   `MATLAB:refClearedVar`); the port raises the same error before computing.
 - The dataset wrappers and `simReconAutomaticProcessing` fail in today's MATLAB tree (they pass

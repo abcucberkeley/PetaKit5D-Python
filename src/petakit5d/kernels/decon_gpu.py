@@ -272,10 +272,50 @@ def _module(filename: str) -> Any:
         if m is None:
             from petakit5d.gpu import kernels
 
-            exprs = _RL_NAMES if filename == "rl_rfft.cu" else ()
+            exprs = {"rl_rfft.cu": _RL_NAMES, "edge_lines.cu": _LINE_NAMES}.get(filename, ())
             m = kernels.load_module(kernels.cuda_source("decon", filename), name_expressions=exprs)
             _modules[key] = m
         return m
+
+
+_LINE_TYPES = {"uint16": "unsigned short", "float32": "float", "float64": "double"}
+_LINE_NAMES = [f"{k}<{t}>" for k in ("lines_z", "lines_yx") for t in _LINE_TYPES.values()]
+
+
+def fill_lines(
+    a: Any,
+    raw: Any,
+    origin: Sequence[int],
+    reach: Sequence[int],
+    ring: Sequence[bool],
+    slope: float,
+    background: float,
+    real: bool,
+) -> int:
+    """``petakit5d.kernels.decon.fill_lines`` on CuPy arrays (cpp/cuda/decon/edge_lines.cu), with
+    its bytes"""
+    from petakit5d.kernels.decon import line_offsets
+
+    cp = _cp()
+    mod, t = _module("edge_lines.cu"), _LINE_TYPES[a.dtype.name]
+    raw = cp.ascontiguousarray(raw)
+    count = cp.zeros(1, cp.uint64)
+    geometry = [np.int32(v) for v in (*origin, *raw.shape, *a.shape, bool(real))]
+    bg = np.float64(background)
+
+    def run(name: str, lines: int, *args: Any) -> None:
+        mod[f"{name}<{t}>"](max(1, min(-(-lines // 256), 1 << 20)), 256, args)
+
+    if reach[0] > 0:
+        off = line_offsets(slope, a.shape[0], reach[0])
+        c0, c1 = -int(off.max()), a.shape[2] - int(off.min())
+        run("lines_z", raw.shape[1] * (c1 - c0), a, raw, cp.asarray(off), count, *geometry, bg,
+            np.int32(reach[0]), np.int32(ring[0]), np.int32(c0), np.int32(c1))  # fmt: skip
+    for axis in (1, 2):
+        if reach[axis] > 0:
+            run("lines_yx", a.shape[0] * a.shape[3 - axis], a, raw, count, *geometry, bg,
+                np.int32(reach[axis]), np.int32(ring[axis]), np.int32(axis))  # fmt: skip
+    return int(count.get()[0])
 
 
 def _run(fn: Callable[..., Any], *args: Any) -> Any:

@@ -394,6 +394,7 @@ class VirtualClock:
 
     def sleep(self, seconds: float) -> None:
         self.pauses.append(seconds)
+        assert len(self.pauses) < 5000, "The loop doesn't end."
         self.now += seconds + self.OVERSHOOT
 
 
@@ -521,6 +522,7 @@ def run_scenario(name: str, folder: Path) -> dict:
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
+@pytest.mark.usefixtures("late_looks_at_once")
 def test_commands_equal_matlabs(name, tmp_path, virtual_clock, no_job_variables):
     if name not in MATLAB_HISTORIES:
         pytest.skip("no MATLAB recording of this scenario")
@@ -604,6 +606,7 @@ def test_final_output_ends_the_run(tmp_path, virtual_clock, no_job_variables):
     assert got["history"][-1] == "scancel 1000 1001 1002"
 
 
+@pytest.mark.usefixtures("late_looks_at_once")
 def test_existing_outputs_and_missing_inputs_are_not_submitted(
     tmp_path, virtual_clock, no_job_variables
 ):
@@ -1052,12 +1055,146 @@ def test_the_masters_batch_done_in_its_last_try_counts_as_done(
     assert fake_slurm.history()[-1] == "scancel 1000"
 
 
+def stop_a_stall(monkeypatch, vc, seconds: float = 3000.0, at: dict | None = None) -> None:
+    """a loop that waits longer than ``seconds`` raises; ``at``: {seconds from now: function}"""
+    start, todo = vc.now, dict(at or {})
+
+    def sleep(s):
+        vc.sleep(s)
+        if vc.now - start > seconds:
+            raise RuntimeError("stalled")
+        for t in [t for t in todo if vc.now - start >= t]:
+            todo.pop(t)()
+
+    monkeypatch.setattr(cluster, "_sleep", sleep)
+
+
+@pytest.mark.parametrize(("late", "made"), [(40, True), (80, False)])
+def test_a_last_trys_output_may_show_as_late_as_an_earlier_ones(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch, late, made
+):
+    # one try: the job is last seen running at about 6 s, and its output shows ``late`` s later
+    # (NFS). It is waited for as after every other try (45 s), and no longer
+    ins, outs = make_tasks(tmp_path, 1)
+    fake_slurm.set_job_states("1000_1", ["R", "done"], None)
+    start = virtual_clock.now
+    stop_a_stall(monkeypatch, virtual_clock, at={6 + late: lambda: touch(outs[0])})
+    flags = run_tasks(
+        ins, outs, noop_tasks(outs), master_compute=False, max_trial_num=1,
+        job_log_dir=str(tmp_path),
+    )  # fmt: skip
+    assert flags == [made]
+    assert fake_slurm.call_count("sbatch") == 1
+    assert virtual_clock.now - start < 6 + 45 + 10
+    # (looked for by listing: Slurm is asked no more once the job left the queue)
+    assert fake_slurm.call_count("squeue") == 2
+
+
+@pytest.mark.parametrize("max_job_num", [float("inf"), 1])
+def test_the_master_takes_the_pending_job_of_a_last_try(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch, max_job_num
+):
+    # one try, and jobs that never start: the master cancels them and computes their batches,
+    # as with more tries (it waited for them for ever)
+    ins, outs = make_tasks(tmp_path, 3)
+    for key in ("1000_1", "1001_2"):
+        fake_slurm.set_job_states(key, ["PD"], None)
+    stop_a_stall(monkeypatch, virtual_clock)
+    seen: list[tuple[list[int], int]] = []
+    real_run = framework.run_batch_in_process
+
+    def run_batch(call, indices, names=(), mode="local"):
+        seen.append((list(indices), fake_slurm.call_count("scancel")))
+        return real_run(call, indices, names, mode)
+
+    monkeypatch.setattr(framework, "run_batch_in_process", run_batch)
+    flags = run_tasks(
+        ins, outs, [Task(TOUCH, [o]) for o in outs], max_trial_num=1, max_job_num=max_job_num,
+        job_log_dir=str(tmp_path),
+    )  # fmt: skip
+    assert flags == [True] * 3
+    assert [x[0] for x in seen] == [[2], [1], [0]], "Each batch should run once, the last first."
+    # (a pending job is cancelled before the master runs its batch, also at maxJobNum)
+    cancelled = fake_slurm.calls("scancel")
+    assert seen[2][1] >= 1 and "1000_1" in cancelled[: seen[2][1]]
+
+
+def test_the_masters_failed_last_try_ends_the_call_at_once(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # (a task that this process ran has no output to wait for)
+    ins, outs = make_tasks(tmp_path, 2)
+    fake_slurm.set_job_states("1000_1", ["PD"], None)
+    start = virtual_clock.now
+    stop_a_stall(monkeypatch, virtual_clock)
+    flags = run_tasks(ins, outs, noop_tasks(outs), max_trial_num=1, job_log_dir=str(tmp_path))
+    assert flags == [False, False]
+    assert virtual_clock.now - start < 15
+
+
+def test_the_masters_failed_task_does_not_hold_the_wait_for_a_late_output(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # the job's output shows 10 s late: the call ends then, though the master's task has none
+    ins, outs = make_tasks(tmp_path, 2)
+    fake_slurm.set_job_states("1000_1", ["R", "done"], None)
+    start = virtual_clock.now
+    stop_a_stall(monkeypatch, virtual_clock, at={16: lambda: touch(outs[0])})
+    flags = run_tasks(ins, outs, noop_tasks(outs), max_trial_num=1, job_log_dir=str(tmp_path))
+    assert flags == [True, False]
+    assert 16 <= virtual_clock.now - start < 18
+
+
+def test_the_master_leaves_a_last_try_that_slurm_was_not_asked_about(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # the job started at once; the loop has it as pending only since its submission. A round
+    # whose pause ended just before the next squeue is due must not have the master cancel it
+    ins, outs = make_tasks(tmp_path, 2)
+    fake_slurm.set_job_states("1000_1", ["R", "R", "done"], [outs[0]])
+    start = virtual_clock.now
+
+    def sleep(s):  # (a real sleep ends a fraction of a ms late, not a whole step of the clock)
+        virtual_clock.now += s + 1e-4
+        assert virtual_clock.now - start < 3000, "stalled"
+
+    monkeypatch.setattr(cluster, "_sleep", sleep)
+    monkeypatch.setattr(cluster, "_clock", lambda: virtual_clock.now)
+    flags = run_tasks(
+        ins, outs, [Task(TOUCH, [o]) for o in outs], max_trial_num=1, job_log_dir=str(tmp_path)
+    )
+    assert flags == [True, True]
+    assert fake_slurm.calls("scancel") == ["1000"], "The running job was cancelled."
+
+
+def test_the_grace_of_a_last_try_counts_from_when_its_job_was_found_gone(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # the job ends while the master computes for 100 s; its output shows 10 s later
+    ins, outs = make_tasks(tmp_path, 2)
+    fake_slurm.set_job_states("1000_1", ["done"], None)
+    stop_a_stall(monkeypatch, virtual_clock, at={110: lambda: touch(outs[0])})
+    real_run = framework.run_batch_in_process
+
+    def run_batch(*a, **k):
+        virtual_clock.sleep(100)
+        return real_run(*a, **k)
+
+    monkeypatch.setattr(framework, "run_batch_in_process", run_batch)
+    flags = run_tasks(
+        ins, outs, [Task(TOUCH, [o]) for o in outs], max_trial_num=1, job_log_dir=str(tmp_path)
+    )
+    assert flags == [True, True]
+
+
 def test_the_pause_is_doubled_only_without_master_compute(
     fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
 ):
     # all jobs pending: MATLAB waits another query interval only if the master doesn't compute
-    ins, outs = make_tasks(tmp_path, 2)
-    fake_slurm.set_job_states("1000_1", ["PD", "PD", "PD", "R"], outs[:1])
+    # (which takes a pending batch each round)
+    ins, outs = make_tasks(tmp_path, 4)
+    for k in range(3):
+        fake_slurm.set_job_states(f"{1000 + k}_{k + 1}", ["PD"], None)
     queries: list[float] = []
     real = Slurm.batch_status
 
@@ -1069,8 +1206,9 @@ def test_the_pause_is_doubled_only_without_master_compute(
     flags = run_tasks(
         ins, outs, [Task(TOUCH, [o]) for o in outs], max_trial_num=1, job_log_dir=str(tmp_path)
     )
-    assert flags == [True, True] and len(queries) == 5
+    assert flags == [True] * 4 and len(queries) == 4
     assert all(2.9 < b - a < 3.5 for a, b in zip(queries, queries[1:], strict=False))
+    ins, outs = ins[:2], outs[:2]
     # without master compute: the pauses while all jobs pend are two intervals
     for o in outs:
         Path(o).unlink()

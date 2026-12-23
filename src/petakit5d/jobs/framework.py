@@ -25,14 +25,19 @@ from collections.abc import Mapping, Sequence
 from typing import Any, NamedTuple
 
 from petakit5d.jobs.coordinator import settings_master_fit as _master_task_fits
-from petakit5d.jobs.files import batch_file_exist, exist, fileparts, slash_path
-from petakit5d.jobs.tasks import Call, Task, describe, run_record, task_record
+from petakit5d.jobs.files import batch_file_exist, exist, fileparts, marker_time, slash_path
+from petakit5d.jobs.tasks import Call, Task, describe, in_job_process, run_record, task_record
 from petakit5d.params import Param as _Param
 from petakit5d.params import register
 
 # the local loop sleeps this long after a round that ran nothing (it waits for another
 # caller's .tmp marker); MATLAB loops without a pause
 LOCAL_IDLE_WAIT = 0.2
+# seconds between two looks for inputs that are not there (look_for_inputs)
+INPUT_LOOK_INTERVAL = 2.0
+# the inputs whose tasks this process gave up: one can be there again when the results of the tasks
+# are put together (resume.Resumable.refuse_missing)
+inputs_given_up: set[str] = set()
 # the local loop also looks at the outputs every this many batches (MATLAB's n_status_check)
 STATUS_CHECK_BATCHES = 10000
 # the default job log folder (relative to the current folder; see J01 for the fallback)
@@ -234,6 +239,14 @@ RUN_TASKS_PARAMS: tuple[Param, ...] = (
         "with SlurmAlternatives: CPUs and GB per idle GPU that CPU jobs leave free",
     ),
     Param("nice", "nice", 0, "num", "lower the jobs' priority by this (sbatch --nice)"),
+    Param(
+        "coordinatorCompute",
+        "coordinator_compute",
+        True,
+        "bool",
+        "masterCompute of the CPU calls that the framework's own jobs make, the jobs that submit "
+        "jobs and wait for them (theirs is not read); set it in the config file",
+    ),
 )
 
 # MATLAB-only parameters and config keys: accepted and ignored
@@ -326,6 +339,7 @@ def _p(matlab: str, validator: str, **kw: Any) -> _Param:
     _p("SlurmAlternatives", "@(x) isempty(x) || isstruct(x) || iscell(x)"),
     _p("gpuHeadroom", "@isnumeric"),
     _p("nice", "@isnumeric"),
+    _p("coordinatorCompute", "@islogical", python_only=True),
     task="J02",
 )
 def run_tasks(
@@ -378,6 +392,7 @@ def run_tasks(
     slurm_alternatives: Any = None,
     gpu_headroom: float | None = None,
     nice: float = 0,
+    coordinator_compute: bool = True,
 ) -> list[bool]:
     """Runs tasks until their outputs exist; returns one done flag per task.
 
@@ -410,6 +425,11 @@ def run_tasks(
     if settings["config_file"]:
         settings = apply_config(settings, settings["config_file"])
         _check_types(settings)
+    # in a job of the framework (a coordinating job) its own switch, but for GPU tasks (it goes
+    # into master_compute: the call's files keep their settings)
+    computes = settings.pop("coordinator_compute")
+    if in_job_process() and not settings["gpu_job"]:
+        settings["master_compute"] = computes
     settings = _derived_settings(settings)
     language = settings["language"]
 
@@ -423,9 +443,13 @@ def run_tasks(
     if settings["parse_cluster"] and settings["master_compute"]:
         fits, task_mem, master_mem = _master_task_fits(settings)
         if not fits:
+            from petakit5d.jobs.slots import job_share
+
+            n = job_share()
+            shared = f", shared by {n} processes" if n > 1 else ""
             print(
-                f"The tasks ({_f1(task_mem)} GB) do not fit this job ({_f1(master_mem)} GB), "
-                "so the master computes none of them."
+                f"The tasks ({_f1(task_mem)} GB) do not fit this job ({_f1(master_mem)} GB"
+                f"{shared}), so the master computes none of them."
             )
             settings["master_compute"] = False
     # one task with master compute runs here
@@ -544,8 +568,8 @@ def run_local(call: Call) -> list[bool]:
             for f in fs:
                 inp = call.inputs[f]
                 if isinstance(inp, list):
-                    if not all(exist(x) for x in inp):
-                        done[f] = True
+                    if not (done[f] or out_exist[f]):
+                        done[f] = input_gone(call, f, [i for i in range(n) if not done[i]])
                 elif not in_exist[f]:
                     done[f] = True
                 out_dir, fsname, ext = fileparts(outputs[f])
@@ -566,7 +590,7 @@ def run_local(call: Call) -> list[bool]:
             # outputs again: another caller may have finished it, and removed its marker,
             # since this round looked
             if os.path.exists(tmp):
-                age = _marker_age(tmp)
+                age = _marker_age(tmp, 60 * unit_wait)
                 if age is not None and age / 60 < unit_wait:
                     continue
                 _touch(tmp)
@@ -703,15 +727,83 @@ def run_shell(command: str) -> int:
 
 def input_exist(call: Call, out_exist: Sequence[bool]) -> list[bool]:
     """Whether each task's input exists, looked at for the tasks without output (the others
-    count as having it), as MATLAB does; for a list of inputs its first path."""
+    count as having it), as MATLAB does; for a list of inputs its first path. An input that is
+    not there is looked for again (``look_for_inputs``)."""
     flags = list(out_exist)
-    todo = [i for i in range(call.n) if not out_exist[i]]
+    todo = [i for i in range(call.n) if not out_exist[i] and i not in call.no_input]
     if not todo:
         return flags
     paths = [call.inputs[i] if isinstance(call.inputs[i], str) else call.inputs[i][0] for i in todo]
     for i, ok in zip(todo, batch_file_exist(paths, None, True), strict=True):
         flags[i] = ok
+    for i in look_for_inputs(call, [i for i in todo if not flags[i]]):
+        flags[i] = True
     return flags
+
+
+def look_for_inputs(call: Call, tasks: Sequence[int]) -> set[int]:
+    """Tasks whose input a look missed: they are looked for until all their inputs are there,
+    their output is, or files.LATE_FILE_TIME has passed (shared storage can show a file late, or
+    fail to look at one for a moment). The tasks still without an input then are not run (they
+    count as done, MATLAB's rule), and one warning names their inputs. Returns the tasks whose
+    inputs are there."""
+    from petakit5d.jobs import files
+
+    left = [i for i in tasks if i not in call.no_input]
+    there: set[int] = set()
+    if not left:
+        return there
+    paths = {i: [x] if isinstance(x := call.inputs[i], str) else list(x) for i in left}
+    final_out = call.settings.get("final_out_fullpath", "")
+    end = files._clock() + files.LATE_FILE_TIME
+    pause = INPUT_LOOK_INTERVAL
+    while left and (rest := end - files._clock()) > 0:
+        files._pause(min(rest, pause))
+        t0 = time.perf_counter()
+        if final_out and batch_file_exist([final_out])[0]:
+            return there
+        flat = [p for i in left for p in (call.outputs[i], *paths[i])]
+        seen = iter(batch_file_exist(flat, None, True))
+        late = []
+        for i in left:
+            made, *inputs = [next(seen) for _ in range(1 + len(paths[i]))]
+            if made:
+                continue
+            if all(inputs):
+                there.add(i)
+            else:
+                late.append(i)
+        left = late
+        # (many files: at most a fifth of the time is spent on looking)
+        pause = max(INPUT_LOOK_INTERVAL, 4 * (time.perf_counter() - t0))
+    if left:
+        call.no_input.update(left)
+        inputs_given_up.update(p for i in left for p in paths[i])
+        gone = [next((p for p in paths[i] if not exist(p)), paths[i][0]) for i in left]
+        what = "1 task is" if len(left) == 1 else f"{len(left)} tasks are"
+        print(
+            f"Warning: {what} not run, since the input is not there: {files.name_some(gone)}.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return there
+
+
+def input_gone(call: Call, f: int, undone: Sequence[int]) -> bool:
+    """whether an input of a task with a list of inputs is gone (``undone``: the tasks not done,
+    whose lists are looked at with it)"""
+
+    def complete(i: int) -> bool:
+        return all(exist(x) for x in call.inputs[i])
+
+    if f in call.no_input:
+        return True
+    if complete(f):
+        return False
+    if batch_file_exist([call.outputs[f]])[0]:
+        return True
+    late = [i for i in undone if i != f and isinstance(call.inputs[i], list) and not complete(i)]
+    return f not in look_for_inputs(call, [f, *late])
 
 
 def _as_lists(input_paths, output_paths, tasks):
@@ -817,14 +909,15 @@ def _new_marker(path: str) -> bool:
     return True
 
 
-def _marker_age(path: str) -> float | None:
+def _marker_age(path: str, limit: float) -> float | None:
     # seconds since the marker's modification time, whole seconds as MATLAB's dir().date;
-    # None if it went away
+    # None if it went away. From limit on by the server's time (files.marker_age_minutes)
+    now = time.time()
     try:
-        mtime = os.stat(path).st_mtime
+        age = now - math.floor(os.stat(path).st_mtime)
+        return age if age < limit else now - marker_time(path) // 10**9
     except OSError:
         return None
-    return time.time() - math.floor(mtime)
 
 
 def _f1(x: float) -> str:

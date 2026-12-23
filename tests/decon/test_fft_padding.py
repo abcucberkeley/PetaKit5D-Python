@@ -615,7 +615,8 @@ def test_the_read_ahead_room_counts_the_padded_size(monkeypatch):
     padded = math.prod(FP.padded_shape(size, FP.fft_pads(size, "mirror")))
     need = 2 * 38 * padded
     monkeypatch.setattr(Fi, "gpu_free_bytes", lambda: need)
-    assert Fi.gpu_has_room(size, "omw", "mirror")
+    # (full spectra: 38 bytes per voxel)
+    assert Fi.gpu_has_room(size, "omw", "mirror", "full")
     monkeypatch.setattr(Fi, "gpu_free_bytes", lambda: need - 1)
-    assert not Fi.gpu_has_room(size, "omw", "mirror")
-    assert Fi.gpu_has_room(size, "omw", "none")
+    assert not Fi.gpu_has_room(size, "omw", "mirror", "full")
+    assert Fi.gpu_has_room(size, "omw", "none", "full")

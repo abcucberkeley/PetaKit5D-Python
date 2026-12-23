@@ -212,8 +212,13 @@ def run_parfor(call: Call) -> list[bool]:
     # (MATLAB's min, which ignores NaN)
     workers = _available_cpus() if math.isnan(workers) else min(workers, _available_cpus())
 
-    in_exist = _input_exist(call.inputs)
     out_exist = list(batch_file_exist(call.outputs, None, True))
+    in_exist = _input_exist(call.inputs)
+    from petakit5d.jobs.framework import look_for_inputs
+
+    late = [i for i in range(n) if not (in_exist[i] or out_exist[i])]
+    for i in look_for_inputs(call, late):
+        in_exist[i] = True
     todo = [i for i in range(n) if in_exist[i] and not out_exist[i]]
     if todo:
         pool = _Pool(
@@ -275,6 +280,7 @@ class _Worker:
         self.proc = proc
         self.ready = False
         self.alive = True
+        self.renew = False  # it ends itself after a task (a zarr decode error)
         self.task: int | None = None
         self.reader = threading.Thread(target=_read_messages, args=(self, events), daemon=True)
         self.reader.start()
@@ -383,8 +389,10 @@ class _Pool:
                     pending.appendleft(i)
                     return
 
-        for w in self.workers:
-            if w.ready:
+        for w in list(self.workers):
+            if w.renew and not w.alive and pending:
+                self._restart(w)  # (it ended itself when the round before had no task left)
+            elif w.ready:
                 dispatch(w)
         # (after a stop, tasks that are running finish while the pool closes)
         while not state["stop"] and (pending or state["running"]) and self.alive():
@@ -414,6 +422,9 @@ class _Pool:
                 if task_done(i, math.nan, text, ""):
                     state["stop"] = True
             return True
+        if msg.get("renew"):
+            # (it takes no more tasks; its end, the next event, brings a new worker)
+            w.ready, w.renew = False, True
         i = w.task
         w.task = None
         if i is None or state is None:
@@ -424,13 +435,17 @@ class _Pool:
         return False
 
     def _restart(self, w: _Worker) -> None:
-        # a worker that ended while tasks wait is replaced, at most once per slot on average
-        if self.restarts >= len(self.slots):
-            return
-        self.restarts += 1
+        # a worker that ended while tasks wait is replaced, at most once per slot on average (one
+        # that ended itself after a task: always)
+        if not w.renew:
+            if self.restarts >= len(self.slots):
+                return
+            self.restarts += 1
         new = self._spawn(w.slot)
         if new is not None:
-            print(f"Pool worker {w.slot.id} ended; started a new one.")
+            why = " itself after a zarr decode error" if w.renew else ""
+            print(f"Pool worker {w.slot.id} ended{why}; started a new one.")
+            w.renew = False
             self.workers.append(new)
 
     def close(self) -> None:
@@ -556,10 +571,15 @@ def _worker_main() -> None:
     send({"ready": os.getpid()})
     import tempfile
 
+    from petakit5d.jobs.tasks import process_spoiled
+
     with tempfile.TemporaryFile() as cap:
         for line in proto_in:
-            msg = json.loads(line)
-            send(_run_in_worker(msg, cap))
+            res = _run_in_worker(json.loads(line), cap)
+            if process_spoiled():
+                send({**res, "renew": True})
+                return
+            send(res)
 
 
 def _run_in_worker(msg: dict[str, Any], cap: IO[bytes]) -> dict[str, Any]:

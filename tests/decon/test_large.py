@@ -969,6 +969,55 @@ def test_in_memory_batches_of_another_class_are_cast_to_the_result(tmp_path, mon
     same_bits(read(out_fn), np.full(SMALL, 3, np.uint16))
 
 
+def test_a_mask_file_of_one_plane_masks_every_plane(tmp_path, monkeypatch):
+    # (MATLAB's implicit expansion)
+    from petakit5d.io import write_tiff
+
+    d, fns, psf = dataset(tmp_path)
+
+    def fake(rawdata, out_fn, psf_fn, xy, dz, dz_psf, box, kw):
+        return np.full(tuple(box[q + 3] - box[q] for q in range(3)), 7, np.uint16)
+
+    monkeypatch.setattr(L, "_rl_batch", fake)
+    m = np.ones(SMALL[1:], np.uint8)
+    m[:, :5] = 0
+    write_tiff(m, d + "mask.tif")
+    out_fn = d + "x/out.tif"
+    L.decon_large_in_memory(
+        fns[0], psf, out_fn, XY, DZ, background=BG, edge_erosion=0, batch_size=(16, 24, 24),
+        erode_maskfile=d + "mask.tif",
+    )  # fmt: skip
+    same_bits(read(out_fn), np.broadcast_to(m * np.uint16(7), SMALL).copy())
+
+
+@pytest.mark.parametrize("cls", ["uint16", "single"])
+@pytest.mark.parametrize("threads", [1, 3, 16])
+def test_a_mask_files_values_multiply_the_result_as_matlab(cls, threads):
+    from petakit5d.core import dtypes
+
+    shape = (37, 11, 9)
+    rng = CounterRNG(5, "times_mask")
+    im = rng.integers(0, 65535, shape, dtype=np.uint16)
+    if cls == "single":
+        im = (im.astype(np.float32) - np.float32(30000)) / np.float32(7)
+        im[4, 3] = np.float32([np.nan, np.inf, -np.inf, -0.0, 1e-42, 3e38, -3e38, 0.5, 1])
+        im[5, 2, 2] = np.array([0x7FC12345], np.uint32).view(np.float32)[0]
+    masks = {
+        "zeros and ones": rng.integers(0, 1, shape, dtype=np.uint8),
+        "values": rng.integers(0, 255, shape, dtype=np.uint8),
+        "fractions": rng.uniform(shape, np.float32) * np.float32(3),
+        "one plane": rng.integers(0, 2, shape[1:], dtype=np.uint8),
+    }
+    masks["fractions"][4, 3, :3] = 0
+    masks["fractions"][6, 1] = np.nan
+    for name, m in masks.items():
+        want = np.asarray(dtypes.times(im, dtypes.cast(m, cls)))
+        got = L._times_mask(im.copy(), m, threads)
+        assert got.dtype == want.dtype and got.tobytes() == want.tobytes(), name
+    with pytest.raises(ValueError):
+        L._times_mask(im.copy(), masks["values"][:5], threads)
+
+
 def test_in_memory_background_defaults_to_100(tmp_path, monkeypatch):
     # largeFileInMemoryDefaultBackgroundIsThatOfTheOtherPaths: the in-memory path's default
     # background is the other paths' 100 (it was 99)
@@ -1226,20 +1275,36 @@ def test_large_file_in_place_blocks_log_to_the_callers_job_log_dir(tmp_path, fra
     assert len(framework_spy.calls) == 2
 
 
+@pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
+def test_large_file_in_place_error_names_the_job_logs(tmp_path, framework_spy, fake_slurm):
+    d, fns, psf = dataset(tmp_path, zarr=True)
+    logs = str(tmp_path / "caller_logs")
+    os.makedirs(logs)
+    kw = {**IN_PLACE, "parse_cluster": True, "job_log_dir": logs}
+    with pytest.raises(L.DeconLargeError) as err:
+        run_frame(fns[0], d + "large", psf, **kw)
+    said = f"The decon of some chunks are missing! The logs of their jobs are in {logs}."
+    assert str(err.value) == said
+
+
 @pytest.mark.parametrize(
     "gpu_job, master_compute, config, cpus, want",
     [
         (False, True, "", 4, 4),
-        (False, True, "off", 4, 1),
-        (False, False, "", 4, 1),
+        (False, True, "off", 4, 4),
+        (False, False, "", 4, 4),
         (True, True, "", 2, 1),
+        (False, False, "wait", 4, 1),
+        (False, True, "wait", 4, 1),
+        (True, False, "", 2, 1),
     ],
 )
 def test_large_file_in_place_controllers_ask_for_what_they_hold(
     tmp_path, gpu_job, master_compute, config, cpus, want
 ):
     # the job of a volume runs its block jobs: it asks for the process and its MIP merge with
-    # one CPU, and for the CPUs of a block's job if it deconvolves blocks itself (a 34 G-voxel
+    # one CPU, and for the CPUs of a block's job if it deconvolves blocks itself (CPU blocks,
+    # whatever masterCompute is, unless coordinatorCompute is false; a 34 G-voxel
     # volume; MATLAB's [4096 4096 2048] with 1024^3 batches and 256^3 chunks)
     from petakit5d.jobs.coordinator import MERGE_MEMORY_FACTOR, PROCESS_MEMORY
     from petakit5d.tools.mip import merge_memory
@@ -1247,7 +1312,8 @@ def test_large_file_in_place_controllers_ask_for_what_they_hold(
     cfg = ""
     if config:
         cfg = str(tmp_path / "cpu_config.json")
-        Path(cfg).write_text('{"masterCompute": false}')
+        key = "masterCompute" if config == "off" else "coordinatorCompute"
+        Path(cfg).write_text(f'{{"{key}": false}}')
     size, batch, block = (2048, 4096, 4096), (1024,) * 3, (256,) * 3
     c, mem = L.in_place_controller_resources(
         size,

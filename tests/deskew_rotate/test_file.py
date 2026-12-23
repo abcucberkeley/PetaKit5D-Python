@@ -1326,6 +1326,42 @@ def test_threaded_kernel_conversion_equals_the_chunked_one(monkeypatch, cls):
     np.testing.assert_array_equal(fast, slow)
 
 
+@pytest.mark.parametrize("kind", ["uint16", "single"])
+@pytest.mark.parametrize("save_16bit", [True, False])
+def test_rotated_file_is_the_rotated_double_volume_cast_as_matlab(
+    tmp_path, monkeypatch, kind, save_16bit
+):
+    from petakit5d.core import dtypes
+    from petakit5d.deskew_rotate.geometry import _sin
+    from petakit5d.deskew_rotate.volume import rotate_volume
+    from petakit5d.io import read_tiff
+    from petakit5d.kernels import ops
+
+    v = make_frame(kind=kind)
+    if kind == "single":
+        v[3:9] = 1e6
+        v[12:15] *= -1
+    fn = str(tmp_path / "a.tif")
+    synth.write_tiff(fn, v)
+    aniso = _sin(SKEW * np.pi / 180) * 0.3 / PX
+    r = rotate_volume(dtypes.double(v), SKEW, aniso)
+    want = dtypes.uint16(r) if save_16bit else dtypes.single(r)
+    pinned, convert = [], ops.convert
+
+    def spy(*args, bind=True, **kw):
+        pinned.append(bind)
+        return convert(*args, bind=bind, **kw)
+
+    monkeypatch.setattr(ops, "convert", spy)
+    # (small volumes take NumPy's conversion: here in both ways)
+    for chunk in (df._CHUNK, 1000):
+        monkeypatch.setattr(df, "_CHUNK", chunk)
+        df.rotate_file(fn, PX, 0.3, skew_angle=SKEW, save_16bit=save_16bit, overwrite=True)
+        got = read_tiff(str(tmp_path / "Rotated" / "a.tif"))
+        assert got.dtype == want.dtype and got.tobytes() == want.tobytes()
+    assert not any(pinned) and (len(pinned) == 2 or not ops.extension_available())
+
+
 def test_scale_contrast_slabs_equal_one_pass():
     rng = CounterRNG(5, "slabs")
     a = (rng.uniform((40, 300, 400), np.float32) * 1000).astype(np.float32)

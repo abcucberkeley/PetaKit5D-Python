@@ -103,6 +103,15 @@ makes them, and the port with it: the correction refuses modes other than `'vali
 the others cropped against the offsets), and a nonzero `padValue` for large zarr
 files, which are cropped in batches and padded with 0.
 
+## Cropping a folder that doesn't exist (`tools.crop`, CR1)
+
+`XR_crop_dataset` makes each result folder first, which makes a data folder that isn't there (a
+mistyped path, say) too, saves `parameters.mat` in it and then fails on the empty file list with
+"Index exceeds the number of array elements". The next call finds a folder, and fails the same
+way. `crop_dataset` looks at all the data paths before it makes anything and raises a `CropError`
+(`petakit5d:crop:folderNotFound`) that names those that are not folders. A folder without TIFF
+(or zarr) files ends with MATLAB's error, as before.
+
 ## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 
 The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.4.0 or newer since
@@ -221,6 +230,19 @@ gives the same warning, skips the dataset and converts the others. A MATLAB bug.
 and `timepoints.txt` lists `Folder Names: <a>/,<b>/,/`. The port gives the folders as they are;
 the case `conv.two_folders` masks the `,/` and is otherwise equal.
 
+**I7**. With a box, the files of a dataset may differ in size. For TIFF files that
+differ in height or width, `convert_to_ims` of 1.2.0 to 1.4.0 reads the files that differ from the
+first one wrong and reports success, and so did the port until 1.0.0rc3. The port now converts such
+a dataset through the writer's cluster steps (`cluster_plan`, one `cluster_task` after another,
+`cluster_finish`), all within the dataset's task; the names, `timepoints.txt` and the publication
+are the same. The voxels are the inputs' in the box, and the file (attributes, histograms, display
+range, thumbnail, compressed chunks) equals `convert_to_ims`' of the same files cropped to the box
+before (`test_a_box_of_tiff_files_of_different_sizes_gives_the_cropped_files_result`). single data,
+whose histograms the steps do not reproduce exactly, uint32 data and Windows, which they do not
+take, are refused (`petakit5d:imaris:boxOfDifferentSizes`). Zarr input, files that differ in planes
+only, and `task_per_volume` were right before. The way around ends with the writer's release that
+has the fix (`PIW_BOX_FIXED` in `tools/imaris.py`).
+
 **Zarr v3 arrays in MATLAB's layout** (shape `[ny nx nz]` with a `transpose` codec reversing the
 axes, at the top or inside the sharding codec: MATLAB writes them only with `'zarr_format', 3` or
 `convertZarrToV3`, cpp-zarr with `write_zarr(order='F', zarr_format=3)`) are converted as MATLAB's
@@ -237,5 +259,12 @@ the port 6.24 s, the command line 6.44 s (medians), start-up 0.15 s: met. On the
 rounds (132 to 434 s against 127 to 184 s); not decided there.
 
 **Not compared:** the speed on macOS and Windows (CI runs the conversions there with the wheels from
-PyPI since 2026-12-02, 1.4.0's since 2026-12-10, for their results), and Parallel_Imaris_Writer's
-cluster steps (one job per time point and channel), which the port does not use yet.
+PyPI since 2026-12-02, 1.4.0's since 2026-12-10, for their results).
+
+**One task per volume** (`task_per_volume`, Python only, off by default; no MATLAB counterpart).
+The volumes are converted as separate tasks through Parallel_Imaris_Writer's cluster steps. For
+uint8 and uint16 data the file equals the one-process conversion's: every group, attribute,
+histogram and thumbnail, and every compressed chunk byte for byte; only the chunks' places in the
+file differ (`test_a_task_per_volume_gives_the_one_process_file`: TIFF, both zarr layouts, a box,
+three time points of two channels). single data, whose histograms and display range the cluster
+steps do not reproduce exactly, are refused, as are uint32 data and Windows.

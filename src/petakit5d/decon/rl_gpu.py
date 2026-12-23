@@ -739,10 +739,11 @@ def _full_otf(psf: Any, g: _Geom, plan: Any) -> Any:
     return h
 
 
-def _otfs(method, psfs, g, use_mex, layout, keep_plans):
-    """the OTFs on the GPU, cached for the same PSF bits, data size, path, layout and GPU"""
-    cp = _cp()
-    key = (g.shape, use_mex, layout if use_mex else "matlab", cp.cuda.Device().id)
+def _kept_otfs(method, psfs, g, use_mex, layout):
+    """the kept OTFs of the same PSF bits, data size, path, layout and GPU; else None, and the
+    method's kept ones are given up (the memory check counts their memory as the call's, so no
+    reference to them may stay while the call's own are made)"""
+    key = (g.shape, use_mex, layout if use_mex else "matlab", _cp().cuda.Device().id)
     with _CACHE_LOCK:
         e = _CACHE.get(method)
         if e is not None and e.key == key and len(e.psfs) == len(psfs):
@@ -752,6 +753,16 @@ def _otfs(method, psfs, g, use_mex, layout, keep_plans):
             ):
                 return e.otfs
         _CACHE.pop(method, None)
+    return None
+
+
+def _otfs(method, psfs, g, use_mex, layout, keep_plans):
+    """the OTFs on the GPU, cached for the same PSF bits, data size, path, layout and GPU"""
+    cp = _cp()
+    otfs = _kept_otfs(method, psfs, g, use_mex, layout)
+    if otfs is not None:
+        return otfs
+    key = (g.shape, use_mex, layout if use_mex else "matlab", cp.cuda.Device().id)
     norm = [_normalized(p) for p in psfs]
     if use_mex:
         from petakit5d.kernels.decon_gpu import LucyRFFTGPU
@@ -858,6 +869,17 @@ def _check_memory(need: MemoryNeed, cached: int) -> None:
         )
 
 
+def _kept_plan_bytes(g: _Geom, use: bool, layout: str) -> int | None:
+    """the work area of the FFT plan of a call of this size where the plan cache holds it"""
+    from petakit5d.gpu import fft
+
+    if use:
+        from petakit5d.kernels.decon_gpu import geometry
+
+        return fft.cached_work_bytes("real", geometry(g.shape, layout).fft_shape, True)
+    return fft.cached_work_bytes("complex", g.mshape)
+
+
 def _padded_need_note(
     err: BaseException,
     method: str,
@@ -865,22 +887,15 @@ def _padded_need_note(
     g: _Geom,
     dtype: Any,
     use: bool,
-    layout: str,
+    work: int | None,
     mask: bool,
     need: MemoryNeed,
+    reach: Any = None,
 ) -> None:
     """add to a padded call's out-of-memory error its need in all and the data's own (in GiB, as
     the check: arithmetic only, no GPU call, no plan made): the data's own with its FFT plan's real
-    work area where the plan cache holds that plan, else as a range from no work area to one
-    spectrum; and the two remedies"""
-    from petakit5d.gpu import fft
-
-    if use:
-        from petakit5d.kernels.decon_gpu import geometry
-
-        work = fft.cached_work_bytes("real", geometry(g0.shape, layout).fft_shape, True)
-    else:
-        work = fft.cached_work_bytes("complex", g0.mshape)
+    work area where the plan cache held that plan at the check (``work``), else as a range from no
+    work area to one spectrum; and the two remedies"""
 
     def gib(plan_bytes: int | None) -> float:
         return (
@@ -897,6 +912,17 @@ def _padded_need_note(
             f"needs between {gib(0):.3g} and {gib(None):.3g} GiB (its FFT plan's work area, "
             "between none and one spectrum, is not known here)"
         )
+    if reach is not None:
+        from petakit5d.decon.edges import words
+
+        err.args = (
+            f"{err} In all (the figure above is what is not on the GPU already), the FFT domain "
+            f"padded to {g.zyx} (z, y, x; {words(reach)}) needs "
+            f"{need.total / 2**30:.3g} GiB; the data's own size {g0.zyx} {own}. A smaller "
+            "batch_size needs less, and so does edge_fill='none' (parity row DC5).",
+            *err.args[1:],
+        )
+        return
     err.args = (
         f"{err} In all (the figure above is what is not on the GPU already), the FFT domain "
         f"padded to {g.zyx} (z, y, x; fft_padding 'mirror') needs {need.total / 2**30:.3g} GiB; "
@@ -1352,8 +1378,10 @@ def _post(
     edge_erosion: Any,
     save_16bit: bool,
     bbox: Any,
+    filled: bool = False,
 ) -> np.ndarray:
-    """dampFactor, EdgeErosion, scaleFactor, deconOffset, save16bit and bbox as MATLAB's GPU code
+    """dampFactor, EdgeErosion, scaleFactor, deconOffset, save16bit and bbox (and, where empty
+    voxels were ``filled``, ``decon.edges``, the mask that makes them 0 again) as MATLAB's GPU code
     applies them, on the GPU, and the result copied to the host; or, inside ``gpu.io``'s result
     sink when it takes the result (uint16, 3D), the result left on the GPU as a
     ``gpu.io.DeviceResult`` (its caller writes it from there)"""
@@ -1368,9 +1396,9 @@ def _post(
         from petakit5d.kernels.decon_gpu import decon_mask_edge_erosion_gpu
 
         mask = decon_mask_edge_erosion_gpu(mask, edge_erosion)
-    if scale != 1 or offset != 0 or erosion > 0:
+    if scale != 1 or offset != 0 or erosion > 0 or filled:
         flags |= 2
-        if offset != 0 or erosion > 0:
+        if offset != 0 or erosion > 0 or filled:
             flags |= 4 | 8
     z0, y0, x0, oz, oy, ox = _box(bbox, g)
     out = cp.empty((oz, oy, ox), dtype=cp.uint16 if save_16bit else cp.float32)
@@ -1452,52 +1480,94 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     from petakit5d.decon.rl import DeconError
     from petakit5d.gpu import fft
 
-    # the FFT domain: the data's size (g0), or padded to 7-smooth sizes (decon.padding); the
-    # mask, the background and the post-processing are the data's
+    # the FFT domain: the data's size (g0), or padded to 7-smooth sizes (decon.padding), x at both
+    # ends with edge_fill (decon.edges); the mask, the background and the post-processing are the
+    # data's
     g0 = _geom(data.shape)
+    zeros = kw.get("edge_zeros")
+    reach = rl.edge_reach_of(
+        kw.get("edge_fill"),
+        kw.get("edge_reach"),
+        ps[0],
+        scalar_bg,
+        kw["edge_erosion"],
+        data,
+        zeros,
+        kw.get("edge_ends"),
+    )
     pads, fshape, _ = rl.fft_domain(
-        g0.shape, rl.fft_padding_of(kw.get("fft_padding"), method), numit, psfs=ps
+        g0.shape, rl.fft_padding_of(kw.get("fft_padding"), method), numit, psfs=ps, reach=reach
     )
     g = _geom(fshape)
-    if pads is not None:
-        rl.say_padded(g0.shape, fshape)
+    if pads is None:
+        reach = None
+    else:
+        rl.say_padded(g0.shape, fshape, reach)
     keep = bool(kw.get("keep_plans", True))
     native = use and layout == "native"
     offset, erosion = _scalar(kw["decon_offset"]), _scalar(kw["edge_erosion"])
-    need_mask = offset != 0 or erosion > 0
+    need_mask = offset != 0 or erosion > 0 or reach is not None
+    filled = False
+
+    def padded(raw):
+        """the data on the GPU padded, with edge_fill their empty voxels filled"""
+        nonlocal filled
+        if reach is None:
+            return _pad_layout(raw, pads, False)
+        from petakit5d.decon.edges import padded_and_filled
+
+        out, filled = padded_and_filled(raw, pads, reach, float(bg), zeros=zeros)
+        return out
+
     # the memory check before anything is allocated (with the cached plan's own work area). The
     # order of the allocations is the one with the lowest device peak (measured, R04 report): the
     # OTFs first, then the data; for the GPU mex's OMW the data first, so that it doesn't split the
     # OTFs' freed scratch, a block CuPy's pool then can't give to the iterations' larger arrays
-    plan_bytes = None
-    if keep:
+    def own_plan() -> int:
+        """the work area of this call's FFT plan (made here, or kept from an earlier call)"""
         if use:
             from petakit5d.kernels.decon_gpu import geometry
 
-            plan_bytes = fft.get_plan(geometry(g.shape, layout).fft_shape).work_bytes
-        else:
-            plan_bytes = _complex_plan(g, True).work_bytes
+            return fft.get_plan(geometry(g.shape, layout).fft_shape).work_bytes
+        return _complex_plan(g, True).work_bytes
+
+    plan_bytes = own_plan() if keep else None
     need = memory_need(
         method, g.shape, data.dtype, use_mex=use, mask=need_mask, plan_bytes=plan_bytes
     )
-    # (a tile read into GPU memory is held already; padded, the padded copy is new)
+    # (a tile read into GPU memory is held already. Padded, the padded copy is new and in the
+    # need, and the tile is retired right after the pad, before the iterations; the pad's moment
+    # (tile, padded copy, mask) stays below the need, so the tile counts as held there too:
+    # measured with the GPU's free memory cut to the check's figure, docs/parity/decon.md)
     tile = rl._is_tile(data)
-    held = data.nbytes if tile and pads is None else 0
+    held = data.nbytes if tile else 0
+    # (of the kept FFT plans only this call's is held for it: one of another size is in its way,
+    # and is given up when the call doesn't fit beside it)
+    own = plan_bytes or 0
+    # (the data's own plan, for the error of a padded call: looked up before the plans go)
+    work = None if pads is None else _kept_plan_bytes(g0, use, layout)
     try:
-        _check_memory(
-            need, _cached_otf_bytes(method) + (fft.cached_plan_bytes() if keep else 0) + held
-        )
+        try:
+            _check_memory(need, _cached_otf_bytes(method) + own + held)
+        except MemoryError:
+            if not keep or fft.cached_plan_bytes() <= own:
+                raise
+            fft.clear_plan_cache()
+            own = own_plan()
+            _check_memory(need, _cached_otf_bytes(method) + own + held)
     except MemoryError as e:
         if pads is not None:
-            _padded_need_note(e, method, g0, g, data.dtype, use, layout, need_mask, need)
+            _padded_need_note(e, method, g0, g, data.dtype, use, work, need_mask, need, reach)
         raise
+    # (another call's OTFs make room before the first allocation: the check counted on it)
+    _kept_otfs(method, ps, g, use, layout)
     data_first = use and method == "omw"
     if data_first:
         raw = data.take() if tile else _to_gpu(data)
         mask = (raw != 0) if need_mask else None
         if pads is not None:
             # (padded before the OTFs, as the data; the tile is not needed after the pad)
-            rawp = _pad_layout(raw, pads, False)
+            rawp = padded(raw)
             if tile:
                 _retire(raw)
             raw = rawp
@@ -1515,7 +1585,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
                 # values): the data are padded in their class, and _prep makes the padded array
                 # (one large array less to allocate than a pad after _prep); a tile is not
                 # needed after the pad
-                rawp = _pad_layout(raw, pads, False)
+                rawp = padded(raw)
                 if tile:
                     _retire(raw)
                 tile_raw = False
@@ -1564,7 +1634,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
             damp_in = _crop_layout(damp_in, g0, pads, False) if damp else None
         err_mat = np.zeros((rl._iterations(numit), 4))
         overlap = overlap_fcn() if overlap_fcn is not None else None
-        res = _post(g0, j, False, damp_in, mask, **_post_kw(kw))
+        res = _post(g0, j, False, damp_in, mask, **_post_kw(kw), filled=filled)
         _retire(kept)
         return res, err_mat, n_iter, overlap
     dbg = (
@@ -1615,7 +1685,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
         )
         _retire(kept)
         return res, err_mat, n_iter, overlap
-    res = _post(g0, j, not native, im if damp else None, mask, **_post_kw(kw))
+    res = _post(g0, j, not native, im if damp else None, mask, **_post_kw(kw), filled=filled)
     _retire(kept)
     return res, err_mat, n_iter, overlap
 
@@ -1653,6 +1723,10 @@ def decon_lucy(
     use_mex: bool | None = None,
     overlap_fcn: Callable[[], Any] | None = None,
     fft_padding: str | None = None,
+    edge_fill: str | None = None,
+    edge_reach: Any = None,
+    edge_zeros: str | None = None,
+    edge_ends: Any = None,
     layout: str = "matlab",
     keep_plans: bool = True,
 ):
@@ -1684,6 +1758,10 @@ def decon_lucy_omw(
     use_mex: bool | None = None,
     overlap_fcn: Callable[[], Any] | None = None,
     fft_padding: str | None = None,
+    edge_fill: str | None = None,
+    edge_reach: Any = None,
+    edge_zeros: str | None = None,
+    edge_ends: Any = None,
     layout: str = "matlab",
     keep_plans: bool = True,
 ):

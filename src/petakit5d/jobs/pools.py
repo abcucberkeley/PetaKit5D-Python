@@ -39,7 +39,7 @@ import os
 import sys
 import time
 from collections.abc import Mapping
-from dataclasses import dataclass, field
+from dataclasses import asdict, dataclass, field
 from typing import Any
 
 from petakit5d.jobs import claims as _claims
@@ -528,6 +528,7 @@ class _Runner:
     def run(self) -> int:
         from petakit5d.jobs import runner
         from petakit5d.jobs.isolation import ProcessState, run_in_process
+        from petakit5d.jobs.tasks import process_spoiled
 
         st = self.state
         baseline = ProcessState.capture()
@@ -575,10 +576,12 @@ class _Runner:
                 limit = start_rss + 2 * self.margin * runner._GB_KB
             else:
                 limit = warm[0] + self.margin * runner._GB_KB
-            why = ""
+            why = process_spoiled()
             if rss > limit:
                 rss = runner._process_numbers(trim=True)[0]
-            if rss > limit:
+            if why:
+                pass
+            elif rss > limit:
                 gb, gb0 = rss / runner._GB_KB, start_rss / runner._GB_KB
                 why = f"memory {gb:.2f} GB ({gb0:.2f} GB at its start)"
             elif ran_here > 1 and fds > warm[1] + runner.MORE_FILES:
@@ -590,6 +593,11 @@ class _Runner:
             nxt = self._pick()
             if why and nxt is not None:
                 self._go_on(why, nxt)
+                if process_spoiled():
+                    # (no new process: the task is given back, and the job ends as failed)
+                    self.store.give_back(nxt - 1, self.me)
+                    st.status = 1
+                    break
         if st.ran == 0:
             print(f"Task runner {self.name}: no task left to run for {self.own}")
         return st.status
@@ -614,16 +622,17 @@ class _Runner:
 
     def _go_on(self, why: str, nxt: int) -> None:
         """the job's next task (claimed) in a new process (exec); returns only if the new
-        process can't be started (then this one goes on with it)"""
+        process can't be started (then this one goes on with it, but not after a zarr decode
+        error)"""
         from petakit5d.jobs import runner
 
         st = self.state
         st.next = nxt
         print(f"Task runner {self.name}: {why}, a new process runs task {nxt}", flush=True)
         try:
-            runner._reexec(self.folder, self.own, st)
+            runner._reexec(self.folder, self.own, runner.STATE_VARIABLE, json.dumps(asdict(st)))
         except OSError as err:
-            print(f"Task runner {self.name}: no new process ({err}); this one goes on")
+            print(f"Task runner {self.name}: no new process ({err})")
         st.next = -1
 
 

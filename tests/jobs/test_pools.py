@@ -63,6 +63,14 @@ def work(out, log, mode="ok", seconds=0.0):
             time.sleep(0.01)
     if mode == "error":
         raise RuntimeError("on purpose")
+    if mode.startswith("spoil"):  # (as after a zarr decode error that the task caught)
+        from petakit5d.io import zarr
+        zarr._decode_failed = True
+    if mode == "spoil, no exec":
+        from petakit5d.jobs import runner
+        def no_exec(*a):
+            raise OSError("no exec")
+        runner._reexec = no_exec
     if seconds:
         time.sleep(seconds)
     tmp = f"{out}_{uuid.uuid4().hex}"
@@ -1122,6 +1130,24 @@ def test_job_state_survives_a_new_process(c):
     assert r.returncode == 1
     assert c.tasks_run() == [1, 2]
     assert len({x["token"] for x in c.runs()}) == 2
+
+
+@pytest.mark.parametrize("mode", ["spoil", "spoil, no exec"])
+def test_job_runs_no_other_task_after_a_zarr_decode_error(c, mode):
+    # (parity row J8) the pool's next tasks run in a new process; without one the job ends
+    c.start_kind()
+    c.submit(1, mode=mode)
+    for k in (2, 3):
+        c.submit(k)
+        c.fake.set_job_states(f"{999 + k}_{k}", ["PD"])
+    r = c.run_job(1, may_fail=True)
+    if mode == "spoil":
+        assert r.returncode == 0 and c.tasks_run() == [1, 2, 3], r.stdout
+        t = [x["token"] for x in c.runs()]
+        assert t[0] != t[1] == t[2]
+    else:
+        assert r.returncode == 1 and c.tasks_run() == [1], r.stdout
+        assert c.claim_of(2) == ("", False, False), "the next task is not given back"
 
 
 # --- a real Slurm (marker cluster): PETAKIT5D_TEST_SLURM_CONFIG names a cluster config with

@@ -52,6 +52,12 @@ from typing import Any, NamedTuple
 import numpy as np
 
 from petakit5d.core.forks import renew_in_child
+from petakit5d.decon.edges import (
+    EDGE_ENDS_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
+)
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.params import Param, register
 
@@ -665,8 +671,10 @@ def _post(
     bbox: Any,
     shape_in: tuple[int, ...],
     threads: int,
+    filled: bool = False,
 ) -> np.ndarray:
-    """dampFactor, EdgeErosion, scaleFactor, deconOffset, save16bit and bbox as MATLAB"""
+    """dampFactor, EdgeErosion, scaleFactor, deconOffset, save16bit and bbox as MATLAB;
+    ``filled``: empty voxels were filled (``decon.edges``), and the mask makes them 0 again"""
     from petakit5d.kernels import ops
 
     damp, scale, offset, erosion = (
@@ -679,8 +687,8 @@ def _post(
         from petakit5d.decon.erosion import decon_mask_edge_erosion
 
         mask = decon_mask_edge_erosion(mask, edge_erosion, threads=threads)
-    if scale != 1 or offset != 0 or erosion > 0:
-        if offset != 0 or erosion > 0:
+    if scale != 1 or offset != 0 or erosion > 0 or filled:
+        if offset != 0 or erosion > 0 or filled:
             j = ops.scale_offset(j, scale, offset, mask=mask, num_threads=threads)
         else:
             j = ops.scale_offset(j, scale, num_threads=threads)
@@ -693,13 +701,15 @@ def _post(
     return j
 
 
-def _mask_of(i: np.ndarray, decon_offset: Any, edge_erosion: Any, threads: int):
-    """MATLAB's ``I_mask = I ~= 0`` where the offset or the erosion needs it"""
+def _mask_of(
+    i: np.ndarray, decon_offset: Any, edge_erosion: Any, threads: int, filled: bool = False
+):
+    """MATLAB's ``I_mask = I ~= 0`` where the offset, the erosion or filled voxels need it"""
     from petakit5d.kernels import ops
 
     off = float(np.asarray(decon_offset).reshape(-1)[0])
     ero = float(np.asarray(edge_erosion).reshape(-1)[0])
-    if off != 0 or ero > 0:
+    if off != 0 or ero > 0 or filled:
         return ops.compare(i, "ne", 0.0, num_threads=threads)
     return None
 
@@ -714,10 +724,14 @@ def _internal_zeros(k, n: int) -> np.ndarray:
     return np.zeros(n, np.float32).reshape(k.internal_shape, order="F" if k.matlab_layout else "C")
 
 
-def say_padded(shape: Sequence[int], fshape: Sequence[int]) -> None:
-    """the job log's record of a padded decon (the mode is not in parameters.json)"""
+def say_padded(shape: Sequence[int], fshape: Sequence[int], reach: Any = None) -> None:
+    """the job log's record of a padded decon (the mode is not in parameters.json); ``reach``:
+    edge_fill's (``decon.edges.reach_of``), which pads both ends"""
+    from petakit5d.decon.edges import words
+
+    why = "fft_padding 'mirror'" if reach is None else words(reach)
     print(
-        f"FFT domain padded (fft_padding 'mirror'): {tuple(shape)} -> {tuple(fshape)} (z, y, x)",
+        f"FFT domain padded ({why}): {tuple(shape)} -> {tuple(fshape)} (z, y, x)",
         flush=True,
     )
 
@@ -735,14 +749,20 @@ def fft_domain(
     numit: Any,
     threads: int | None = None,
     psfs: Sequence[Any] = (),
+    reach: Any = None,
 ):
     """(pads, FFT shape, crop) of ``fft_padding`` ('mirror' or 'none'; ``decon.padding``): pads
     None (and crop the identity) where nothing is padded, also without iterations or with a NUMIT
     that MATLAB's loop refuses, and for a PSF larger than the data along an axis (the error comes
-    later, where it comes without padding: MATLAB's)"""
+    later, where it comes without padding: MATLAB's). ``reach``: both ends padded by
+    ``edge_fill`` (``decon.edges.fill_pads``; None: off)"""
     from petakit5d.decon import padding as FP
 
     pads = FP.fft_pads(shape, fft_padding)
+    if reach is not None:
+        from petakit5d.decon.edges import fill_pads
+
+        pads = fill_pads(shape, pads, reach)
     if pads is not None:
         try:
             if _iterations(numit) < 1:
@@ -778,6 +798,43 @@ def _lambda_step(j2, y, j4, matlab_layout: bool, threads: int) -> float:
     return K.accel_lambda(j2.reshape(-1), y.reshape(-1), f4, threads=threads, out=f4).lam
 
 
+def edge_reach_of(
+    edge_fill: Any,
+    edge_reach: Any,
+    psf: Any,
+    scalar_bg: bool,
+    erosion: Any,
+    data: Any,
+    zeros: str | None,
+    ends: Any = None,
+):
+    """``decon.edges.reach_of``, for a background that the fill can take: a scalar. With 'mean' None
+    (off) too for ``data`` without empty x edges, unless ``zeros`` says what the file has"""
+    from petakit5d.decon import edges as E
+
+    E.check_edge_zeros(zeros)
+    reach = E.reach_of(edge_fill, edge_reach, psf, erosion, ends)
+    if reach is None:
+        return None
+    if not scalar_bg:
+        raise E.EdgeFillError(
+            f"edge_fill {str(edge_fill).lower()!r} takes a scalar background, not one per voxel"
+        )
+    if isinstance(reach, E.Lines) or zeros is not None or E.has_empty_edges(data):
+        return reach
+    return None
+
+
+def _filled(data: np.ndarray, pads: Any, reach: Any, bg: Any, threads: int, zeros: str | None):
+    """(the data padded, their empty voxels filled; whether any were) for ``edge_fill``: in the
+    data's class where it is uint16, single or double, else in single"""
+    from petakit5d.decon.edges import padded_and_filled
+
+    if data.dtype not in (np.uint16, np.float32, np.float64):
+        data = _single_input(data, threads)
+    return padded_and_filled(data, pads, reach, float(bg), threads, zeros)
+
+
 def lucy(
     i: np.ndarray,
     psf: np.ndarray,
@@ -797,6 +854,10 @@ def lucy(
     use_mex: bool | None = None,
     overlap_fcn: Callable[[], Any] | None = None,
     fft_padding: str | None = None,
+    edge_fill: str | None = None,
+    edge_reach: Any = None,
+    edge_zeros: str | None = None,
+    edge_ends: Any = None,
     threads: int | None = None,
     backend: str | None = None,
     layout: str | None = None,
@@ -822,9 +883,21 @@ def lucy(
     p = _psf(psf)
     rule = ("simplified", data, debug, None if scalar_bg else bg)
     use, deferred = _kernel_rule(use_mex, *rule, use_gpu)
-    # (the FFT domain: the data's size, or padded to 7-smooth sizes; decon.padding)
+    # (the FFT domain: the data's size, or padded to 7-smooth sizes; decon.padding, decon.edges)
+    reach = call["edge_reach"] = edge_reach_of(
+        edge_fill,
+        edge_reach,
+        p,
+        scalar_bg,
+        edge_erosion,
+        data if tile is None else tile,
+        edge_zeros,
+        edge_ends,
+    )
+    if reach is None:
+        call["edge_fill"] = "none"
     pads, fshape, cut = fft_domain(
-        data.shape, fft_padding_of(fft_padding, "simplified"), numit, t, (p,)
+        data.shape, fft_padding_of(fft_padding, "simplified"), numit, t, (p,), reach
     )
     otfs, dev = _otfs("simplified", (p,), fshape, use, use_gpu, be, layout, t, deferred)
     if dev is not None:
@@ -834,7 +907,7 @@ def lucy(
         use, _ = use_rfft_kernels(use_mex, *rule)
         otfs, _ = _otfs("simplified", (p,), fshape, use, False, be, layout, t)
     if pads is not None:
-        say_padded(data.shape, fshape)
+        say_padded(data.shape, fshape, reach)
     if tile is not None:
         # (the GPU path wasn't taken after all)
         data = _data(tile.to_host())
@@ -842,12 +915,17 @@ def lucy(
     h = otfs[0]
 
     x = _single_input(data, t)
-    mask = _mask_of(x, decon_offset, edge_erosion, t)
-    im = _subtract_background(x, scalar_bg, bg, t, inplace=x is not data)
+    filled = None
+    if reach is not None and pads is not None:
+        data, filled = _filled(data, pads, reach, bg, t, edge_zeros)
+    mask = _mask_of(x, decon_offset, edge_erosion, t, bool(filled))
+    if filled is not None:
+        x = _single_input(data, t)
+    im = _subtract_background(x, scalar_bg, bg, t, inplace=filled is not None or x is not data)
     del x
     n_iter = _iterations(numit)
     dbg = _Debug(n_iter, save_step, debug_folder, t) if debug else None
-    if pads is not None:
+    if pads is not None and filled is None:
         from petakit5d.decon.padding import pad
 
         im = pad(im, pads, t)
@@ -931,6 +1009,7 @@ def lucy(
         bbox=bbox,
         shape_in=shape_in,
         threads=t,
+        filled=bool(filled),
     )
     return RLResult(out, err_mat, n_iter, overlap_out)
 
@@ -980,6 +1059,10 @@ def lucy_omw(
     use_mex: bool | None = None,
     overlap_fcn: Callable[[], Any] | None = None,
     fft_padding: str | None = None,
+    edge_fill: str | None = None,
+    edge_reach: Any = None,
+    edge_zeros: str | None = None,
+    edge_ends: Any = None,
     threads: int | None = None,
     backend: str | None = None,
     layout: str | None = None,
@@ -1004,9 +1087,21 @@ def lucy_omw(
     pf, pb = _psf(psf_f), _psf(psf_b)
     rule = ("omw", data, debug, None if scalar_bg else bg)
     use, deferred = _kernel_rule(use_mex, *rule, use_gpu)
-    # (the FFT domain: the data's size, or padded to 7-smooth sizes; decon.padding)
+    # (the FFT domain: the data's size, or padded to 7-smooth sizes; decon.padding, decon.edges)
+    reach = call["edge_reach"] = edge_reach_of(
+        edge_fill,
+        edge_reach,
+        pf,
+        scalar_bg,
+        edge_erosion,
+        data if tile is None else tile,
+        edge_zeros,
+        edge_ends,
+    )
+    if reach is None:
+        call["edge_fill"] = "none"
     pads, fshape, cut = fft_domain(
-        data.shape, fft_padding_of(fft_padding, "omw"), numit, t, (pf, pb)
+        data.shape, fft_padding_of(fft_padding, "omw"), numit, t, (pf, pb), reach
     )
     otfs, dev = _otfs("omw", (pf, pb), fshape, use, use_gpu, be, layout, t, deferred)
     if dev is not None:
@@ -1016,21 +1111,28 @@ def lucy_omw(
         use, _ = use_rfft_kernels(use_mex, *rule)
         otfs, _ = _otfs("omw", (pf, pb), fshape, use, False, be, layout, t)
     if pads is not None:
-        say_padded(data.shape, fshape)
+        say_padded(data.shape, fshape, reach)
     if tile is not None:
         # (the GPU path wasn't taken after all)
         data = _data(tile.to_host())
         tile = None
     hf, hb = otfs
+    filled = False
 
     if use:
         k = K.LucyRFFT(fshape, backend=be, threads=t, layout=layout)
         raw = data if data.dtype in (np.uint16, np.float32) else _single_input(data, t)
-        mask = _mask_of(raw, decon_offset, edge_erosion, t)
-        if pads is not None:
-            from petakit5d.decon.padding import pad
+        if reach is not None and pads is not None:
+            rawp, filled = _filled(raw, pads, reach, bg, t, edge_zeros)
+            mask = _mask_of(raw, decon_offset, edge_erosion, t, filled)
+            raw = rawp
+            del rawp
+        else:
+            mask = _mask_of(raw, decon_offset, edge_erosion, t)
+            if pads is not None:
+                from petakit5d.decon.padding import pad
 
-            raw = pad(raw, pads, t)
+                raw = pad(raw, pads, t)
         bgv = float(bg)
         if debug:
             j, err_mat = _omw_kernel_debug(
@@ -1046,12 +1148,17 @@ def lucy_omw(
 
     else:
         x = _single_input(data, t)
-        mask = _mask_of(x, decon_offset, edge_erosion, t)
-        im = _subtract_background(x, scalar_bg, bg, t, inplace=x is not data)
+        padded = reach is not None and pads is not None
+        if padded:
+            data, filled = _filled(data, pads, reach, bg, t, edge_zeros)
+        mask = _mask_of(x, decon_offset, edge_erosion, t, filled)
+        if padded:
+            x = _single_input(data, t)
+        im = _subtract_background(x, scalar_bg, bg, t, inplace=padded or x is not data)
         del x
         n_iter = _iterations(numit)
         dbg = _Debug(n_iter, save_step, debug_folder, t) if debug else None
-        if pads is not None:
+        if pads is not None and not padded:
             from petakit5d.decon.padding import pad
 
             im = pad(im, pads, t)
@@ -1083,6 +1190,7 @@ def lucy_omw(
         bbox=bbox,
         shape_in=shape_in,
         threads=t,
+        filled=bool(filled),
     )
     return OMWResult(out, err_mat, overlap_out)
 
@@ -1183,8 +1291,9 @@ def _background_out(v: Any) -> Any:
     Param(
         "useMex",
         "@(x) isempty(x) || islogical(x)",
-        "Iterations in the half-spectrum kernels: None where they can, True required, False "
-        "MATLAB's loop on full spectra.",
+        "Iterations in the half-spectrum kernels: None where they can on the CPU, on a GPU "
+        "MATLAB's loop on full spectra; True required (the decon functions of files: gpu_spectra "
+        "'half', OMW's default); False MATLAB's loop.",
     ),
     Param(
         "overlapFcn",
@@ -1192,6 +1301,10 @@ def _background_out(v: Any) -> Any:
         "Function run after the iterations (on the GPU while they run); its output is returned.",
     ),
     FFT_PADDING_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
+    EDGE_ENDS_PARAM,
     task="R03",
     matlab_out=_matlab_out_rl,
 )
@@ -1214,6 +1327,10 @@ def decon_lucy(
     use_mex=None,
     overlap_fcn=None,
     fft_padding=None,
+    edge_fill=None,
+    edge_reach=None,
+    edge_zeros=None,
+    edge_ends=None,
 ) -> RLResult:
     """Richardson-Lucy deconvolution with acceleration (decon_lucy_function): the result, err_mat,
     the number of iterations run and the output of ``overlap_fcn`` (see the module)."""
@@ -1235,6 +1352,10 @@ def decon_lucy(
         use_mex=use_mex,
         overlap_fcn=overlap_fcn,
         fft_padding=fft_padding,
+        edge_fill=edge_fill,
+        edge_reach=edge_reach,
+        edge_zeros=edge_zeros,
+        edge_ends=edge_ends,
     )
 
 
@@ -1273,8 +1394,9 @@ def decon_lucy(
     Param(
         "useMex",
         "@(x) isempty(x) || islogical(x)",
-        "Iterations in the half-spectrum kernels: None where they can, True required, False "
-        "MATLAB's loop on full spectra.",
+        "Iterations in the half-spectrum kernels: None where they can on the CPU, on a GPU "
+        "MATLAB's loop on full spectra; True required (the decon functions of files: gpu_spectra "
+        "'half', OMW's default); False MATLAB's loop.",
     ),
     Param(
         "overlapFcn",
@@ -1282,6 +1404,10 @@ def decon_lucy(
         "Function run after the iterations (on the GPU while they run); its output is returned.",
     ),
     FFT_PADDING_PARAM,
+    EDGE_FILL_PARAM,
+    EDGE_REACH_PARAM,
+    EDGE_ZEROS_PARAM,
+    EDGE_ENDS_PARAM,
     task="R03",
     matlab_out=_matlab_out_omw,
 )
@@ -1305,6 +1431,10 @@ def decon_lucy_omw(
     use_mex=None,
     overlap_fcn=None,
     fft_padding=None,
+    edge_fill=None,
+    edge_reach=None,
+    edge_zeros=None,
+    edge_ends=None,
 ) -> OMWResult:
     """Richardson-Lucy deconvolution with the OMW back projector (decon_lucy_omw_function): the
     result, err_mat and the output of ``overlap_fcn`` (see the module)."""
@@ -1327,4 +1457,8 @@ def decon_lucy_omw(
         use_mex=use_mex,
         overlap_fcn=overlap_fcn,
         fft_padding=fft_padding,
+        edge_fill=edge_fill,
+        edge_reach=edge_reach,
+        edge_zeros=edge_zeros,
+        edge_ends=edge_ends,
     )

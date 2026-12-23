@@ -627,12 +627,17 @@ def run_end(call: Any, done: Sequence[bool]) -> None:
 
 
 def _matlab_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
-    # the settings by MATLAB name, as MATLAB's run_start has ip.Results
+    # the settings by MATLAB name, as MATLAB's run_start has ip.Results (coordinatorCompute is
+    # not one: run_tasks put it into masterCompute)
     try:
         from petakit5d.jobs.framework import RUN_TASKS_PARAMS
     except ImportError:
         return {}
-    return {p.matlab: settings.get(p.python, p.default) for p in RUN_TASKS_PARAMS}
+    return {
+        p.matlab: settings.get(p.python, p.default)
+        for p in RUN_TASKS_PARAMS
+        if p.python != "coordinator_compute"
+    }
 
 
 def _effective_cpus(settings: Mapping[str, Any]) -> Any:

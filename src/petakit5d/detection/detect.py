@@ -59,6 +59,36 @@ def _mlin(a: np.ndarray) -> np.ndarray:
 # -- the overall background ----------------------------------------------------------------------
 
 
+def _bounding_box(v: np.ndarray) -> tuple[list[int], list[int]]:
+    """the first and one past the last (z, y, x) of the voxels of v that are neither 0 nor NaN,
+    without a list of them: the first and the last plane that have one, then, plane by plane,
+    only what lies outside the box found so far"""
+
+    def on(a):
+        return (a != 0) & (a == a)
+
+    nz, ny, nx = v.shape
+    z0 = next((z for z in range(nz) if on(v[z]).any()), None)
+    if z0 is None:
+        raise ValueError("the volume has no nonzero voxel")
+    z1 = next(z for z in range(nz - 1, z0 - 1, -1) if on(v[z]).any()) + 1
+    m = on(v[z0])
+    ys, xs = np.flatnonzero(m.any(axis=1)), np.flatnonzero(m.any(axis=0))
+    y0, y1, x0, x1 = int(ys[0]), int(ys[-1]) + 1, int(xs[0]), int(xs[-1]) + 1
+    for p in v[z0 + 1 : z1]:
+        if (y0, y1, x0, x1) == (0, ny, 0, nx):
+            break
+        ys = np.flatnonzero(on(p[:y0]).any(axis=1))
+        y0 = int(ys[0]) if ys.size else y0
+        ys = np.flatnonzero(on(p[y1:]).any(axis=1))
+        y1 = y1 + int(ys[-1]) + 1 if ys.size else y1
+        xs = np.flatnonzero(on(p[:, :x0]).any(axis=0))
+        x0 = int(xs[0]) if xs.size else x0
+        xs = np.flatnonzero(on(p[:, x1:]).any(axis=0))
+        x1 = x1 + int(xs[-1]) + 1 if xs.size else x1
+    return [z0, y0, x0], [z1, y1, x1]
+
+
 def estimate_background(
     vol, randseed=1, *, half_size=(10, 10, 2), n_blocks: int = 200
 ) -> np.ndarray:
@@ -78,15 +108,8 @@ def estimate_background(
     v = np.asarray(vol, dtype=np.float64)
     if v.ndim != 3:
         raise ValueError("estimate_background takes a 3-D volume (z, y, x)")
-    nanm = np.isnan(v)
-    v0 = np.where(nanm, 0.0, v)
-    nz = np.nonzero(v0)
-    if nz[0].size == 0:
-        raise ValueError("the volume has no nonzero voxel")
-    lo = [int(a.min()) for a in nz]
-    hi = [int(a.max()) + 1 for a in nz]
-    crop = v0[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]]
-    ncrop = nanm[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]]
+    lo, hi = _bounding_box(v)
+    crop = v[lo[0] : hi[0], lo[1] : hi[1], lo[2] : hi[2]]
     # MATLAB's (y, x, z) sizes and half sizes
     n = np.array([crop.shape[1], crop.shape[2], crop.shape[0]], dtype=np.int64)
     hs = np.array(half_size, dtype=np.int64)
@@ -104,12 +127,12 @@ def estimate_background(
             for ax, rv in ((0, r[1]), (1, r[0]), (2, r[2])):
                 if rv > 0.5:
                     c[ax] = n[ax] - back
-            if not ncrop[c[2] - 1, c[0] - 1, c[1] - 1]:
+            if not np.isnan(crop[c[2] - 1, c[0] - 1, c[1] - 1]):
                 break
         b0 = np.maximum(c - hs, 1) - 1
         b1 = np.minimum(c + hs, n)
-        blk = crop[b0[2] : b1[2], b0[0] : b1[0], b0[1] : b1[1]]
-        x = _mlin(blk)[~_mlin(ncrop[b0[2] : b1[2], b0[0] : b1[0], b0[1] : b1[1]])]
+        blk = _mlin(crop[b0[2] : b1[2], b0[0] : b1[0], b0[1] : b1[1]])
+        x = blk[~np.isnan(blk)]
         M[i, 0] = _f(_r.mean(x))
         M[i, 1] = _f(_ms.median(x))
         M[i, 2] = _f(_ms.std(x))
@@ -324,7 +347,7 @@ def lowsnr_prefit(
 
     v = np.asarray(vol, dtype=np.float64)
     if background_correction:
-        v = background_corrected(v)
+        v = background_corrected(v, num_threads=num_threads)
     if window is None or np.asarray(window).size == 0:
         wxy, wz = window_half_size(sigma)
     else:
@@ -344,10 +367,18 @@ def lowsnr_prefit(
     g2sum = _f(_r.sum(gl * gl))
     k_level = _f(_st.norminv(1 - alpha))
     A, c, sres, T, df = _prefit_stats(fg, fu, fu2, gsum, g2sum, n, k_level, 1.0, num_threads)
-    dfv = df[np.isfinite(df)]
-    tthr = t_threshold(alpha, float(dfv.ravel()[0]) if dfv.size else float("nan"))
+    tthr = t_threshold(alpha, _first_finite(df))
     chi = _f(_st.chi2inv(1 - 2 * alpha, n))
     return Prefit(v, A, c, sres, T, df, flog, fu, fu2, k_level, tthr, chi, n, wxy, wz)
+
+
+def _first_finite(a: np.ndarray) -> float:
+    """the first finite value of a volume (NaN without one), plane by plane"""
+    for p in a:
+        f = p[np.isfinite(p)]
+        if f.size:
+            return float(f[0])
+    return float("nan")
 
 
 def _prefit_stats(fg, fu, fu2, gsum: float, g2sum: float, n: int, k_level: float, gfac: float, nt):
@@ -507,13 +538,53 @@ def t_threshold_speedup(alpha: float, df: float) -> float:
     return _cached(_T_THRESHOLDS_SPEEDUP, float(alpha), lambda: _f(_st.tinv(float(alpha), df)))
 
 
-def background_corrected(vol) -> np.ndarray:
+def _median_of_volume(v: np.ndarray, nt: int) -> float:
+    """``median(v(:), 'omitnan')`` of a double volume, its planes counted in threads: a sample
+    gives bounds near the median, and only the values between them are gathered and selected
+    from. The k-th value is the same however it is found; a median that touches a 0 (whose sign
+    MATLAB's stable sort decides) or that the bounds miss takes ``stats.median``."""
+    s = v.reshape(-1)[:: max(1, v.size // 100_003)]
+    s = np.sort(s[~np.isnan(s)])
+    if s.size:
+        a, b = s[int(0.49 * s.size)], s[min(int(0.51 * s.size) + 1, s.size - 1)]
+        mid: list = [None] * v.shape[0]
+        n, below = np.zeros((2, v.shape[0]), dtype=np.int64)
+
+        def count(z: int) -> None:
+            p = v[z]
+            n[z] = np.count_nonzero(p == p)
+            below[z] = np.count_nonzero(p < a)
+            mid[z] = p[(p >= a) & (p <= b)]
+
+        _r._parallel(count, list(range(v.shape[0])), nt)
+        m = np.concatenate(mid)
+        total, first = int(n.sum()), int(below.sum())
+        k = [(total - 1) // 2 - first, total // 2 - first]
+        if 0 <= k[0] and k[1] < m.size:
+            m.partition(sorted(set(k)))
+            lo, hi = m[k[0]], m[k[1]]
+            if lo != 0 and hi != 0:
+                return float(lo if total % 2 else _ms._meanof(lo, hi, v.dtype))
+    return _f(_ms.median(v.ravel(), omitnan=True))
+
+
+def background_corrected(vol, *, num_threads: int | None = None) -> np.ndarray:
     """the detectors' background correction: each z plane minus its median plus the volume's
-    median (``nanmedian``: NaN left out)"""
+    median (``nanmedian``: NaN left out); the planes in threads"""
+    from petakit5d.core.threads import resolve_threads
+
     v = np.asarray(vol, dtype=np.float64)
-    med_all = _f(_ms.median(v.ravel(), omitnan=True))
-    med_z = np.array([_f(_ms.median(v[k].ravel(), omitnan=True)) for k in range(v.shape[0])])
-    return v - med_z[:, None, None] + med_all
+    nt = resolve_threads(num_threads)
+    med_all = _median_of_volume(v, nt)
+    out = np.empty(v.shape)
+
+    def correct(z: int) -> None:
+        med = _f(_ms.median(v[z].ravel(), omitnan=True))
+        np.subtract(v[z], med, out=out[z])
+        np.add(out[z], med_all, out=out[z])
+
+    _r._parallel(correct, list(range(v.shape[0])), nt)
+    return out
 
 
 def speedup_prefit(
@@ -534,7 +605,7 @@ def speedup_prefit(
 
     v = np.asarray(vol, dtype=np.float64)
     if background_correction:
-        v = background_corrected(v)
+        v = background_corrected(v, num_threads=num_threads)
     if window is None or np.asarray(window).size == 0:
         wxy, wz = window_half_size(sigma)
     else:

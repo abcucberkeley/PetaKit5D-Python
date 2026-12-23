@@ -11,7 +11,8 @@ never another job's GPU, as MATLAB's slots do since its fix; without a list (uns
 the slots take devices 0 to P - 1. Each slot's task process gets its share of the job's CPUs,
 max(1, CPUs // slots) threads (the thread variables of the numeric libraries) and on Linux a
 block of CPUs of its own. Each process also gets GNU parallel's PARALLEL_JOBSLOT (the slot)
-and PARALLEL_SEQ (the task's place in the batch).
+and PARALLEL_SEQ (the task's place in the batch), and the number of processes that share the
+job's memory (``job_share``; a coordinating job's task sizes its own slots by it).
 
 With runExtraTasks (call.json ``"slots": {"extra_tasks": true}``) a batch's tasks are followed
 by tasks of later batches, in MATLAB's order, so that a job whose own tasks are done helps
@@ -45,6 +46,7 @@ __all__ = [
     "gpu_devices",
     "gpu_for_slot",
     "gpu_slots",
+    "job_share",
     "main",
     "run_batch",
     "run_slots",
@@ -61,6 +63,8 @@ MAX_EXIT_STATUS = 101
 EXTRA_TASK_LIMIT = 500
 # the CPUs of a slot's task process, which binds to them (Linux; a list of CPU numbers)
 SLOT_CPUS_VARIABLE = "PETAKIT5D_SLOT_CPUS"
+# "<Slurm job id>:<number>": how many task processes share the job's memory (job_share)
+JOB_SHARE_VARIABLE = "PETAKIT5D_JOB_SHARE"
 
 USAGE = (
     "usage: python -m petakit5d.jobs.slots <call folder> <batch> [--slots P] [--tries T] [--gpu]\n"
@@ -166,6 +170,14 @@ def slot_env(threads: int, cpus: Sequence[int] | None) -> dict[str, str]:
     return env
 
 
+def job_share() -> int:
+    """how many task processes may share this process's Slurm job (or, outside Slurm, its
+    machine) with it, itself included: the slots it runs in; 1 outside slots. A job submitted
+    from a slot inherits the variable, but not the job id in it."""
+    job, _, n = os.environ.get(JOB_SHARE_VARIABLE, "").rpartition(":")
+    return max(1, int(n)) if n.isdigit() and job == os.environ.get("SLURM_JOB_ID", "") else 1
+
+
 def _bind_slot_cpus() -> None:
     # a task process of a slot runs on its slot's CPUs (Linux)
     cpus = os.environ.pop(SLOT_CPUS_VARIABLE, "")
@@ -209,6 +221,8 @@ def run_slots(
         slots = gpu_slots(slots, visible)
         print(f"GPUs {visible}: {slots} slots", flush=True)
     shares = slot_shares(slots)
+    # (slots of a process that runs in a slot itself share its share)
+    share = f"{os.environ.get('SLURM_JOB_ID', '')}:{job_share() * max(1, min(slots, len(indices)))}"
 
     todo: deque[tuple[int, int, int]] = deque((i, 1, seq) for seq, i in enumerate(indices, 1))
     free = list(range(1, slots + 1))
@@ -237,6 +251,7 @@ def run_slots(
             todo.popleft()
             slot = free.pop(0)
             env = dict(os.environ, PARALLEL_JOBSLOT=str(slot), PARALLEL_SEQ=str(seq))
+            env[JOB_SHARE_VARIABLE] = share
             env.update(slot_env(*shares[slot]))
             if gpu:
                 env["CUDA_VISIBLE_DEVICES"] = gpu_for_slot(slot, slots, visible)
@@ -296,12 +311,13 @@ def run_task(call_folder: str, index: int) -> int:
     returns, 1 if it raises (traceback on stderr)."""
     import traceback
 
-    from petakit5d.jobs.tasks import CallFolder, run_record
+    from petakit5d.jobs.tasks import CallFolder, job_process, run_record
 
     _bind_slot_cpus()
     line = CallFolder(call_folder).lines([index])[0]
     try:
-        run_record(line["task"])
+        with job_process():
+            run_record(line["task"])
     except Exception:
         sys.stdout.flush()
         print(f"Error in task {line['index']} ({line['task']['func']}):", file=sys.stderr)

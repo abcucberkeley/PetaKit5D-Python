@@ -247,6 +247,7 @@ tiff_bytes=False, zarr_chunks='note', text_format=True, masks=[(regex, replaceme
   MATLAB does not write (`compare.PORT_RECORDS`: the stitch's layout stamp
   `<name>_task_size_<k>/block_flags/layout_<digest>.txt`, parity row ST2), which are notes where
   Python wrote one in a `block_flags/` that MATLAB's run has files in, and only one there;
+- a large-file call's id, `<uuid>_<8 hex>` (parity row J7), is masked as MATLAB's `<uuid>`;
 - **a run's short uuids** (on Windows `get_uuid` keeps 4 characters, which only the run's own
   list tells from other names and values) are not masked everywhere but aligned with the
   reference: in the run's names, texts and values a token equal to one becomes `<uuid>` only
@@ -523,9 +524,10 @@ their folder; files missing there are fetched into it (`python tests/io/formats_
 <folder>` fills one by hand), each placed only once its size and SHA-256 are right, a placed
 file with other bytes fails, and the tests skip with the reason when the fetch fails offline.
 Their references are in the manifest, so they run wherever the variable is set and the
-`formats` extra (nd2, czifile, imagecodecs) is installed; without either they skip, naming
-which is missing. The cluster verify runs install the extra and set the variable to a filled
-folder; GitHub's CI does neither.
+`formats` extra is installed (nd2; on Python 3.12 and newer also czifile and imagecodecs, which the
+CZI and the legacy ND2 tests need, so those skip on 3.11, and fail on a newer Python that has nd2
+without them); without either they skip, naming which is missing. The cluster verify runs
+install the extra and set the variable to a filled folder; GitHub's CI does neither.
 
 The Imaris tests (`tests/tools/test_imaris.py`, `tests/testing/test_ims_content.py`: the
 conversions, their oracle cases and the check that a process maps one OpenMP runtime after a

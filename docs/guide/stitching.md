@@ -1,4 +1,6 @@
-# Stitching: the MIPs of the result
+# Stitching: MIPs, the check of the tile matches, distance maps
+
+## The MIPs of the result
 
 The stitching (`stitch.stitch_dataset`, MATLAB's `XR_matlab_stitching_wrapper`, and
 `stitch.stitch_volume`, MATLAB's `XR_stitching_frame_zarr_dev_v1`) saves maximum intensity
@@ -13,7 +15,7 @@ projections of each stitched volume in `<result folder>/MIPs/` with `save_mip` (
 These are MATLAB's files and values. MATLAB's stitching has no option for y and x MIPs of a
 volume that fits half of the memory; the port adds one:
 
-- **`mip_axis`** (Python-only; `mipAxis` in the MATLAB-name layer and on the command line): the
+- **`mip_axis`** (Python-only; `--mip-axis` with `pk5d`, `mipAxis` in the MATLAB-name layer): the
   axes of the MIPs, flags in `(z, y, x)` as `mip_zarr`'s `axis` (in the MATLAB-name layer
   MATLAB's `[y x z]`, as `XR_MIP_zarr`'s `axis`). The default `(1, 0, 0)` is MATLAB's z MIP, and
   the stitch then runs exactly as MATLAB's, also for volumes over half of the memory.
@@ -42,3 +44,62 @@ reads the result, as `XR_MIP_zarr` does: in cluster mode it then submits a round
 read the whole result, and with the merge it submits none. The same reading happens when the
 blending tasks' MIPs can't be merged (a stitch resumed with the flags of an earlier run that saved
 none). The blending tasks' MIPs run on the task's threads, as its other kernels.
+
+## The warning about contradicting tile matches
+
+The registration measures a shift for each pair of overlapping tiles and fits the tiles' positions
+to them. One wrong match can move a whole row or column of tiles, and with
+`xcorr_mode='primaryFirst'` in every time point. So the port checks whether the measured shifts fit
+together, and warns where one doesn't (MATLAB says nothing; parity row ST5,
+[parity/stitch.md](../parity/stitch.md)):
+
+```text
+<volume>: 1 of 38 measured tile matches contradicts the others by more than 40 px: a wrong match,
+which misplaces tiles, or a sample that moved between the tiles, which looks the same here. Check
+the stitched volume at these tiles (index x, y, z; shifts in voxels):
+  (2, 3, 0) and (3, 3, 0): correlation 0.41, off by 92 px, shift x, y, z (88, -29, 1), by the
+  others (4, 8, 1); it moves tiles by up to 35 px
+```
+
+- **`pair_check`** (Python-only; `--pair-check` with `pk5d`, `pairCheck` in the MATLAB-name layer;
+  `stitch_dataset`, `stitch_volume`): `'warn'` (the default) or `'none'` (no check). **The results
+  are the same with both:** no pair is left out, no tile is moved. If the check or its list fails
+  (a full disk, a read-only folder), the stitching goes on and a line in the log says why.
+- There is one warning for each volume that is registered (with `'primaryFirst'` the primary only),
+  with the worst five pairs. In cluster mode it is in the log of the volume's job, and the run
+  repeats it at its end (`automatic_processing` in cluster mode runs the stitching in a job: look
+  in that job's log). Its identifier is `petakit5d:stitch:contradictingPairs`.
+- **The limit** along each axis is 40 xy pixels or, if that is more, 8 steps of the registration:
+  the voxel size times `xcorr_downsample`. Planes of 1 µm with xy pixels of 0.108 µm give 74 px
+  along z, a downsampling of 8 gives 64 px. Smaller errors are not reported. On made-up grids whose
+  good matches err by up to a step (sd), a match wrong by 60 to 200 px in xy was named in every
+  grid at a limit of 40 px in xy, in 95 to 98 % at 64 px (all those above 100 px), and in half at
+  128 px (a downsampling of 16). Matches that err by 2 planes of 1 µm (sd) still give warnings.
+- Pairs whose overlap has too little data to measure a shift are not part of the check; the log
+  gives their number.
+- All of the pairs are in `<result folder>/xcorr/<volume>/contradicting_pairs.json`: tile numbers
+  (from 0, in the image list's order), indices and file names, correlation, measured and predicted
+  shift (x, y, z voxels), misfit (xy pixels, and in units of the limit), movement (xy pixels), and
+  the `rivals`, neighboring pairs that could be the wrong one instead (`clear`: they all correlate
+  better by 0.1 or more). Without contradictions there is no such file.
+
+**What to do.** Look at the stitched volume at the seams of the tiles named. A sample that moved
+between two tiles gives the same warning as a false match; then the match is right and there may be
+nothing to correct. The numbers alone can't tell the two apart.
+
+## Memory for the distance maps
+
+With `blend_method='feather'` each blending task reads the parts of the tiles' distance maps where
+its batches' tiles overlap. The part that a task would read more than once is read once and kept in
+memory while the task runs; the results are the same. It takes at most as much memory again as the
+task asks for (20 bytes per voxel of a batch and per byte of the data type: 5 GB for `uint16`
+batches of 512 x 512 x 512), and at most a quarter of what the task leaves of the process's memory.
+What does not fit is read from the files batch by batch.
+
+## A dataset that was moved
+
+The stitch information file `stitchInfo/<name>.mat` has the full paths of the distance maps in
+`imdist/`, as MATLAB writes them. To reuse a registration after its folder was moved or renamed, make a
+link to the folder at its old path, or stitch the primary channel again at the new place (delete
+its stitched result first; its registration in `xcorr/` is used again). Otherwise a feather stitch
+ends with `petakit5d:stitch:distanceMapsMissing` (parity row ST6).

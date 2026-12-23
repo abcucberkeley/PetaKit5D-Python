@@ -30,7 +30,12 @@ What differs from MATLAB, on purpose:
   nothing. At the end the jobs listed with the comment of such a batch are cancelled too, also
   one Slurm listed only after the window (MATLAB left it in the queue).
 - A refused submission is tried again in the next round, not at once with the tasks saved to a
-  file (the wrap no longer holds the tasks, which was why MATLAB retried that way).
+  file (the wrap no longer holds the tasks, which was why MATLAB retried that way). A refusal
+  that can't pass by itself (a wrong partition, a configuration no node has; ``jobs.refusals``)
+  is tried three times over a minute, then the other places of SlurmAlternatives. After that a
+  master that computes does the tasks and Slurm is asked again every 10 minutes; else, if Slurm
+  took such jobs before, it is asked again for up to 2 hours; else, or then, the call ends with
+  SlurmSubmitError once its other jobs have ended (MATLAB submits for ever; parity row J4).
 - The call's jobs are cancelled also when the loop ends with an exception, and on SIGTERM
   (the master then exits with status 143); MATLAB left them in the queue.
 - In-job slots give GPU slot k the k-th device of the job's CUDA_VISIBLE_DEVICES, and a job
@@ -41,6 +46,12 @@ What differs from MATLAB, on purpose:
 - Timing only: a pause ends once the outputs of all tasks not done exist (MATLAB saw them at
   its next query, up to two query intervals later); and while only jobs of last tries are left,
   the loop pauses until its next query (MATLAB looped without a pause).
+- A last try (maxTrialNum 1: the only one) is waited for as the others are (parity row J5): for 45 s
+  (30 s with master compute) for outputs that show late, looked for by folder listing after the
+  last round, and for a task runner of another job that took its task; and the master takes its
+  pending job too. MATLAB gives such tasks up, or waits for ever for a job that can't start. In
+  slot mode with runExtraTasks the master leaves batch 1 to its job, as in MATLAB: if that job
+  can't start, the call waits until it is cancelled as often as the batch has tries.
 - The last waiting batch is left out of the submissions only when the master takes it (MATLAB
   left out batch 1 with runExtraTasks too, which then never ran again).
 """
@@ -63,7 +74,17 @@ from typing import Any
 
 from petakit5d.jobs import framework
 from petakit5d.jobs.config import default_python_launch_str
-from petakit5d.jobs.files import batch_file_exist, exist, fileparts
+from petakit5d.jobs.files import batch_file_exist, fileparts
+from petakit5d.jobs.refusals import (
+    HELD_LIMIT,
+    HELD_PAUSE,
+    REFUSAL_PAUSE,
+    REFUSED,
+    PendingWatch,
+    Refusals,
+    SlurmSubmitError,
+    options_text,
+)
 from petakit5d.jobs.shapes import (
     ARRAY_ID_MODULUS,
     TIME_FORMAT_BATCH,
@@ -72,7 +93,15 @@ from petakit5d.jobs.shapes import (
     retry_cpus,
     time_str,
 )
-from petakit5d.jobs.slurm import GONE, PENDING, RUNNING, Slurm, check_slurm_cluster, split_options
+from petakit5d.jobs.slurm import (
+    GONE,
+    PENDING,
+    RUNNING,
+    CommandResult,
+    Slurm,
+    check_slurm_cluster,
+    split_options,
+)
 from petakit5d.jobs.tasks import Call, describe, new_call_folder, write_call
 
 __all__ = [
@@ -243,6 +272,7 @@ class _NoRunners:
     keep(indices, retry) -> bool      before a batch is submitted again: True while runners
                                       of other jobs hold its tasks
     master_tasks(indices) -> list     the tasks of its batch the master runs itself
+    held(indices) -> list             those that runners of other jobs may still run
     close()                           at the end
     """
 
@@ -258,6 +288,9 @@ class _NoRunners:
     def master_tasks(self, indices: Sequence[int]) -> list[int]:
         return list(indices)
 
+    def held(self, indices: Sequence[int]) -> list[int]:
+        return []
+
     def close(self) -> None:
         pass
 
@@ -268,6 +301,9 @@ class _OnePlace:
     choose(cpus, trial, batch) -> (cpus, slurm_param, slurm_constraint, time_str)
     move(job_keys)                    pending jobs that can start now elsewhere move there
     submitted(job_id, array_id, trial, batch)
+    refused(batch, may_pass) -> bool  Slurm refuses the jobs of the batch's last choice (it took
+                                      such jobs before: may_pass): that choice isn't made for a
+                                      while; whether another one is left
     forget(job_keys)                  at the end
     """
 
@@ -282,6 +318,9 @@ class _OnePlace:
 
     def submitted(self, job_id: int, array_id: int, trial: int, batch: int = 0) -> None:
         pass
+
+    def refused(self, batch: int = 0, may_pass: bool = False) -> bool:
+        return False
 
     def forget(self, job_keys: Sequence[str]) -> None:
         pass
@@ -355,6 +394,12 @@ class _ClusterLoop:
         # Slurm lists only after the window are looked for and cancelled at the end
         self.lost: dict[int, str] = {}
         self.cancelled = False
+        self.refusals = Refusals()
+        # the batches Slurm refuses for good: (their options, sbatch's message)
+        self.refused: dict[int, tuple[tuple, str]] = {}
+        # the batches held back since Slurm refuses their jobs, which the master may take
+        self.held: set[int] = set()
+        self.pending = PendingWatch()
 
     # -- set-up ----------------------------------------------------------------------------
 
@@ -375,6 +420,7 @@ class _ClusterLoop:
         self.shape = job_shape(s, n)
         # (the places shape their jobs from the CPUs asked for, as MATLAB's do)
         requested_cpus = s.get("cpus_per_task", 1)
+        self.task_mem = self._task_memory(requested_cpus)
         s["cpus_per_task"] = self.shape.cpus_per_task
         s["task_batch_num"] = self.shape.task_batch_num
         s["para_job_num"] = self.shape.para_job_num
@@ -419,6 +465,13 @@ class _ClusterLoop:
         self.cur = [GONE] * n
         self.prev = [GONE] * n
         self.job_ts = [0.0] * n
+        # when the job of a task's last submission was last in the queue or found gone (or the
+        # runner of another job that had the task); -inf after a run by the master
+        self.job_seen = [-math.inf] * n
+        # whether squeue answered in this round (a job counts as pending from its submission on)
+        self.answered = False
+        # the tasks without tries left that a runner of another job has
+        self.taken: set[int] = set()
         self.task_ids = [((i // self.bs) + 1) % ARRAY_ID_MODULUS for i in range(n)]
         if self.shape.slot_mode:
             print(
@@ -479,11 +532,14 @@ class _ClusterLoop:
         n_done = 0
         while self._more():
             query = self.loop_counter == 0 or _clock() - self.qts > self.query_interval
+            self.answered = False
             if query:
                 self._query()
             if self.loop_counter > 0 and query:
                 self._look_at_outputs([i for i in range(n) if not self.done[i]])
             self._round()
+            if self.refused and not self.master_compute:
+                self._stop_if_only_refused()
 
             # (MATLAB pauses only while a task has tries left, and otherwise loops without a
             # pause until the jobs of the last tries leave the queue)
@@ -546,11 +602,15 @@ class _ClusterLoop:
         return True
 
     def _more(self) -> bool:
-        # a task is not done and has tries left, or its job of the last try is in the queue
-        return not all(
-            self.done[i] or (self.trials[i] >= self.max_trial and self.cur[i] < 0)
-            for i in range(self.n)
-        )
+        # a task is not done and has tries left, or its job of the last try is in the queue, or
+        # that of the runner that has it
+        return not all(self.done[i] or self._tried(i) for i in range(self.n))
+
+    def _tried(self, i: int) -> bool:
+        return self.trials[i] >= self.max_trial and self.cur[i] < 0 and i not in self.taken
+
+    def _grace(self) -> float:
+        return GRACE_AFTER_JOB - self.master_compute * GRACE_MASTER_COMPUTE
 
     def _query(self, indices: Sequence[int] | None = None) -> None:
         """squeue -j of the jobs of the tasks (default: those not done); an unknown answer
@@ -574,9 +634,18 @@ class _ClusterLoop:
                 "Warning: squeue did not answer; the jobs keep their last known states.",
                 file=sys.stderr,
             )
+        self.answered = not lost
+        asked = [f"{self.job_ids[i]}_{self.task_ids[i]}" for i in undone if self.job_ids[i] > 0]
+        warning = "" if lost else self.pending.look(asked, self.slurm.reasons, _clock())
+        if warning:
+            print(warning, file=sys.stderr)
         if self.unknown:
             self._find_unknown()
         self.timestamp = _clock() - self.t_start
+        for i in undone:
+            # (also when it left the queue since the last look: the grace counts from here)
+            if self.cur[i] >= 0 or self.prev[i] >= 0:
+                self.job_seen[i] = self.timestamp
         if indices is None:
             for i in range(n):
                 if self.cur[i] >= 0:
@@ -606,6 +675,11 @@ class _ClusterLoop:
                 ],
                 self.timestamp,
             )
+            # (a last try whose task a runner of another job has: that job is its job)
+            last = [i for i in undone_now if self.trials[i] >= self.max_trial and self.cur[i] < 0]
+            for i in self.taken:  # (some may just have lost their runner)
+                self.job_seen[i] = self.timestamp
+            self.taken = set(self.runners.held(last)) if last else set()
 
     def _look_at_outputs(self, indices: Sequence[int]) -> None:
         if not indices:
@@ -622,11 +696,13 @@ class _ClusterLoop:
         return all(self.done[f] for f in self._batch(b))
 
     def _last_waiting_batch(self) -> int:
-        # the batch of the last task not done, with tries left, whose job doesn't run
+        # the batch of the last task not done, with tries left, whose job doesn't run. A pending
+        # job hasn't used its try, but the master takes a last try's only if squeue said in this
+        # round that it is pending: a job that started would be cancelled in its only try
         for i in range(self.n - 1, -1, -1):
             if (
                 not self.done[i]
-                and self.trials[i] < self.max_trial
+                and (self.trials[i] < self.max_trial or (self.answered and self.cur[i] == PENDING))
                 and self.cur[i] < RUNNING
                 and (i // self.bs) + 1 not in self.unknown
             ):
@@ -658,14 +734,25 @@ class _ClusterLoop:
                 if active is not None:
                     active = self._active_counter()
 
-            if all(self.done[f] or self.trials[f] >= self.max_trial for f in fs):
+            # (a last try's pending job, which the master takes: it gives its try back)
+            last_pending = (
+                self.master_compute
+                and b == lastp
+                and self.trials[fs[-1]] >= self.max_trial
+                and self.cur[fs[-1]] == PENDING
+            )
+            if not last_pending and all(
+                self.done[f] or self.trials[f] >= self.max_trial for f in fs
+            ):
                 continue
 
             for f in fs:
                 inp = call.inputs[f]
                 if isinstance(inp, list):
-                    if not all(exist(x) for x in inp):
-                        self.done[f] = True
+                    # (a queued or running job may still make the output)
+                    if not (self.done[f] or self.out_exist[f]) and self.cur[f] == GONE:
+                        undone = [i for i in range(n) if not self.done[i] and self.cur[i] == GONE]
+                        self.done[f] = framework.input_gone(call, f, undone)
                 elif not self.in_exist[f]:
                     self.done[f] = True
                 _, fsname, ext = fileparts(call.outputs[f])
@@ -682,7 +769,9 @@ class _ClusterLoop:
             if active is not None:
                 active.refresh(b)
 
-            if all(self.done[f] or self.trials[f] >= self.max_trial for f in fs):
+            if all(
+                self.done[f] or (self.trials[f] >= self.max_trial and not last_pending) for f in fs
+            ):
                 continue
             f = fs[-1]
             names = [fsnames[x] for x in fs]
@@ -691,31 +780,36 @@ class _ClusterLoop:
             master_batch = (
                 self.master_compute
                 and b == lastp
-                and not (self.extra_tasks and self.nb > 1 and b == 1)
+                and not (self.extra_tasks and self.nb > 1 and b == 1 and b not in self.held)
                 and b not in self.unknown
             )
 
             skip_submission = active is not None and active.count >= self.max_job
+            # the master takes the last waiting batch: its pending job is cancelled (at maxJobNum
+            # only a last try's, which else would have the master run its batch in every round)
+            if (
+                self.cur[f] == PENDING
+                and master_batch
+                and self.job_ids[f] > 0
+                and (last_pending or not skip_submission)
+            ):
+                self._scancel([f"{self.job_ids[f]}_{task_id}"])
+                self.pending_flag = True
+                for x in fs:
+                    self.trials[x] -= 1
+                    self.cur[x] = GONE
+                    self.prev[x] = GONE
+                if active is not None:
+                    active.refresh(b)
             if not skip_submission:
-                # the master takes the last waiting batch: its pending job is cancelled
-                if self.cur[f] == PENDING and master_batch and self.job_ids[f] > 0:
-                    self._scancel([f"{self.job_ids[f]}_{task_id}"])
-                    self.pending_flag = True
-                    for x in fs:
-                        self.trials[x] -= 1
-                        self.cur[x] = GONE
-                        self.prev[x] = GONE
-                    if active is not None:
-                        active.refresh(b)
                 if self.cur[f] == RUNNING:
                     continue
                 # a job that just left the queue: its outputs may show late
-                grace = GRACE_AFTER_JOB - self.master_compute * GRACE_MASTER_COMPUTE
                 if (
                     self.loop_counter > 0
                     and self.trials[f] > 0
                     and self.cur[f] == GONE
-                    and self.timestamp - self.job_ts[f] < grace
+                    and self.timestamp - self.job_ts[f] < self._grace()
                 ):
                     continue
                 # (MATLAB leaves out the last waiting batch also when the master doesn't take
@@ -813,12 +907,37 @@ class _ClusterLoop:
     def _submit(self, b: int, fs: range, task_id: int, names: list[str]) -> None:
         f = fs[-1]
         trial = self.trials[f]
+        place = None
+        if b in self.refused:
+            return
+        if self.refusals:
+            now = _clock()
+            while True:
+                place = self.places.choose(self._job_cpus(trial), trial, b)
+                message = self.refusals.given_up(place, task_id, now)
+                if message is None and not self.refusals.held(place, task_id, now):
+                    break
+                # (refused there with jobs of another size: this one goes to another place too)
+                if not self.places.refused(b, message is None):
+                    if message is not None:
+                        # (none is left: one that took such jobs before is asked on, if any)
+                        place = self.places.choose(self._job_cpus(trial), trial, b)
+                        message = self.refusals.given_up(place, task_id, now)
+                    break
+            if message is not None:
+                self.refused[b] = (place, message)
+                return
+            if self.refusals.waits(place, task_id, now):
+                if self.refusals.held(place, task_id, now):
+                    self.held.add(b)
+                return
         text = ";".join(describe(self.call.records[x]) for x in fs)
         if b % PRINT_FUNCTION_EVERY == 0 or b == 1:
             print(f"Task {b: 4d}:    Process {', '.join(names)} with function {text}... ")
         else:
             print(f"Task {b: 4d}:    Process {', '.join(names)} ... ")
-        place = self.places.choose(self._job_cpus(trial), trial, b)
+        if place is None:
+            place = self.places.choose(self._job_cpus(trial), trial, b)
         cpus, slurm_param, constraint, time_option = place
         argv = [
             "sbatch",
@@ -841,6 +960,8 @@ class _ClusterLoop:
         if state == "failed" and any(e in out for e in SUBMIT_UNKNOWN_ERRORS):
             state = "unknown"
         if state == "submitted":
+            self.refusals.accepted(place, task_id)
+            self.held.clear()
             self._submitted(b, fs, int(r.job_id), PENDING, trial)
         elif state == "unknown":
             print(
@@ -852,7 +973,85 @@ class _ClusterLoop:
             self.unknown_since[b] = _clock()
             self.lost[b] = self._marker(b)
         else:
+            self._not_submitted(b, place, task_id, r.result)
+
+    def _not_submitted(self, b: int, place: tuple, task_id: int, result: CommandResult) -> None:
+        """sbatch refused batch b's job: tried again, held or given up (jobs.refusals)"""
+        now = _clock()
+        r = self.refusals.failed(place, task_id, result, now, self.master_compute)
+        if r.kind != REFUSED:
             print("Unable to submit the job; it is tried again in the next round.")
+            warning = self.refusals.warning(place, result, now)
+            if warning:
+                print(warning, file=sys.stderr)
+            return
+        if not r.held:
+            print(f"Slurm refuses the job; it is tried again in {REFUSAL_PAUSE:.0f} s.")
+            return
+        elsewhere = self.places.refused(b, not r.given_up)
+        again = f"it is asked again every {HELD_PAUSE / 60:.0f} minutes"
+        if elsewhere:
+            then = "Their jobs go to another place"
+        elif self.master_compute:
+            then = f"This process computes their tasks itself, one batch at a time; {again}"
+        elif r.given_up:
+            then = (
+                "They are not submitted there again; the call ends once its other jobs have ended, "
+                "unless another place takes them"
+            )
+        else:
+            then = f"It took such jobs before: {again}, for up to {HELD_LIMIT / 3600:.0f} hours"
+        if r.first or r.given_up:
+            text = f"Warning: Slurm refuses jobs with these options: {options_text(place)}. {then}."
+            print(text, file=sys.stderr)
+        else:
+            print(f"Slurm still refuses these jobs. {then}.")
+
+    def _stop_if_only_refused(self) -> None:
+        """ends the call with SlurmSubmitError once nothing but batches that Slurm refuses for
+        good is left (their tasks may still be made by a task runner of a running job)"""
+        for b in range(1, self.nb + 1):
+            left = [f for f in self._batch(b) if not self.done[f]]
+            if not left or b in self.refused:
+                continue
+            if b in self.unknown or any(not self._tried(f) for f in left):
+                return
+        ids = [i for i in range(self.n) if self.job_ids[i] > 0]
+        states = self.slurm.batch_status(
+            [self.job_ids[i] for i in ids], [self.task_ids[i] for i in ids]
+        )
+        # (a status without an answer: looked at again in the next round)
+        if any(st is None or st >= 0 for st in states) or self._all_outputs_now():
+            return
+        self._look_at_outputs([i for i in range(self.n) if not self.done[i]])
+        # (the caller may go on with what is there: jobs that just ended have their time for it)
+        self._await_late_outputs()
+        batches = [b for b in sorted(self.refused) if not self._batch_done(b)]
+        if not batches:
+            return
+        place, message = self.refused[batches[0]]
+        tasks = [f for b in batches for f in self._batch(b) if not self.done[f]]
+        kind = "GPU jobs" if self.gpu else "jobs"
+        config = self.s.get("config_file") or ""
+        # (the flags of a large file's blocks are in a folder with the call's uuid)
+        flags = os.path.basename(os.path.dirname(os.path.dirname(self.call.outputs[tasks[0]])))
+        if flags.startswith("zarr_flag"):
+            kept = (
+                "Correct them and run it again. The blocks made so far are used only by a call "
+                "with the same uuid and settings; another one starts at the first block."
+            )
+        else:
+            kept = "Correct them and run it again: finished results are kept."
+        err = SlurmSubmitError(
+            f"Slurm refuses the {kind} of {len(batches)} of {self.nb} batches "
+            f"({len(tasks)} tasks), "
+            f'and this doesn\'t pass by itself. sbatch says for batch {batches[0]}: "{message}". '
+            f"Its options: {options_text(place)}"
+            + (f" (config file {config})" if config else "")
+            + f". {kept}"
+        )
+        err.tasks = tuple(tasks)
+        raise err
 
     def _submitted(self, b: int, fs: range, job_id: int, state: int, trial: int) -> None:
         for x in fs:
@@ -907,6 +1106,41 @@ class _ClusterLoop:
 
     # -- the master's batch ------------------------------------------------------------------
 
+    def _task_memory(self, requested_cpus: float) -> float:
+        """GB of one task of a job (master_fit's; with GNUparallel alone the call's memory is
+        that of a job's paraJobNum tasks); NaN (unknown, as for the local pool's size) outside
+        a Slurm job without mem_allocate"""
+        from petakit5d.jobs.coordinator import master_fit
+
+        s = self.s
+        if s.get("mem_allocate") is None and not os.environ.get("SLURM_JOB_ID"):
+            return math.nan
+        mem = master_fit(
+            s.get("mem_allocate"),
+            requested_cpus,
+            s.get("mem_per_cpu", 20.9),
+            s.get("max_cpu_num", 24),
+            s.get("min_cpu_num", 1),
+            math.inf,
+        ).task_mem
+        return mem if s.get("whole_node_job", False) else mem / self.shape.para_job_num
+
+    def _slots_that_fit(self, n_slots: int) -> int:
+        """n_slots, at most the CPU tasks that this process's share of its memory holds"""
+        from petakit5d.jobs.coordinator import memory_slots
+        from petakit5d.jobs.slots import job_share
+
+        sharing = job_share()
+        fit = memory_slots(self.task_mem, sharing)
+        if fit >= n_slots:
+            return n_slots
+        among = f", shared by {sharing} processes," if sharing > 1 else ""
+        print(
+            f"The memory here{among} holds {fit:.0f} of the tasks ({self.task_mem:.1f} GB each) at "
+            f"once: {fit:.0f} slots instead of {n_slots}."
+        )
+        return int(fit)
+
     def _master_run(self, b: int, fs: range, names: list[str]) -> None:
         # (with task runners, the tasks of the batch that no job's runner has)
         indices = self.runners.master_tasks(list(fs))
@@ -931,6 +1165,7 @@ class _ClusterLoop:
             else:
                 trial = self.trials[fs[-1]]
                 n_slots = max(1, min(para - 1, _round(para * factor / (trial + 1))))
+                n_slots = self._slots_that_fit(n_slots)
                 tries = 2
             t0 = time.perf_counter()
             slots.run_batch(self.folder, b, n_slots, tries=tries, gpu=bool(gpus))
@@ -941,6 +1176,9 @@ class _ClusterLoop:
             )
         for x in fs:
             self.trials[x] += 1
+            self.job_seen[x] = -math.inf
+        # (the tasks left out are done, or runners of other jobs have them: the next query tells)
+        self.taken.update(x for x in fs if x not in indices)
         print(f"Done! Elapsed time is {self.t1:f} seconds.")
 
     # -- the end -----------------------------------------------------------------------------
@@ -950,6 +1188,7 @@ class _ClusterLoop:
         # a batch the master ran in its last try ran after the round looked at its outputs
         if not all(self.done):
             self._look_at_outputs([i for i in range(n) if not self.done[i]])
+            self._await_late_outputs()
         self._cancel_all()
         pairs = zip(self.job_ids, self.task_ids, strict=True)
         keys = sorted({f"{j}_{a}" for j, a in pairs if j > 0})
@@ -965,6 +1204,28 @@ class _ClusterLoop:
                 warnings.warn(
                     f"The task files in {self.folder} could not be removed: {err}", stacklevel=3
                 )
+
+    def _await_late_outputs(self) -> None:
+        """the grace of a last try: the outputs of tasks whose job left the queue without them are
+        looked for (NFS shows a file made on another node late), without asking Slurm"""
+        late = [i for i in range(self.n) if not self.done[i] and self.job_seen[i] >= 0]
+        if not late:
+            return
+        end = self.t_start + max(self.job_seen[i] for i in late) + self._grace()
+        left = end - _clock()
+        if left > 0:
+            print(
+                f"{len(late)} outputs are missing after their jobs' last try; they are looked for "
+                f"for {left:.0f} s more."
+            )
+        while late and (left := end - _clock()) > 0:
+            _sleep(min(left, self.look_every))
+            t0 = time.perf_counter()
+            # (every missing output: a runner's may still come for a task the master ran after it)
+            self._look_at_outputs([i for i in range(self.n) if not self.done[i]])
+            cost = time.perf_counter() - t0
+            self.look_every = max(OUTPUT_LOOK_INTERVAL, OUTPUT_LOOK_COST_FACTOR * cost)
+            late = [i for i in late if not self.done[i]]
 
     def _cancel_all(self) -> None:
         """scancel of every job of the call (MATLAB: at a normal end only), with the jobs that

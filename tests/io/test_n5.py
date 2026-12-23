@@ -26,6 +26,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import struct
 from pathlib import Path
 
@@ -625,6 +626,34 @@ def test_images_and_casts(tmp_path):
     np.testing.assert_array_equal(n5.read_n5(arr3)[0, 0], np.float32([1.4, -2.5, 70000.0]))
 
 
+@pytest.mark.parametrize("threads", [1, 3])
+def test_data_of_another_class_are_cast_as_matlab(tmp_path, threads, monkeypatch):
+    from petakit5d.core.dtypes import cast
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.io import zarr as Z
+
+    seen, convert = [], Z._convert
+    monkeypatch.setattr(Z, "_convert", lambda d, w, n: seen.append(n) or convert(d, w, n))
+    a = volume((9, 14, 11), "single", "cast") * np.float32(300)
+    a[0, 0, :8] = [0.49999997, 2.5, -0.5, 65535.5, 65534.5, np.nan, np.inf, -np.inf]
+    views = {
+        "plain": a,
+        "reversed": a[::-1, :, ::-1],
+        "MATLAB's order": np.asfortranarray(a),
+        "big-endian": a.astype(">f4"),
+        "same class, big-endian": np.asarray(cast(a, "uint16")).astype(">u2"),
+    }
+    for k, v in enumerate(views.values()):
+        for axes in ("zyx", "yxz"):
+            arr = n5.create_n5(
+                tmp_path / f"{k}{axes}.n5", v.shape, (4, 5, 6), "uint16", compression=RAW, axes=axes
+            )
+            n5.write_n5(v, arr, num_threads=threads)
+            want = cast(v.astype(v.dtype.newbyteorder("=")), "uint16")
+            np.testing.assert_array_equal(n5.read_n5(arr), want)
+    assert seen == [resolve_threads(threads)] * 10
+
+
 def test_errors(tmp_path):
     with pytest.raises(n5.N5Error, match="Unable to open"):
         n5.open_n5(tmp_path / "none.n5")
@@ -810,7 +839,9 @@ def test_tasks_flags_and_memory(tmp_path, framework_spy):
     (call,) = framework_spy
     # 125 batches, 10 per task (N5ToZarr's minimum), flags named by MATLAB's batch numbers
     assert len(call["tasks"]) == 13
-    flag = slash_path(f"{tmp_path}/zarr//zarr_flag/a_u1/")
+    folder = call["outputs"][0].split("/")[-3]
+    assert re.fullmatch("a_u1_[0-9a-f]{8}", folder)
+    flag = slash_path(f"{tmp_path}/zarr//zarr_flag/{folder}/")
     assert call["outputs"][0] == flag + "/blocks_1_10.mat"
     assert call["outputs"][-1] == flag + "/blocks_121_125.mat"
     assert call["mem_allocate"] == pytest.approx(8 * 4 / 2**30 * 2.5)

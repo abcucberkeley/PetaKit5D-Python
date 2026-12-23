@@ -522,17 +522,21 @@ def write_result(result: Any, path: str, block_size: Any, num_threads: int) -> N
     _write_zarr_gpu(result.array, path, block_size=block_size, num_threads=num_threads, stream=ws)
 
 
-def write_region(result: Any, path: str, box: Any, *, stream: Any, num_threads: int) -> None:
+def write_region(
+    result: Any, path: str, box: Any, *, stream: Any, num_threads: int, sparse: bool = False
+) -> None:
     """write the ``DeviceResult`` into the box ``(z0, y0, x0, z1, y1, x1)`` of an existing native
-    zarr array of its class, as ``io.write_zarr(bbox=, create=False)`` writes it (cpp-zarr's GPU
-    write with its GPU work on ``stream``, after ``result.done``; cpp-zarr waits for the whole
-    stream before it returns)"""
+    zarr array of its class, as ``io.write_zarr(bbox=, create=False, sparse_data=sparse)`` writes
+    it (cpp-zarr's GPU write with its GPU work on ``stream``, after ``result.done``; cpp-zarr
+    waits for the whole stream before it returns)"""
     from petakit5d.io.zarr import _write_zarr_region_gpu
 
     _io.zarr_used()
     if result.done is not None:
         stream.wait_event(result.done)
-    _write_zarr_region_gpu(result.array, path, box, num_threads=num_threads, stream=stream)
+    _write_zarr_region_gpu(
+        result.array, path, box, num_threads=num_threads, stream=stream, sparse_data=sparse
+    )
 
 
 def read_off(why: str) -> None:

@@ -10,7 +10,7 @@ as Slurm jobs), into ``<data>/DS/`` and ``<data>/DSR/``:
   first channel pattern the path contains) and ``crop``;
 - large zarr files (``large_file``): ``deskew_rotate_zarr`` tasks, each running its blocks as
   tasks of their own (the combined path only, zarr results, sample scan only), with the file's
-  z flip.
+  z flip, on a GPU with ``gpu_job`` (Python only, off by default; the same results).
 
 The files are listed as the pipeline lists them (``pipeline.filenames``: by listing each folder,
 not one file at a time). Existing results are skipped by the tasks; ``overwrite`` removes the
@@ -155,6 +155,9 @@ def controller_resources(
     data_type: str,
     computes: bool,
     cpus_per_task: float,
+    *,
+    in_parts: bool = False,
+    read_block_size: Sequence[int] = (),
 ) -> tuple[float, float]:
     """The request ``(cpus_per_task, mem_allocate)`` of the job of a large file
     (``deskew_rotate_zarr``, the wrapper's ``dsr_controller_resources``), which runs its y
@@ -162,7 +165,8 @@ def controller_resources(
     and if it computes batches itself (``computes``) the estimate of its largest batch on the
     CPUs of a batch's job. The geometry is ``deskew_rotate_zarr``'s, without MIP masks (which
     only make the result smaller), its resample factor completed to ``[x y z]`` as there.
-    ``in_size`` is the input's ``(nz, ny, nx)``. (MATLAB also counts a batch's flipped copy
+    ``in_size`` is the input's ``(nz, ny, nx)``; ``in_parts`` and ``read_block_size`` as for
+    ``estimate_deskew_rotate_memory``. (MATLAB also counts a batch's flipped copy
     for ``flip_zstack``; the port's blocks flip in place.)"""
     from petakit5d.deskew_rotate.geometry import _cos, _round, _sin
     from petakit5d.deskew_rotate.memory import estimate_deskew_rotate_memory
@@ -204,6 +208,8 @@ def controller_resources(
         out_size=zyx(batch_out),
         large_file=True,
         block_size=zyx(out_block),
+        read_block_size=read_block_size,
+        in_parts=in_parts,
         data_type=data_type,
     )[0]
     merge_mem = 0.0
@@ -279,6 +285,24 @@ def controller_resources(
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "GPUJob",
+        "@islogical",
+        "Large files: run the blocks on a GPU where it can (else on the CPU; the same result).",
+        python_only=True,
+    ),
+    Param(
+        "GPUConfigFile",
+        "@ischar",
+        "Cluster configuration file of the GPU blocks.",
+        python_only=True,
+    ),
+    Param(
+        "saveZeroChunks",
+        "@islogical",
+        "Zarr DSR results: write the all-zero chunks too (else left out: read as zeros).",
+        python_only=True,
+    ),
     keep_unmatched=True,
     task="D04",
 )
@@ -331,20 +355,25 @@ def deskew_rotate_dataset(
     debug: bool = False,
     mcc_mode: bool = False,
     config_file: str = "",
+    gpu_job: bool = False,
+    gpu_config_file: str = "",
+    save_zero_chunks: bool = False,
 ) -> None:
     """Deskew and/or rotate the files of the datasets ``data_paths`` that match a channel
     pattern (``XR_deskew_rotate_data_wrapper``), one task per file through the job framework;
-    see the module's description. Raises if files are still not done after the retries."""
+    see the module's description. ``gpu_job``: the blocks of large files on a GPU
+    (``deskew_rotate_zarr``; other files run on the CPU). ``save_zero_chunks``: the zarr results in
+    the DSR folder with their all-zero chunks, which are left out by default. Raises if files are
+    still not done after the retries."""
     values = {k: v for k, v in locals().items() if k in _ARGS}
     from petakit5d.core.ids import get_uuid
     from petakit5d.deskew_rotate.file import deskew_rotate_file
     from petakit5d.deskew_rotate.memory import estimate_deskew_rotate_memory
-    from petakit5d.deskew_rotate.zarr import _OBJECTIVE, deskew_rotate_zarr
-    from petakit5d.io import get_image_dtype, get_image_size
+    from petakit5d.deskew_rotate.zarr import _OBJECTIVE, _in_parts, deskew_rotate_zarr
+    from petakit5d.io import get_image_dtype, get_image_size, get_zarr_info
     from petakit5d.jobs import framework
-    from petakit5d.jobs.config import cluster_config_value
-    from petakit5d.jobs.coordinator import coordinator_nice
-    from petakit5d.jobs.slurm import check_slurm_cluster
+    from petakit5d.jobs.coordinator import coordinator_computes, coordinator_nice
+    from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline.filenames import parse_dataset_filenames
 
@@ -355,6 +384,10 @@ def deskew_rotate_dataset(
     objective_scan, large_file = _logical(objective_scan), _logical(large_file)
     dsr_combined, save_zarr = _logical(dsr_combined), _logical(save_zarr)
     save_16bit, save_mip = _logical(save_16bit), _logical(save_mip)
+    gpu_job = _logical(gpu_job)
+    zero_kw = {"save_zero_chunks": True} if _logical(save_zero_chunks) else {}
+    if gpu_job and not large_file:
+        print("gpu_job is for large files (large_file): the CPU deskews and rotates.", flush=True)
     if not uuid:
         uuid = get_uuid()
     if parse_cluster:
@@ -474,6 +507,8 @@ def deskew_rotate_dataset(
                     debug=_logical(debug),
                     mcc_mode=_logical(mcc_mode),
                     config_file=config_file,
+                    **({"gpu_job": True, "gpu_config_file": gpu_config_file} if gpu_job else {}),
+                    **zero_kw,
                 )
             )
             continue
@@ -521,6 +556,7 @@ def deskew_rotate_dataset(
                 block_size=list(block),
                 save_mip=save_mip,
                 interp_method=interp_method,
+                **zero_kw,
             )
         )
 
@@ -549,8 +585,11 @@ def deskew_rotate_dataset(
             block,
             save_mip,
             get_image_dtype(inputs[0]),
-            _logical(cluster_config_value(config_file, "masterCompute", master_compute)),
+            # (GPU blocks: jobs of their own, as the in-place decon's)
+            not gpu_job and coordinator_computes(config_file),
             _first(cpus_per_task),
+            in_parts=_in_parts(inputs[0], save_16bit, gpu_job, None),
+            read_block_size=get_zarr_info(inputs[0]).block_size,
         )
     else:
         # the arrays of the largest input (with all its partial files), plus the process
@@ -614,7 +653,11 @@ def deskew_rotate_dataset(
                     nice=coord_nice,
                 )
     if not all(done):
-        raise DeskewRotateDatasetError(f"{sum(not d for d in done)} / {len(done)} failed")
+        message = f"{sum(not d for d in done)} / {len(done)} failed"
+        if parse_cluster:
+            # (the files' jobs have the errors, also those of their GPU blocks' jobs)
+            message += ". " + job_logs_text(paths[-1], job_log_dir, config_file, False)
+        raise DeskewRotateDatasetError(message)
 
 
 _ARGS = (

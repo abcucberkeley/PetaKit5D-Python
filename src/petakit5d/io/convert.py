@@ -63,6 +63,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -563,10 +564,12 @@ def tiff_to_zarr(
     array) to a native zarr array (``tiffToZarr``), with the flip in z, the crop boxes,
     resampling and the user function in MATLAB's order, and the result cast back to the input's
     class. An existing result is kept (``overwrite``: replaced first)."""
+    from petakit5d.core.arrays import numpy_dtype
     from petakit5d.core.axes import to_yxz
-    from petakit5d.core.dtypes import cast
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import create_zarr, get_image_dtype, get_image_size, read_tiff, write_zarr
+    from petakit5d.io.imagesize import threads
+    from petakit5d.io.zarr import _convert
 
     zarr_filename = os.fspath(zarr_filename).rstrip("/")
     if os.path.isdir(zarr_filename):
@@ -695,8 +698,8 @@ def tiff_to_zarr(
         bs = _mmin(sz, bs)
     bs = [int(v) for v in bs]
 
-    tmp = f"{zarr_filename}_{uuid}"
-    if not os.path.isdir(tmp):
+    tmp = whole_temporary(f"{zarr_filename}_{uuid}")
+    with own_write(tmp):
         nchunks = math.prod(math.ceil(s / b) for s, b in zip(sz, bs, strict=True))
         create_zarr(
             tmp,
@@ -710,9 +713,12 @@ def tiff_to_zarr(
         )
 
     if region is None:
-        data = _materialize(im if _class(im) == dtype else np.asarray(cast(im, dtype)))
+        if _class(im) != dtype:
+            im = _convert(im, numpy_dtype(dtype), threads(None))
+        data = _materialize(im)
         del im
-        write_zarr(data, tmp, block_size=_pysize(bs), uuid=not private_tmp)
+        with own_write(tmp):
+            write_zarr(data, tmp, block_size=_pysize(bs), uuid=not private_tmp)
         del data
     else:
         from petakit5d.io import ReadBuffer
@@ -723,14 +729,15 @@ def tiff_to_zarr(
         buf = ReadBuffer() if kept is None else kept
         for i in range(math.ceil(nz / bz)):
             zs, zt = i * bz, min((i + 1) * bz, nz)
-            block = read_tiff(region["path"], range=(z0 + zs, z0 + zt), out=buf)
-            block = _crop_yx(block, (0, y0, x0, 0, y1, x1))
-            write_zarr(
-                block,
-                tmp,
-                bbox=(zs, 0, 0, zt, y1 - y0, x1 - x0),
-                uuid=not private_tmp,
-            )
+            with own_write(tmp):
+                block = read_tiff(region["path"], range=(z0 + zs, z0 + zt), out=buf)
+                block = _crop_yx(block, (0, y0, x0, 0, y1, x1))
+                write_zarr(
+                    block,
+                    tmp,
+                    bbox=(zs, 0, 0, zt, y1 - y0, x1 - x0),
+                    uuid=not private_tmp,
+                )
             del block
 
     # (a result another writer published meanwhile is kept, also with overwrite)

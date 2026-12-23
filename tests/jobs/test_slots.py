@@ -42,6 +42,7 @@ def record(path, seconds=0.0, fail_first=False):
         "slot": os.environ.get("PARALLEL_JOBSLOT"),
         "seq": os.environ.get("PARALLEL_SEQ"),
         "gpu": os.environ.get("CUDA_VISIBLE_DEVICES"),
+        "share": os.environ.get("PETAKIT5D_JOB_SHARE"),
         "pid": os.getpid(),
     }
     tmp = f"{path}_{os.getpid()}"
@@ -213,6 +214,31 @@ def test_gpu_for_slot():
     with pytest.raises(ValueError):
         gpu_for_slot(2, 2, "3")
     assert [slots.gpu_slots(3, v) for v in ("4,6", "5", None, "", "1,2,3,4")] == [2, 1, 3, 3, 3]
+
+
+def test_tasks_know_how_many_share_their_job(tmp_path, task_module, monkeypatch):
+    # (the slots in use; a process in a slot divides its share again; not a job submitted from
+    # a slot, which inherits the variable)
+    monkeypatch.setenv("SLURM_JOB_ID", "4242")
+    monkeypatch.delenv("PETAKIT5D_JOB_SHARE", raising=False)
+    assert slots.job_share() == 1
+
+    def shares(name, n, p):
+        (tmp_path / name).mkdir()
+        specs = [("record", {})] * n
+        folder, outs = make_call(tmp_path / name, task_module, specs)
+        assert run_slots(folder, range(n), p, delay=0) == 0
+        return {json.loads(Path(o).read_text())["share"] for o in outs}
+
+    assert shares("a", 3, 2) == {"4242:2"}
+    assert shares("one", 1, 4) == {"4242:1"}
+    monkeypatch.setenv("PETAKIT5D_JOB_SHARE", "4242:3")
+    assert slots.job_share() == 3
+    assert shares("nested", 2, 2) == {"4242:6"}
+    monkeypatch.setenv("SLURM_JOB_ID", "4243")
+    assert slots.job_share() == 1
+    monkeypatch.setenv("PETAKIT5D_JOB_SHARE", "x")
+    assert slots.job_share() == 1
 
 
 @pytest.mark.skipif(sys.platform.startswith("win"), reason="bash tasks run on POSIX systems")

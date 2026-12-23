@@ -19,7 +19,8 @@ processStitchBlock.m at the oracle commit:
   counted as 0 in its half-overlap regions (its ``RegionBlock``s; a region outside the tile's
   part of the batch is an error);
 - 'feather' blends the tiles with their distance maps (``imdist_fullpaths``, the map of each
-  tile by ``imdist_file_idx``; maps of at most two batches in all are read whole once): in the
+  tile by ``imdist_file_idx``; maps of at most two batches in all are read whole once, and of
+  larger ones the part the task reads more than once is kept in memory: ``_Maps.plan``): in the
   region where the tiles overlap (the box of the pairwise overlaps of their boxes, where a
   one-voxel overlap counts as none, widened to tiles that miss it), or in the whole batch when
   that region is 80% of it or more ("full"); outside it the last tile read wins. With pooled
@@ -34,11 +35,16 @@ processStitchBlock.m at the oracle commit:
 Batches are numbered from 0 (MATLAB's order: y fastest, then x, then z); boxes are ``(z0, y0,
 x0, z1, y1, x1)``, 0-based, end-exclusive; sizes, the border and the pool size are ``(z, y,
 x)``. The flags keep MATLAB's values (1-based batch numbers, ``[ymin xmin ymax xmax]`` MIP
-boxes). The tiles' reads and, for 'none', 'max', 'mean' and 'median', the batch's tiles and
-blend go into memory reused across batches (two sets, taken in turn; the distance maps' regions
-into one buffer), so that a batch takes no new pages but the first. With more than one CPU each
-batch is written while the next one is read and blended (MATLAB's loop writes it before; the
-same files), one write at a time, the flag after the last.
+boxes). The tiles' reads and the batch's blend go into memory reused across batches (a set for
+each batch in hand, taken in turn), so that a batch takes no new pages but the first ones. With
+'feather' (uint16 and single, maps not pooled) a batch is blended from the reads and the maps
+where they lie (``kernels.stitch.feather_blend_tiles``), without MATLAB's stacks of the tiles
+and of the weights; the other methods and classes make the stacks. With more than one CPU a
+batch is read and blended while the one before it is written, and without the stacks two are
+while up to two before them are written, where their memory fits (``_fit``; ``_blend_ahead``,
+``_BatchWriter``; MATLAB's loop does one after the other; the same files), the writes begun in the
+batches' order, one at a time where batches share a chunk (``_own_chunks``), the flag after the
+last.
 
 With pooled maps the voxels the major tiles leave without data are read from the minor tiles
 (their box in the batch's coordinates), as are the minor tiles' parts the major tiles don't
@@ -50,9 +56,10 @@ from __future__ import annotations
 
 import math
 import os
+import threading
 import time
 import warnings
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from typing import Any
 
 import numpy as np
@@ -104,13 +111,15 @@ def _ndtype(dtype: str) -> np.dtype:
     return numpy_dtype(dtype)
 
 
-def _as_class(a: np.ndarray, dtype: str) -> np.ndarray:
-    """MATLAB's ``if ~isa(a, dtype), a = cast(a, dtype); end``"""
-    if a.dtype == _ndtype(dtype):
+def _as_class(a: np.ndarray, dtype: str, nt: int | None) -> np.ndarray:
+    """MATLAB's ``if ~isa(a, dtype), a = cast(a, dtype); end`` in ``nt`` threads"""
+    want = _ndtype(dtype)
+    if a.dtype == want:
         return a
-    from petakit5d.core import dtypes
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.io.zarr import _convert
 
-    return np.ascontiguousarray(dtypes.cast(a, dtype))
+    return np.ascontiguousarray(_convert(a, want, resolve_threads(nt)))
 
 
 def _vol3(a: np.ndarray, box: Sequence[int]) -> np.ndarray:
@@ -278,9 +287,43 @@ def _slab_mips(
     return block_mips(nv, box, mbs, dtype, num_threads=nt)
 
 
+def _tile_region(tb: Any, c: Sequence[int]) -> tuple[list[int], list[int]]:
+    """the part of the region c (in the batch) that a tile fills, and the same part in the tile
+    (and its distance map)"""
+    b, t = tb.batch_box, tb.tile_box
+    db = _cut(b, c)
+    return db, [t[q] - b[q] + db[q] for q in range(3)] + [
+        t[q + 3] - b[q + 3] + db[q + 3] for q in range(3)
+    ]
+
+
+def _map_memory(batch_size: Sequence[int], dtype: str) -> float:
+    """the bytes a blending task may keep of its distance maps: as much again as the memory the
+    task asks for (20 B per voxel of a batch and byte of ``dtype``), at most a quarter of what
+    that leaves of this process's memory (its share of it in slot mode). The local pool's tasks
+    ask for less than half of the memory together, so there is room for both. 0 where the
+    memory is unknown."""
+    from petakit5d.core import memory
+    from petakit5d.jobs.slots import job_share
+
+    task = math.prod(batch_size) * _ndtype(dtype).itemsize * 20
+    mem = memory.get_system_memory()
+    limit = memory.cgroup_memory_limit()
+    if math.isfinite(limit) and not mem < limit:
+        mem = limit
+    if math.isnan(mem):
+        return 0
+    return max(0, min(task, (mem * 2**30 / job_share() - task) / 4))
+
+
+def _within(box: Sequence[int], u: Sequence[int]) -> bool:
+    return all(u[q] <= box[q] <= box[q + 3] <= u[q + 3] for q in range(3))
+
+
 class _Maps:
-    """the distance maps of a blending task: sizes, the whole maps read once (cacheDist) and
-    the buffer of the regions read per tile and batch"""
+    """the distance maps of a blending task: sizes, the whole maps read once (cacheDist), the
+    parts of larger maps kept in memory over the task's batches (``plan``) and the buffer of the
+    other regions, read per tile and batch"""
 
     def __init__(self, paths: Sequence[str], file_idx: Sequence[int], cache_limit: float | None):
         from petakit5d.io import ReadBuffer, get_image_size
@@ -295,7 +338,12 @@ class _Maps:
         total = sum(math.prod(s) for s in self.sizes)
         self.cache = cache_limit is not None and total <= cache_limit
         self.whole: dict[int, np.ndarray] = {}
+        # the box kept of a map, and its voxels once a batch needed them
+        self.kept: dict[int, list[int]] = {}
+        self.kept_data: dict[int, np.ndarray] = {}
         self.buf = ReadBuffer()
+        # (the task's batches are blended in more than one thread)
+        self.lock = threading.Lock()
 
     def index(self, tile: int) -> int:
         if len(self.paths) == 1:
@@ -311,18 +359,88 @@ class _Maps:
     def size(self, tile: int) -> tuple[int, int, int]:
         return self.sizes[self.index(tile)]
 
-    def read(self, tile: int, box: Sequence[int], nt: int | None) -> np.ndarray:
-        """the region box of the tile's map (a view of the buffer, valid until the next read)"""
-        return _read(self.paths[self.index(tile)], box, self.buf, nt)
+    def plan(
+        self, regions: Sequence[tuple[int, Sequence[int]]], limit: Callable[[], float]
+    ) -> None:
+        """choose what to keep in memory, from the ``(tile, box)`` the task's batches will read:
+        per map the box around its regions, if reading it once decodes fewer voxels (in whole
+        chunks) than reading the regions, the largest savings first, within ``limit()`` bytes
+        in all. A region that is not in a kept box is read from the file, as without a plan."""
+        from petakit5d.io import get_zarr_info
+
+        boxes: dict[int, list[list[int]]] = {}
+        for tile, box in regions:
+            if len(self.paths) > 1 and tile >= len(self.idx):
+                # (the batch raises the error)
+                continue
+            d = self.index(tile)
+            if _proper(box, self.sizes[d]) and all(box[q] < box[q + 3] for q in range(3)):
+                boxes.setdefault(d, []).append([int(v) for v in box])
+        found = []
+        for d, bs in boxes.items():
+            if len(bs) < 2:
+                continue
+            info = get_zarr_info(self.paths[d])
+            chunk = ([1] * (3 - len(info.block_size)) + [int(v) for v in info.block_size])[-3:]
+            size = self.sizes[d]
+
+            def decoded(b: Sequence[int], chunk=chunk, size=size) -> int:
+                return math.prod(
+                    min(-(-b[q + 3] // chunk[q]) * chunk[q], size[q]) - b[q] // chunk[q] * chunk[q]
+                    for q in range(3)
+                )
+
+            u = [min(b[q] for b in bs) for q in range(3)] + [
+                max(b[q + 3] for b in bs) for q in range(3)
+            ]
+            saved = sum(decoded(b) for b in bs) - decoded(u)
+            if saved > 0:
+                found.append((-saved, d, u))
+        left = limit() if found else 0
+        for _, d, u in sorted(found):
+            # (single maps)
+            nbytes = 4 * math.prod(u[q + 3] - u[q] for q in range(3))
+            if nbytes <= left:
+                self.kept[d] = u
+                left -= nbytes
+
+    def region(
+        self, tile: int, box: Sequence[int], nt: int | None, buf: Any = None
+    ) -> tuple[np.ndarray, list[int] | None]:
+        """the region box of the tile's map: an array, and the region's box in it (None: all of
+        it; then a view of the buffer (``buf``, by default the task's), valid until the next
+        read into it)"""
+        d = self.index(tile)
+        u = self.kept.get(d)
+        if u is not None and _within(box, u):
+            try:
+                with self.lock:
+                    a = self.kept_data.get(d)
+                    if a is None:
+                        a = self.kept_data[d] = _read(self.paths[d], u, None, nt)
+                return a, _rel(box, u)
+            except MemoryError:
+                # (other processes took the memory: the regions one by one)
+                self.kept.pop(d, None)
+        return _read(self.paths[d], box, self.buf if buf is None else buf, nt), None
+
+    def in_memory(self, tile: int, box: Sequence[int]) -> bool:
+        """whether the region needs no buffer: its map is read whole, or the part kept has it"""
+        if self.cache:
+            return True
+        d = 0 if len(self.paths) == 1 else self.idx[tile] if tile < len(self.idx) else -1
+        u = self.kept.get(d)
+        return u is not None and _within(box, u)
 
     def get_whole(self, tile: int, nt: int | None) -> np.ndarray:
         from petakit5d.io import read_zarr
 
         d = self.index(tile)
-        if d not in self.whole:
-            a = read_zarr(self.paths[d], num_threads=nt)
-            self.whole[d] = a.reshape(self.sizes[d])
-        return self.whole[d]
+        with self.lock:
+            if d not in self.whole:
+                a = read_zarr(self.paths[d], num_threads=nt)
+                self.whole[d] = a.reshape(self.sizes[d])
+            return self.whole[d]
 
 
 def _pooled_box(
@@ -371,6 +489,7 @@ def _feather_weights(
     psz: tuple[int, int, int] | None,
     wd: Any,
     nt: int | None,
+    buf: Any = None,
 ) -> tuple[np.ndarray | None, list, np.ndarray, np.ndarray, np.ndarray]:
     """the weights of the tiles in the region c (MATLAB's tim_d_block, ``(t, z, y, x)``),
     with pooled maps and more than two tiles also the maps' regions, their ranges and the minor
@@ -382,12 +501,8 @@ def _feather_weights(
     ranges = np.zeros((n, 2))
     dbsz_mat = np.zeros((n, 3), dtype=np.int64)
     for j, tb in enumerate(tiles):
-        b = boxes[j]
-        db = _cut(b, c)
         t = tb.tile_box
-        dbb = [t[q] - b[q] + db[q] for q in range(3)] + [
-            t[q + 3] - b[q + 3] + db[q + 3] for q in range(3)
-        ]
+        db, dbb = _tile_region(tb, c)
         dbsz_j = [db[q + 3] - db[q] for q in range(3)]
         dbsz_mat[j] = dbsz_j
         rel = _rel(db, c)
@@ -395,7 +510,8 @@ def _feather_weights(
             if maps.cache:
                 _put(tim_d, j, rel, maps.get_whole(tb.tile, nt), dbb, nt)  # type: ignore[arg-type]
             else:
-                _put(tim_d, j, rel, maps.read(tb.tile, dbb, nt), None, nt)  # type: ignore[arg-type]
+                im_d, im_box = maps.region(tb.tile, dbb, nt, buf)
+                _put(tim_d, j, rel, im_d, im_box, nt)  # type: ignore[arg-type]
             continue
         # pooled maps (for now only pooled in z): the region of the map, resized to the tile's
         # (MATLAB: bboxCoords(6) == dbboxCoords(3))
@@ -499,7 +615,7 @@ def _minor_tiles(
             udb = _cut(u, c)
             udbsz = [udb[q + 3] - udb[q] for q in range(3)]
             if minor[j]:
-                block_j = _as_class(_read(tile_fns[tiles[j].tile], ubb, None, nt), dtype)
+                block_j = _as_class(_read(tile_fns[tiles[j].tile], ubb, None, nt), dtype, nt)
                 if not full:
                     from petakit5d.kernels.crop import indexing_3d
 
@@ -539,6 +655,66 @@ def _minor_tiles(
             tim_f = tim_f[k : k + 1]
         st["num_tiles"] = 1
     st.update(tim_f=tim_f, tim_d=tim_d, minor=minor)
+
+
+def _in_place_class(ndt: np.dtype) -> bool:
+    return ndt in (np.uint16, np.float32)
+
+
+def _feather_in_place(
+    tiles: list, boxes: list[Box], bsz: Sequence[int], dtype: str, paths: Sequence[str],
+    maps: _Maps, bufs: Any, nt: int | None,
+) -> np.ndarray | None:  # fmt: skip
+    """the feather blend of a batch (not pooled) from the tiles' reads and their maps where they
+    lie (``kernels.stitch.feather_blend_tiles``), into the memory kept over the batches: the
+    voxels of the stacks that MATLAB's code makes of them. None where that kernel doesn't apply
+    (other classes, empty or reversed boxes): the caller makes the stacks"""
+    from petakit5d.kernels.stitch import feather_blend_tiles
+
+    ndt = _ndtype(dtype)
+    if not _in_place_class(ndt):
+        return None
+    n = len(tiles)
+    c, full = [0] * 6, False
+    if n > 1:
+        c, full, _ = _overlap_region(boxes, bsz)
+    places = []
+    for tb, b in zip(tiles, boxes, strict=True):
+        t = tb.tile_box
+        if not (
+            _proper(b, bsz)
+            and all(b[q] < b[q + 3] and b[q + 3] - b[q] == t[q + 3] - t[q] for q in range(3))
+        ):
+            return None
+        if n > 1:
+            db, dbb = _tile_region(tb, c)
+            if not (all(db[q] < db[q + 3] for q in range(3)) and _proper(dbb, maps.size(tb.tile))):
+                return None
+            places.append(dbb)
+    weights: list[tuple] = []
+    for j, (tb, dbb) in enumerate(zip(tiles, places, strict=False)):
+        if maps.cache:
+            d, start = maps.get_whole(tb.tile, nt), dbb[:3]
+        else:
+            d, at = maps.region(tb.tile, dbb, nt, bufs.nth(bufs.maps, j))
+            start = [0, 0, 0] if at is None else at[:3]
+        if d.dtype != np.float32:
+            return None
+        weights.append((d, start))
+    parts = []
+    alone = n == 1 and list(boxes[0]) == [0, 0, 0, *bsz]
+    for j, tb in enumerate(tiles):
+        # (a tile that is the whole batch is written from where it is read: the blend's place)
+        buf = bufs.whole if alone else bufs.nth(bufs.reads, j)
+        a = _read(paths[tb.tile], tb.tile_box, buf, nt)
+        parts.append((np.ascontiguousarray(_as_class(a, dtype, nt)), [0, 0, 0]))
+    if n == 1:
+        if alone:
+            return parts[0][0]
+        weights = [(np.empty((0, 0, 0), dtype=np.float32), [0, 0, 0])]
+    out = bufs.blended(bsz, ndt)
+    feather_blend_tiles(parts, boxes, weights, out, c, paste=not full, num_threads=nt)
+    return out
 
 
 def _blend_batch(
@@ -584,6 +760,10 @@ def _blend_batch(
         "cells": [None] * n,
         "ranges": np.zeros((n, 2)),
     }
+    if feather and not pooled:
+        nv = _feather_in_place(tiles, boxes, bsz, dtype, tile_fns, maps, bufs, nt)  # type: ignore[arg-type]
+        if nv is not None:
+            return nv
     if feather:
         if n > 1:
             c, full, dbsz = _overlap_region(boxes, bsz)
@@ -597,6 +777,7 @@ def _blend_batch(
                 psz,
                 wd,
                 nt,  # type: ignore[arg-type]
+                bufs.nth(bufs.maps, 0),
             )
             st.update(tim_d=tim_d, cells=cells, ranges=ranges, minor=minor)
         st["tim_f"] = None if full_tile else np.zeros((n, *st["dbsz"]), dtype=ndt)
@@ -610,7 +791,7 @@ def _blend_batch(
     for j, tb in enumerate(tiles):
         if feather and n > 2 and pooled and st["minor"][j]:
             continue
-        block_j = _as_class(_read(tile_fns[tb.tile], tb.tile_box, tile_buf, nt), dtype)
+        block_j = _as_class(_read(tile_fns[tb.tile], tb.tile_box, tile_buf, nt), dtype, nt)
         b = boxes[j]
         if feather:
             if n > 1:
@@ -884,82 +1065,126 @@ def process_stitch_block(
         if len(mbs) != 3 or min(mbs) <= 0:
             raise StitchBlockError(f"mip_batch_size needs 3 sizes above 0, got {mip_batch_size!r}")
 
+    def batch_boxes(bi: int) -> tuple[tuple, list[int], list[int], list[int], list[int]]:
+        """a batch's place in the grid, its box in the volume (start, end), its size there and
+        its size with the border"""
+        sub = _batch_sub(bi, b_sub)
+        ob0 = [sub[q] * bs[q] for q in range(3)]
+        ob1 = [min(ob0[q] + bs[q], ims[q]) for q in range(3)]
+        nbsz = [ob1[q] - ob0[q] for q in range(3)]
+        bsz = [min(bs[q], nbsz[q]) for q in range(3)]
+        if any(v > 0 for v in border):
+            inner = [sub[q] != 0 and sub[q] != b_sub[q] - 1 for q in range(3)]
+            bsz = [bsz[q] + border[q] * (inner[q] + 1) for q in range(3)]
+        return sub, ob0, ob1, nbsz, bsz
+
+    # per batch its tiles, and the regions of their maps that it reads (as in _blend_batch)
+    parts: list[tuple[list, list]] = []
+    if maps is not None and not pooled and info is not None:
+        for bi, tiles in zip(inds, info, strict=False):
+            if any(tb.batch_box is None or tb.tile_box is None for tb in tiles):
+                continue
+            regions = []
+            if len(tiles) > 1:
+                c = _overlap_region([tb.batch_box for tb in tiles], batch_boxes(bi)[4])[0]
+                regions = [(tb.tile, _tile_region(tb, c)[1]) for tb in tiles]
+            parts.append((list(tiles), regions))
+        if not maps.cache:
+            maps.plan([r for _, rs in parts for r in rs], lambda: _map_memory(bs, dtype))
+
     done = [False] * len(inds)
     mips: list[np.ndarray] = []
     mip_boxes: list[tuple[int, int, int, int]] = []
     # the batches' y, x and z MIPs for the MIP slabs (mbs) and their boxes
     slab_mips: list[list[np.ndarray]] = []
     slab_boxes: list[list[int]] = []
-    # (two sets of buffers taken in turn: a batch, which may be a buffer's view, is written while
-    # the next batch is made in the other set)
-    bufs = (_BatchBuffers(), _BatchBuffers())
-    writer = _BatchWriter(stitch_fullname, nt, _write_beside(nt))
-    try:
-        for i, bi in enumerate(inds):
-            print(f"Process batch {bi + 1}... ", end="", flush=True)
-            t0 = time.perf_counter()
-            sub = _batch_sub(bi, b_sub)
-            ob0 = [sub[q] * bs[q] for q in range(3)]
-            ob1 = [min(ob0[q] + bs[q], ims[q]) for q in range(3)]
-            nbsz = [ob1[q] - ob0[q] for q in range(3)]
-            obox = (*ob0, *ob1)
-            if info is None or i >= len(info):
-                raise StitchBlockError(
-                    f"Index exceeds the number of array elements. Index must not exceed "
-                    f"{0 if info is None else len(info)}.",
-                    "MATLAB:badsubscript",
-                )
-            tiles = list(info[i])
-            if not tiles:
-                zeros = np.zeros(nbsz, dtype=ndt)
-                if mbs is not None:
-                    slab_mips.append(_slab_mips(zeros, obox, mbs, dtype, nt))
-                    slab_boxes.append(list(obox))
-                writer.put(i, zeros, obox)
-                if save_mip:
-                    mips.append(np.zeros(nbsz[1:], dtype=ndt))
-                    mip_boxes.append((ob0[1], ob0[2], ob1[1], ob1[2]))
-                print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.", flush=True)
-                continue
-            if any(v > 0 for v in border):
-                inner = [sub[q] != 0 and sub[q] != b_sub[q] - 1 for q in range(3)]
-                bsz = [min(bs[q], nbsz[q]) + border[q] * (inner[q] + 1) for q in range(3)]
-            else:
-                bsz = [min(bs[q], nbsz[q]) for q in range(3)]
-            # (one tile: of dtype; blended: of dtype, or single for 'mean', 'median' and
-            # MATLAB's feather code)
-            nv = _blend_batch(
-                tiles, bsz, method, dtype, fns, maps, psz, pooled, weight_degree,
-                bufs[i % 2], nt,
-            )  # fmt: skip
-            if any(v > 0 for v in border):
-                s = [(sub[q] != 0) * border[q] for q in range(3)]
-                nv = _crop3(nv, [s[q] for q in range(3)] + [s[q] + nbsz[q] for q in range(3)], nt)
-            if list(nv.shape) != nbsz:
-                nv = _crop3(nv, [0, 0, 0, *nbsz], nt)
-            three = None
+    # the batches blended ahead of the one being written, and a set of buffers for each batch in
+    # hand, taken in turn (a batch, which may be a buffer's view, is written while the next ones
+    # are made in the other sets)
+    beside = _write_beside(nt)
+    # (more than one of each only where a batch makes no stacks of its tiles, for the memory)
+    in_place = feather and not pooled and _in_place_class(ndt)
+    ahead = (_AHEAD if in_place else 1) if beside else 0
+    writes = _WRITES if beside and in_place and _own_chunks(stitch_fullname, bs, ims) else 1
+    most = [min(bs[q], ims[q]) + 2 * border[q] for q in range(3)]
+    if in_place and beside and not _fit(parts, fns, maps, bs, most, dtype):
+        ahead = writes = 1
+    bufs = [_BatchBuffers() for _ in range(ahead + writes)]
+    # (a batch's reads and maps are done with once it is blended: a set for each blended at a time)
+    reads: list[tuple[list, list]] = [([], []) for _ in range(max(ahead, 1))]
+    writer = _BatchWriter(stitch_fullname, nt, beside, writes)
+
+    def prepare(i: int) -> tuple:
+        """batch i read and blended: the data to write, its box, its z MIP and the slabs' MIPs
+        (None each unless asked for) and the seconds it took"""
+        t0 = time.perf_counter()
+        buf = bufs[i % len(bufs)]
+        buf.reads, buf.maps = reads[i % len(reads)]
+        sub, ob0, ob1, nbsz, bsz = batch_boxes(inds[i])
+        obox = (*ob0, *ob1)
+        if info is None or i >= len(info):
+            raise StitchBlockError(
+                f"Index exceeds the number of array elements. Index must not exceed "
+                f"{0 if info is None else len(info)}.",
+                "MATLAB:badsubscript",
+            )
+        tiles = list(info[i])
+        mip = three = None
+        if not tiles:
+            nv = np.zeros(nbsz, dtype=ndt)
             if mbs is not None:
-                # (the y, x and z MIPs of the batch as written, in one pass over it)
                 three = _slab_mips(nv, obox, mbs, dtype, nt)
-                slab_mips.append(three)
-                slab_boxes.append(list(obox))
             if save_mip:
-                # cast(max(nv_block, [], 3), dtype): the cast keeps the order of values. (Before
-                # the write, where MATLAB takes it after: the same values.) The z MIP of the
-                # slabs' is the same image where the batch is in one slab batch along z.
-                if three is not None and three[0].shape[0] == 1:
-                    mips.append(np.ascontiguousarray(three[0].reshape(nbsz[1:])))
-                else:
-                    mips.append(_as_class(_range_max_z(nv, nt), dtype))
-                mip_boxes.append((ob0[1], ob0[2], ob1[1], ob1[2]))
-            # (written in the zarr's class, as MATLAB's writezarr casts)
-            writer.put(i, np.ascontiguousarray(nv), obox)
-            print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.", flush=True)
+                mip = np.zeros(nbsz[1:], dtype=ndt)
+            return nv, obox, mip, three, time.perf_counter() - t0
+        # (one tile: of dtype; blended: of dtype, or single for 'mean', 'median' and
+        # MATLAB's feather code)
+        nv = _blend_batch(tiles, bsz, method, dtype, fns, maps, psz, pooled, weight_degree, buf, nt)
+        if any(v > 0 for v in border):
+            s = [(sub[q] != 0) * border[q] for q in range(3)]
+            nv = _crop3(nv, [s[q] for q in range(3)] + [s[q] + nbsz[q] for q in range(3)], nt)
+        if list(nv.shape) != nbsz:
+            nv = _crop3(nv, [0, 0, 0, *nbsz], nt)
+        if mbs is not None:
+            # (the y, x and z MIPs of the batch as written, in one pass over it)
+            three = _slab_mips(nv, obox, mbs, dtype, nt)
+        if save_mip:
+            # cast(max(nv_block, [], 3), dtype): the cast keeps the order of values. (Before
+            # the write, where MATLAB takes it after: the same values.) The z MIP of the
+            # slabs' is the same image where the batch is in one slab batch along z.
+            if three is not None and three[0].shape[0] == 1:
+                mip = np.ascontiguousarray(three[0].reshape(nbsz[1:]))
+            else:
+                mip = _as_class(_range_max_z(nv, nt), dtype, nt)
+        # (written in the zarr's class, as MATLAB's writezarr casts)
+        return np.ascontiguousarray(nv), obox, mip, three, time.perf_counter() - t0
+
+    def take(i: int, made: tuple) -> None:
+        """batch i, blended: its MIPs kept, its data written (after the write before it)"""
+        data, obox, mip, three, _ = made
+        if three is not None:
+            slab_mips.append(three)
+            slab_boxes.append(list(obox))
+        if mip is not None:
+            mips.append(mip)
+            mip_boxes.append((obox[1], obox[2], obox[4], obox[5]))
+        writer.put(i, data, obox)
+
+    try:
+        if ahead == 0:
+            for i, bi in enumerate(inds):
+                print(f"Process batch {bi + 1}... ", end="", flush=True)
+                made = prepare(i)
+                take(i, made)
+                print(f"Elapsed time is {made[4]:f} seconds.", flush=True)
+        else:
+            _blend_ahead(len(inds), ahead, prepare, take, inds)
         writer.finish()
     finally:
         writer.close()
         for b in bufs:
             b.release()
+        reads.clear()
     for i in writer.done:
         done[i] = True
 
@@ -1000,6 +1225,27 @@ class _BatchBuffers:
         self.read = ReadBuffer()
         self._tiles = ByteBuffer()
         self._blend = ByteBuffer()
+        # (feather: the reads of a batch's tiles and of their maps, all of them in hand at once;
+        # shared with the batches blended before and after it)
+        self.reads: list[Any] = []
+        self.maps: list[Any] = []
+
+    def nth(self, bufs: list, j: int) -> Any:
+        """the j-th buffer of a list that grows as needed"""
+        from petakit5d.io import ReadBuffer
+
+        while len(bufs) <= j:
+            bufs.append(ReadBuffer())
+        return bufs[j]
+
+    @property
+    def whole(self) -> Any:
+        """the blend's place as the buffer of a read (a tile that is the batch)"""
+        return self._blend
+
+    def blended(self, shape: Sequence[int], dtype: np.dtype) -> np.ndarray:
+        """the place of a feather blend, which the kernel writes in full"""
+        return self._blend.view(shape, dtype)
 
     def tiles(self, shape: Sequence[int], dtype: np.dtype, tiles: list, boxes: list) -> np.ndarray:
         """the batch's tiles ``(t, z, y, x)``, 0 where the tiles' reads won't go"""
@@ -1022,8 +1268,98 @@ class _BatchBuffers:
         return self._blend.view(tim_f.shape[1:], cls)
 
     def release(self) -> None:
+        self.reads, self.maps = [], []
         for b in (self.read, self._tiles, self._blend):
             b.release()
+
+
+# the batches that are read and blended at a time, ahead of the ones being written, and the writes
+# at a time
+_AHEAD = 2
+_WRITES = 2
+
+
+def _fit(
+    parts: list, fns: Sequence[str], maps: Any, batch_size: Sequence[int], size: Sequence[int],
+    dtype: str,
+) -> bool:  # fmt: skip
+    """whether batches blended side by side fit in memory: for each batch blended at a time its
+    tiles' reads (cast: twice) and its regions of maps that are not in memory, for each batch in
+    hand its blend (of at most ``size`` voxels), in half of the memory the task asks for (the rest
+    is for the reads' and writes' own buffers) and what the kept maps leave of theirs
+    (``_map_memory``, 0 where memory is short). A task killed for its memory costs more than the
+    time that this saves"""
+    from petakit5d.io import get_image_dtype
+
+    def voxels(b: Sequence[int]) -> int:
+        return math.prod(max(0, b[q + 3] - b[q]) for q in range(3))
+
+    first = next((tiles[0].tile for tiles, _ in parts if tiles), None)
+    if first is None:
+        return True
+    ndt = _ndtype(dtype)
+    try:
+        cls = _ndtype(get_image_dtype(fns[first], True))
+    except (OSError, ValueError, KeyError, IndexError):
+        # (the batch raises the error)
+        return False
+    voxel = cls.itemsize + (0 if cls == ndt else ndt.itemsize)
+    reads = max(
+        voxel * sum(voxels(tb.tile_box) for tb in tiles)
+        + sum(4 * voxels(b) for t, b in regions if not maps.in_memory(t, b))
+        for tiles, regions in parts
+    )
+    need = _AHEAD * reads + (_AHEAD + _WRITES) * math.prod(size) * ndt.itemsize
+    half = 10 * math.prod(batch_size) * ndt.itemsize
+    kept = sum(4 * voxels(u) for u in maps.kept.values())
+    return need <= half or need <= half + _map_memory(batch_size, dtype) - kept
+
+
+def _own_chunks(path: str, batch_size: Sequence[int], im_size: Sequence[int]) -> bool:
+    """whether no two batches share a chunk (or shard) of the stitched zarr: only then may two
+    be written at the same time"""
+    from petakit5d.io import get_zarr_info
+
+    try:
+        zi = get_zarr_info(path)
+    except (OSError, ValueError, KeyError):
+        return False
+    chunk = [1] * (3 - len(zi.block_size)) + [int(v) for v in zi.block_size]
+    return zi.axes == "zyx" and all(
+        batch_size[q] % chunk[q] == 0 or batch_size[q] >= im_size[q] for q in range(3)
+    )
+
+
+def _blend_ahead(
+    n: int, ahead: int, prepare: Callable[[int], tuple], take: Callable[[int, tuple], None],
+    inds: Sequence[int],
+) -> None:  # fmt: skip
+    """``take(i, prepare(i))`` for the n batches in order, up to ``ahead`` of them prepared at a
+    time, each in a thread of its own (a batch has few chunks: its reads and its write alone
+    leave CPUs idle). Batch i starts after ``take`` of batch ``i - ahead``. An error ends the
+    loop at its batch, once the batches in hand are done."""
+    from collections import deque
+    from concurrent.futures import Future, ThreadPoolExecutor
+
+    waiting: deque[tuple[int, Future]] = deque()
+
+    def first() -> None:
+        i, f = waiting.popleft()
+        made = f.result()
+        take(i, made)
+        print(f"Process batch {inds[i] + 1}... Elapsed time is {made[4]:f} seconds.", flush=True)
+
+    with ThreadPoolExecutor(ahead, thread_name_prefix="petakit5d-stitch") as pool:
+        try:
+            for i in range(n):
+                if len(waiting) == ahead:
+                    first()
+                waiting.append((i, pool.submit(prepare, i)))
+            while waiting:
+                first()
+        finally:
+            for _, f in waiting:
+                f.cancel()
 
 
 def _write_beside(nt: int | None) -> bool:
@@ -1035,27 +1371,29 @@ def _write_beside(nt: int | None) -> bool:
 
 
 class _BatchWriter:
-    """The batches' writes into the stitched zarr. ``beside``: each in a thread of its own while
-    the next batch is blended (the reads and the blending of a batch overlap the write of the
-    one before; MATLAB's loop does one after the other), one write in flight at a time, in the
-    batches' order, its error raised at the next batch or at ``finish``; else each in this
-    thread, in turn. ``done``: the batches written."""
+    """The batches' writes into the stitched zarr. ``beside``: in threads of their own while the
+    next batches are blended (the reads and the blending of a batch overlap the writes of those
+    before; MATLAB's loop does one after the other), up to ``at_once`` in flight, begun in the
+    batches' order, an error raised at the next batch that waits for the write or at ``finish``;
+    else each in this thread, in turn. ``done``: the batches written."""
 
-    def __init__(self, path: str, nt: int | None, beside: bool = True) -> None:
-        self.path, self.nt = path, nt
+    def __init__(self, path: str, nt: int | None, beside: bool = True, at_once: int = 1) -> None:
+        self.path, self.nt, self.at_once = path, nt, at_once
         self.pool: Any = None
         if beside:
             from concurrent.futures import ThreadPoolExecutor
 
-            self.pool = ThreadPoolExecutor(max_workers=1, thread_name_prefix="petakit5d-stitch")
-        self.pending: tuple[int, Any] | None = None
+            self.pool = ThreadPoolExecutor(
+                max_workers=at_once, thread_name_prefix="petakit5d-stitch"
+            )
+        self.pending: list[tuple[int, Any]] = []
         self.done: list[int] = []
 
     def put(self, i: int, data: np.ndarray, box: Sequence[int]) -> None:
-        """write batch i's data into its box, after the write before it"""
+        """write batch i's data into its box, once fewer than ``at_once`` writes are in flight"""
         from petakit5d.io import write_zarr
 
-        self.finish()
+        self._wait(self.at_once - 1)
         if self.pool is None:
             write_zarr(data, self.path, bbox=box, create=False, num_threads=self.nt)
             self.done.append(i)
@@ -1063,19 +1401,22 @@ class _BatchWriter:
         fut = self.pool.submit(
             write_zarr, data, self.path, bbox=box, create=False, num_threads=self.nt
         )
-        self.pending = (i, fut)
+        self.pending.append((i, fut))
 
-    def finish(self) -> None:
-        """wait for the write in flight (its error is raised here)"""
-        if self.pending is not None:
-            i, fut = self.pending
-            self.pending = None
+    def _wait(self, n: int) -> None:
+        """wait for the oldest writes until n are in flight (an error is raised here)"""
+        while len(self.pending) > n:
+            i, fut = self.pending.pop(0)
             fut.result()
             self.done.append(i)
 
+    def finish(self) -> None:
+        """wait for the writes in flight (their error is raised here)"""
+        self._wait(0)
+
     def close(self) -> None:
-        """wait for a write in flight, without raising its error (after another one)"""
-        self.pending = None
+        """wait for the writes in flight, without raising their errors (after another one)"""
+        self.pending = []
         if self.pool is not None:
             self.pool.shutdown(wait=True)
 

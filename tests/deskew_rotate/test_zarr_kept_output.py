@@ -3,6 +3,8 @@ into the memory of the task's first result, kept over its batches, which the ker
 MATLAB's layout write in full (``fill``): the same result zarr and MIPs as with a new output per
 batch, for both scan directions, the warp and the fused kernel, uint16 and single results,
 MATLAB's and native inputs, flipped batches; the batches of a task reuse the first one's memory;
+uint16 batches with a uint16 result go this way when a GPU call leaves them to the CPU (others are
+done in parts: ``test_zarr_parts.py``);
 the ``imwarp`` paths and the inputs the kernels refuse take new outputs, as before.
 """
 
@@ -50,6 +52,18 @@ def _input(folder, kind, layout):
     return fn
 
 
+@pytest.fixture
+def left_to_the_cpu(monkeypatch):
+    """the options of a GPU call whose GPU takes no batch, on every machine: the CPU computes all
+    batches whole, uint16 ones too"""
+    from petakit5d.deskew_rotate import gpu
+
+    asked = []
+    monkeypatch.setattr(gpu, "open_batches", lambda *a, **k: asked.append(a) or (None, "a trial"))
+    yield {"gpu_job": True}
+    assert asked, "the call asked for no GPU"
+
+
 def _results(folder):
     """the result zarr's voxels and the MIP tiffs of a run"""
     d = Path(folder) / "DSR"
@@ -72,10 +86,12 @@ def _results(folder):
     ],
 )
 def test_kept_outputs_give_the_results_of_new_ones(
-    tmp_path, monkeypatch, kind, save_16bit, dz_, reverse, layout, flip
+    tmp_path, monkeypatch, request, kind, save_16bit, dz_, reverse, layout, flip
 ):
     # (one task for all batches)
     kw = {**KW, "reverse": reverse, "save_16bit": save_16bit, "flip_zstack": flip, "task_size": 10}
+    if kind == "uint16" and save_16bit:
+        kw |= request.getfixturevalue("left_to_the_cpu")
     fn = _input(tmp_path / "kept", kind, layout)
     used = []
     real = dz._kernel_out
@@ -98,7 +114,7 @@ def test_kept_outputs_give_the_results_of_new_ones(
         assert a[k].tobytes() == b[k].tobytes(), k
 
 
-def test_the_batches_of_a_task_reuse_one_output(tmp_path, monkeypatch):
+def test_the_batches_of_a_task_reuse_one_output(tmp_path, monkeypatch, left_to_the_cpu):
     fn = _input(tmp_path, "uint16", "matlab")
     seen = []
     real = dv.deskew_rotate_volume_matlab_layout
@@ -111,7 +127,8 @@ def test_the_batches_of_a_task_reuse_one_output(tmp_path, monkeypatch):
 
     monkeypatch.setattr(dv, "deskew_rotate_volume_matlab_layout", spy)
     # (one task for all batches)
-    dz.deskew_rotate_zarr(fn, PX, 0.3, reverse=True, save_16bit=True, task_size=10, **KW)
+    kw = {**KW, "reverse": True, "save_16bit": True, "task_size": 10, **left_to_the_cpu}
+    dz.deskew_rotate_zarr(fn, PX, 0.3, **kw)
     assert len(seen) > 2 and seen[0][0] is None
     first = seen[0][1]
     assert all(o == r == first for o, r in seen[1:]), seen
@@ -172,3 +189,51 @@ def test_kept_output_has_the_box_in_matlabs_layout(kind, save_16bit, dtype):
     assert np.shares_memory(o, kept) and o.flags.c_contiguous and o.flags.writeable
     assert dz._kernel_out(kept[: n - 1], v, box, SKEW, 0.3, PX, **kw) == (True, None)
     assert dz._kernel_out(None, v, box, SKEW, 0.3, PX, **kw) == (True, None)
+
+
+@pytest.mark.parametrize("save_16bit", [True, False])
+@pytest.mark.parametrize("dtype", [np.float32, np.float64])
+def test_other_classes_are_converted_in_threads(tmp_path, monkeypatch, dtype, save_16bit):
+    """batches of 2^20 voxels and more, single and double: the bits of the class functions on the
+    whole batch, without their double temporaries of its size"""
+    import tracemalloc
+
+    from petakit5d.core import dtypes
+    from petakit5d.deskew_rotate import file as df
+
+    a = CounterRNG(7, "dsrzarr/class").uniform((40, 300, 200)) * 70000 - 1000
+    a[3, 5:9, 7:90] = np.nan
+    a[8, 5:9, 7:90] = np.inf
+    a = a.astype(dtype)
+    kw = {**KW, "batch_size": (1024, 512, 1024), "save_16bit": save_16bit}
+
+    def run(name):
+        (tmp_path / name).mkdir()
+        fn = str(tmp_path / name / f"{FSN}.zarr")
+        write_zarr(a, fn, block_size=(16, 64, 64))
+        tracemalloc.start()
+        try:
+            dz.deskew_rotate_zarr(fn, PX, 0.5, **kw)
+            return _results(tmp_path / name), tracemalloc.get_traced_memory()[1]
+        finally:
+            tracemalloc.stop()
+
+    new, peak = run("new")
+    calls = set()
+
+    def whole(x, cls, n):
+        calls.add((x.dtype.name, cls))
+        return np.ascontiguousarray(dtypes.to_class(x, cls))
+
+    monkeypatch.setattr(df, "_to_class", whole)
+    old, before = run("old")
+    # (the input's conversion and the result's; single input is used as it was read)
+    want = {("float64", "single")} if dtype == np.float64 else set()
+    assert calls == want | ({("float32", "uint16")} if save_16bit else set())
+    assert old.keys() == new.keys() and np.count_nonzero(old["zarr"])
+    for k, v in old.items():
+        assert v.dtype == new[k].dtype and v.tobytes() == new[k].tobytes(), k
+    # (the result in single beside the one in uint16, not two in double)
+    if save_16bit:
+        assert old["zarr"].size > 1 << 20
+        assert peak < before - 8 * old["zarr"].size, (peak, before)

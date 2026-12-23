@@ -21,10 +21,10 @@ dataset wrapper to its file tasks, ``%d`` (``%e`` for a non-integer: 7 digits) f
 
 Files keep MATLAB's names and contents: ``<data>/<result_dir_name>/<name>.tif`` or ``.zarr``,
 ``parameters.mat`` and ``parameters.json`` of the dataset call, the flags
-``zarr_flag/<name>_<uuid>/blocks_<i>_<j>.mat`` of the block tasks. Zarr outputs are native
-arrays. Results are published by one rename of a temporary result (``<name>_<uuid>.tif``,
-``<name>_<uuid>.zarr``, ``<name>.zarr_<uuid>`` for large files); a result another writer
-published is kept.
+``zarr_flag/<name>_<id>/blocks_<i>_<j>.mat`` of the block tasks (``<id>``: the ``uuid`` and a digest
+of the settings, ``jobs.resume``). Zarr outputs are native arrays. Results are published by one
+rename of a temporary result (``<name>_<uuid>.tif``, ``<name>_<uuid>.zarr_<8 hex>``,
+``<name>.zarr_<id>`` for large files); a result another writer published is kept.
 
 MATLAB quirks kept (each has a test or an oracle case):
 
@@ -67,6 +67,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.matlabcompat.resize import imresize3_average, imresize3_fast
 from petakit5d.params import Param, register
 
@@ -353,7 +354,9 @@ def resample_file(
     pstr, fsname, ext = fileparts(fnout)
     tmp = f"{pstr}/{fsname}_{uuid}{ext}"
     if save_zarr:
-        write_zarr(im, tmp, block_size=_ints(block_size))
+        tmp = whole_temporary(tmp)
+        with own_write(tmp):
+            write_zarr(im, tmp, block_size=_ints(block_size))
     else:
         write_tiff(im, tmp)
     publish_result(tmp, fnout)
@@ -612,17 +615,19 @@ def resample_zarr(
     config_file: str = "",
 ) -> list[bool] | None:
     """Resample a large zarr file in batches (``XR_resampleSingleZarr``): the result
-    (``round(size ./ factor)``, chunks ``block_size``) made in ``<result>_<uuid>`` by
+    (``round(size ./ factor)``, chunks ``block_size``) made in ``<result>_<id>`` by
     ``resample_zarr_block`` tasks of whole chunks through the job framework, then moved into
     place. Nothing is done if the result exists; a result another writer published is kept.
     Returns the tasks' done flags (None if nothing was done)."""
+    given = dict(locals())
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, mkdir_recursive
     from petakit5d.core.text import through_text
     from petakit5d.io import create_zarr, get_zarr_info
     from petakit5d.jobs import framework
-    from petakit5d.jobs.publish import publish_result, remove_path
+    from petakit5d.jobs.publish import publish_result
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.tasks import Task
 
     if not uuid:
@@ -633,10 +638,13 @@ def resample_zarr(
         print("The output result exists, skip it!", flush=True)
         return None
     rs_path, rsfsname, _ = fileparts(rs_fullpath)
-    tmp_path = f"{rs_fullpath[:-1] if rs_fullpath.endswith('/') else rs_fullpath}_{uuid}"
     if not os.path.isdir(zarr_fullpath):
         raise ResampleError(f"The input file {zarr_fullpath} does not exist, pleast double check!")
     info = get_zarr_info(zarr_fullpath)
+    # (the temporary result and the flags are of these settings only)
+    call = Resumable(uuid, "resample_zarr", given, inputs=[(zarr_fullpath, info.size, info.dtype)])
+    uuid = call.id
+    tmp_path = f"{rs_fullpath[:-1] if rs_fullpath.endswith('/') else rs_fullpath}_{uuid}"
     dtype = info.dtype
     in_size = np.asarray(info.size[:3], dtype=np.float64)
     from petakit5d.core.bbox import refuse_nan_end
@@ -658,21 +666,18 @@ def resample_zarr(
         mkdir_recursive(flag_path)
     out_size = [int(v) for v in rs_size]
     chunks = [int(v) for v in block]
-    if os.path.isdir(tmp_path):
-        ti = get_zarr_info(tmp_path)
-        if list(ti.block_size[:3]) != chunks or list(ti.size[:3]) != out_size:
-            remove_path(tmp_path)
-            remove_path(flag_path)
-            os.makedirs(flag_path, exist_ok=True)
-    if not os.path.isdir(tmp_path):
-        n_chunks = math.prod(math.ceil(o / b) for o, b in zip(out_size, chunks, strict=True))
-        create_zarr(
-            tmp_path,
+    n_chunks = math.prod(math.ceil(o / b) for o, b in zip(out_size, chunks, strict=True))
+    call.start(
+        tmp_path,
+        flag_path,
+        lambda path: create_zarr(
+            path,
             data_size=out_size,
             block_size=chunks,
             dtype=dtype,
             dim_separator="/" if n_chunks > 10000 else ".",
-        )
+        ),
+    )
 
     task_size = max(5, math.ceil(num_batch / 5000))
     num_tasks = math.ceil(num_batch / task_size)
@@ -710,6 +715,7 @@ def resample_zarr(
         done = framework.run_tasks(inputs, outputs, tasks, **common)
     if not all(done):
         raise ResampleError(f"{sum(not d for d in done)} / {len(done)} tasks failed!")
+    call.refuse_missing(inputs, outputs, rs_fullpath)
 
     # another copy of this task may have published the result: keep it (the job framework then
     # reports all blocks as done, so this copy's temporary result can be incomplete)

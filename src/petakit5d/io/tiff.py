@@ -199,16 +199,39 @@ def read_tiff_parallel(
             runs[-1][1] = p + 1
         else:
             runs.append([p, p + 1])
+    if len(runs) == 1:
+        return read_tiff(filepath, range=runs[0], num_threads=num_threads)
+    path = path_str(filepath)
+    if not os.path.isfile(path):
+        raise FileNotFoundError(f'File "{path}" cannot be opened')
+    h = _tiff_header(path)
+    if h.samples == 1 and not (h.bits == 16 and h.sample_format == 3):
+        # each run straight into its place in the result (one check of all slices, and no
+        # second read of the header a run)
+        import cpptiff
+
+        from petakit5d.core.arrays import numpy_dtype
+        from petakit5d.io.imagesize import _tiff_class
+
+        _check_range(path, [min(pages), max(pages) + 1])
+        n = threads(num_threads)
+        res = np.empty((len(pages), h.length, h.width), dtype=numpy_dtype(_tiff_class(h)))
+        k = 0
+        for a, b in runs:
+            cpptiff.read_tiff(path, [a, b], num_threads=n, out=res[k : k + b - a])
+            k += b - a
+        return res
+    # (color files, and half precision, which has no MATLAB class)
     parts = [read_tiff(filepath, range=r, num_threads=num_threads) for r in runs]
-    if len(parts) == 1:
-        return parts[0]
-    return np.concatenate([p if p.ndim == 3 else p[np.newaxis] for p in parts], axis=0)
+    # (a run of one slice comes back without its z axis)
+    ndim = 4 if h.samples > 1 else 3
+    return np.concatenate([p if p.ndim == ndim else p[np.newaxis] for p in parts], axis=0)
 
 
 # --- writetiff -----------------------------------------------------------------------------
 
 
-def _check_image(img) -> np.ndarray:
+def _check_image(img, num_threads: int | None = None) -> np.ndarray:
     a = np.asarray(img)
     if a.dtype.kind == "b" or a.dtype.newbyteorder("=") not in _TIFF_TYPES:
         raise TypeError(f"writetiff writes numeric data of MATLAB's classes, not {a.dtype}")
@@ -223,7 +246,11 @@ def _check_image(img) -> np.ndarray:
             "(MATLAB's layout? use core.arrays.from_matlab)"
         )
     if not a.dtype.isnative:
-        a = a.astype(a.dtype.newbyteorder("="))
+        from petakit5d.core.arrays import _copy_threaded
+
+        native = np.empty(a.shape, dtype=a.dtype.newbyteorder("="))
+        _copy_threaded(native, a, num_threads)
+        a = native
     return a
 
 
@@ -282,7 +309,7 @@ def write_tiff(
         raise ValueError(f"Mode must be one of {_MODES}, not {mode!r}")
     # saveastiff (the libtiff modes) cannot write zstd: it writes lzw
     comp = compression if mode == "parallel" or compression == "none" else "lzw"
-    a = _check_image(img)
+    a = _check_image(img, num_threads)
     path = path_str(filepath)
     parent = os.path.dirname(path)
     if parent:

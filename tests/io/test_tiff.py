@@ -618,6 +618,57 @@ def test_bigEndianAndPathLikeInput(tmp_path):
     assert ic.bits_equal(read_tiff(str(tmp_path / "s.tif")), vol)
 
 
+def test_large_big_endian_data_are_swapped_in_the_calls_threads(tmp_path, monkeypatch):
+    from petakit5d.core import arrays as A
+
+    seen, copy = [], A._copy_threaded
+    monkeypatch.setattr(A, "_copy_threaded", lambda d, s, n: seen.append(n) or copy(d, s, n))
+    monkeypatch.setattr(A, "_THREADED_BYTES", 1000)
+    vol = _rand("float32", (7, 19, 23), 6)
+    vol.view(np.uint32)[2, 3, :4] = [0x7FC12345, 0xFFC00001, 0x7F800001, 0x80000000]
+    be = vol.view(np.uint32).astype(">u4").view(">f4")
+    for v, want in ((be, vol), (be[:, ::-2, 1:], vol[:, ::-2, 1:]), (be[4], vol[4])):
+        write_tiff(v, tmp_path / "be.tif", num_threads=3)
+        assert read_tiff(tmp_path / "be.tif").tobytes() == want.tobytes()
+    assert seen == [3, 3, 3]
+
+
+@pytest.mark.parametrize("cls", ["uint8", "uint16", "float32", "float64"])
+def test_listed_slices_are_the_slices_stacked(tmp_path, cls):
+    vol = _rand(cls, (11, 37, 53))
+    fn = tmp_path / "im.tif"
+    write_tiff(vol, fn)
+    for pages in ([2, 3, 4, 8, 1], [10, 0], [5, 5, 6, 6], [9, 10, 0, 1, 2, 3], [0]):
+        got = T.read_tiff_parallel(fn, pages, num_threads=2)
+        want = vol[pages[0]] if len(pages) == 1 else vol[pages]
+        assert got.dtype == want.dtype and got.shape == want.shape
+        assert got.flags.c_contiguous and got.tobytes() == want.tobytes()
+    for bad in ([0, 11], [3, -1]):
+        with pytest.raises(ValueError, match="Range is out of bounds"):
+            T.read_tiff_parallel(fn, bad)
+    with pytest.raises(FileNotFoundError, match="cannot be opened"):
+        T.read_tiff_parallel(tmp_path / "none.tif", [3, 1])
+
+
+def test_listed_slices_of_a_half_precision_file(tmp_path):
+    tifffile = pytest.importorskip("tifffile")
+    v = (_rand("uint16", (4, 9, 7)) / np.float32(7)).astype(np.float16)
+    tifffile.imwrite(tmp_path / "h.tif", v, photometric="minisblack")
+    for pages in ([2, 3, 0], [3, 1]):
+        got = T.read_tiff_parallel(tmp_path / "h.tif", pages)
+        assert got.dtype == np.float16 and got.tobytes() == v[pages].tobytes()
+
+
+def test_listed_slices_of_a_color_file(tmp_path):
+    tifffile = pytest.importorskip("tifffile")
+    v = np.arange(4 * 9 * 7 * 3, dtype=np.uint8).reshape(4, 9, 7, 3)
+    tifffile.imwrite(tmp_path / "c.tif", v, photometric="rgb")
+    # (runs of one slice, of several, of both, and one run)
+    for pages in ([0, 2], [2, 3, 0, 1], [3, 0, 1], [1, 1], [1, 2]):
+        assert ic.bits_equal(T.read_tiff_parallel(tmp_path / "c.tif", pages), v[pages])
+    assert ic.bits_equal(T.read_tiff_parallel(tmp_path / "c.tif", [2]), v[2])
+
+
 @pytest.mark.parametrize("compression", ["LZW", "NONE", "Zstd", "jpeg"])
 def test_onlyMatlabsCompressionNames(tmp_path, compression):
     # mustBeMember is case-sensitive; cpp-tiff writes LZW for any other name (T5)

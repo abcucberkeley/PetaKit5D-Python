@@ -37,9 +37,10 @@ is the batch's): the batches, their borders and their order are MATLAB's.
   (``same_batch_size``), sorted by their size and then their boxes as MATLAB's ``sortrows``
   does (by y start first), and run in tasks of 5 batches (20 for GPU jobs; with the cluster, a
   GPU job or 'omw' and more than 1,000 batches ``max(100, round(n / 5000))``) through the job
-  framework into ``<result>_<uuid>``. A task's flag is
-  ``<decon_path>/zarr_flag/<name>_<uuid>/blocks_<first>_<last>.mat`` (1-based) with the MIPs of
-  its blocks, which ``tools.mip.mip_zarr`` merges into the MIP slabs and MIPs before the result
+  framework into ``<result>_<id>`` (the ``uuid`` and a digest of the settings, ``jobs.resume``:
+  a call goes on with the blocks of the same settings only). A task's flag is
+  ``<decon_path>/zarr_flag/<name>_<id>/blocks_<first>_<last>.mat`` (1-based) with the MIPs of its
+  blocks, which ``tools.mip.mip_zarr`` merges into the MIP slabs and MIPs before the result
   is moved into place. The call records its writer (``jobs.writers``), waits for a writer of
   another call of the same result, keeps a result another writer published (also one published
   during its blocks or MIPs), and its blocks skip their work once it has ended. GPU jobs run
@@ -65,8 +66,10 @@ in-place file asks for (XR_decon_data_wrapper's controller rule).
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
+import re
 import time
 from collections.abc import Sequence
 from typing import Any
@@ -75,7 +78,10 @@ import numpy as np
 
 from petakit5d.decon.defaults import ITERATIONS_DIFFERS, METHOD_DIFFERS
 from petakit5d.decon.defaults import resolve as resolve_method
+from petakit5d.decon.edges import EDGE_FILL_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
+from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -184,7 +190,7 @@ def _local_box(region: Sequence[int], batch: Sequence[int]) -> tuple[int, ...]:
 
 def border_psf(
     psf_fullpath: str,
-    decon_path: str,
+    decon_path: str | None,
     *,
     psf_gen: bool = True,
     deskew: bool = False,
@@ -195,7 +201,8 @@ def border_psf(
 ) -> np.ndarray:
     """The PSF the large-file decon takes its border from: the PSF file, with ``psf_gen``
     cleaned and resampled to ``dz`` (``dz sind(skew_angle)`` with ``deskew``) and cropped to its
-    support, written as ``<decon_path>/psfgen/<psf name>.tif`` if that is missing."""
+    support, written as ``<decon_path>/psfgen/<psf name>.tif`` if that is missing
+    (``decon_path`` None: not written)."""
     from petakit5d import io
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
@@ -209,6 +216,8 @@ def border_psf(
     ratio = float(sind(float(skew_angle))) if deskew else 1.0
     psf = P.generate_psf(pp, float(dz_psf), float(dz) * ratio, 1.5, "masked", threads=threads)
     psf = P.crop_psf_support(psf)
+    if decon_path is None:
+        return psf
     folder = f"{decon_path}/psfgen/"
     os.makedirs(folder, exist_ok=True)
     _, psf_fsn, _ = fileparts(psf_fullpath)
@@ -278,6 +287,47 @@ def in_place_batches(
         keys.append((vol, y0, x0, z0, y1, x1, z1, k))
     order = [k[-1] for k in sorted(keys)]
     return b[order], r[order]
+
+
+def filled_batches(
+    im_size: Sequence[int],
+    batch_size: Sequence[int],
+    block_size: Sequence[int] | None,
+    border: Sequence[int],
+    *,
+    method: str,
+    fft_padding: str | None = None,
+    edge_fill: str = "mean",
+) -> tuple[np.ndarray, np.ndarray]:
+    """The batches of a file with ``edge_fill`` on (parity row DC5), as ``in_place_batches`` gives
+    them, or ``in_memory_batches`` (``block_size`` None): of ``batch_size``, or with all of x where
+    that is not much larger (``edges.one_x_batch``)."""
+    from petakit5d.decon.edges import border_reach, one_x_batch
+
+    def cut(size):
+        if block_size is None:
+            return in_memory_batches(im_size, size, border)
+        return in_place_batches(im_size, size, block_size, border)
+
+    z, y, _ = _size3(batch_size, "batch_size")
+    boxes = cut(batch_size)
+    reach = border_reach(edge_fill, border)
+    if one_x_batch(boxes[0], im_size, method=method, reach=reach, fft_padding=fft_padding):
+        boxes = cut((z, y, im_size[2]))
+    return boxes
+
+
+# cpp-zarr's name of a chunk file until it is complete: the chunk's name and a uuid
+_TEMPORARY_CHUNK = re.compile(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$")
+
+
+def remove_temporary_chunks(zarr_path: str) -> None:
+    """removes the unfinished chunk files of killed writers from a zarr that nobody writes"""
+    for folder, _, names in os.walk(zarr_path):
+        for name in names:
+            if _TEMPORARY_CHUNK.search(name):
+                with contextlib.suppress(OSError):
+                    os.remove(os.path.join(folder, name))
 
 
 def in_place_task_size(num_batch: int, gpu_job: bool, parse_cluster: bool, rl_method: str) -> int:
@@ -394,6 +444,29 @@ def _mask_in_place(im: np.ndarray, mask: np.ndarray, threads: int) -> None:
         return
     with ThreadPoolExecutor(len(chunks)) as ex:
         list(ex.map(run, chunks))
+
+
+def _times_mask(im: np.ndarray, m: np.ndarray, threads: int) -> np.ndarray:
+    """``im .* cast(m, class(im))`` with a mask's values as they are, written into ``im`` a few
+    z planes at a time on threads (the temporaries stay that small); a mask of another shape
+    (MATLAB's implicit expansion, or its error) in one piece"""
+    from petakit5d.core import dtypes
+    from petakit5d.core.arrays import matlab_class
+
+    cls = matlab_class(im.dtype)
+    if m.shape != im.shape:
+        return np.asarray(dtypes.times(im, dtypes.cast(m, cls)))
+    from concurrent.futures import ThreadPoolExecutor
+
+    n = im.shape[0]
+    step = max(1, n // (8 * max(1, threads)))
+
+    def run(k: int) -> None:
+        im[k : k + step] = dtypes.times(im[k : k + step], dtypes.cast(m[k : k + step], cls))
+
+    with ThreadPoolExecutor(max(1, threads)) as ex:
+        list(ex.map(run, range(0, n, step)))
+    return im
 
 
 def _write_tiff_replace(img: np.ndarray, final: str, threads: int) -> None:
@@ -541,6 +614,8 @@ def _rl_batch(
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
     task="R07",
 )
 def decon_large_in_memory(
@@ -590,27 +665,32 @@ def decon_large_in_memory(
     matlab_quirks: bool = False,
     wrapper_method: str | None = None,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
 ) -> None:
     """Deconvolve a file that fits in memory batch by batch (RLdecon_large_in_memory): see the
     module. Sizes are (z, y, x)."""
     # (the method's default and its iterations, DC3)
     rl_method, decon_iter = resolve_method(rl_method, decon_iter)
     from petakit5d import io
-    from petakit5d.core import dtypes
-    from petakit5d.core.arrays import matlab_class
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.decon.rl_file import _flip_z, _move
     from petakit5d.io import ReadBuffer
+    from petakit5d.io.zarr import _convert
     from petakit5d.kernels.crop import crop_3d, indexing_3d
     from petakit5d.tools.mip import axis_max
 
     del edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj, err_thresh, overlap
     del cpu_max_mem, parse_cluster, debug, rotate
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import check_fft_padding
 
     fft_padding = check_fft_padding(fft_padding)
+    # (the method's default, DC4; the batches get it as resolved)
+    gpu_spectra = spectra.resolve(gpu_spectra, rl_method)
+    edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     t = _threads()
     frame = os.fspath(frame_fullpaths)
     psf_fn = os.fspath(psf_fullpath)
@@ -671,6 +751,23 @@ def decon_large_in_memory(
     dtype = _dtype(bool(save_16bit))
     border = border_size(np.shape(psf), erosion)
     in_boxes, out_boxes = in_memory_batches(im_size, batch_size, border)
+    fill, zeros = edges.resolve(edge_fill), None
+    if fill != "none":
+        # (decided once for all batches, from the whole file)
+        zeros = edges.file_zeros(im, t, fill, bg).zeros
+        if zeros == "none":
+            fill, zeros = "none", None
+        else:
+            in_boxes, out_boxes = filled_batches(
+                im_size,
+                batch_size,
+                None,
+                border,
+                method=str(rl_method).lower(),
+                fft_padding=fft_padding,
+                edge_fill=fill,
+            )
+            edges.say_batches(in_boxes, fill)
 
     print("Deconvolving chunks...", flush=True)
     masks = _use_masks(mask_fullpaths)
@@ -696,6 +793,10 @@ def decon_large_in_memory(
         "edge_erosion": _num(erosion),
         "task_psf": False if matlab_quirks else str(wrapper_method or rl_method),
         "fft_padding": fft_padding,
+        "gpu_spectra": gpu_spectra,
+        "edge_fill": fill,
+        "edge_reach": edges.border_reach(fill, border),
+        "edge_zeros": zeros,
     }
     if not matlab_quirks:
         # (the shapes of the batches, for the check of a back projector in psfgen/; DC1)
@@ -716,6 +817,8 @@ def decon_large_in_memory(
             continue
         shape = tuple(ib[q + 3] - ib[q] for q in range(3))
         in_batch = crop_3d(im, ib, out=buf.view(shape, im.dtype), num_threads=t)
+        if fill == "lines":
+            kw["edge_ends"] = edges.batch_ends(ib, im_size)
         out = _rl_batch(
             in_batch, decon_fn, psf_fn, xy_pixel_size, dz, dz_psf, _local_box(ob, ib), kw
         )
@@ -730,7 +833,7 @@ def decon_large_in_memory(
         out = np.asarray(out)
         # the mex takes a batch of the result's class: others are converted first
         if out.dtype != dtype:
-            out = np.asarray(dtypes.cast(out, matlab_class(dtype)))
+            out = _convert(out, dtype, t)
         indexing_3d(imout, ob, out.reshape(tuple(ob[q + 3] - ob[q] for q in range(3))))
         del out
         done[i] = True
@@ -753,7 +856,7 @@ def decon_large_in_memory(
     if use_mask_file:
         print("Erode edges of deconvolved data using a predefined mask...", flush=True)
         m = io.read_tiff(mask_file, num_threads=t)
-        im = np.asarray(dtypes.times(im, dtypes.cast(m, matlab_class(im.dtype))))
+        im = _times_mask(im, m, t)
         del m
 
     # the MIP comes first: the caller counts the file as done once the result exists
@@ -763,11 +866,10 @@ def decon_large_in_memory(
     _write_tiff_replace(mip.reshape(mip.shape[-2:]), f"{mip_path}{fsname}_MIP_z.tif", t)
 
     if save_zarr:
-        tmp = f"{decon_fn[:-5]}_{tag}.zarr"
-        if _empty(block_size):
-            io.write_zarr(im, tmp, num_threads=t)
-        else:
-            io.write_zarr(im, tmp, block_size=_size3(block_size, "block_size"), num_threads=t)
+        tmp = whole_temporary(f"{decon_fn[:-5]}_{tag}.zarr")
+        size = {} if _empty(block_size) else {"block_size": _size3(block_size, "block_size")}
+        with own_write(tmp):
+            io.write_zarr(im, tmp, num_threads=t, **size)
     else:
         tmp = f"{decon_fn[:-4]}_{tag}.tif"
         io.write_tiff(im, tmp, num_threads=t)
@@ -840,19 +942,19 @@ def in_place_controller_resources(
     master_compute: bool = True,
     config_file: str = "",
     cpus_per_task: float = 4,
+    block_mem: float | None = None,
 ) -> tuple[float, float]:
     """(cpus_per_task, mem_allocate) of the job that runs an in-place large-file decon (the
     controller of its block jobs), XR_decon_data_wrapper's rule: the process and the merge of
     the MIP slabs (``tools.mip.merge_memory`` of the result) with one CPU, and the CPUs of a
-    block's job if it deconvolves CPU blocks itself (``master_compute``, or the config file's
-    ``masterCompute``; never for GPU jobs). Sizes are (z, y, x)."""
-    from petakit5d.jobs.config import cluster_config_value
-    from petakit5d.jobs.coordinator import coordinator_resources
+    block's job if it deconvolves CPU blocks itself (``coordinator_computes``; never for GPU
+    jobs), then also a block's memory ``block_mem`` in GB (None: that of its CPUs).
+    ``master_compute``, MATLAB's switch, is not used. Sizes are (z, y, x)."""
+    from petakit5d.jobs.coordinator import coordinator_computes, coordinator_resources
     from petakit5d.tools.mip import merge_memory
 
-    computes = (not gpu_job) and bool(
-        cluster_config_value(config_file, "masterCompute", master_compute)
-    )
+    del master_compute
+    computes = (not gpu_job) and coordinator_computes(config_file)
     dtype = "uint16" if save_16bit else "single"
     merge = merge_memory(
         _size3(data_size, "data_size"),
@@ -860,7 +962,7 @@ def in_place_controller_resources(
         _size3(block_size, "block_size"),
         dtype,
     )
-    return coordinator_resources(merge, computes, cpus_per_task, None)
+    return coordinator_resources(merge, computes, cpus_per_task, block_mem)
 
 
 @register(
@@ -934,6 +1036,8 @@ def in_place_controller_resources(
         python_only=True,
     ),
     FFT_PADDING_PARAM,
+    GPU_SPECTRA_PARAM,
+    EDGE_FILL_PARAM,
     task="R07",
 )
 def decon_large_in_place(
@@ -978,11 +1082,14 @@ def decon_large_in_place(
     matlab_quirks: bool = False,
     wrapper_method: str | None = None,
     fft_padding: str | None = None,
+    gpu_spectra: str | None = None,
+    edge_fill: str | None = None,
 ) -> None:
     """Deconvolve a large zarr file in blocks, each written into the result (RLdecon_large_in_
     place): see the module. Sizes are (z, y, x)."""
     # (the method's default and its iterations, DC3; the block tasks get them as resolved)
     rl_method, decon_iter = resolve_method(rl_method, decon_iter)
+    given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, mkdir_recursive
     from petakit5d.decon.block import decon_zarr_block
@@ -990,14 +1097,18 @@ def decon_large_in_place(
     from petakit5d.io import create_zarr, get_image_size, get_zarr_info
     from petakit5d.jobs import framework, writers
     from petakit5d.jobs.publish import keep_other_result, publish_result
-    from petakit5d.jobs.slurm import check_slurm_cluster
-    from petakit5d.jobs.tasks import Task
+    from petakit5d.jobs.resume import Resumable
+    from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
+    from petakit5d.jobs.tasks import Task, in_job_process
     from petakit5d.tools import mip
 
     check_wrapper_method(wrapper_method, rl_method)
+    from petakit5d.decon import edges
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import resolve as resolve_spectra
 
     fft_padding = check_fft_padding(fft_padding)
+    fill = edges.resolve(edges.check_edge_fill(edge_fill, rl_method))
     t = _threads()
     frame = os.fspath(frame_fullpaths)
     psf_fn = os.fspath(psf) if psf else ""
@@ -1006,6 +1117,10 @@ def decon_large_in_place(
     if not uuid:
         uuid = get_uuid()
     gpu_job = bool(gpu_job)
+    spectra = resolve_spectra(gpu_spectra, rl_method)
+    # (the id is of what the blocks run, not of a default that another version may have resolved
+    # otherwise; on the CPU the option does nothing)
+    given["gpu_spectra"] = spectra if gpu_job else None
     caller_master = bool(master_compute)
     t0 = time.perf_counter()
 
@@ -1015,6 +1130,15 @@ def decon_large_in_place(
         print("The output result exists, skip it!", flush=True)
         return
     print(f"Start Large-file RL Decon for {frame}...", flush=True)
+    # (the temporary result and the flags are of these settings only)
+    info = get_zarr_info(frame)
+    masks = _use_masks(mask_fullpaths)
+    call = Resumable(
+        uuid, "decon_large_in_place", given,
+        inputs=[(frame, info.size, info.dtype)], files=[psf_fn, *masks],
+        extra={"edge_fill": fill},
+    )  # fmt: skip
+    uuid = call.id
     tmp_path = f"{decon_fullpath}_{uuid}"
 
     # the PSF and its border
@@ -1036,6 +1160,13 @@ def decon_large_in_place(
     flag_path = f"{decon_path}/zarr_flag/{fsname}_{uuid}/"
     if not os.path.isdir(flag_path):
         mkdir_recursive(flag_path)
+    # a job that computes the volume itself: the job of this call that had the volume before may
+    # still run (Slurm took it though sbatch failed): wait for it. ``again``: there was one
+    alone = in_job_process() and not parse_cluster and not parse_parfor
+    again = writers.wait_same(decon_fullpath, flag_path) if alone else None
+    if again:
+        keep_other_result(decon_fullpath, tmp_path, flag_path)
+        return
     # a writer of another call that may still make the result: wait for it; the record is
     # marked ended when this call ends but by publishing (its blocks are skipped then)
     with writers.recorded_writer(decon_fullpath, uuid, flag_path):
@@ -1047,19 +1178,37 @@ def decon_large_in_place(
         border = border_size(np.shape(p), _scalar(edge_erosion))
         block = _size3(block_size, "block_size")
         in_boxes, out_boxes = in_place_batches(im_size, batch_size, block, border)
+        zeros = block_mem = None
+        if fill != "none":
+            # (what the zeros are, decided once for the file)
+            zeros = edges.file_zeros(frame, t, fill, bg).zeros
+            if zeros == "none":
+                fill = "none"
+            else:
+                rule = {"method": str(rl_method).lower(), "fft_padding": fft_padding}
+                in_boxes, out_boxes = filled_batches(
+                    im_size, batch_size, block, border, edge_fill=fill, **rule
+                )
+                edges.say_batches(in_boxes, fill)
+                reach = edges.border_reach(fill, border)
+                # (what the blocks' jobs ask for: a filled batch can be larger than a usual one)
+                block_mem = edges.batch_memory(
+                    in_boxes, dtype=get_zarr_info(frame).dtype, reach=reach, gpu=gpu_job, **rule
+                )
         file_shapes = batch_shapes(in_boxes)
 
-        if not os.path.isdir(tmp_path):
-            n_chunks = 1
-            for s, b in zip(im_size, block, strict=True):
-                n_chunks *= math.ceil(s / b)
-            create_zarr(
-                tmp_path,
+        n_chunks = math.prod(math.ceil(s / b) for s, b in zip(im_size, block, strict=True))
+        call.start(
+            tmp_path,
+            flag_path,
+            lambda path: create_zarr(
+                path,
                 data_size=im_size,
                 block_size=block,
                 dtype=dtype,
                 dim_separator="/" if n_chunks > 10000 else ".",
-            )
+            ),
+        )
         # the tasks save the MIPs of their blocks for the MIP slabs (mip_zarr merges them
         # instead of reading the result again)
         zi = get_zarr_info(tmp_path)
@@ -1089,7 +1238,6 @@ def decon_large_in_place(
             edge_erosion=edge_erosion,
         )
         xy_v, dz_v = values.pop("xy_pixel_size"), values.pop("dz")
-        masks = _use_masks(mask_fullpaths)
         tasks, outputs = [], []
         for k in range(num_tasks):
             inds = list(range(k * task_size, min((k + 1) * task_size, num_batch)))
@@ -1129,12 +1277,23 @@ def decon_large_in_place(
                     # (the shapes of all batches, for the check of a back projector; DC1)
                     **({} if matlab_quirks else {"file_shapes": file_shapes}),
                     fft_padding=fft_padding,
+                    # (what a GPU block runs, so its record says it; DC4)
+                    **({"gpu_spectra": spectra} if gpu_job else {}),
+                    # (in the record only where it is on; DC5)
+                    **(
+                        {"edge_fill": fill, "edge_reach": reach, "edge_zeros": zeros}
+                        if fill != "none"
+                        else {}
+                    ),
                 )
             )
         inputs = [frame] * num_tasks
         done: list[bool] = []
         if not parse_parfor:
             cfg = gpu_config_file if gpu_job else config_file
+            # (a marker of this volume's job before, which has ended, isn't waited for; without
+            # such a job it is of one that Slurm started at the same moment)
+            marker = {"unit_wait_time": 0} if again is False else {}
             # (the blocks stop once the result exists: another writer made it)
             for _ in range(2):
                 done = framework.run_tasks(
@@ -1142,6 +1301,7 @@ def decon_large_in_place(
                     outputs,
                     tasks,
                     cpus_per_task=cpus,
+                    mem_allocate=block_mem,
                     max_job_num=math.inf,
                     task_batch_num=1,
                     master_compute=master,
@@ -1151,6 +1311,7 @@ def decon_large_in_place(
                     mcc_mode=mcc_mode,
                     config_file=cfg,
                     final_out_fullpath=decon_fullpath,
+                    **marker,
                 )
                 if all(done):
                     break
@@ -1165,7 +1326,12 @@ def decon_large_in_place(
                 uuid=uuid,
             )
         if not all(done):
-            raise DeconLargeError("The decon of some chunks are missing!")
+            message = "The decon of some chunks are missing!"
+            if parse_cluster and not parse_parfor:
+                cfg = gpu_config_file if gpu_job else config_file
+                message += " " + job_logs_text(data_path, job_log_dir, cfg, gpu_job)
+            raise DeconLargeError(message)
+        call.refuse_missing(inputs, outputs, decon_fullpath)
 
         # another writer may have published the result: keep it and its MIPs (the same
         # result), and remove this one's temporary result, which can be incomplete
@@ -1186,6 +1352,9 @@ def decon_large_in_place(
                 config_file=config_file,
                 block_flag_fullpaths=outputs,
             )
+        if again is not None:
+            # (a killed job can leave unfinished chunk files)
+            remove_temporary_chunks(tmp_path)
         # (one may also have published it during the MIPs)
         publish_result(tmp_path, decon_fullpath, flag_path)
     _toc(t0)
