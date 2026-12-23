@@ -436,6 +436,14 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
     and the registration (3 cases; their table rows above), and tests/jobs/test_single.py's
     `test_call_ends_its_pools_and_folders`, which expects a task runner's folder (Linux only)
     and skips elsewhere.
+- **A process's first zarr read with several threads can crash on Apple silicon with cpp-zarr below
+  1.10.0** (found 2026-12-23): its blosc2 marks its unshuffle function as chosen before every thread
+  can see it. On an M2 Pro 39 of 29,976 new processes crashed that read a good array with 8 threads,
+  5 of 33,238 with 2, and none of 30,177 that read a small one with one thread first. `petakit5d.io`
+  therefore makes, reads and removes a small array in the temporary folder before a process's first
+  read or write there (without room for it, the first call has one thread). A program that calls
+  cpp-zarr itself needs the same. The Imaris conversion of zarr arrays reads them with
+  Parallel_Imaris_Writer's own copy of cpp-zarr, which this doesn't cover.
 - **With the published 1.8.0 wheels** (the port's requirement since 2026-12-01; the CI's
   macos-15 runners, 3 CPUs, still in workers): no worker crashed, and 4 tests failed in every
   job, Python 3.12 and 3.14: test_kernel_hashes.py's pinned bits of `detection.conv3fast`,

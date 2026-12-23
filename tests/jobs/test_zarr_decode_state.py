@@ -16,6 +16,7 @@ import numpy as np
 import pytest
 
 import petakit5d
+from petakit5d.core.threads import resolve_threads
 from petakit5d.io import write_zarr
 from petakit5d.io import zarr as Z
 from petakit5d.jobs import exec as job_exec
@@ -28,6 +29,7 @@ from petakit5d.jobs.tasks import Call, Task, run_record, task_record, write_call
 
 SRC_ROOT = str(Path(petakit5d.__file__).resolve().parents[1])
 AFFECTED = not Z._decode_mended()
+TWO = resolve_threads(2)  # (one where the machine has one CPU)
 TASKS = """
 import os
 import numpy as np
@@ -167,6 +169,100 @@ def test_a_chunk_that_cant_be_opened(data, what):
         else:
             write_zarr(ref, good, bbox=(0, 0, 0, *ref.shape), create=False)
     assert Z.decode_error_seen() is (what == "read" and AFFECTED) and not Z._suspect
+
+
+@pytest.mark.parametrize("first", ["read", "write"])
+def test_the_first_decode_of_a_process_has_one_thread(data, monkeypatch, first):
+    # (Apple silicon with cpp-zarr below 1.10.0: several threads can crash there)
+    import cppzarr
+
+    folder, ref = data
+    calls, read = [], cppzarr.read_zarr
+
+    def spy(path, *args, **kw):
+        calls.append((Path(path).name, kw.get("num_threads")))
+        time.sleep(0.05)  # (the other threads come meanwhile)
+        return read(path, *args, **kw)
+
+    monkeypatch.setattr(cppzarr, "read_zarr", spy)
+    monkeypatch.setattr(Z, "_decode_mended", lambda: False)
+    monkeypatch.setattr(Z, "_first_done", False)
+    if first == "write":
+        write_zarr(ref[:4], folder / "good.zarr", bbox=(0, 0, 0, 4, *ref.shape[1:]), create=False)
+        assert calls == [("first.zarr", 1)]
+    results = []
+    readers = [
+        threading.Thread(
+            target=lambda: results.append(
+                petakit5d.io.read_zarr(folder / "good.zarr", num_threads=2)
+            )
+        )
+        for _ in range(3)
+    ]
+    for t in readers:
+        t.start()
+    for t in readers:
+        t.join()
+    assert calls == [("first.zarr", 1), *[("good.zarr", TWO)] * 3]
+    assert len(results) == 3 and all(np.array_equal(r, ref) for r in results)
+    # a cpp-zarr with the fix: nothing to do
+    calls.clear()
+    monkeypatch.setattr(Z, "_decode_mended", lambda: True)
+    monkeypatch.setattr(Z, "_first_done", False)
+    petakit5d.io.read_zarr(folder / "good.zarr", num_threads=2)
+    assert calls == [("good.zarr", TWO)] and Z._first_done
+
+
+def test_without_a_temporary_folder_the_first_decode_has_one_thread(data, monkeypatch):
+    # (no room for the small array: the call itself is then the first decode)
+    import cppzarr
+
+    folder, ref = data
+    calls, read = [], cppzarr.read_zarr
+
+    def spy(path, *args, **kw):
+        calls.append((Path(path).name, kw.get("num_threads")))
+        return read(path, *args, **kw)
+
+    def full(*a, **k):
+        raise OSError(28, "No space left on device")
+
+    monkeypatch.setattr(cppzarr, "read_zarr", spy)
+    monkeypatch.setattr(Z, "_decode_mended", lambda: False)
+    monkeypatch.setattr(Z, "_first_done", False)
+    with monkeypatch.context() as m:
+        m.setattr(Z.tempfile, "TemporaryDirectory", full)
+        got = petakit5d.io.read_zarr(folder / "good.zarr", num_threads=2)
+        assert np.array_equal(got, ref) and calls == [("good.zarr", 1)] and not Z._first_done
+    petakit5d.io.read_zarr(folder / "good.zarr", num_threads=2)
+    assert calls[1:] == [("first.zarr", 1), ("good.zarr", TWO)] and Z._first_done
+
+
+def test_a_read_inside_the_first_decode_does_not_block(data, monkeypatch):
+    # (a signal handler or a finalizer of the same thread that reads a zarr)
+    import cppzarr
+
+    folder, ref = data
+    write, inner = cppzarr.write_zarr, []
+
+    def spy(path, *args, **kw):
+        if Path(path).name == "first.zarr" and not inner:
+            inner.append(None)
+            inner[0] = petakit5d.io.read_zarr(folder / "good.zarr", num_threads=2)
+        return write(path, *args, **kw)
+
+    monkeypatch.setattr(cppzarr, "write_zarr", spy)
+    monkeypatch.setattr(Z, "_decode_mended", lambda: False)
+    monkeypatch.setattr(Z, "_first_done", False)
+    out = []
+    t = threading.Thread(
+        target=lambda: out.append(petakit5d.io.read_zarr(folder / "good.zarr", num_threads=2)),
+        daemon=True,
+    )
+    t.start()
+    t.join(30)
+    assert not t.is_alive(), "blocked on its own lock"
+    assert np.array_equal(out[0], ref) and np.array_equal(inner[0], ref)
 
 
 @pytest.mark.skipif(not hasattr(os, "mkfifo"), reason="needs named pipes")
@@ -336,7 +432,10 @@ def test_every_cpu_read_goes_through_the_guard():
         n = len(re.findall(r"cppzarr\.read_zarr(?:_batch)?\b(?!`)", p.read_text("utf-8")))
         if n and not name.startswith("testing/"):
             found[name] = n
-    assert found == {"io/zarr.py": 2, "gpu/zarr.py": 1, "gpu/selftest.py": 1}
+    # (io/zarr.py: a read, a read again, and the first decode of a process, all through _call)
+    assert found == {"io/zarr.py": 3, "gpu/zarr.py": 1, "gpu/selftest.py": 1}
+    text = (root / "io" / "zarr.py").read_text("utf-8")
+    assert len(re.findall(r"\b_call(?:_alone)?\(cppzarr\.read_zarr,", text)) == 3
 
 
 @needs_exec
