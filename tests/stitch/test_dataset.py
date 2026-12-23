@@ -143,6 +143,13 @@ class FrameSpy:
             self.action(kw)
 
 
+@pytest.fixture(autouse=True)
+def _raw_tiles_of_any_age(monkeypatch):
+    """the tests' raw tiles are just written: streaming takes them at once (the tests of the
+    minute they are left alone set it)"""
+    monkeypatch.setattr(SD, "RAW_TILE_MINUTES", 0)
+
+
 @pytest.fixture
 def frames(monkeypatch):
     spy = FrameSpy()
@@ -2250,6 +2257,79 @@ def test_streaming_a_stitch_whose_secondary_s_tiles_come_first(tmp_path, monkeyp
     stitch(plain, _two_channels(plain), **kw)
     for c in "AB":
         np.testing.assert_array_equal(result(data, name_of(0, c)), result(plain, name_of(0, c)))
+
+
+def _streamed_stitch(data, csv, monkeypatch, **kw):
+    """a streaming run on a virtual clock (moved by the pauses): the times (s) of its stitches"""
+    real, now, at = time.time, [0.0], []
+    monkeypatch.setattr(SD, "RAW_TILE_MINUTES", 1)
+    monkeypatch.setattr(time, "time", lambda: real() + now[0])
+    task = SD._Loop._task
+
+    def wait(_groups, t):
+        now[0] += t
+        assert now[0] < 7200, "The run did not end in 2 hours."
+
+    def stitched(self, func_str):
+        at.append(now[0])
+        return task(self, func_str)
+
+    monkeypatch.setattr(SD, "_wait", wait)
+    monkeypatch.setattr(SD._Loop, "_task", stitched)
+    stitch(data, csv, streaming=True, **kw)
+    return at
+
+
+def _tiles_ago(folder, seconds):
+    t = time.time() - seconds
+    for p in Path(folder).glob("*.tif"):
+        os.utime(p, (t, t))
+
+
+@pytest.mark.parametrize("online", [False, True])
+def test_streaming_waits_until_raw_tiles_are_a_minute_old(tmp_path, monkeypatch, online):
+    """(parity row PL2) one tile was written 10 s ago, and the second time point's tiles never
+    come: the first is stitched once that tile is a minute old, although the limit of rounds
+    without new tiles (5 with online stitching) is over before"""
+    data = tmp_path / "data"
+    gt = random_volume(GRID_GT)
+    csv = write_tiles(data, gt)
+    for it in range(1, 9):
+        csv = write_tiles(data, gt, iter=it)
+    for p in data.glob("*Iter_000[1-8]*.tif"):
+        p.unlink()
+    _tiles_ago(data, 600)
+    last = sorted(data.glob("*.tif"))[-1]
+    os.utime(last, (time.time() - 10,) * 2)
+    at = _streamed_stitch(data, csv, monkeypatch, online_stitch=online)
+    assert len(at) == 1 and 50 <= at[0] <= 60
+    res = list((data / "matlab_stitch").glob("*.zarr"))
+    assert len(res) == 1
+    plain = tmp_path / "plain"
+    stitch(plain, write_tiles(plain, gt))
+    np.testing.assert_array_equal(read_zarr(str(res[0])), result(plain))
+
+
+def test_streaming_a_raw_tile_that_stat_shows_old_waits(tmp_path, monkeypatch, stat_shows, opened):
+    """(parity row PL2) and each tile is opened once when all are old"""
+    csv = write_tiles(tmp_path, random_volume(GRID_GT))
+    _tiles_ago(tmp_path, 600)
+    tiles = sorted(p.name for p in tmp_path.glob("*.tif"))
+    fresh = tmp_path / tiles[-1]
+    os.utime(fresh)
+    stat_shows(fresh, time.time() - 600)
+    at = _streamed_stitch(tmp_path, csv, monkeypatch)
+    assert len(at) == 1 and 55 <= at[0] <= 65
+    assert [opened.count(t) for t in tiles[:-1]] == [1] * (len(tiles) - 1)
+
+
+def test_streaming_takes_processed_tiles_at_once(tmp_path, monkeypatch, opened):
+    """they are published by a rename: existence is enough"""
+    gt = random_volume(GRID_GT)
+    csv = write_tiles(tmp_path, gt)
+    write_tiles(tmp_path, gt, tile_dir="DSR")
+    assert _streamed_stitch(tmp_path, csv, monkeypatch, processed_dir_str="DSR") == [0.0]
+    assert not [x for x in opened if x.endswith(".tif")]
 
 
 @pytest.mark.parametrize("prim", ["given_up", "result_there"])

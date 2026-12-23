@@ -16,6 +16,7 @@ from pathlib import Path
 import numpy as np
 import pytest
 
+from petakit5d.jobs.files import Looks
 from petakit5d.pipeline import filenames as fnm
 from petakit5d.pipeline.filenames import (
     MatlabError,
@@ -827,6 +828,171 @@ def test_dataset_streaming_leaves_recent_files(tmp_path):
     _age([tmp_path / n for n in names], 10)
     r = parse_dataset_filenames(*args, True, 1, False)
     assert r.fnames == names
+
+
+def _streaming(path, *, patterns=("CamA",), zarr=False, minutes=1, **kw):
+    args = ([str(path) + "/"], list(patterns), False, False, False, [], True, minutes, zarr)
+    return parse_dataset_filenames(*args, **kw)
+
+
+def test_a_file_still_written_waits_though_stat_shows_it_old(tmp_path, stat_shows):
+    """(parity row PL2) another machine writes a file, and this one's stat still gives its
+    earlier time and size: the file is left for a later look, and then has its real size"""
+    names = [tile("A", 0, y=i) + ".tif" for i in range(3)]
+    _tiffs(tmp_path, names, shape=(4, 6, 3))
+    _age([tmp_path / n for n in names], 10)
+    small = os.path.getsize(tmp_path / names[1])
+    with open(tmp_path / names[1], "ab") as f:
+        f.write(bytes(5000))
+    stat_shows(tmp_path / names[1], time.time() - 600, small)
+    r = _streaming(tmp_path)
+    assert r.fnames == [names[0], names[2]]
+    assert r.left_out.tolist() == [True] and r.latest_modify_times[0] < 0.5
+    # finished (stat still gives the earlier size)
+    _age([tmp_path / names[1]], 2)
+    r = _streaming(tmp_path)
+    assert r.fnames == names and r.left_out.tolist() == [False]
+    assert r.data_sizes.tolist() == [float(small + 5000)] * 3
+
+
+def test_a_part_still_written_leaves_its_volume_though_stat_shows_it_old(tmp_path, stat_shows):
+    base = [tile("A", 0, y=i) for i in range(2)]
+    names = [b + p + ".tif" for b in base for p in ("", "_part0001")]
+    _tiffs(tmp_path, names)
+    _age([tmp_path / n for n in names[:3]], 10)
+    stat_shows(tmp_path / names[3], time.time() - 600)
+    r = _streaming(tmp_path)
+    assert r.gfnames == [names[:2]] and r.left_out.tolist() == [True]
+
+
+def test_a_zarr_folder_just_changed_waits_though_stat_shows_it_old(tmp_path, stat_shows):
+    """a zarr folder's time is that of the last change of its own entries"""
+    from petakit5d.testing import synth
+
+    names = [tile("A", 0, y=i) + ".zarr" for i in range(2)]
+    for n in names:
+        synth.write_zarr(tmp_path / n, np.zeros((4, 6, 3), np.uint16), (4, 6, 3))
+    _age([tmp_path / names[0]], 10)
+    stat_shows(tmp_path / names[1], time.time() - 600)
+    r = _streaming(tmp_path, zarr=True)
+    assert r.fnames == names[:1] and r.left_out.tolist() == [True]
+    _age([tmp_path / names[1]], 2)
+    r = _streaming(tmp_path, zarr=True)
+    assert r.fnames == names and r.data_sizes.tolist() == [4 * 6 * 3 * 2.0] * 2
+
+
+def test_files_that_become_the_choice_are_opened_too(tmp_path, stat_shows, opened):
+    """volumes in 3 parts (limit 3 minutes): the real age of one changes the choice to MATLAB's
+    with that age, which takes another volume; each file taken is opened, once"""
+    base = [tile("A", 0, y=i) for i in range(3)]
+    names = [[b + p + ".tif" for p in ("", "_part0001", "_part0002")] for b in base]
+    for g, age in zip(names, (0, 2.5, 2.8), strict=True):
+        _tiffs(tmp_path, g)
+        _age([tmp_path / n for n in g], age)
+    for n in names[0]:
+        stat_shows(tmp_path / n, time.time() - 600)
+    r = _streaming(tmp_path)
+    assert r.gfnames == [names[1], names[2]]
+    assert sorted(opened) == sorted(x for g in names for x in g)
+
+
+def _ages_taken(path, ages, **kw):
+    """the ages (min) of the files a look takes, of files of these ages, and its left_out"""
+    names = {tile("A", 0, y=i) + ".tif": a for i, a in enumerate(ages)}
+    for n, a in names.items():
+        _tiffs(path, [n])
+        _age([path / n], a)
+    r = _streaming(path, **kw)
+    return [names[n] for n in r.fnames], r.left_out.tolist()
+
+
+THREE = ("CamA_ch0", "CamA_ch1", "CamB_ch0")
+
+
+@pytest.mark.parametrize(
+    ("ages", "patterns", "minutes", "taken"),
+    [
+        # one channel, a file every 40 s: the third newest is older than the limit, and MATLAB,
+        # and the port before, took all five
+        ([0, 0.67, 1.33, 2, 2.67], THREE, 1, [1.33, 2, 2.67]),
+        ([0, 0.67, 1.33, 2, 2.67], THREE[:1], 1, [1.33, 2, 2.67]),
+        ([0.3, 30, 30], THREE, 1, [30, 30]),
+        ([0.3], THREE, 1, []),
+        ([1.2], THREE, 1, [1.2]),
+        # no limit: every file, as before
+        ([0, 0.67, 1.33], THREE, 0, [0, 0.67, 1.33]),
+        ([0], THREE[:1], 0, [0]),
+    ],
+)
+def test_no_file_younger_than_the_limit_is_taken(tmp_path, ages, patterns, minutes, taken):
+    """(parity row PL2)"""
+    got = _ages_taken(tmp_path, ages, patterns=patterns, minutes=minutes)
+    assert got == (taken, [taken != ages])
+
+
+def test_a_file_dated_ahead_of_the_clock_is_not_waited_for_until_then(tmp_path, monkeypatch):
+    """(parity row PL2) it counts from the first look that saw its time; a write starts anew"""
+    name = tile("A", 0) + ".tif"
+    _tiffs(tmp_path, [name])
+    _age([tmp_path / name], -600)
+    now, looks = [time.time()], Looks()
+    monkeypatch.setattr(time, "time", lambda: now[0])
+
+    def look(after):
+        now[0] += after
+        return _streaming(tmp_path, looks=looks).fnames
+
+    assert [look(0), look(30)] == [[], []]
+    os.utime(tmp_path / name, (now[0] + 9000,) * 2)
+    assert [look(31), look(50), look(11), look(40000)] == [[], [], [name], [name]]
+
+
+@pytest.mark.parametrize("content", [b"", b"II*\0\0\0\0\0"], ids=["empty", "no_directory"])
+def test_a_file_just_begun_does_not_end_a_streaming_run(tmp_path, content):
+    """the last file in name order, whose size is read for the memory requests, has no readable
+    header yet: it is left for later (without streaming an error, as MATLAB's)"""
+    names = [tile("A", 0, y=i) + ".tif" for i in range(3)]
+    _tiffs(tmp_path, names[:2])
+    _age([tmp_path / n for n in names[:2]], 10)
+    (tmp_path / names[2]).write_bytes(content)
+    r = _streaming(tmp_path)
+    assert r.fnames == names[:2] and r.left_out.tolist() == [True]
+    # the first one in name order: the others' bytes a voxel are the last one's
+    (tmp_path / "first").mkdir()
+    _tiffs(tmp_path / "first", names[1:2], shape=(4, 6, 3))
+    _age([tmp_path / "first" / names[1]], 10)
+    (tmp_path / "first" / names[0]).write_bytes(content)
+    r = _streaming(tmp_path / "first")
+    assert r.fnames == names[1:2] and r.data_sizes.tolist() == [4 * 6 * 3 * 2.0]
+    (tmp_path / "one").mkdir()
+    (tmp_path / "one" / names[0]).write_bytes(content)
+    assert _streaming(tmp_path / "one").left_out.tolist() == [True]
+    with pytest.raises((ValueError, RuntimeError)):
+        parse_dataset_filenames([str(tmp_path) + "/"], ["CamA"], False, False, False, [], False, 1)
+
+
+def test_old_files_are_opened_once_in_a_run(tmp_path, opened):
+    names = [tile("A", 0, y=i) + ".tif" for i in range(20)]
+    _tiffs(tmp_path, names)
+    _age([tmp_path / n for n in names], 10)
+    looks = Looks()
+    for _ in range(3):
+        assert _streaming(tmp_path, looks=looks).fnames == names
+    assert sorted(opened) == sorted(names)
+    # a new file: only it, and not before its time by stat
+    new = tile("A", 0, y=20) + ".tif"
+    _tiffs(tmp_path, [new])
+    assert _streaming(tmp_path, looks=looks).fnames == names and len(opened) == 20
+    _age([tmp_path / new], 2)
+    for _ in range(2):
+        assert _streaming(tmp_path, looks=looks).fnames == [*names, new]
+    assert opened[20:] == [new]
+
+
+def test_files_are_not_opened_without_streaming(tmp_path, opened):
+    _tiffs(tmp_path, [tile("A", 0) + ".tif"])
+    parse_dataset_filenames([str(tmp_path) + "/"], ["CamA"], False, False, False, [], False, 1)
+    assert opened == []
 
 
 def test_dataset_sizes_use_largest_of_first_and_last(tmp_path):

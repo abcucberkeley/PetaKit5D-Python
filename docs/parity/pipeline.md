@@ -36,8 +36,8 @@ waits 30 s. So:
   for the reason above. Give such an acquisition a larger `max_modify_time`;
 - a data folder without any file yet, also one of several, is waited for until the run is
   stopped, as in MATLAB;
-- a run whose raw files are moved away ends, too, and a file dated in the future is waited for until
-  that time;
+- a run whose raw files are moved away ends, too. In a folder whose only files are removed before
+  they were taken, the run waits for the next one, as in any folder without files;
 - for data that are complete, `streaming=False` ends as soon as they are processed.
 
 Measured on one small file, just written, with the default settings: the port before the change
@@ -56,6 +56,82 @@ Tests, in `tests/pipeline/test_automatic.py`:
 - `test_streaming_ends_in_a_gap_longer_than_max_modify_time`;
 - `test_streaming_ends_when_the_raw_files_are_moved_away`;
 - `test_streaming_waits_for_the_first_files`.
+
+## Files that another machine still writes (PL2)
+
+A streaming run must leave alone a file that the microscope's computer is still writing. MATLAB
+leaves the files that changed in the last `minModifyTime` minutes for a later look, but takes such
+a file in these cases:
+- **the N-th newest file is old enough** (N channel patterns): then it takes every file. With the
+  default 3 patterns, one channel and a file every 40 s, that is each look, the file of this second
+  included;
+- **the listing shows an old time:** on network storage it can be that of up to about a minute ago;
+- **SIM deskew:** it leaves out the newest file only, whatever the age of the others;
+- **stitching with `streaming`:** a tile is taken as soon as it exists.
+
+What a TIFF file cut short gives depends on its layout. With 60 slices cut to a third of the
+bytes: written slice by slice, each with its directory after it, it reads as 19 slices without an
+error; with the first directory before the slices and the others after them, as one slice; a
+compressed stack of the port's own writer stops the run with an error. In the first two cases the
+result was wrong without a word.
+
+In the port:
+- no file younger than `min_modify_time` is taken (SIM: `unit_wait_time`, both stages; raw tiles
+  of `stitch.dataset`: 1 minute, as MATLAB's function has no parameter for it). MATLAB's rule for
+  the N-th newest file is kept beside it, so a volume in several parts still waits longer;
+- the age is the file server's: each file about to be taken is opened, and the choice is made
+  again with its time and size. This happens once in a run for each file, not at each look
+  (again only if it was found too recent);
+- the run does not end while a file is only too young, whatever `max_modify_time`,
+  `max_wait_loop_num` or the stitching's limit of rounds without new tiles;
+- a time that can't be right doesn't count: a file dated ahead of this machine's clock, or one that
+  came or changed after the look before and is dated earlier than that look (the file server's clock
+  is behind, or a copy gave it its old time), counts from the first look that saw this time and
+  size;
+- a file just begun, whose header can't be read yet, is left for later; it ended the run before;
+- a zarr folder's time is that of the last change of its own entries (the chunk files directly
+  in it, or their first folders), also in MATLAB: it says nothing about deeper folders, and
+  neither does the time of `.zarray`, which is written first;
+- processed tiles (`processed_dir_str`) are published by a rename: they are taken when they
+  exist;
+- on Windows the times stay those of the listing.
+
+`min_modify_time` 0 takes every file at once; an infinite one is refused (MATLAB's run never ends).
+Without `streaming` every file is taken as it is, as in MATLAB.
+
+What the port can't see, so that a file still being written is taken:
+- **a writer that pauses** for longer than `min_modify_time` (a slow scan that writes each slice when
+  it comes, a copy that stalls). Give a `min_modify_time` longer than the longest pause;
+  `stitch.dataset`'s minute is fixed: for a slower writer stitch when the tiles are complete;
+- **a writer that shows neither in the file's time nor in its size:** the file has its whole size
+  and an old time from the start, and is filled in after. It waits `min_modify_time`, not longer;
+- **a file that is there at the start of the run and is dated old while it is still written:** the
+  file server's clock is behind this machine's (a microscope's own computer that shares its disk,
+  for example), or a copy gave the file its old time first. Such a run is started before the first
+  file comes, or when the acquisition or the copy is done. (`cp -p`, `rsync` and Python's
+  `shutil.copy2` set the time last: their system calls on Linux were looked at. Other programs,
+  those of Windows too, were not.)
+
+Tests: in `tests/pipeline/test_filenames.py`
+`test_no_file_younger_than_the_limit_is_taken`,
+`test_a_file_dated_ahead_of_the_clock_is_not_waited_for_until_then`,
+`test_a_file_just_begun_does_not_end_a_streaming_run`,
+`test_a_file_still_written_waits_though_stat_shows_it_old`,
+`test_a_part_still_written_leaves_its_volume_though_stat_shows_it_old`,
+`test_a_zarr_folder_just_changed_waits_though_stat_shows_it_old`,
+`test_files_that_become_the_choice_are_opened_too` and `test_old_files_are_opened_once_in_a_run`;
+in `tests/pipeline/test_automatic.py`
+`test_streaming_takes_every_file_and_none_too_young`,
+`test_streaming_waits_for_a_file_still_written_though_stat_shows_it_old`,
+`test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came` and
+`test_streaming_opens_each_file_once`; in `tests/sim/test_sim_recon.py`
+`test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came`,
+`test_streaming_takes_no_file_too_young_and_ends_with_every_file`,
+`test_streaming_leaves_a_file_still_written_though_stat_shows_it_old` and
+`test_streaming_opens_old_files_once`; in `tests/stitch/test_dataset.py`
+`test_streaming_waits_until_raw_tiles_are_a_minute_old`,
+`test_streaming_a_raw_tile_that_stat_shows_old_waits` and
+`test_streaming_takes_processed_tiles_at_once`.
 
 ## A deskewed tile that is gone before its stitching (PL3; bug fix, proposed)
 

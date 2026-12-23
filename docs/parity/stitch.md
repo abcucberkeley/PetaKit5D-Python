@@ -245,6 +245,9 @@ waiting for the file is still the master's last volume.
 
 A secondary whose own result is there is done, whatever its primary's state, also when the
 stitch information file is not there (MATLAB, and the port before, waited for the file for ever).
+With streaming, raw tiles are taken when they have not changed for a minute (parity row PL2,
+[pipeline.md](pipeline.md)), and the run does not end while one is only too young.
+
 With streaming, the tiles of a secondary waiting for its primary or for the file count as new
 only in the round they come, not in its later rounds, so the limit of rounds without new tiles
 (100 per tile of the list, 5 s each) counts from the last new tile of any volume, waiting ones

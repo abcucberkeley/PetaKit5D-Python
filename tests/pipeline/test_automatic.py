@@ -26,6 +26,7 @@ from __future__ import annotations
 import os
 import re
 import shutil
+import struct
 import time
 from pathlib import Path
 
@@ -917,12 +918,14 @@ def test_streaming_processes_new_files(tmp_path, monkeypatch):
 
     monkeypatch.setattr(jfiles, "_pause", pause)
     monkeypatch.setattr(A, "_minutes", _clock_of(calls))
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + sum(calls))
     run(dp(data), streaming=True, max_modify_time=1, max_wait_loop_num=2)
     assert os.path.isfile(dsr_of(new)), "The new file was not processed."
     assert os.path.isfile(dsr_of(tile_fn(data)))
-    # (max_modify_time after the look that found the new file, which followed the first wait;
-    # MATLAB's two waits, max_wait_loop_num: parity row PL1)
-    assert calls == [30, 30, 30], calls
+    # (moved in with its old time, it is taken a minute after the look that found it, which
+    # followed the first wait, parity row PL2; max_modify_time later the run ends, PL1)
+    assert calls == [30] * 5, calls
 
 
 @POSIX
@@ -1095,6 +1098,150 @@ def test_streaming_ends_as_matlabs_when_the_files_are_old(tmp_path, monkeypatch)
     assert acq.pauses == [30] * 10 and acq.looks == 11, (acq.pauses, acq.looks)
 
 
+def test_streaming_opens_each_file_once(tmp_path, monkeypatch, opened):
+    """(parity row PL2) the files' times on the server are asked once a run, not at each look"""
+    acq = _Acquisition(monkeypatch)
+    fns = [tile_fn(tmp_path / "data", yi=i) for i in range(5)]
+    for t, fn in zip([-20, -20, -20, 3, 8], fns, strict=True):
+        acq.add(t, fn)
+    acq.run(dp(tmp_path / "data"))
+    assert acq.looks > 20 and all(os.path.isfile(dsr_of(fn)) for fn in fns)
+    raw = {os.path.basename(fn) for fn in fns}
+    assert sorted(x for x in opened if x in raw) == sorted(raw)
+
+
+def _write_page_by_page(path, vol):
+    """an uncompressed TIFF as a camera program writes it: each slice, then its directory"""
+    nz, ny, nx = vol.shape
+    out, link = bytearray(b"II" + struct.pack("<HI", 42, 0)), 4
+    for page in vol.astype("<u2"):
+        data, n = len(out), 8
+        out += page.tobytes()
+        struct.pack_into("<I", out, link, len(out))
+        out += struct.pack("<H", n)
+        for tag, value in ((256, nx), (257, ny), (258, 16), (259, 1), (262, 1), (273, data),
+                           (278, ny), (279, page.nbytes)):  # fmt: skip
+            out += struct.pack("<HHII", tag, 4, 1, value)
+        link = len(out)
+        out += struct.pack("<I", 0)
+    Path(path).write_bytes(out)
+
+
+def test_streaming_waits_for_a_file_still_written_though_stat_shows_it_old(
+    tmp_path, monkeypatch, stat_shows
+):
+    """(parity row PL2) at the start a third of the second file is there, and stat gives an old
+    time; the rest comes 2 minutes later. The result is that of the whole stack, not of the cut
+    one, which reads as a shorter stack without an error"""
+    acq = _Acquisition(monkeypatch)
+    raw = raw_volume()
+    whole, data = tmp_path / "whole", tmp_path / "data"
+    for d in (whole, data):
+        d.mkdir()
+        for y in range(2):
+            _write_page_by_page(tile_fn(d, yi=y), raw)
+            _age(tile_fn(d, yi=y), 20)
+    run(dp(whole))
+    fn = tile_fn(data, yi=1)
+    content = Path(fn).read_bytes()
+    Path(fn).write_bytes(content[: len(content) // 3])
+    assert 1 <= read_tiff(fn).shape[0] <= raw.shape[0] // 3
+    stat_shows(fn, acq.start - 1200)
+    come = acq._come
+
+    def rest():
+        come()
+        if acq.t <= 2:  # (written to until then)
+            Path(fn).write_bytes(content if acq.t == 2 else content[: len(content) // 3])
+            os.utime(fn, (acq.start + acq.t * 60,) * 2)
+
+    monkeypatch.setattr(acq, "_come", rest)
+    acq.run(dp(data))
+    for y in range(2):
+        same(read_tiff(dsr_of(tile_fn(data, yi=y))), read_tiff(dsr_of(tile_fn(whole, yi=y))))
+
+
+@pytest.mark.parametrize(
+    ("times", "channels", "kw"),
+    [
+        # one of the three default patterns has files, one every 40 s
+        ([i * 2 / 3 for i in range(8)], 1, {}),
+        ([0], 1, {}),
+        # nothing else keeps the run going until the only file is old enough
+        ([0], 1, {"max_modify_time": 0, "max_wait_loop_num": 0}),
+        # an old file, and a last one that is too young when the old one is done
+        ([-60, 0], 1, {"max_modify_time": 0, "max_wait_loop_num": 0}),
+        ([i * 1.5 for i in range(4)], 3, {}),
+        ([i * 1.5 for i in range(4)], 3, {"min_modify_time": 3, "max_modify_time": 2}),
+    ],
+    ids=["every_40_s", "one", "one_no_wait", "last", "three_channels", "limit_over_the_end"],
+)
+def test_streaming_takes_every_file_and_none_too_young(tmp_path, monkeypatch, times, channels, kw):
+    """(parity row PL2) no file is taken before min_modify_time, and none is left at the end"""
+    from petakit5d.pipeline import filenames
+
+    acq = _Acquisition(monkeypatch)
+    patterns = ["CamA_ch0", "CamA_ch1", "CamB_ch0"]
+    written = {}
+    for i, t in enumerate(times):
+        for ch in patterns[:channels]:
+            fn = tile_fn(tmp_path / "data", ch, i)
+            acq.add(t, fn)
+            written[os.path.basename(fn)] = t
+    first, look = {}, filenames.parse_dataset_filenames
+
+    def spy(*a, **k):
+        r = look(*a, **k)
+        for x in r.fnames:
+            first.setdefault(x, acq.t)
+        return r
+
+    monkeypatch.setattr(filenames, "parse_dataset_filenames", spy)
+    acq.run(dp(tmp_path / "data"), channel_patterns=patterns, **kw)
+    assert first.keys() == written.keys()
+    waits = [first[x] - t for x, t in written.items() if t >= 0]
+    limit = kw.get("min_modify_time", 1)
+    # (30 s between looks; the files come at a look, up to 30 s after they were written)
+    assert min(waits) >= limit and max(waits) <= limit + 1, waits
+    assert all(os.path.isfile(dsr_of(tile_fn(tmp_path / "data", ch, i)))
+               for i in range(len(times)) for ch in patterns[:channels])  # fmt: skip
+
+
+def test_streaming_counts_a_new_file_with_an_old_time_from_when_it_came(tmp_path, monkeypatch):
+    """(parity row PL2) a file that comes during the run and is dated two days back (a copy with
+    its old time, a file server whose clock is behind), and grows for 2 minutes, is taken a
+    minute after its last change"""
+    acq = _Acquisition(monkeypatch)
+    old, new = (tile_fn(tmp_path / "data", yi=i) for i in range(2))
+    acq.add(-20, old)
+    come, taken = acq._come, []
+
+    def copied():
+        come()
+        if 1 <= acq.t <= 3:
+            synth.write_tiff(new, np.zeros((2, 4, round(2 * acq.t)), np.uint16))
+            os.utime(new, (acq.start - 2 * 86400,) * 2)
+
+    def here(self, fs):
+        taken.append((os.path.basename(re.search(r"'([^']*\.tif)'", fs)[1]), acq.t))
+        synth.write_tiff(dsr_of(old if taken[-1][0] in old else new), np.zeros(SMALL, np.uint16))
+
+    monkeypatch.setattr(acq, "_come", copied)
+    monkeypatch.setattr(A._State, "_run_here", here)
+    acq.run(dp(tmp_path / "data"))
+    assert taken == [(os.path.basename(old), 0), (os.path.basename(new), 4)]
+
+
+def test_streaming_without_an_end_is_refused(tmp_path, monkeypatch):
+    """with min_modify_time=inf no file is ever old enough, and the run waits for them (MATLAB
+    never ends)"""
+    acq = _Acquisition(monkeypatch)
+    acq.add(-20, tile_fn(tmp_path / "data"))
+    with pytest.raises(A.AutomaticProcessingError, match="min_modify_time is inf"):
+        acq.run(dp(tmp_path / "data"), min_modify_time=float("inf"))
+    assert acq.pauses == []
+
+
 @pytest.mark.parametrize("first", [2, 4.8], ids=["taken", "left_out"])
 def test_streaming_goes_on_when_files_come_after_old_ones(tmp_path, monkeypatch, first):
     """(parity row PL1) old files at the start, then one every 6 minutes: a new file, also one
@@ -1261,6 +1408,8 @@ def test_streaming_adds_new_files_named_as_another_datasets_files(tmp_path, monk
 
     monkeypatch.setattr(jfiles, "_pause", pause)
     monkeypatch.setattr(A, "_minutes", _clock_of(calls))
+    real = time.time
+    monkeypatch.setattr(time, "time", lambda: real() + sum(calls))
     run([dp(d1), dp(d2)], streaming=True, max_modify_time=1, max_wait_loop_num=2)
     assert os.path.isfile(dsr_of(tile_fn(d1)))
     assert os.path.isfile(dsr_of(tile_fn(d2))), (

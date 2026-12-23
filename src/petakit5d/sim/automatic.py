@@ -3,20 +3,22 @@ phases of every matching file, then reconstruct the deskewed files, each stage a
 job framework run in the background, optionally streaming (new files as they arrive).
 
 Each loop (every 5 s after the first) lists, per data path and channel pattern, the
-``*<pattern>*.tif`` files not handled yet (while streaming without the newest one, which may
-still be written, and without files younger than ``unit_wait_time`` minutes for the
-reconstruction), and hands them as one job to a background worker (MATLAB's ``parfeval`` on a
-pool of ``par_pool_size`` workers; here threads): ``deskew_phases_file`` into ``<path>/DS``
+``*<pattern>*.tif`` files not handled yet (while streaming without files younger than
+``unit_wait_time`` minutes, which may still be written, by the file server's times: MATLAB's
+deskew leaves out the newest one only, parity row PL2), and hands them as one job to a
+background worker (MATLAB's ``parfeval`` on a pool of ``par_pool_size`` workers; here threads):
+``deskew_phases_file`` into ``<path>/DS``
 (``DSR`` with ``rotate``), ``sim_recon_file`` from there into ``<path>/DS/<results_dir_name>``
 (the data path itself without ``deskew``). A stage whose results all exist is skipped. The loop
-ends when every worker has finished and, while streaming, when no file changed for
-``max_modify_time`` minutes. A worker that finished reports "Finished ..." when every task has
-its result; one that failed warns instead, with the stage's error or the number of its tasks
-without a result (``SimWarning``, ``petakit5d:sim:stageFailed``), where MATLAB reports every
-stage finished (its futures' errors are not read). The parameters it
-does not pass on and that change its files are refused when they are given another value than
-the default (``petakit5d:sim:parameterNotPassed``, as the dataset wrappers'); its job settings
-are accepted, ``slurm_param`` with a warning (``petakit5d:sim:parameterNotUsed``).
+ends when every worker has finished, the deskewed files were looked for once more and, while
+streaming, no file changed for ``max_modify_time`` minutes or is only too young. A worker that
+finished reports "Finished ..." when every task has its result; one that failed warns instead,
+with the stage's error or the number of its tasks without a result (``SimWarning``,
+``petakit5d:sim:stageFailed``), where MATLAB reports every stage finished (its futures' errors are
+not read). The parameters it does not pass on and that change its files are refused when they are
+given another value than the default (``petakit5d:sim:parameterNotPassed``, as the dataset
+wrappers'); its job settings are accepted, ``slurm_param`` with a warning
+(``petakit5d:sim:parameterNotUsed``).
 
 The values reach the tasks as MATLAB's function strings give them (``%.10f`` text). MATLAB's
 own runs of this function fail in today's tree: its framework call passes ``cpuOnlyNodes``,
@@ -30,9 +32,12 @@ import math
 import os
 import time
 from collections.abc import Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from petakit5d.params import Param, register
+
+if TYPE_CHECKING:
+    from petakit5d.jobs.files import Looks
 
 __all__ = ["sim_recon_automatic_processing"]
 
@@ -85,9 +90,19 @@ def _warn_zeros(stage: str, outputs: Sequence[str]) -> None:
         )
 
 
-def _minutes_old(paths: Sequence[str]) -> list[float]:
+def _minutes_old(paths: Sequence[str], looks: Looks) -> list[float]:
+    from petakit5d.jobs.files import _time_and_size
+
     now = time.time()
-    return [(now - os.path.getmtime(p)) / 60 for p in paths]
+    ages = []
+    for p in paths:
+        try:
+            stat = _time_and_size(os.stat(p))
+        except OSError:
+            continue  # (gone since the listing)
+        # (an opened file's time can be newer than stat's)
+        ages.append(looks.age(p, *max(stat, looks.times.get(p, stat)), now))
+    return ages
 
 
 # the parameters it does not pass on that change its files (refused off their defaults); the
@@ -268,6 +283,7 @@ def sim_recon_automatic_processing(
     from petakit5d.core.text import sprintf
     from petakit5d.core.threads import available_cpus
     from petakit5d.io.tiff import group_writable
+    from petakit5d.jobs.files import Looks, finished_files
     from petakit5d.jobs.tasks import Task
     from petakit5d.sim.dataset import (
         _f10,
@@ -285,6 +301,14 @@ def sim_recon_automatic_processing(
         ("sim_recon_file", frozenset({"overwrite", "max_sub_volume", "flip_zstack"})),
     )  # fmt: skip
     warn_not_used(sim_recon_automatic_processing, locals(), ("slurm_param",))
+    if streaming and not math.isfinite(unit_wait_time):
+        from petakit5d.sim.recon import SimError
+
+        raise SimError(
+            f"unit_wait_time is {unit_wait_time}: with streaming no file would ever be old enough, "
+            "and the run would not end.",
+            "petakit5d:sim:badValue",
+        )
     del overwrite, flip_zstack, edge_soften, z_edge_soften, crop, z_flip, gen_max_zproj
     del resize_images, max_sub_volume, cpu_max_mem, split_jobs_by_channel_pattern, large_file
     del master_cpu, uuid, matlab_launch_str, slurm_param
@@ -360,21 +384,23 @@ def sim_recon_automatic_processing(
     pool = ThreadPoolExecutor(max_workers=max(1, workers))
     jobs: list[tuple[Any, str, list[str]]] = []
     submitted: set[str] = set()
+    looks = Looks()
+    # whether the loop goes on whatever the files' ages: the last look left files out as too young
+    # (streaming), or a deskew's results may have come after it
+    again = False
     first = True
     latest = 0.0
 
-    def stage_files(folder: str, pattern: str, newest_only: bool) -> list[str] | None:
+    def stage_files(folder: str, pattern: str) -> list[str] | None:
+        nonlocal again
         entries = matlab_dir(f"{folder}/*{pattern}*.tif")
         if not entries:
             return None
         full = [f"{e.folder}/{e.name}" for e in entries]
         if streaming:
-            ages = _minutes_old(full)
-            if min(ages) < unit_wait_time:
-                if newest_only:
-                    full = [f for f, a in zip(full, ages, strict=True) if a != min(ages)]
-                else:
-                    full = [f for f, a in zip(full, ages, strict=True) if a >= unit_wait_time]
+            # (by the file server's times of the files about to be taken: parity row PL2)
+            full, young = finished_files(full, unit_wait_time, looks)
+            again = again or young
         return [f for f in full if f not in submitted]
 
     def submit(label: str, inputs, outputs, tasks, *, gpu: bool, folder: str, pattern: str):
@@ -399,15 +425,17 @@ def sim_recon_automatic_processing(
         jobs.append((fut, msg, list(outputs)))
 
     try:
-        while first or jobs or (streaming and latest < max_modify_time):
+        while first or jobs or again or (streaming and latest < max_modify_time):
+            again = False
             if first:
                 first = False
             else:
                 time.sleep(_PAUSE)
+            looks.begin()
             if deskew:
                 for i, d in enumerate(paths):
                     for patt in patterns:
-                        full = stage_files(d, patt, True)
+                        full = stage_files(d, patt)
                         if full is None:
                             print(
                                 sprintf(
@@ -457,7 +485,7 @@ def sim_recon_automatic_processing(
             if recon:
                 for i, d in enumerate(paths_ds):
                     for c, patt in enumerate(patterns):
-                        full = stage_files(d, patt, False)
+                        full = stage_files(d, patt)
                         if full is None:
                             if not streaming:
                                 print(
@@ -511,11 +539,13 @@ def sim_recon_automatic_processing(
                                 f"{e.folder}/{e.name}" for e in matlab_dir(f"{d}/*{patt}*.tif")
                             ]
                             if files:
-                                latest = min(latest, min(_minutes_old(files)))
+                                latest = min([latest, *_minutes_old(files, looks)])
             still = []
             for fut, msg, outs in jobs:
                 if fut.done():
                     _report(fut, msg, outs)
+                    # (its results may have come after this round's look for them)
+                    again = again or (recon and msg.startswith("Finished Deskew"))
                 else:
                     still.append((fut, msg, outs))
             jobs[:] = still

@@ -44,10 +44,14 @@ import time
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from typing import TYPE_CHECKING
 
 import numpy as np
 
 from petakit5d.core.paths import fileparts, join_path, matlab_dir, matlab_sort_key
+
+if TYPE_CHECKING:
+    from petakit5d.jobs.files import Looks
 
 __all__ = [
     "DatasetFilenames",
@@ -677,13 +681,15 @@ _DTYPE_BYTES = {"uint8": 1, "uint16": 2, "single": 4}
 
 
 def _group_partial_volume_files(
-    data_path: str, ext: str, channel_patterns: Sequence[str]
-) -> tuple[bool, list[list[str]], list, list]:
+    data_path: str, ext: str, channel_patterns: Sequence[str], streaming: bool = False
+) -> tuple[bool, list[list[str]], list, list, dict[str, tuple[float, float]]]:
     """groupPartialVolumeFiles(dataPath, 'ext', ext, 'channelPatterns', ...).
 
     A stand-in until T05's petakit5d.tools.partial_volumes lands (same results, the folder
     form only). Returns (contains partial volumes, groups of names, mtimes, sizes): without
-    partial volumes mtimes and sizes are one value per file, with them one list per group.
+    partial volumes mtimes and sizes are one value per file, with them one list per group; and,
+    not MATLAB's, each file's time and bytes by name. With streaming, a file whose header can't
+    be read (one just begun) counts with its bytes; MATLAB's error otherwise.
     """
     from petakit5d.io.imagesize import get_image_dtype, get_image_size
 
@@ -711,13 +717,26 @@ def _group_partial_volume_files(
         sizes = [x for x, k in zip(sizes, keep, strict=True) if k]
     if not fnames:
         _warn("The input image list is empty or none of the images matches channelPatterns.")
-        return False, [], [], []
+        return False, [], [], [], {}
 
-    dtype = get_image_dtype(data_path + "/" + fnames[0], ext == ".zarr")
+    stats = dict(zip(fnames, zip(mtimes, sizes, strict=True), strict=True))
+    unread = Exception if streaming else ()
+    dtype = ""
+    for name in (fnames[0], fnames[-1]):
+        try:
+            dtype = get_image_dtype(data_path + "/" + name, ext == ".zarr")
+        except unread:
+            continue
+        # (streaming: a TIFF file without its first directory yet reads as 'logical')
+        if not streaming or dtype in (*_DTYPE_BYTES, "double"):
+            break
     dbytes = _DTYPE_BYTES.get(dtype, 8)
     if ext in (".tif", ".tiff"):
         for f in sorted({0, len(fnames) - 1}):
-            sizes[f] = float(math.prod(get_image_size(data_path + "/" + fnames[f]))) * dbytes
+            try:
+                sizes[f] = float(math.prod(get_image_size(data_path + "/" + fnames[f]))) * dbytes
+            except unread:
+                pass
         sizes = [max(sizes)] * len(sizes)
     elif ext == ".zarr":
         for f, name in enumerate(fnames):
@@ -731,7 +750,7 @@ def _group_partial_volume_files(
     contain = [part_rx.search(f) is not None for f in full]
     if not any(contain):
         print("\nNo partial volume files found.")
-        return False, [[f] for f in fnames], mtimes, sizes
+        return False, [[f] for f in fnames], mtimes, sizes, stats
 
     fsnames = [fileparts(f)[1] for f in full]
     main_rx = matlab_regex("_part\\d+$", True)
@@ -746,7 +765,54 @@ def _group_partial_volume_files(
         gtimes.append([mtimes[i]] + [mtimes[k] for k in parts])
         gsizes.append([sizes[i]] + [sizes[k] for k in parts])
     print("Done!")
-    return True, groups, gtimes, gsizes
+    return True, groups, gtimes, gsizes, stats
+
+
+def _streaming_choice(
+    data_path: str,
+    groups: list[list[str]],
+    stats: dict[str, tuple[float, float]],
+    n_patterns: int,
+    min_modify_time: float,
+    looks: Looks,
+) -> tuple[list[bool], bool, float, float]:
+    """MATLAB's choice of the files that are old enough, made with the file server's times of
+    the files it takes, and without any file younger than min_modify_time, which MATLAB takes
+    when the N-th newest file is old enough (parity row PL2): which groups to take, whether
+    others are only too young, the age (min) of the newest files, and the bytes of the largest
+    file whose size ``os.stat`` had wrong (0: none)"""
+    from petakit5d.jobs.files import take_finished
+
+    now = time.time()
+    names = list(stats)
+    index = {x: i for i, x in enumerate(names)}
+    members = [[index[x] for x in g] for g in groups]
+    paths = [data_path + x for x in names]
+    looked = [stats[x] for x in names]
+    ngf = statistics.median(len(g) for g in groups)
+    ages: list[float] = []
+    keep: list[bool] = []
+    lt = 0.0
+
+    def choose() -> list[int]:
+        nonlocal ages, keep, lt
+        # (NaN: a file of the group is gone)
+        ages = [
+            min(t) if all(a == a for a in t) else math.nan
+            for t in ([looks.age(paths[i], *looked[i], now) for i in m] for m in members)
+        ]
+        lt = max(sorted(a for a in ages if a == a)[:n_patterns], default=0.0)
+        if lt < min_modify_time * ngf:
+            keep = [a > max(lt, min_modify_time) for a in ages]
+        else:
+            keep = [a >= min_modify_time for a in ages]
+        return [i for m, k in zip(members, keep, strict=True) if k for i in m]
+
+    take_finished(paths, looked, choose, looks)
+    # (the first and last file count with their image's size, not their bytes)
+    grown = [v[1] for v, x in zip(looked[1:-1], names[1:-1], strict=True) if v[1] != stats[x][1]]
+    young = any(a == a and not k for a, k in zip(ages, keep, strict=True))
+    return keep, young, lt, max(grown, default=0.0)
 
 
 def parse_dataset_filenames(
@@ -759,18 +825,25 @@ def parse_dataset_filenames(
     streaming: bool,
     min_modify_time: float,
     zarr_file: bool = False,
+    *,
+    looks: Looks | None = None,
 ) -> DatasetFilenames:
     """The files the pipeline processes (XR_parseImageFilenames).
 
     For each folder: the ``.tif`` (``.zarr``) files whose path matches a channel pattern, with
     their partial volume files (``_part0001``, ...), the size of the decoded volume and the
     folder index. In streaming mode, files changed in the last ``min_modify_time`` minutes
-    (times the median number of files per group) are left for later. data_paths end with a
-    separator (names are appended as they are). With parse_setting_file, a file's z stack is
-    flipped where its setting file gives a negative stage interval. Each folder's first file
-    of the first matching channel pattern is its first time point (ftp_inds), with its eroded
-    mask path in the decon folder when decon is set.
+    (times the median number of files per group) are left for later, by the file server's times:
+    each file about to be taken is opened once (``jobs.files.take_finished``; parity row PL2),
+    also over the looks of a run, which give the same ``looks``. data_paths end with a
+    separator (names are appended as they are). With
+    parse_setting_file, a file's z stack is flipped where its setting file gives a negative
+    stage interval. Each folder's first file of the first matching channel pattern is its first
+    time point (ftp_inds), with its eroded mask path in the decon folder when decon is set.
     """
+    from petakit5d.jobs.files import Looks
+
+    looks = Looks() if looks is None else looks
     ext = ".zarr" if zarr_file else ".tif"
     data_paths = list(data_paths)
     channel_patterns = list(channel_patterns)
@@ -786,24 +859,23 @@ def parse_dataset_filenames(
     left_out = np.zeros(nd, bool)
 
     for d, data_path in enumerate(data_paths):
-        contain, groups, gtimes, gsizes = _group_partial_volume_files(
-            data_path, ext, channel_patterns
+        contain, groups, _, gsizes, stats = _group_partial_volume_files(
+            data_path, ext, channel_patterns, streaming
         )
         fn_d = [g[0] for g in groups]
-        times_d = [max(t) for t in gtimes] if contain else list(gtimes)
         sizes_d = list(gsizes)
         if not fn_d:
             continue
         if streaming:
-            now = time.time()
-            ages = [(now - t) / 60 for t in times_d]
-            lt = max(sorted(ages)[: len(channel_patterns)])
-            latest[d] = lt
-            ngf = statistics.median(len(g) for g in groups)
-            if lt < min_modify_time * ngf:
-                lt = max(lt, min_modify_time)
-                keep = [a > lt for a in ages]
-                left_out[d] = not all(keep)
+            keep, left_out[d], latest[d], nbytes = _streaming_choice(
+                data_path, groups, stats, len(channel_patterns), min_modify_time, looks
+            )
+            if ext == ".tif":
+                # (every file has the largest size: also of the files' sizes just read)
+                sizes_d = [
+                    [max(v, nbytes) for v in x] if contain else max(x, nbytes) for x in sizes_d
+                ]
+            if not all(keep):
                 fn_d = [x for x, k in zip(fn_d, keep, strict=True) if k]
                 groups = [x for x, k in zip(groups, keep, strict=True) if k]
                 sizes_d = [x for x, k in zip(sizes_d, keep, strict=True) if k]

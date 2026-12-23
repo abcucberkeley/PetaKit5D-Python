@@ -34,7 +34,9 @@ jobs.
   tiles of one waiting for its primary or for the file count as new only in the round they
   come, so a primary whose tiles come later than the limit below is not stitched, nor the
   volumes waiting for it.
-- **Streaming** (``streaming``): tiles that don't exist yet are waited for (5 s rounds), up to
+- **Streaming** (``streaming``): raw tiles are taken when they have not changed for a minute
+  (another machine may still write them; parity row PL2), and the run does not end before;
+  tiles that don't exist yet are waited for (5 s rounds), up to
   100 rounds per tile of the list without a new tile (5 with ``online_stitch``); online
   stitching stitches the tiles there are, per z layer, names the result by its tile count and
   removes results of fewer tiles. Without streaming, the secondaries look for the primary's
@@ -133,6 +135,8 @@ TILE_INFO_MIN = 10
 # the pipeline's marker of deskew jobs still making tiles, and its age limit (minutes)
 DESKEW_MARKER = "deskew_in_progress.tmp"
 DESKEW_MARKER_MINUTES = 10
+# (streaming) the minutes a raw tile must be unchanged, the pipeline's default min_modify_time
+RAW_TILE_MINUTES = 1
 # a round's wait (s) for the results, tiles and stitch information still to come
 ROUND_WAIT = 5
 # a stitching job is a coordinator from this many batches on
@@ -568,7 +572,12 @@ def _sprintf(fmt: str, *args: Any) -> str:
         "Image list(s), in the order of the folders.",
     ),
     Param("resultDirName", "@ischar", "Result folder under the (first) data folder."),
-    Param("streaming", "@islogical", "Wait for tiles that don't exist yet (real-time processing)."),
+    Param(
+        "streaming",
+        "@islogical",
+        "Wait for tiles that don't exist yet (real-time processing); raw tiles are taken when they "
+        "have not changed for a minute.",
+    ),
     Param("channelPatterns", "@iscell", "Channel identifiers of the tiles to stitch."),
     Param("multiLoc", "@islogical", "Tiles in several folders, a group per folder."),
     Param(
@@ -987,7 +996,12 @@ def _local_worker_num(local_worker_num: Any, s: dict[str, Any]) -> float:
         mask &= tab["z"] == info.nz[0]
     tile_num = int(np.sum(mask))
     if _exist_file(tile):
-        voxels = math.prod(float(v) for v in _get_image_size(tile))
+        try:
+            voxels = math.prod(float(v) for v in _get_image_size(tile))
+        except Exception:
+            if not s["streaming"]:
+                raise
+            return n  # (a tile still being written)
         if (s["xcorr_shift"] and tile_num >= LOCAL_WORKER_TILES) or (
             tab.height * voxels >= LOCAL_WORKER_VOXELS
         ):
@@ -1034,6 +1048,11 @@ class _Loop:
         self.cluster = bool(s["parse_cluster"])
         self.im_size: tuple[int, ...] | None = None
         self.stream_counter = 0
+        # (streaming) the raw tiles opened and taken so far; whether this round found young ones
+        from petakit5d.jobs.files import Looks
+
+        self.looks = Looks()
+        self.too_young = False
         tab = info.tab
         if s["online_stitch"]:
             self.stream_max = 5
@@ -1149,9 +1168,11 @@ class _Loop:
         ends = "The stitching ends" if self.cluster else None
         while not self._settled():
             # exit if no new images are transferred
-            if s["streaming"] and self.stream_counter > self.stream_max:
+            if s["streaming"] and self.stream_counter > self.stream_max and not self.too_young:
                 ends = "No new tiles, streaming ends"
                 break
+            self.too_young = False
+            self.looks.begin()
             last_f = self._last_f()
             # the files volumes wait for (cells of paths), and the results still to come
             awaited: list[list[str]] = []
@@ -1252,6 +1273,8 @@ class _Loop:
                 self.stream_counter += 1
                 return
             self.stream_counter = 0
+            if not s["use_processed"] and not self._tiles_finished(tile_fullpaths):
+                return
         processed_dir_str = s["processed_dir_str"]
         tile_processed = []
         if s["use_processed"]:
@@ -1444,6 +1467,18 @@ class _Loop:
             results.append(save_fname)
 
     # -- primaries ---------------------------------------------------------------------------
+    def _tiles_finished(self, tiles: list[str]) -> bool:
+        """(streaming) whether no raw tile was changed in the last RAW_TILE_MINUTES minutes: the
+        microscope may still write it (parity row PL2). Processed tiles don't need this: they are
+        published by a rename, after their raw tiles were read."""
+        from petakit5d.jobs.files import finished_files
+
+        if all(p in self.looks.taken for p in tiles):
+            return True
+        done, young = finished_files(tiles, RAW_TILE_MINUTES, self.looks)
+        self.too_young = self.too_young or young
+        return len(done) == len(tiles)
+
     def _primary_wait(self, sub, stitch_info_fullpath: str, awaited: list) -> bool:
         """whether a secondary waits (or, its primary given up, counts a try) for a volume of
         this run that makes its stitch information file as a primary (parity row ST3): while

@@ -81,26 +81,46 @@ def _demo_folder_skip_reason(item) -> str | None:
 
 @pytest.fixture
 def stat_shows(monkeypatch):
-    """stat_shows(path, mtime): os.stat gives the file's time as mtime (s), as on NFS, where a
-    machine can see another one's write only a minute later (an opened file has the server's
-    time)"""
+    """stat_shows(path, mtime, size=None): os.stat gives the file's time as mtime (s), and its
+    size as size, as on NFS, where a machine can see another one's write only a minute later (an
+    opened file has the server's values)"""
     if os.name == "nt":
         pytest.skip("The time of a marker is stat's on Windows.")
-    times: dict[str, float] = {}
+    shown: dict[str, tuple] = {}
     stat = os.stat
 
     def cached(path, *a, **kw):
         st = stat(path, *a, **kw)
-        if times and isinstance(path, (str, os.PathLike)):
-            t = times.get(os.path.normpath(os.fspath(path)))
+        if shown and isinstance(path, (str, os.PathLike)):
+            t, size = shown.get(os.path.normpath(os.fspath(path)), (None, None))
             if t is not None:
+                size = st.st_size if size is None else size
                 return SimpleNamespace(
-                    st_mode=st.st_mode, st_size=st.st_size, st_mtime=t, st_mtime_ns=int(t * 1e9)
+                    st_mode=st.st_mode, st_size=size, st_mtime=t, st_mtime_ns=int(t * 1e9)
                 )
         return st
 
+    def show(path, mtime, size=None):
+        shown[os.path.normpath(os.fspath(path))] = (mtime, size)
+
     monkeypatch.setattr(os, "stat", cached)
-    return lambda path, mtime: times.__setitem__(os.path.normpath(os.fspath(path)), mtime)
+    return show
+
+
+@pytest.fixture
+def opened(monkeypatch):
+    """the files opened to ask the file server for their times (names, in order)"""
+    if os.name == "nt":
+        pytest.skip("The time of a file is stat's on Windows.")
+    names: list[str] = []
+    real = os.open
+
+    def spy(path, *a, **kw):
+        names.append(os.path.basename(os.fspath(path)))
+        return real(path, *a, **kw)
+
+    monkeypatch.setattr(os, "open", spy)
+    return names
 
 
 def pytest_collection_modifyitems(config, items):

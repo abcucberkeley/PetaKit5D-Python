@@ -8,6 +8,7 @@ design is a relative name that MATLAB finds on its path.
 
 from __future__ import annotations
 
+import math
 import os
 import random
 import sys
@@ -553,3 +554,15 @@ def test_on_windows_a_marker_is_not_opened(tmp_path, monkeypatch):
     monkeypatch.setattr(files, "_OPEN_FOR_TIME", False)
     opened = _opened(monkeypatch)
     assert files.marker_time(m) == 3000 * 10**9 and opened == []
+
+
+def test_a_file_that_is_gone_when_it_is_opened_is_not_finished(tmp_path):
+    paths = make_files(tmp_path, range(2))
+    stats = [(100.0, 0.0), (100.0, 0.0)]
+    os.remove(paths[1])
+    looks = files.Looks()
+    choose = lambda: [i for i in (0, 1) if stats[i][0] >= 100]  # noqa: E731
+    assert files.take_finished(paths, stats, choose, looks) == [0] and math.isnan(stats[1][0])
+    assert looks.taken == {paths[0]}
+    assert files.finished_files(paths, 0, files.Looks()) == ([paths[0]], False)
+    assert files.finished_files(paths, 5, files.Looks()) == ([], True)

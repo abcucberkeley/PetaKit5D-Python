@@ -15,7 +15,7 @@ no longer a step of it: ``decon.dataset.decon_dataset`` is its own wrapper):
 - **Files**: XR_parseImageFilenames (``pipeline.filenames.parse_dataset_filenames``): the files of
   the channel patterns with their partial files, sizes and z flips (setting files with
   ``parse_setting_file``); in streaming mode files changed in the last ``min_modify_time``
-  minutes are left for a later round.
+  minutes are left for a later round (by the file server's times: parity row PL2).
 - **Values in transit**: MATLAB hands each file to XR_deskewRotateFrame and each dataset to
   XR_matlab_stitching_wrapper as a function string that it evaluates, here and in its jobs,
   so every value goes through ``sprintf`` (``%.20d`` for the pixel size, z step, angle and
@@ -486,7 +486,12 @@ def update_deskew_markers(marker_fullpaths: Sequence[str], fd_inds, deskewing) -
     Param("uuid", "@ischar", "Id of the temporary names."),
     Param("maxTrialNum", "@isnumeric", "Tries per file."),
     Param("unitWaitTime", "@isnumeric", "Minutes a local .tmp marker counts as another's."),
-    Param("minModifyTime", "@isnumeric", "Minutes a file must be unchanged (streaming)."),
+    Param(
+        "minModifyTime",
+        "@isnumeric",
+        "Minutes a file must be unchanged before it is taken (streaming): more than the longest "
+        "pause of the program that writes it.",
+    ),
     Param("maxModifyTime", "@isnumeric", "Minutes to wait for new files (streaming)."),
     Param("maxWaitLoopNum", "@isnumeric", "Idle rounds before the end (streaming)."),
     Param("mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; passed on, ignored)."),
@@ -591,6 +596,15 @@ class _State:
         ow = [bool(x) for x in np.atleast_1d(np.asarray(m["overwrite"])).reshape(-1)]
         self.overwrite = ow * 3 if len(ow) == 1 else ow
         self.streaming = bool(m["streaming"])
+        if self.streaming and not math.isfinite(float(_number(m["minModifyTime"]))):
+            raise AutomaticProcessingError(
+                f"min_modify_time is {_number(m['minModifyTime'])}: with streaming no file would "
+                "ever be old enough, and the run would not end.",
+                "petakit5d:pipeline:badValue",
+            )
+        from petakit5d.jobs.files import Looks
+
+        self.looks = Looks()  # (the files opened and taken so far)
         self.channels = [str(c) for c in m["channelPatterns"]]
         self.save16 = [bool(x) for x in np.atleast_1d(np.asarray(m["save16bit"])).reshape(-1)]
         # (one value for both deskew/rotate and stitch)
@@ -739,6 +753,7 @@ class _State:
     def _parse(self):
         from petakit5d.pipeline.filenames import parse_dataset_filenames
 
+        self.looks.begin()
         return parse_dataset_filenames(
             self.paths,
             self.channels,
@@ -749,6 +764,7 @@ class _State:
             self.streaming,
             float(_number(self.m["minModifyTime"])),
             bool(self.m["zarrFile"]),
+            looks=self.looks,
         )
 
     # -- the rounds (lines 393-795) --------------------------------------------------------
@@ -767,6 +783,7 @@ class _State:
         # of a data path or left some out as too recent (minutes)
         self.look = _minutes()
         self.last_new = [self.look] * self.nd
+        self.left_out = [bool(v) for v in parsed.left_out]
         n = len(self.fnames)
         self.done = [[False, False] for _ in range(n)]
         self.trials = [[0, 0] for _ in range(n)]
@@ -813,10 +830,13 @@ class _State:
         )
 
     def _files_may_come(self, d: int, max_modify: float) -> bool:
-        """(streaming) whether data path d may still get files: it has none yet, or a look found a
-        new one, or left one out as too recent, in the last max_modify minutes. The start counts
-        as such a look unless its newest files were max_modify minutes old then, as in MATLAB,
-        which goes by that age at the last look with new files for the whole run (parity row PL1)"""
+        """(streaming) whether data path d may still get files: it has none yet, or the last
+        look left one out as too recent, or a look found a new one, or left one out, in the last
+        max_modify minutes. The start counts as such a look unless its newest files were
+        max_modify minutes old then, as in MATLAB, which goes by that age at the last look with
+        new files for the whole run (parity rows PL1, PL2)"""
+        if self.left_out[d]:
+            return True
         if self.latest[d] >= max_modify:
             return False
         return d not in self.fd_inds or self.look - self.last_new[d] < max_modify
@@ -948,6 +968,7 @@ class _State:
         """the files that came since the last look (streaming)"""
         self.look = _minutes()
         parsed = self._parse()
+        self.left_out = [bool(v) for v in parsed.left_out]
         new_names = list(parsed.fnames)
         # (new: no listed file of that name in its data folder)
         listed = set(zip(self.fnames, self.fd_inds, strict=True))

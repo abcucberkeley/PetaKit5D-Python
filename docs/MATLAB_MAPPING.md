@@ -2475,7 +2475,7 @@ Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the 
 | `dataPaths` | `data_paths` | req |  |  |  | `@(x) ischar(x) \|\| iscell(x)` | Folder(s) of the tiles (one per group with multiLoc). |
 | `imageListFullpaths` | `image_list_fullpaths` | req |  |  |  | `@(x) ischar(x) \|\| iscell(x)` | Image list(s), in the order of the folders. |
 | `resultDirName` | `result_dir_name` | par |  | `'matlab_stitch'` | `'matlab_stitch'` | `@ischar` | Result folder under the (first) data folder. |
-| `streaming` | `streaming` | par |  | `false` | `False` | `@islogical` | Wait for tiles that don't exist yet (real-time processing). |
+| `streaming` | `streaming` | par |  | `false` | `False` | `@islogical` | Wait for tiles that don't exist yet (real-time processing); raw tiles are taken when they have not changed for a minute. |
 | `channelPatterns` | `channel_patterns` | par |  | `{'CamA_ch0','CamA_ch1','CamB_ch0'}` | `('CamA_ch0', 'CamA_ch1', 'CamB_ch0')` | `@iscell` | Channel identifiers of the tiles to stitch. |
 | `multiLoc` | `multi_loc` | par |  | `false` | `False` | `@islogical` | Tiles in several folders, a group per folder. |
 | `processedDirStr` | `processed_dir_str` | par |  | `''` | `''` | `@ischar` | Folder of processed tiles under the data folder (e.g. 'DSR'). |
@@ -2594,7 +2594,7 @@ Deskew/rotate and stitch the datasets' files (XR_microscopeAutomaticProcessing):
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the temporary names. |
 | `maxTrialNum` | `max_trial_num` | par |  | `3` | `3` | `@isnumeric` | Tries per file. |
 | `unitWaitTime` | `unit_wait_time` | par |  | `1` | `1` | `@isnumeric` | Minutes a local .tmp marker counts as another's. |
-| `minModifyTime` | `min_modify_time` | par |  | `1` | `1` | `@isnumeric` | Minutes a file must be unchanged (streaming). |
+| `minModifyTime` | `min_modify_time` | par |  | `1` | `1` | `@isnumeric` | Minutes a file must be unchanged before it is taken (streaming): more than the longest pause of the program that writes it. |
 | `maxModifyTime` | `max_modify_time` | par |  | `10` | `10` | `@isnumeric` | Minutes to wait for new files (streaming). |
 | `maxWaitLoopNum` | `max_wait_loop_num` | par |  | `10` | `10` | `@isnumeric` | Idle rounds before the end (streaming). |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; passed on, ignored). |
