@@ -1210,6 +1210,9 @@ def from_descriptor(d: dict) -> MValue:
 
 UUID_TAG = "<uuid>"
 UUID_RE = r"[0-9a-fA-F]{8}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{4}-[0-9a-fA-F]{12}"
+# (with the digest of the settings that the port adds to a large-file call's uuid, jobs.resume:
+# parity row J7; MATLAB's names have none, and Imaris files' <uuid>_<8 hex>.ims are left alone)
+RESUME_ID_RE = UUID_RE + r"_[0-9a-f]{8}(?![0-9A-Za-z.])"
 STAMP_RE = r"(?<!\d)(?:19|20)\d{12}(?!\d)"
 TIME_RE = (
     r"\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}(?:\.\d+)?(?:Z|[+-]\d{2}:?\d{2})?"
@@ -1244,6 +1247,7 @@ class Masks:
     that a real value equal to one compares as itself."""
 
     subs: tuple[tuple[str, str], ...] = (
+        (RESUME_ID_RE, UUID_TAG),
         (UUID_RE, UUID_TAG),
         (STAMP_RE, "<timestamp>"),
         (TIME_RE, "<time>"),

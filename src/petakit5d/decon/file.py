@@ -56,6 +56,7 @@ from petakit5d.decon.edges import EDGE_FILL_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.gpu.io import is_tile, releases_after
+from petakit5d.jobs.resume import own_write, same_array, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = ["decon_file"]
@@ -225,7 +226,7 @@ def _save_mask(fn: str, ext: str, decon_path: str, fsname: str, kw: dict) -> str
     from petakit5d import io
     from petakit5d.decon.erosion import decon_mask_edge_erosion
     from petakit5d.decon.rl_file import _flip_z, _read
-    from petakit5d.jobs.publish import remove_path
+    from petakit5d.jobs.publish import replace_result
 
     print("Create eroded masks using raw data...", flush=True)
     im = _read(fn, None) if ext in (".tif", ".tiff", ".zarr") else None
@@ -238,15 +239,13 @@ def _save_mask(fn: str, ext: str, decon_path: str, fsname: str, kw: dict) -> str
     mask_path = f"{decon_path}/Masks"
     os.makedirs(mask_path, exist_ok=True)
     final = f"{mask_path}/{fsname}_eroded.zarr"
-    tmp = f"{mask_path}/{fsname}_eroded_{kw['uuid']}.zarr"
-    io.write_zarr(
-        np.asarray(bw).view(np.uint8) if bw.dtype == np.bool_ else bw.astype(np.uint8),
-        tmp,
-        block_size=kw["block_size"],
-    )
-    if os.path.isdir(final):
-        remove_path(final)
-    os.replace(tmp, final)
+    tmp = whole_temporary(f"{mask_path}/{fsname}_eroded_{kw['uuid']}.zarr")
+    bw = np.asarray(bw).view(np.uint8) if bw.dtype == np.bool_ else bw.astype(np.uint8)
+    with own_write(tmp):
+        io.write_zarr(bw, tmp, block_size=kw["block_size"])
+    # (an older mask is replaced; another process of this call made the same one, and it or other
+    # files' tasks may be reading it)
+    replace_result(tmp, final, same_array(bw, tmp))
     return final
 
 
@@ -433,7 +432,7 @@ def decon_file(
     from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra)
+    gpu_spectra = check_gpu_spectra(gpu_spectra, method)
     edge_fill = check_edge_fill(edge_fill, method)
     # the wrapper's generated PSF, named with the method as given, made by the decon if missing
     # (DC1); MATLAB's (quirks) looks for the lower-case name and makes its own without it

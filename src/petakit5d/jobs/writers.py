@@ -224,7 +224,9 @@ class ResultWriters:
 
     def _live(self, result: str, uuid: str, earlier_only: bool) -> list[str]:
         # owners of the other uuids' records of the result that may still work (with
-        # earlier_only, of those recorded before this uuid's record)
+        # earlier_only, of those recorded before this uuid's record). The records of a call that
+        # keeps flags are of <uuid>_<8 hex> (jobs.resume): a wrapper asks with the uuid alone.
+        own = re.compile(re.escape(uuid) + r"(_[0-9a-f]{8})?")
         result_path, fsname, _ = files.fileparts(result)
         flag_root = _join(result_path, FLAG_FOLDER)
         if not os.path.isdir(flag_root):
@@ -254,7 +256,7 @@ class ResultWriters:
             rec = _RECORD.search(txt)
             if rec is None or rec["result"] != result:
                 continue
-            if rec["uuid"] == uuid:
+            if own.fullmatch(rec["uuid"]):
                 mine = mtime
                 continue
             # (a writer that has ended works on it no more)

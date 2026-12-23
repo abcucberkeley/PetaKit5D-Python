@@ -496,6 +496,44 @@ and the process), and `orphaned` (block jobs of a writer that is gone skip their
 job entry point turns SIGTERM into an exception, so that the record of a cancelled job is
 released at once. The module docstrings hold the rules.
 
+A large result is made in blocks, and a call that is started again with the same `uuid` (a
+coordinating job that Slurm runs again) goes on with the blocks that have no flag. The flags hold
+batch numbers only, so `petakit5d.jobs.resume` names the temporary result and the flag folder
+after the settings too (parity row J7): `<uuid>_<8 hex>`, a digest of the function's parameters,
+the input's path, size and class and the time it was written (of a zarr or N5 array: its metadata
+file), the contents of the PSF and masks, and the package's version.
+- **Left out:** what only says how the work runs (CPUs, jobs, logs, configuration files; where the
+  GPU gives the CPU's voxels, that choice). A new parameter counts unless it is named there.
+- **An input that was touched or copied again** (without its times) counts as another one, though its
+  voxels may be the same: the result is started anew.
+- **Not noticed:** chunks of a zarr or N5 input that were rewritten in place, as its metadata file
+  keeps its time. Remove the result's temporary folder and flags after such a change.
+- **Other settings, or a run begun by 1.0.0rc3 or earlier** (which named the folders after the
+  `uuid` alone): the result is started anew, with one printed line. The earlier work is not used
+  and not removed, since its jobs may still run: delete its `<name>_<uuid>...` folders yourself.
+- **Two processes of the same call** share the work: the temporary result is made under a private
+  name and renamed, so only one makes it and neither empties the other's.
+- **MIPs** beside a result that isn't there yet (of a call that stopped before it published, or of
+  a result that was removed) are made again if they are older than the temporary result.
+- `settings.json` in the flag folder holds what the digest was made of.
+
+A zarr result that is written in one piece keeps no flags. Each process writes its own array,
+`<temporary name>_<8 hex>`, so that two processes of one call can't damage each other's, and a
+published result is always whole:
+- **Without overwriting,** the first one published is kept.
+- **With it** (the Bio-Formats converter, cropping), and for the eroded masks of the deconvolution,
+  the old result is renamed away, the new one renamed into place, and then the old one is removed
+  (`publish.replace_result`). A result that equals the new one (another process of the call made it)
+  is kept: other tasks may be reading it, and for a reader on another node, whose view of the folder
+  is some seconds old, an array that is being replaced can have missing chunks, which read as zeros.
+- **A write that fails,** or that the end of its job stops (`scancel`, the time limit: SIGTERM),
+  removes its own array.
+- **What a killed process leaves** (out of memory, a lost node: `<name>_<uuid>.zarr_<8 hex>`; the old
+  result too, `<name>.zarr_<8 hex>`, if it was just being replaced) isn't used or removed, as the
+  process may still run elsewhere, and isn't taken for data. Each can be as large as the result, one
+  for each killed try, also when a later try made the result: delete them once no job of the call is
+  left.
+
 ## File checks
 
 `files.batch_file_exist(paths, out_fullpath=None, use_parpool=False, use_java=True)` gives

@@ -48,6 +48,21 @@ def _input(folder, data=None):
     return fn
 
 
+def temporary_result(fn, *a, **kw):
+    """the temporary result of a call with the uuid u1 that stops before its first block"""
+    from petakit5d.jobs import framework
+
+    def stopped(*a, **k):
+        raise KeyboardInterrupt
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(framework, "run_tasks", stopped)
+        with pytest.raises(KeyboardInterrupt):
+            deskew_rotate_zarr(fn, *a, uuid="u1", **kw)
+    (tmp,) = (Path(fn).parent / "DSR").glob(f"{NAME}.zarr_u1_????????")
+    return str(tmp)
+
+
 def _chunks(path):
     return {f for f in os.listdir(path) if not f.startswith(".")}
 
@@ -139,9 +154,9 @@ def test_a_result_an_earlier_try_left(tmp_path, keep):
     deskew_rotate_zarr(_input(tmp_path / "new"), PX, DZ, **KW, **kw)
     new = tmp_path / "new" / "DSR" / f"{NAME}.zarr"
     fn = _input(tmp_path / "again")
-    old = tmp_path / "again" / "DSR" / f"{NAME}.zarr_u1"
+    old = temporary_result(fn, PX, DZ, **KW, **kw)
     size = io.get_image_size(str(new))
-    io.write_zarr(np.full(size, 54321, np.uint16), str(old), block_size=CHUNKS)
+    io.write_zarr(np.full(size, 54321, np.uint16), old, block_size=CHUNKS)
     deskew_rotate_zarr(fn, PX, DZ, uuid="u1", **KW, **kw)
     again = tmp_path / "again" / "DSR" / new.name
     np.testing.assert_array_equal(io.read_zarr(str(again)), io.read_zarr(str(new)))

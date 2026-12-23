@@ -502,17 +502,19 @@ def test_the_memory_asked_for_every_class_of_file(dtype):
     assert asked[0] == pytest.approx(asked[1] * (3 if dtype == "double" else 1))
 
 
-@pytest.mark.parametrize("half", [False, True])
+@pytest.mark.parametrize("try_half", [False, True])
 @pytest.mark.parametrize("fill", [False, True])
-def test_the_advice_without_gpu_memory(half, fill):
-    """half spectra first, where they are not on; not fft_padding with the fill, which pads x"""
+def test_the_advice_without_gpu_memory(try_half, fill):
+    """half spectra first, where off and possible; not fft_padding with the fill, which pads x"""
     from petakit5d.decon.block import _no_fit
 
     msg = str(
-        _no_fit(0, (0, 0, 0, 4, 5, 6), MemoryError("full"), beside=False, half=half, fill=fill)
+        _no_fit(
+            0, (0, 0, 0, 4, 5, 6), MemoryError("full"), beside=False, try_half=try_half, fill=fill
+        )
     )
-    assert ("gpu_spectra='half'" in msg) != half and "a smaller batch_size" in msg
-    assert half or msg.index("gpu_spectra") < msg.index("batch_size")
+    assert ("gpu_spectra='half'" in msg) == try_half and "a smaller batch_size" in msg
+    assert not try_half or msg.index("gpu_spectra") < msg.index("batch_size")
     assert ("edge_fill='none'" in msg) == fill == ("fft_padding" not in msg)
 
 
@@ -918,14 +920,14 @@ def test_a_controller_that_runs_again_makes_the_same_batches(tmp_path, monkeypat
         _dying(m, 7)
         with pytest.raises(L.DeconLargeError):
             _in_place(tmp_path, "out", fn, psf, edge_fill="mean", uuid="u1")
-    flags = tmp_path / "out" / "zarr_flag" / f"{Path(fn).stem}_u1"
-    assert list(flags.glob("blocks_*.mat"))
+    flags = tmp_path / "out" / "zarr_flag"
+    assert list(flags.glob(f"{Path(fn).stem}_u1_????????/blocks_*.mat"))
     with monkeypatch.context() as m:
         _machine(m, 1e6, 8)
         n = _dying(m, None)
         got = _in_place(tmp_path, "out", fn, psf, edge_fill="mean", uuid="u1")
     assert got.tobytes() == want.tobytes() and 0 < n[0]
-    assert not flags.exists()
+    assert not list(flags.glob("*_u1_*"))
 
 
 def test_the_in_memory_decon_takes_one_x_batch_or_the_usual_ones(spy, tmp_path, monkeypatch):

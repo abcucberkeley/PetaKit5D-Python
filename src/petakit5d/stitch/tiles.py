@@ -45,6 +45,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = ["TileError", "process_tiles", "process_zarr_tile"]
@@ -241,8 +242,8 @@ def process_zarr_tile(
         bs = C._mmin(sz, bs)
     bs = [int(v) for v in bs]
 
-    tmp = f"{zarr_filename}_{uuid}"
-    if not os.path.isdir(tmp):
+    tmp = whole_temporary(f"{zarr_filename}_{uuid}")
+    with own_write(tmp):
         nchunks = math.prod(math.ceil(s / b) for s, b in zip(sz, bs, strict=True))
         create_zarr(
             tmp,
@@ -258,7 +259,8 @@ def process_zarr_tile(
         im = _convert(im, numpy_dtype(dtype), threads(None))
     data = C._materialize(im)
     del im
-    write_zarr(data, tmp, block_size=C._pysize(bs))
+    with own_write(tmp):
+        write_zarr(data, tmp, block_size=C._pysize(bs))
     del data
     # (a result another writer published meanwhile is kept, also with overwrite)
     C._publish(tmp, zarr_filename, "Zarr")

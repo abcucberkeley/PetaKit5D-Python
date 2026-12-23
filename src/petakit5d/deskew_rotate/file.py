@@ -18,9 +18,9 @@ repository does not have: the port raises MATLAB's error, known issue) and the i
 After it: the output axis order, the MIP, the rescale and the 16-bit or single conversion.
 
 Files and names are MATLAB's: the folders ``<dir>/<DSDirName><surffix>/`` (MATLAB's text, a
-doubled separator included), the temporary results ``<name>_<uuid>.tif`` (``.zarr``) in the
-result's folder and the DSR MIP's ``<name>_MIP_z.tiff_<uuid>`` (``.zarr_<uuid>``); the DS MIP is
-written under its final name, as in MATLAB. Each task writes its MIP before its result and
+doubled separator included), the temporary results ``<name>_<uuid>.tif`` (``.zarr_<8 hex>``) in the
+result's folder and the DSR MIP's ``<name>_MIP_z.tiff_<uuid>`` (``.zarr_<uuid>_<8 hex>``); the DS
+MIP is written under its final name, as in MATLAB. Each task writes its MIP before its result and
 publishes the result with one rename (``jobs.publish``): a result another writer published
 first is kept, also with ``overwrite``, which removes an existing DS before it is made again.
 Without ``save_3d_stack`` the result is an empty file. An existing DSR is never made again (as
@@ -70,6 +70,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = ["deskew_rotate_file", "rotate_file", "scale_contrast"]
@@ -903,8 +904,11 @@ def deskew_rotate_file(
                 del mip
             t0 = time.perf_counter()
             tmp = f"{ds_path}{fsname}_{uuid}{ext}"
+            if save_zarr:
+                tmp = whole_temporary(tmp)
             if save_3d_stack:
-                _write(_to_output_class(ds, save_16bit, n), tmp, save_zarr, block, private, n)
+                with own_write(tmp if save_zarr else ""):
+                    _write(_to_output_class(ds, save_16bit, n), tmp, save_zarr, block, private, n)
             else:
                 _empty_file(tmp)
             _publish(tmp, ds_fullname)
@@ -992,8 +996,12 @@ def deskew_rotate_file(
         if ml_layout:
             mip = np.ascontiguousarray(mip.T)  # (x, y) -> (y, x)
         final = f"{mip_path}{fsname}_MIP_z{ext}"
-        tmp = f"{final}_{uuid}" if save_zarr else f"{mip_path}{fsname}_MIP_z.tiff_{uuid}"
-        _write(mip, tmp, save_zarr, (500, 500, 500), False, n)
+        if save_zarr:
+            tmp = whole_temporary(f"{final}_{uuid}")
+        else:
+            tmp = f"{mip_path}{fsname}_MIP_z.tiff_{uuid}"
+        with own_write(tmp if save_zarr else ""):
+            _write(mip, tmp, save_zarr, (500, 500, 500), False, n)
         if save_zarr:
             _publish(tmp, final)
         else:
@@ -1002,6 +1010,8 @@ def deskew_rotate_file(
 
     t0 = time.perf_counter()
     tmp = f"{dsr_path}{fsname}_{uuid}{ext}"
+    if save_zarr:
+        tmp = whole_temporary(tmp)
     if _logical(rescale_rotate):
         from petakit5d.matlabcompat import reduce
 
@@ -1017,7 +1027,8 @@ def deskew_rotate_file(
     if ml_layout:
         dsr = dsr.transpose(0, 2, 1)  # the (z, y, x) view of MATLAB's layout
     if save_3d_stack:
-        _write(dsr, tmp, save_zarr, block, private, n, not _logical(save_zero_chunks))
+        with own_write(tmp if save_zarr else ""):
+            _write(dsr, tmp, save_zarr, block, private, n, not _logical(save_zero_chunks))
     else:
         _empty_file(tmp)
     _publish(tmp, dsr_fullname)

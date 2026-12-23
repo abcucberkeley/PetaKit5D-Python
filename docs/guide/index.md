@@ -152,9 +152,9 @@ method is 'omw') `decon_iter=15` and `fft_padding='none'` (parity row DC3,
   work and about two thirds of the GPU memory; the results' last bits differ from the
   default's (parity row DC4).
 
-Neither is in `parameters.json`, which holds MATLAB's parameters; the job logs say what ran. A
-dataset resumed with another setting keeps the files it finished and makes the others with the
-new one, so name the setting a run started with.
+A call that gives them records them in `parameters.json` (`edgeFill`, `gpuSpectra`), and the job
+logs say what ran. A dataset resumed with another setting keeps the files it finished and makes the
+others with the new one, with a warning, so name the setting a run started with.
 
 Process pools (`multiprocessing`, `concurrent.futures.ProcessPoolExecutor`) can use the `fork`
 start method (Linux's default before Python 3.14) on Linux: the workers' kernels, reads and writes

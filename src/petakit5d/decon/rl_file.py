@@ -84,6 +84,7 @@ from petakit5d.decon.edges import EDGE_FILL_PARAM, EDGE_REACH_PARAM, EDGE_ZEROS_
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
 from petakit5d.gpu.io import is_result, is_tile, releases_after
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = ["RLDeconResult", "rl_decon_file"]
@@ -362,7 +363,12 @@ def _publish(write: Callable[[str], None], tmp: str, final: str, zarr: bool) -> 
     if zarr and _exist(final):
         print(f"The result {final} exists, keep it.", flush=True)
         return
-    write(tmp)
+    if zarr:
+        tmp = whole_temporary(tmp)
+        with own_write(tmp):
+            write(tmp)
+    else:
+        write(tmp)
     _move(tmp, final)
 
 
@@ -1147,7 +1153,6 @@ def rl_decon_file(
     input_fn = os.fspath(input_fn) if input_fn else ""
     output_fn = os.fspath(output_fn) if output_fn else ""
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra)
     # (inputParser's check of RLMethod: before anything is read or written)
     if not (isinstance(rl_method, str) and rl_method in _METHODS):
         from petakit5d.params.spec import MatlabArgumentError
@@ -1160,6 +1165,7 @@ def rl_decon_file(
     method = str(rl_method)
     from petakit5d.decon.edges import check_edge_fill
 
+    gpu_spectra = check_gpu_spectra(gpu_spectra, method)
     edge_fill = check_edge_fill(edge_fill, method)
     if n_tapering is not None and _scalar(n_tapering, 0) > 0:
         raise NotImplementedError(

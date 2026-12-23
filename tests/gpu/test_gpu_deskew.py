@@ -24,8 +24,10 @@ import numpy as np
 import pytest
 
 sys.path.insert(0, str(Path(__file__).resolve().parent))
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "deskew_rotate"))
 
 import gpu_io_helpers as H  # noqa: E402
+from test_zero_chunks import temporary_result  # noqa: E402
 
 from petakit5d import io  # noqa: E402
 from petakit5d.deskew_rotate import deskew_rotate_dataset, deskew_rotate_zarr  # noqa: E402
@@ -1027,9 +1029,9 @@ def test_a_block_written_again_from_the_gpu_leaves_no_old_chunk(gpu, tmp_path, m
     n = len(os.listdir(a / f"{NAME}.zarr"))
     for d, kw in (("sparse", {}), ("all", {"save_zero_chunks": True})):
         fn = _input(tmp_path / d)
-        old = tmp_path / d / "DSR" / f"{NAME}.zarr_u1"
+        old = temporary_result(fn, PX, 0.5, gpu_job=True, **KW, **kw)
         size = io.get_image_size(str(a / f"{NAME}.zarr"))
-        io.write_zarr(np.full(size, 54321, np.uint16), str(old), block_size=(8, 16, 16))
+        io.write_zarr(np.full(size, 54321, np.uint16), old, block_size=(8, 16, 16))
         every = len(os.listdir(old))
         deskew_rotate_zarr(fn, PX, 0.5, uuid="u1", gpu_job=True, **KW, **kw)
         new = tmp_path / d / "DSR" / f"{NAME}.zarr"

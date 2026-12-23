@@ -566,10 +566,12 @@ def _interrupt(root: str, keep: int) -> None:
     """the state of a run that stopped during blending: the temporary result back in place, the
     flags of its first ``keep`` tasks, no MIPs"""
     st = f"{root}/matlab_stitch"
-    os.replace(f"{st}/{NAME}.zarr", f"{st}/{NAME}.zarr_u1")
+    (name,) = [f for f in os.listdir(f"{st}/zarr_flags") if f.startswith(f"{NAME}_u1_")]
+    os.replace(f"{st}/{NAME}.zarr", f"{st}/{NAME}.zarr{name.removeprefix(NAME)}")
     shutil.rmtree(f"{st}/MIPs")
-    fdir = f"{st}/zarr_flags/{NAME}_u1"
-    flags = sorted(os.listdir(fdir), key=lambda f: int(f.split("_")[1]))
+    fdir = f"{st}/zarr_flags/{name}"
+    flags = [f for f in os.listdir(fdir) if f.endswith(".mat")]
+    flags = sorted(flags, key=lambda f: int(f.split("_")[1]))
     assert len(flags) > keep
     for f in flags[keep:]:
         os.remove(f"{fdir}/{f}")

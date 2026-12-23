@@ -15,7 +15,8 @@ None (the default everywhere): ``'full'``. In the in-place large-file decon on a
 its controller resolves the option and passes it to its block tasks, so a task's record says
 what it runs.
 
-It has no effect on the CPU, whose decon runs on half spectra already (MATLAB's default there), nor
+With the methods 'original' and 'cudagen', which have no such FFTs, ``'half'`` is an error. It has
+no effect on the CPU, whose decon runs on half spectra already (MATLAB's default there), nor
 where the half-spectrum kernels don't take the data (double data, a background per voxel, debug
 output): those run on full spectra.
 """
@@ -60,20 +61,26 @@ class GPUSpectraError(ValueError):
         self.identifier = _BAD
 
 
-def check_gpu_spectra(v: Any) -> str | None:
+def check_gpu_spectra(v: Any, method: str | None = None) -> str | None:
     """the mode in lower case: 'half' or 'full' (any case), or None (the function's default);
-    else GPUSpectraError"""
+    else GPUSpectraError, also for 'half' with a ``method`` that has no such decon ('original',
+    'cudagen')"""
     if v is None:
         return None
-    if isinstance(v, str) and v.lower() in MODES:
-        return v.lower()
-    raise GPUSpectraError(f"gpu_spectra must be 'half', 'full' or None, not {v!r}")
+    if not (isinstance(v, str) and v.lower() in MODES):
+        raise GPUSpectraError(f"gpu_spectra must be 'half', 'full' or None, not {v!r}")
+    v = v.lower()
+    if v == "half" and method is not None and str(method).lower() not in ("omw", "simplified"):
+        raise GPUSpectraError(
+            f"gpu_spectra 'half' is for the methods 'omw' and 'simplified', not {method!r}"
+        )
+    return v
 
 
 def resolve_in_place(v: Any, method: str) -> str:
     """the mode the in-place large-file decon with ``method`` runs its GPU batches with: ``v``, or
     for None the default of ``HALF_BY_DEFAULT``"""
-    v = check_gpu_spectra(v)
+    v = check_gpu_spectra(v, method)
     if v is None:
         return "half" if str(method).lower() in HALF_BY_DEFAULT else "full"
     return v

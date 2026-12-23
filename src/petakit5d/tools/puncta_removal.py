@@ -8,10 +8,13 @@ sizes, batch and block sizes and window sizes are ``(z, y, x)``; batch numbers a
 MATLAB-name layer converts MATLAB's values. Files keep MATLAB's names and contents:
 ``<data>/Puncta_Removed/<name>.zarr`` (native zarr) with its MIPs (``mip_zarr``),
 ``parameters.mat`` and ``parameters.json`` of the call, the block flags
-``zarr_flag/<name>_<uuid>/blocks_<i>_<j>.mat``; the background estimation writes
+``zarr_flag/<name>_<id>/blocks_<i>_<j>.mat``; the background estimation writes
 ``<data>/Puncta_background_estimation/<name>_batch_<y>_<x>_<z>_background_values.zarr`` (batch
 size in MATLAB's ``y, x, z`` order, as MATLAB names it and the interpolated background reads
-it) from the per-task results ``blocks_<i>_<j>.mat`` (``bg_mat``, ``batchInds``).
+it) from the per-task results ``blocks_<i>_<j>.mat`` (``bg_mat``, ``batchInds``), which a call
+makes in ``batches_<8 hex>/`` (a digest of the settings, ``jobs.resume``; so is the end of
+``<id>``, after the ``uuid``) and moves beside the result at its end: MATLAB's takes over the
+thresholds of any earlier call.
 
 MATLAB's helper functions are written from their method and from MATLAB's measured behaviour
 (oracle cases and probes; none of their code was read):
@@ -53,6 +56,7 @@ parameters.json is written with ``write_json_file``, as MATLAB writes it from 5e
 
 from __future__ import annotations
 
+import contextlib
 import math
 import os
 import re
@@ -1727,7 +1731,7 @@ def puncta_removal_zarr(
 ) -> list[bool] | None:
     """Puncta removal of a large zarr file in batches (``XR_ExM_PunctaRemoval_zarr``): the
     batches (``batch_size`` with borders of 100, whole chunks of ``block_size``) as block tasks
-    of ``mode`` through the job framework into ``<data>/Puncta_Removed/<name>.zarr_<uuid>``,
+    of ``mode`` through the job framework into ``<data>/Puncta_Removed/<name>.zarr_<id>``,
     its MIPs, then the result moved into place; with ``'bg_estimation'`` the thresholds of the
     batches into ``<data>/Puncta_background_estimation/<name>_batch_<y>_<x>_<z>
     _background_values.zarr`` instead. Nothing is done if the result exists. Returns the tasks'
@@ -1739,7 +1743,9 @@ def puncta_removal_zarr(
     from petakit5d.core.text import through_mat2str, through_text
     from petakit5d.io import create_zarr, get_image_size, get_zarr_info, read_mat, write_zarr
     from petakit5d.jobs import framework
+    from petakit5d.jobs.files import batch_file_exist
     from petakit5d.jobs.publish import publish_result, remove_path
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
     from petakit5d.tools.mip import mip_zarr
@@ -1766,6 +1772,14 @@ def puncta_removal_zarr(
     if os.path.isdir(out_fullpath):
         print("The output result exists, skip it!", flush=True)
         return None
+    # (the temporary result, the flags and the thresholds of the batches are of these settings only)
+    info = get_zarr_info(zarr_fullpath)
+    call = Resumable(
+        uuid, "puncta_removal_zarr", values, inputs=[(zarr_fullpath, info.size, info.dtype)],
+        files=[os.fspath(bg_fullpath)] if mode == "bg_interpolated" and bg_fullpath else [],
+    )  # fmt: skip
+    # (the background's zarr is written in one piece)
+    uuid = get_uuid() if bg_estimate else call.id
     tmp_path = f"{out_fullpath}_{uuid}"
     if not os.path.isdir(out_path):
         os.makedirs(out_path, exist_ok=True)
@@ -1796,30 +1810,27 @@ def puncta_removal_zarr(
         bb = _ints(bbox)
         out_size = [bb[q + 3] - bb[q] for q in range(3)]
 
-    fresh = not bg_estimate
-    if not bg_estimate and os.path.isdir(tmp_path):
-        info = get_zarr_info(tmp_path)
-        if list(info.size[:3]) == out_size and list(info.block_size[:3]) == block:
-            fresh = False
-        else:
-            remove_path(tmp_path)
-    if fresh:
-        n_chunks = 1
-        for o, b in zip(out_size, block, strict=True):
-            n_chunks *= math.ceil(o / b)
-        create_zarr(
-            tmp_path,
-            data_size=out_size,
-            block_size=block,
-            dtype=dtype,
-            dim_separator="/" if n_chunks > 10000 else ".",
-        )
-    flag_path = ""
-    if not bg_estimate:
-        flag_path = f"{out_path}/zarr_flag/{fsname}_{uuid}/"
-        if fresh and os.path.isdir(flag_path):
-            remove_path(flag_path)
+    if bg_estimate:
+        # the thresholds of the batches: a folder for each call's settings, as their names don't
+        # hold the uuid
+        flag_path = f"{out_path}/batches_{call.digest}/"
         mkdir_recursive(flag_path)
+        call.record(flag_path)
+    else:
+        flag_path = f"{out_path}/zarr_flag/{fsname}_{uuid}/"
+        mkdir_recursive(flag_path)
+        n_chunks = math.prod(math.ceil(o / b) for o, b in zip(out_size, block, strict=True))
+        call.start(
+            tmp_path,
+            flag_path,
+            lambda path: create_zarr(
+                path,
+                data_size=out_size,
+                block_size=block,
+                dtype=dtype,
+                dim_separator="/" if n_chunks > 10000 else ".",
+            ),
+        )
 
     task_size = 5 * math.ceil(math.prod(1024 / b for b in batch))
     num_batch = int(batch_boxes.shape[0])
@@ -1842,7 +1853,7 @@ def puncta_removal_zarr(
         inds = list(range(t * task_size, min((t + 1) * task_size, num_batch)))
         bb_i = batch_boxes[inds].tolist()
         if bg_estimate:
-            out_t = f"{out_path}/blocks_{inds[0] + 1}_{inds[-1] + 1}.mat"
+            out_t = f"{flag_path}/blocks_{inds[0] + 1}_{inds[-1] + 1}.mat"
             task = Task.of(
                 puncta_removal_background_estimation_block,
                 inds,
@@ -1926,14 +1937,18 @@ def puncta_removal_zarr(
     )
     if not all(done):
         raise PunctaRemovalError("The computing for some batchs is missing!")
+    call.refuse_missing(inputs, outputs, out_fullpath)
 
-    if bg_estimate:
+    if bg_estimate and batch_file_exist([out_fullpath])[0]:
+        # (another process of this call published it and moved the thresholds)
+        print(f"The result {out_fullpath} was made by another job, keep it.", flush=True)
+    elif bg_estimate:
         print("Collect local background values...", flush=True)
         bg_size = [math.ceil(o / b) for o, b in zip(out_size, batch, strict=True)]
         bg = np.zeros(bg_size, dtype=np.float32)
         for t in range(num_tasks):
             inds = list(range(t * task_size, min((t + 1) * task_size, num_batch)))
-            a = read_mat(f"{out_path}/blocks_{inds[0] + 1}_{inds[-1] + 1}.mat")
+            a = read_mat(f"{flag_path}/blocks_{inds[0] + 1}_{inds[-1] + 1}.mat")
             vals = np.asarray(a["bg_mat"], dtype=np.float64).reshape(-1).astype(np.float32)
             rb = region_boxes[inds]
             for k in range(len(inds)):
@@ -1946,6 +1961,11 @@ def puncta_removal_zarr(
         write_zarr(bg, tmp_path, create=False)
         print("Done!", flush=True)
         publish_result(tmp_path, out_fullpath)
+        # they stay beside the result, where MATLAB has them; no call reads them there
+        for fn in outputs:
+            with contextlib.suppress(OSError):  # (another process of this call moved it)
+                os.replace(fn, f"{out_path}/{os.path.basename(fn)}")
+        remove_path(flag_path)
     else:
         # the MIPs before the result is moved into place (the framework counts the task as
         # done once it exists); MATLAB makes them from the result after the move

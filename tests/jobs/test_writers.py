@@ -286,6 +286,18 @@ def test_blocks_of_a_writer_whose_job_ended_are_orphans(tmp_path, fake_slurm, mo
 
 
 @posix_only
+def test_a_wrappers_own_controllers(tmp_path, fake_slurm):  # noqa: F811
+    # a controller's record is of <uuid>_<8 hex> (jobs.resume), its wrapper asks with the uuid
+    result_fn, flag_root = make_result_folder(tmp_path)
+    fake_slurm.set_job_states("777_3", ["R"])
+    write_record(flag_root, result_fn, "aaa_0123abcd", "777_3:node1:11")
+    assert writers.live(result_fn, "aaa") == []
+    # (a call with the uuid and other settings is another writer)
+    for other in ("aaa_89ab4567", "aa", "aaa_0123", "bbb"):
+        assert writers.live(result_fn, other) == ["777_3:node1:11"], other
+
+
+@posix_only
 def test_failing_squeue_does_not_make_orphans(tmp_path, no_slurm):  # noqa: F811
     # (the test Slurm stubs fail, as squeue does when the controller is busy)
     result_fn, flag_root = make_result_folder(tmp_path)

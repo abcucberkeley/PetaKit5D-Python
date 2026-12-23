@@ -25,13 +25,14 @@ where MATLAB takes them, and fail with MATLAB's errors elsewhere (each has an or
 
 Files keep MATLAB's names and contents: ``<data>/<result_dir_name>/<name>.tif`` or ``.zarr``
 (the format follows ``save_zarr``), ``parameters.mat`` of the call, the MIPs of large crops in
-``<result>/MIPs/`` (``mip_zarr``, merged from the MIPs the block tasks save in their flags), and
-the flags ``zarr_flag/<name>_<uuid>/blocks_<i>_<j>.mat`` of the block tasks (MATLAB's format).
-Zarr outputs are native arrays, as every zarr the port writes.
+``<result>/MIPs/`` (``mip_zarr``, merged from the MIPs the block tasks save in their flags), and the
+flags ``zarr_flag/<name>_<id>/blocks_<i>_<j>.mat`` of the block tasks (MATLAB's format; ``<id>``:
+the ``uuid`` and a digest of the settings, ``jobs.resume``). Zarr outputs are native arrays, as
+every zarr the port writes.
 
 Results are published by one rename of a temporary result (``<name>_<uuid>.tif``,
-``<name>_<uuid>.zarr``, ``<name>.zarr_<uuid>`` for large crops), after everything else the task
-writes (a large crop's MIPs): the job framework counts a task as done once its result exists.
+``<name>_<uuid>.zarr_<8 hex>``, ``<name>.zarr_<id>`` for large crops), after everything else the
+task writes (a large crop's MIPs): the job framework counts a task as done once its result exists.
 A large crop records its writer (``jobs.writers``), waits for a writer of another call of the
 same result instead of making it a second time, keeps a result another writer published, and
 its blocks skip their work once its writer has ended.
@@ -60,6 +61,7 @@ from typing import Any
 import numpy as np
 
 from petakit5d.core.paths import slash_path
+from petakit5d.jobs.resume import own_write, same_array, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -371,7 +373,7 @@ def crop_file(
 
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import write_tiff, write_zarr
-    from petakit5d.jobs.publish import publish_result, remove_path
+    from petakit5d.jobs.publish import publish_result, replace_result
 
     if not uuid:
         uuid = get_uuid()
@@ -421,11 +423,13 @@ def crop_file(
         im = _padded(im, box_p, im_size, pad_value)
 
     if save_zarr:
-        tmp = f"{save_fullpath[:-5]}_{uuid}.zarr"
-        write_zarr(im, tmp, block_size=_size3(block_size, "block_size"))
-        if overwrite and os.path.isdir(save_fullpath):
-            remove_path(save_fullpath)
-        publish_result(tmp, save_fullpath)
+        tmp = whole_temporary(f"{save_fullpath[:-5]}_{uuid}.zarr")
+        with own_write(tmp):
+            write_zarr(im, tmp, block_size=_size3(block_size, "block_size"))
+        if overwrite:
+            replace_result(tmp, save_fullpath, same_array(im, tmp))
+        else:
+            publish_result(tmp, save_fullpath)
     else:
         tmp = f"{save_fullpath[:-4]}_{uuid}.tif"
         write_tiff(im, tmp)
@@ -604,11 +608,12 @@ def crop_zarr(
 ) -> list[bool] | None:
     """Crop a large zarr file in blocks (``XR_crop_zarr``): the batches of the box
     (``batch_size``, whole chunks of ``block_size``) as ``crop_block`` tasks through the job
-    framework into ``<crop>_<uuid>``, its MIPs (``mip_zarr``, merged from the MIPs of the
+    framework into ``<crop>_<id>``, its MIPs (``mip_zarr``, merged from the MIPs of the
     blocks), then the result moved into place. A box past the image's end needs ``pad``.
     Nothing is done if the result exists; a writer of another call of the same result is
     waited for, and a result another writer published is kept. Returns the tasks' done
     flags (None if nothing was done)."""
+    given = dict(locals())
     from petakit5d.core.blocks import zarr_chunk_coordinates
     from petakit5d.core.dtypes import mround
     from petakit5d.core.ids import get_uuid
@@ -616,6 +621,7 @@ def crop_zarr(
     from petakit5d.io import create_zarr, get_zarr_info
     from petakit5d.jobs import framework, writers
     from petakit5d.jobs.publish import keep_other_result, publish_result
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.slurm import check_slurm_cluster
     from petakit5d.jobs.tasks import Task
     from petakit5d.tools.mip import mip_zarr, mip_zarr_batch_size
@@ -634,6 +640,10 @@ def crop_zarr(
     if parse_cluster:
         parse_cluster = bool(check_slurm_cluster(crop_path, job_log_dir).parse_cluster)
 
+    # (the temporary result and the flags are of these settings only)
+    info = get_zarr_info(zarr_fullpath)
+    call = Resumable(uuid, "crop_zarr", given, inputs=[(zarr_fullpath, info.size, info.dtype)])
+    uuid = call.id
     flag_path = f"{crop_path}/zarr_flag/{fsname}_{uuid}/"
     if not os.path.isdir(flag_path):
         mkdir_recursive(flag_path)
@@ -645,7 +655,6 @@ def crop_zarr(
             keep_other_result(crop_fullpath, tmp_path, flag_path)
             return None
 
-        info = get_zarr_info(zarr_fullpath)
         im_size = [int(v) for v in info.size[:3]]
         dtype = info.dtype
         box = _box_open(bbox)
@@ -667,17 +676,18 @@ def crop_zarr(
         # the batches in the input
         batch_boxes = batch_boxes + np.asarray(box[:3] * 2, dtype=np.int64)
 
-        if not os.path.isdir(tmp_path):
-            n_chunks = 1
-            for o, b in zip(out_size, block, strict=True):
-                n_chunks *= math.ceil(o / b)
-            create_zarr(
-                tmp_path,
+        n_chunks = math.prod(math.ceil(o / b) for o, b in zip(out_size, block, strict=True))
+        call.start(
+            tmp_path,
+            flag_path,
+            lambda path: create_zarr(
+                path,
                 data_size=out_size,
                 block_size=block,
                 dtype=dtype,
                 dim_separator="/" if n_chunks > 10000 else ".",
-            )
+            ),
+        )
 
         # the tasks save the MIPs of their blocks for the MIP slabs (mip_zarr merges them
         # instead of reading the result again); the option only then, as MATLAB passes it
@@ -745,6 +755,7 @@ def crop_zarr(
             )
         if not all(done):
             raise CropError("Some blocks are not finished!")
+        call.refuse_missing(inputs, outputs, crop_fullpath)
 
         # another writer may have published the result: keep it and its MIPs (the same
         # result), and remove this one's temporary result, which can be incomplete

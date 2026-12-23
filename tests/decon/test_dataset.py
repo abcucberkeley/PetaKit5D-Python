@@ -1108,6 +1108,16 @@ def test_a_dataset_resumed_with_another_method_warns_once(tmp_path):
         ({"mask_fullpaths": ()}, {"mask_fullpaths": [""]}, []),
         ({"xy_pixel_size": (XY, 0.1)}, {}, ["xyPixelSize [0.108, 0.1] (now 0.108)"]),
         ({"cpus_per_task": 4, "uuid": "abcd", "max_trial_num": 1}, {"master_compute": False}, []),
+        # the port's own options (recorded where they aren't MATLAB's way)
+        ({"edge_fill": "mean"}, {}, ["edgeFill 'mean' (now 'none')"]),
+        ({"edge_fill": "mean"}, {"edge_fill": "MEAN"}, []),
+        ({}, {"edge_fill": "none", "fft_padding": "mirror", "gpu_spectra": "full"}, []),
+        ({}, {"edge_fill": "mean"}, ["edgeFill 'none' or not recorded (now 'mean')"]),
+        ({"fft_padding": "none"}, {}, ["fftPadding 'none' or not recorded (now 'mirror')"]),
+        ({}, {"fft_padding": "none"}, ["fftPadding 'mirror' (now 'none')"]),
+        ({"fft_padding": "none"}, {"fft_padding": "none"}, []),
+        ({"fft_padding": "none", **RL15}, RL15, []),
+        ({"gpu_spectra": "half"}, {}, []),  # (on the CPU)
     ],
 )
 def test_a_resumed_dataset_names_the_settings_that_differ(tmp_path, first, then, names):
@@ -1117,6 +1127,35 @@ def test_a_resumed_dataset_names_the_settings_that_differ(tmp_path, first, then,
     assert len(got) == (1 if names else 0), got
     if names:
         assert all(n in got[0] for n in names) and got[0].count("(now ") == len(names)
+
+
+def test_spectra_are_compared_between_gpu_calls():
+    pr = {"channelPatterns": ["a"], "RLMethod": "omw", "gpuJob": True}
+    for given, want in ((None, "full"), ("half", "half")):
+        own = {} if given is None else {"gpuSpectra": given}
+        assert D._file_settings({**pr, **own}, "/d/", "a")["gpuSpectra", ""] == want
+    assert ("gpuSpectra", "") not in D._file_settings({**pr, "gpuJob": False}, "/d/", "a")
+
+
+def test_the_ports_options_follow_matlabs_fields(tmp_path):
+    """parameters.json: MATLAB's fields first and unchanged, byte for byte its file for a call that
+    runs MATLAB's way; parameters.mat is MATLAB's"""
+    d = DS(tmp_path)
+    fn = Path(d.data + "matlab_decon/parameters.json")
+    call_on_results(d, fft_padding="none", gpu_spectra="full", edge_fill="none")
+    plain = fn.read_text()
+    assert not set(json.loads(plain)) & set(D._OWN_SETTINGS)
+    call_on_results(d)
+    assert json.loads(fn.read_text()) == {**json.loads(plain), "fftPadding": "mirror"}
+    call_on_results(d, edge_fill="Mean", gpu_spectra="half")
+    pr = json.loads(fn.read_text())
+    assert list(pr)[-3:] == list(D._OWN_SETTINGS)
+    assert [pr.pop(k) for k in D._OWN_SETTINGS] == ["mirror", "half", "mean"]
+    assert pr == json.loads(plain)
+    from petakit5d.io import read_mat
+
+    mat = read_mat(d.data + "matlab_decon/parameters.mat")["pr"]
+    assert not set(mat) & set(D._OWN_SETTINGS)
 
 
 def test_channels_are_compared_with_their_own_settings(tmp_path):

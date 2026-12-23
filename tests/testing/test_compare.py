@@ -494,6 +494,12 @@ def test_masks_hide_the_work_folder_host_uuids_and_times():
         "/tmp/w1/a_0a1b2c3d-1111-2222-3333-444455556666.tif on node12 at 2026-11-11 10:00:01"
     )
     assert s == "<WORK>/a_<uuid>.tif on <host> at <time>"
+    # the id of a large-file call (the uuid and 8 hex digits), not another name beside a uuid
+    u = "0a1b2c3d-1111-2222-3333-444455556666"
+    assert m.text(f"zarr_flag/a_{u}_0123abcd/writer.txt") == "zarr_flag/a_<uuid>/writer.txt"
+    assert m.text(f"uuid={u}_0123abcd\n") == "uuid=<uuid>\n"
+    for rest in ("_0123abcd.ims", "_0123abcde", "_0123abc", "_x"):
+        assert m.text(f"a_{u}{rest}") == f"a_<uuid>{rest}"
     m2 = Masks().with_paths(work="C:\\Temp\\w2")
     assert m2.text("C:/Temp/w2/x and C:\\Temp\\w2\\y") == "<WORK>/x and <WORK>\\y"
     # a JSON text holds a Windows path with its backslashes escaped

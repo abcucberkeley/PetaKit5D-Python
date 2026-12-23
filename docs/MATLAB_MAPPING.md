@@ -1778,7 +1778,7 @@ Crop a tiff or zarr file with a box (``XR_crop_frame``) into ``save_fullpath`` (
 
 ### `XR_crop_zarr` -> `petakit5d.tools.crop.crop_zarr`
 
-Crop a large zarr file in blocks (``XR_crop_zarr``): the batches of the box (``batch_size``, whole chunks of ``block_size``) as ``crop_block`` tasks through the job framework into ``<crop>_<uuid>``, its MIPs (``mip_zarr``, merged from the MIPs of the blocks), then the result moved into place. A box past the image's end needs ``pad``. Nothing is done if the result exists; a writer of another call of the same result is waited for, and a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
+Crop a large zarr file in blocks (``XR_crop_zarr``): the batches of the box (``batch_size``, whole chunks of ``block_size``) as ``crop_block`` tasks through the job framework into ``<crop>_<id>``, its MIPs (``mip_zarr``, merged from the MIPs of the blocks), then the result moved into place. A box past the image's end needs ``pad``. Nothing is done if the result exists; a writer of another call of the same result is waited for, and a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1994,7 +1994,7 @@ Deskew and/or rotate one file, or the partial files of one volume (``XR_deskewRo
 
 ### `XR_deskewRotateZarr` -> `petakit5d.deskew_rotate.zarr.deskew_rotate_zarr`
 
-Deskew and rotate a large zarr file in blocks (``XR_deskewRotateZarr``): the batches of output rows (``batch_size``'s y; all of x and z), with a border row on each side, as ``deskew_rotate_block`` tasks through the job framework (or a local pool of up to 12 workers with ``parse_parfor`` and no cluster) into ``<dir>/<result_dir_str>/<name>.zarr_<uuid>``, then its MIPs (``mip_zarr``, merged from the MIPs of the blocks) and the result moved into place. Sample scan only. Nothing is done if the result exists; a writer of another call of the same result is waited for, and a result another writer published is kept.
+Deskew and rotate a large zarr file in blocks (``XR_deskewRotateZarr``): the batches of output rows (``batch_size``'s y; all of x and z), with a border row on each side, as ``deskew_rotate_block`` tasks through the job framework (or a local pool of up to 12 workers with ``parse_parfor`` and no cluster) into ``<dir>/<result_dir_str>/<name>.zarr_<id>``, then its MIPs (``mip_zarr``, merged from the MIPs of the blocks) and the result moved into place. Sample scan only. Nothing is done if the result exists; a writer of another call of the same result is waited for, and a result another writer published is kept.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -2150,7 +2150,7 @@ Estimate the memory a step needs, in GB.
 
 ### `XR_ExM_PunctaRemoval_zarr` -> `petakit5d.tools.puncta_removal.puncta_removal_zarr`
 
-Puncta removal of a large zarr file in batches (``XR_ExM_PunctaRemoval_zarr``): the batches (``batch_size`` with borders of 100, whole chunks of ``block_size``) as block tasks of ``mode`` through the job framework into ``<data>/Puncta_Removed/<name>.zarr_<uuid>``, its MIPs, then the result moved into place; with ``'bg_estimation'`` the thresholds of the batches into ``<data>/Puncta_background_estimation/<name>_batch_<y>_<x>_<z> _background_values.zarr`` instead. Nothing is done if the result exists. Returns the tasks' done flags (None if nothing was done).
+Puncta removal of a large zarr file in batches (``XR_ExM_PunctaRemoval_zarr``): the batches (``batch_size`` with borders of 100, whole chunks of ``block_size``) as block tasks of ``mode`` through the job framework into ``<data>/Puncta_Removed/<name>.zarr_<id>``, its MIPs, then the result moved into place; with ``'bg_estimation'`` the thresholds of the batches into ``<data>/Puncta_background_estimation/<name>_batch_<y>_<x>_<z> _background_values.zarr`` instead. Nothing is done if the result exists. Returns the tasks' done flags (None if nothing was done).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -2852,7 +2852,7 @@ Resample one tiff or zarr file (``XR_resampleFrame``) into ``fnout``: the image 
 
 ### `XR_resampleSingleZarr` -> `petakit5d.tools.resample.resample_zarr`
 
-Resample a large zarr file in batches (``XR_resampleSingleZarr``): the result (``round(size ./ factor)``, chunks ``block_size``) made in ``<result>_<uuid>`` by ``resample_zarr_block`` tasks of whole chunks through the job framework, then moved into place. Nothing is done if the result exists; a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
+Resample a large zarr file in batches (``XR_resampleSingleZarr``): the result (``round(size ./ factor)``, chunks ``block_size``) made in ``<result>_<id>`` by ``resample_zarr_block`` tasks of whole chunks through the job framework, then moved into place. Nothing is done if the result exists; a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -3364,7 +3364,7 @@ Unmix one frame (``XR_unmix_channels_frame``): the channels' files (one per chan
 
 ### `XR_unmix_channels_zarr` -> `petakit5d.tools.unmix.unmix_channels_zarr`
 
-Unmix large zarr files in blocks (``XR_unmix_channels_zarr``): the batches of the image (``batch_size``, whole chunks of ``block_size``, with ``border_size`` in 'gaussian' mode) as ``unmix_channels_block`` or ``unmix_channels_gaussian_block`` tasks through the job framework into ``<data path>/<result_dir_name>/<name>_<uuid>.zarr``, then moved into place as ``<name>.zarr``, in the class of the channel ``channel_ind``. Nothing is done if the result exists; a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
+Unmix large zarr files in blocks (``XR_unmix_channels_zarr``): the batches of the image (``batch_size``, whole chunks of ``block_size``, with ``border_size`` in 'gaussian' mode) as ``unmix_channels_block`` or ``unmix_channels_gaussian_block`` tasks through the job framework into ``<data path>/<result_dir_name>/<name>_<id>.zarr``, then moved into place as ``<name>.zarr``, in the class of the channel ``channel_ind``. Nothing is done if the result exists; a result another writer published is kept. Returns the tasks' done flags (None if nothing was done).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|

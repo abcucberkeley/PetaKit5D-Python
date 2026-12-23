@@ -37,9 +37,10 @@ is the batch's): the batches, their borders and their order are MATLAB's.
   (``same_batch_size``), sorted by their size and then their boxes as MATLAB's ``sortrows``
   does (by y start first), and run in tasks of 5 batches (20 for GPU jobs; with the cluster, a
   GPU job or 'omw' and more than 1,000 batches ``max(100, round(n / 5000))``) through the job
-  framework into ``<result>_<uuid>``. A task's flag is
-  ``<decon_path>/zarr_flag/<name>_<uuid>/blocks_<first>_<last>.mat`` (1-based) with the MIPs of
-  its blocks, which ``tools.mip.mip_zarr`` merges into the MIP slabs and MIPs before the result
+  framework into ``<result>_<id>`` (the ``uuid`` and a digest of the settings, ``jobs.resume``:
+  a call goes on with the blocks of the same settings only). A task's flag is
+  ``<decon_path>/zarr_flag/<name>_<id>/blocks_<first>_<last>.mat`` (1-based) with the MIPs of its
+  blocks, which ``tools.mip.mip_zarr`` merges into the MIP slabs and MIPs before the result
   is moved into place. The call records its writer (``jobs.writers``), waits for a writer of
   another call of the same result, keeps a result another writer published (also one published
   during its blocks or MIPs), and its blocks skip their work once it has ended. GPU jobs run
@@ -78,6 +79,7 @@ from petakit5d.decon.defaults import resolve as resolve_method
 from petakit5d.decon.edges import EDGE_FILL_PARAM
 from petakit5d.decon.padding import FFT_PADDING_PARAM
 from petakit5d.decon.spectra import GPU_SPECTRA_PARAM
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -670,7 +672,7 @@ def decon_large_in_memory(
     from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra)
+    gpu_spectra = check_gpu_spectra(gpu_spectra, rl_method)
     edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     t = _threads()
     frame = os.fspath(frame_fullpaths)
@@ -844,11 +846,10 @@ def decon_large_in_memory(
     _write_tiff_replace(mip.reshape(mip.shape[-2:]), f"{mip_path}{fsname}_MIP_z.tif", t)
 
     if save_zarr:
-        tmp = f"{decon_fn[:-5]}_{tag}.zarr"
-        if _empty(block_size):
-            io.write_zarr(im, tmp, num_threads=t)
-        else:
-            io.write_zarr(im, tmp, block_size=_size3(block_size, "block_size"), num_threads=t)
+        tmp = whole_temporary(f"{decon_fn[:-5]}_{tag}.zarr")
+        size = {} if _empty(block_size) else {"block_size": _size3(block_size, "block_size")}
+        with own_write(tmp):
+            io.write_zarr(im, tmp, num_threads=t, **size)
     else:
         tmp = f"{decon_fn[:-4]}_{tag}.tif"
         io.write_tiff(im, tmp, num_threads=t)
@@ -1068,6 +1069,7 @@ def decon_large_in_place(
     place): see the module. Sizes are (z, y, x)."""
     # (the method's default and its iterations, DC3; the block tasks get them as resolved)
     rl_method, decon_iter = resolve_method(rl_method, decon_iter)
+    given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, mkdir_recursive
     from petakit5d.decon.block import decon_zarr_block
@@ -1075,6 +1077,7 @@ def decon_large_in_place(
     from petakit5d.io import create_zarr, get_image_size, get_zarr_info
     from petakit5d.jobs import framework, writers
     from petakit5d.jobs.publish import keep_other_result, publish_result
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
     from petakit5d.jobs.tasks import Task, in_job_process
     from petakit5d.tools import mip
@@ -1104,6 +1107,15 @@ def decon_large_in_place(
         print("The output result exists, skip it!", flush=True)
         return
     print(f"Start Large-file RL Decon for {frame}...", flush=True)
+    # (the temporary result and the flags are of these settings only)
+    info = get_zarr_info(frame)
+    masks = _use_masks(mask_fullpaths)
+    call = Resumable(
+        uuid, "decon_large_in_place", given,
+        inputs=[(frame, info.size, info.dtype)], files=[psf_fn, *masks],
+        extra={"edge_fill": fill},
+    )  # fmt: skip
+    uuid = call.id
     tmp_path = f"{decon_fullpath}_{uuid}"
 
     # the PSF and its border
@@ -1152,17 +1164,18 @@ def decon_large_in_place(
                 )
         file_shapes = batch_shapes(in_boxes)
 
-        if not os.path.isdir(tmp_path):
-            n_chunks = 1
-            for s, b in zip(im_size, block, strict=True):
-                n_chunks *= math.ceil(s / b)
-            create_zarr(
-                tmp_path,
+        n_chunks = math.prod(math.ceil(s / b) for s, b in zip(im_size, block, strict=True))
+        call.start(
+            tmp_path,
+            flag_path,
+            lambda path: create_zarr(
+                path,
                 data_size=im_size,
                 block_size=block,
                 dtype=dtype,
                 dim_separator="/" if n_chunks > 10000 else ".",
-            )
+            ),
+        )
         # the tasks save the MIPs of their blocks for the MIP slabs (mip_zarr merges them
         # instead of reading the result again)
         zi = get_zarr_info(tmp_path)
@@ -1192,7 +1205,6 @@ def decon_large_in_place(
             edge_erosion=edge_erosion,
         )
         xy_v, dz_v = values.pop("xy_pixel_size"), values.pop("dz")
-        masks = _use_masks(mask_fullpaths)
         tasks, outputs = [], []
         for k in range(num_tasks):
             inds = list(range(k * task_size, min((k + 1) * task_size, num_batch)))
@@ -1286,6 +1298,7 @@ def decon_large_in_place(
                 cfg = gpu_config_file if gpu_job else config_file
                 message += " " + job_logs_text(data_path, job_log_dir, cfg, gpu_job)
             raise DeconLargeError(message)
+        call.refuse_missing(inputs, outputs, decon_fullpath)
 
         # another writer may have published the result: keep it and its MIPs (the same
         # result), and remove this one's temporary result, which can be incomplete

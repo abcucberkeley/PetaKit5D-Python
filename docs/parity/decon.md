@@ -212,7 +212,7 @@ sizes have no prime factor above 13 (when no axis has one, the data are deconvol
 MATLAB's result bit for bit, as before; every oracle and golden comparison with MATLAB runs with
 it. The job logs say when a decon is padded, with the data's and the padded sizes ("FFT domain
 padded (fft_padding 'mirror'): (z, y, x) -> (z, y, x)"; nothing when no axis is padded); the result's
-`parameters.json` does not (it holds MATLAB's parameters only).
+`parameters.json` holds `fftPadding` 'mirror' then (DC6).
 
 **Which axes are padded.** The rule is fixed (a size's prime factors), so the result never
 depends on the machine, and the same on the CPU and the GPU, so the two keep agreeing. It was
@@ -503,7 +503,10 @@ every method**) is MATLAB's loop, bit for bit as before; `'half'` runs the same 
 spectra (`decon_lucy(use_mex=True)`'s kernels) for 'omw' and 'simplified', with about half the FFT
 work and two thirds of the GPU memory (26 against 38 bytes per voxel for OMW on uint16 data without
 a mask). Data those kernels don't take (double data, a background per voxel, `debug`, an axis of one
-voxel) run on full spectra. No effect on the CPU, whose kernels work on half spectra already.
+voxel) run on full spectra. With 'original' and 'cudagen', which have no such FFTs, `'half'` is an
+error (`petakit5d:decon:gpuSpectra`). No effect on the CPU, whose kernels work on half spectra
+already. A block task that runs out of GPU memory advises `gpu_spectra='half'` only where its decon
+could run so and doesn't.
 The in-place controller resolves the option and passes it to its block tasks, so a task's record
 says what it runs.
 
@@ -605,8 +608,9 @@ of them not used to choose the rule):
   at the data's x ends and at the batches' cut.
 
 **Resuming.** Like the method (DC3): files finished before keep their setting, the others get the new
-one, and `parameters.json` does not hold the option. No file mixes the two: a new call works in a
-temporary result and a flag folder of its own, and a retry of the same call makes the same batches.
+one, and the wrapper warns (DC6). No file mixes the two: the temporary result and the flags of a
+call belong to its settings, also when it names the `uuid` of an earlier call (J7), and a retry of
+the same call makes the same batches.
 
 ## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
 
@@ -662,8 +666,14 @@ the results depend on in the folder's `parameters.json` (the method, the iterati
 background, the steps and pixel size, the erosion and masks, the output class, scale, offset and
 damping, the flips, OMW's parameters, the large-file mode), per dataset and channel, before the
 file is overwritten; not paths of logs, cluster settings or a method's unused parameters. So it
-sees the last call only, not which call made each result, and nothing that `parameters.json`
-doesn't record (such as `matlab_quirks`). The task records a cluster run left behind name their method and iterations, so jobs
+sees the last call only. The port's own options are recorded there too where they are not MATLAB's way (`fftPadding`
+'mirror', OMW's default; `edgeFill` 'mean'; `gpuSpectra` 'half', compared between GPU calls), after
+MATLAB's fields; a call that runs MATLAB's way writes MATLAB's file byte for byte, and
+`parameters.mat` always is MATLAB's. MATLAB's code only writes the file (its tests read single fields). A record without them ran MATLAB's way or
+was made by 1.0.0rc3 or earlier, which didn't record them: the warning then says "'none' or not
+recorded". So an OMW dataset that 1.0.0rc3 padded and this version resumes warns once about
+`fftPadding`, though both pad; one of 1.0.0rc2 or MATLAB, which don't pad, is really mixed.
+`matlab_quirks` is not recorded (a difference in it is not seen). The task records a cluster run left behind name their method and iterations, so jobs
 of such a run that are still queued run what they were submitted with.
 
 **Checked.** A call without the method or the iterations equals an explicit `'omw'` call with 2

@@ -118,11 +118,13 @@ def _free_gpu() -> None:
     gpu_io._free_pool()
 
 
-def _no_fit(bi: int, ob, err: BaseException, beside: bool, half: bool, fill: bool) -> BaseException:
+def _no_fit(
+    bi: int, ob, err: BaseException, beside: bool, try_half: bool, fill: bool
+) -> BaseException:
     """the error of a GPU task's batch that ran out of GPU memory again after the retry: the task
     fails, as MATLAB's RLdecon_for_zarr_block (a GPU task's batch is never deconvolved on the
     CPU); a ``GPUOutOfMemoryError`` with the original's identifier, so that it is still a GPU
-    capacity error"""
+    capacity error. ``try_half``: the decon could run on half spectra and doesn't"""
     from petakit5d.kernels.decon_gpu import GPUOutOfMemoryError
 
     size = " x ".join(str(int(ob[q + 3]) - int(ob[q])) for q in range(3))
@@ -134,7 +136,7 @@ def _no_fit(bi: int, ob, err: BaseException, beside: bool, half: bool, fill: boo
         ident,
         f"Batch {bi + 1} ({size} voxels, z, y, x) does not fit on the GPU even with {freed} "
         "freed: use "
-        + ("" if half else "gpu_spectra='half' (about two thirds of the memory, DC4), ")
+        + ("gpu_spectra='half' (about two thirds of the memory, DC4), " if try_half else "")
         + "a smaller batch_size or a GPU with more memory, or "
         + (
             # (fft_padding='none' leaves x padded then)
@@ -485,7 +487,7 @@ def decon_zarr_block(
     from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra)
+    gpu_spectra = check_gpu_spectra(gpu_spectra, rl_method)
     edge_fill = edges.check_edge_fill(edge_fill, rl_method)
     t0 = time.perf_counter()
     zarr_fullpath = os.fspath(zarr_fullpath)
@@ -519,10 +521,17 @@ def decon_zarr_block(
     ndtype = numpy_dtype(dtype)
     in_boxes = _boxes(batch_bboxes)
     out_boxes = _boxes(region_bboxes)
-    half = gpu_spectra == "half" and str(rl_method) in ("omw", "simplified")
+    # (half spectra take no double data and no background per voxel: ``half_on_gpu``)
+    can_half = (
+        str(rl_method) in ("omw", "simplified")
+        and get_image_dtype(zarr_fullpath, True) in ("uint16", "single")
+        and np.size(background) <= 1
+    )
+    half = gpu_spectra == "half" and can_half
+    try_half = can_half and not half  # (what an error of the GPU's memory advises)
     fill = edges.resolve(edge_fill) != "none"
     if use_gpu and half:
-        # (the job log's record: parameters.json holds MATLAB's parameters only)
+        # (the job log's record)
         print("The GPU decon's FFTs run on half spectra (gpu_spectra 'half').", flush=True)
     mbs = None if mip_batch_size is None or len(mip_batch_size) == 0 else _ints(mip_batch_size)
     masks = _use_masks(mask_fullpaths)
@@ -676,7 +685,9 @@ def decon_zarr_block(
                     except Exception as e2:
                         if not is_gpu_capacity_error(e2):
                             raise
-                        raise _no_fit(bi, ob, e2, beside=False, half=half, fill=fill) from e2
+                        raise _no_fit(
+                            bi, ob, e2, beside=False, try_half=try_half, fill=fill
+                        ) from e2
                 elif fell is not None:
                     # the batch doesn't fit beside the GPU I/O's memory: the write behind ends,
                     # the read ahead is dropped, the libraries' buffers, the kept OTFs and FFT
@@ -711,7 +722,7 @@ def decon_zarr_block(
                     except Exception as e2:
                         if not is_gpu_capacity_error(e2):
                             raise
-                        raise _no_fit(bi, ob, e2, beside=True, half=half, fill=fill) from e2
+                        raise _no_fit(bi, ob, e2, beside=True, try_half=try_half, fill=fill) from e2
                     if ahead is None and reader is not None and i + 1 < n_b:
                         ahead = (i + 1, reader.submit(read_ahead, i + 1, rt))
                 if not is_result(out):

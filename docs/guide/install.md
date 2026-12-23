@@ -97,10 +97,12 @@ directory`) or cpp-tiff's `RuntimeError: Failed to write "..."`.
   its folder and renames it when it is complete (`<name>_<uuid>`, with 4 characters of the uuid
   on Windows, as MATLAB has it). So without long paths a result's final path must stay below 255
   characters, not 260: one of 255 already fails at its temporary name. A zarr array's folder
-  needs more room still, below about 220 characters: its `.zarray` is written under a name 32
-  characters longer first. An Imaris file's longest temporary name is 22 characters longer
-  than its final one: `<name>_<uuid>_<8 hex>.ims.partial` (the uuid's 4, Parallel_Imaris_Writer's
-  8 hex digits, two underscores and `.partial`).
+  needs more room still, below about 205 characters (195 for a large file's): its `.zarray` is
+  written under a name 32 characters longer first. An Imaris file's longest temporary name is 22
+  characters longer than its final one: `<name>_<uuid>_<8 hex>.ims.partial` (the uuid's 4,
+  Parallel_Imaris_Writer's 8 hex digits, two underscores and `.partial`). A zarr result has a
+  temporary name 9 characters longer than a tiff's (`<name>_<uuid>.zarr_<8 hex>`; a large file's,
+  made in blocks, `<name>.zarr_<uuid>_<8 hex>`, 18 while it is made).
 
 Enabling long paths removes the limit, for results and temporary names alike. Enable them once
 per machine, as an administrator, in PowerShell (the second command shows the setting, `0x1`

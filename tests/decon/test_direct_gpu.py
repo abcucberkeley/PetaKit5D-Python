@@ -296,7 +296,9 @@ def left_behind(root: Path, want: Path) -> list[str]:
     got = root / "data" / "matlab_decon"
     names = {str(p.relative_to(got)) for p in got.rglob("Scan_*")}
     names -= {str(p.relative_to(want)) for p in want.rglob("Scan_*")}
-    return sorted(re.sub(r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}", "ID", x) for x in names)
+    # (a large-file call's id is <uuid>_<8 hex>: jobs.resume)
+    uuid = r"[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}(_[0-9a-f]{8})?"
+    return sorted(re.sub(uuid, "ID", x) for x in names)
 
 
 # --- the settings alone (the guide's recipe) ----------------------------------------------------

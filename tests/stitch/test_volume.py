@@ -35,6 +35,7 @@ pixel-size marker, resuming a temporary result, the errors).
 
 from __future__ import annotations
 
+import glob
 import math
 import os
 import shutil
@@ -1185,47 +1186,53 @@ def test_other_pixel_size_markers_are_replaced(tmp_path):
     assert marks == ["px0.108_py0.108_pz0.108"]
 
 
-def test_a_temporary_result_of_the_same_size_is_resumed(tmp_path, monkeypatch):
+def test_a_temporary_result_of_the_same_call_is_resumed(tmp_path, monkeypatch):
     from petakit5d.io import create_zarr, read_zarr, write_zarr
+    from petakit5d.testing.synth import write_zarr_matlab
 
     sc = _grid()
     root = str(tmp_path)
     fns, coords, tidx = _write(sc, root)
-    tmp = f"{root}/matlab_stitch/{NAME}.zarr_u1"
-    create_zarr(tmp, data_size=(34, 102, 122), block_size=(34, 102, 122), dtype="uint16")
-    write_zarr(np.full((34, 102, 122), 7, np.uint16), tmp, create=False)
     seen = []
     real = V._blend
 
-    def spy(**k):
+    def name(k):
+        return f"{root}/matlab_stitch/{NAME}.zarr_{k['uuid']}"
+
+    def spy(stop=False, **k):
+        tmp = name(k)
         seen.append(read_zarr(tmp)[33, 101, 121])
+        if stop:
+            write_zarr(np.full((34, 102, 122), 7, np.uint16), tmp, create=False)
+            raise KeyboardInterrupt
         real(**k)
 
+    with monkeypatch.context() as m:
+        m.setattr(V, "_blend", lambda **k: spy(True, **k))
+        with pytest.raises(KeyboardInterrupt):
+            _stitch(root, fns, coords, tidx, uuid="u1")
     monkeypatch.setattr(V, "_blend", spy)
     _stitch(root, fns, coords, tidx, uuid="u1")
-    assert seen == [7]  # kept for the blending tasks
-    # another size: made again
-    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
-    create_zarr(tmp, data_size=(3, 4, 5), block_size=(3, 4, 5), dtype="uint16")
-    write_zarr(np.full((3, 4, 5), 7, np.uint16), tmp, create=False)
-    seen.clear()
-    _stitch(root, fns, coords, tidx, uuid="u1")
-    assert seen == [0]
-    # the same size in other chunks: made again
-    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
-    create_zarr(tmp, data_size=(34, 102, 122), block_size=(34, 51, 122), dtype="uint16")
-    write_zarr(np.full((34, 102, 122), 7, np.uint16), tmp, create=False)
-    seen.clear()
-    _stitch(root, fns, coords, tidx, uuid="u1")
-    assert seen == [0]
-    # MATLAB's layout (order F) of the same size and chunks: the port writes only its own
-    from petakit5d.testing.synth import write_zarr_matlab
-
-    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
-    write_zarr_matlab(tmp, np.full((102, 122, 34), 7, np.uint16), (102, 122, 34))
-    seen.clear()
-    _stitch(root, fns, coords, tidx, uuid="u1")
-    assert seen == [0]
+    assert seen == [0, 7]  # kept for the blending tasks
+    # what a call with other chunks, or a version that named it after the uuid alone, left (the
+    # port's layout or MATLAB's) is not used
+    old = f"{root}/matlab_stitch/{NAME}.zarr_u1"
+    for left in ("port", "matlab", "chunks"):
+        shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+        if left == "port":
+            create_zarr(old, data_size=(34, 102, 122), block_size=(34, 102, 122), dtype="uint16")
+            write_zarr(np.full((34, 102, 122), 7, np.uint16), old, create=False)
+        elif left == "matlab":
+            shutil.rmtree(old)
+            write_zarr_matlab(old, np.full((102, 122, 34), 7, np.uint16), (102, 122, 34))
+        else:
+            with monkeypatch.context() as m:
+                m.setattr(V, "_blend", lambda **k: spy(True, **k))
+                with pytest.raises(KeyboardInterrupt):
+                    _stitch(root, fns, coords, tidx, uuid="u1", block_size=(34, 51, 122))
+        seen.clear()
+        _stitch(root, fns, coords, tidx, uuid="u1")
+        assert seen == [0], left
 
 
 def test_mip_is_made_before_publishing_and_merged_from_the_tasks(tmp_path, monkeypatch):
@@ -1755,7 +1762,7 @@ def test_a_resumed_blending_with_every_batch_done_still_skips(tmp_path, monkeypa
         m.setattr(V, "_blend", stopping)
         with pytest.raises(RuntimeError):
             _stitch(root, fa, ca, ta, debug=True, **kw)
-    assert os.path.isdir(f"{root}/matlab_stitch/{NAME}.zarr_u1")
+    assert len(glob.glob(f"{root}/matlab_stitch/{NAME}.zarr_u1_????????")) == 1
     _blend_with(monkeypatch, _remove_per_block_files)
     capsys.readouterr()
     _stitch(root, fa, ca, ta, **kw)

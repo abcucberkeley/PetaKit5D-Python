@@ -1178,10 +1178,13 @@ def mip_zarr(
     from petakit5d.core.paths import fileparts, strip_trailing_sep
 
     zarr_fullpath = strip_trailing_sep(zarr_fullpath)
-    data_path, fsname, _ext = fileparts(zarr_fullpath)
+    data_path, fsname, ext = fileparts(zarr_fullpath)
+    mip_path = f"{data_path}/{result_dir_name}/"
+    if ext.startswith(".zarr_"):
+        _remove_older(zarr_fullpath, mip_path, fsname)
     _mip_zarr(
         zarr_fullpath,
-        f"{data_path}/{result_dir_name}/",
+        mip_path,
         fsname,
         axis=axis,
         input_bbox=input_bbox,
@@ -1198,6 +1201,24 @@ def mip_zarr(
         debug=debug,
         block_flag_fullpaths=block_flag_fullpaths,
     )
+
+
+def _remove_older(tmp_path: str, mip_path: str, fsname: str) -> None:
+    """Removes the MIPs and slabs that are older than a temporary result (``<name>.zarr_<uuid>``):
+    those of a call that stopped before it published, or of a result removed since, which can be
+    of other settings. A process of the same call made its own after the temporary result."""
+    meta = [f"{tmp_path}/{n}" for n in (".zarray", "zarr.json") if _exist(f"{tmp_path}/{n}")]
+    if not meta:
+        return
+    t = os.stat(meta[0]).st_mtime_ns
+    for a in _LABELS:
+        mip, slab = f"{mip_path}/{fsname}_MIP_{a}.tif", f"{mip_path}/{fsname}_{a}.zarr"
+        for p, dated in ((mip, mip), (slab, f"{slab}/.zarray")):
+            try:
+                if os.stat(dated).st_mtime_ns < t:
+                    shutil.rmtree(p) if os.path.isdir(p) else os.remove(p)
+            except FileNotFoundError:
+                pass
 
 
 def _mip_zarr(
@@ -1223,6 +1244,7 @@ def _mip_zarr(
     """``mip_zarr`` with its MIPs and slabs in the folder ``mip_path`` and named after
     ``fsname`` (the stitch's MIPs of ``mip_axis``: the z MIP's folder and the final result's
     name); ``mip_zarr`` gives ``<folder of the zarr>/<result_dir_name>/`` and the zarr's name"""
+    given = dict(locals())
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.memory import get_system_memory
@@ -1230,6 +1252,7 @@ def _mip_zarr(
     from petakit5d.io import create_zarr, get_zarr_info, write_zarr
     from petakit5d.jobs import framework
     from petakit5d.jobs.publish import publish_result
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.tasks import Task
 
     flags = _flags(axis)
@@ -1251,11 +1274,16 @@ def _mip_zarr(
         return
 
     print(f"Start Large-file MIP for {zarr_fullpath}...", flush=True)
+    info = get_zarr_info(zarr_fullpath)
+    # (the temporary slabs and the flags are of these settings only)
+    call = Resumable(
+        uuid, "mip_zarr", given, ignore=("block_flag_fullpaths",),
+        inputs=[(zarr_fullpath, info.size, info.dtype)],
+    )  # fmt: skip
+    uuid = call.id
     zarr_flag_path = f"{mip_path}/zarr_flag/{fsname}_{uuid}/"
     if not os.path.isdir(zarr_flag_path):
         mkdir_recursive(zarr_flag_path)
-
-    info = get_zarr_info(zarr_fullpath)
     im_size = [int(v) for v in info.size]
     dtype = info.dtype
     byte = data_type_to_byte_number(dtype)
@@ -1338,6 +1366,19 @@ def _mip_zarr(
         block_sizes.append(blk)
         seps.append("/" if n_chunks > 10000 else ".")
 
+    def make_slab(i: int) -> None:
+        call.start(
+            tmp_paths[i],
+            zarr_flag_path,
+            lambda path: create_zarr(
+                path,
+                data_size=out_sizes[i],
+                block_size=block_sizes[i],
+                dtype=dtype,
+                dim_separator=seps[i],
+            ),
+        )
+
     if fuse:
         # up to half of the memory (no limit if it is unknown); each flag read once for the
         # three slabs if they fit it
@@ -1353,13 +1394,7 @@ def _mip_zarr(
             if slab is None:
                 fuse = False
                 break
-            create_zarr(
-                tmp_paths[i],
-                data_size=out_sizes[i],
-                block_size=block_sizes[i],
-                dtype=dtype,
-                dim_separator=seps[i],
-            )
+            make_slab(i)
             write_zarr(slab, tmp_paths[i], bbox=(0, 0, 0, *out_sizes[i]), create=False)
             del slab
         del loaded
@@ -1373,14 +1408,7 @@ def _mip_zarr(
 
     if not fuse:
         for i in range(3):
-            if not os.path.isdir(tmp_paths[i]):
-                create_zarr(
-                    tmp_paths[i],
-                    data_size=out_sizes[i],
-                    block_size=block_sizes[i],
-                    dtype=dtype,
-                    dim_separator=seps[i],
-                )
+            make_slab(i)
         # the batches of a task
         task_size = max(5, min(10, _mround(num_batch / 5000)))
         num_tasks = math.ceil(num_batch / task_size)
@@ -1442,6 +1470,8 @@ def _mip_zarr(
             )
         if not all(done):
             raise MipError("Some blocks are not finished!")
+        for path in slab_paths:
+            call.refuse_missing(inputs, outputs, path)
 
     # a slab another writer put in place (of the same result) is kept
     for i in range(3):

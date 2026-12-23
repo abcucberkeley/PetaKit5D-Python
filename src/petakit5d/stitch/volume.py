@@ -28,12 +28,13 @@ The steps, in MATLAB's order:
    another layout organizes its per-block information again, and a blending task whose
    per-block file is missing fails the stitch (``petakit5d:stitch:perBlockInfoMissing``)
    instead of leaving its batches empty (parity row ST2);
-6. **the temporary stitched zarr** ``<name>.zarr_<uuid>``, resumed when one of the same size and
-   chunks exists (a master whose job ran out of time leaves it for the next one);
+6. **the temporary stitched zarr** ``<name>.zarr_<uuid>_<8 hex>`` (a digest of the settings, tiles
+   and shifts, ``jobs.resume``), resumed when it exists (a master whose job ran out of time leaves
+   it for the next one of the same call);
 7. **feather distance maps** (S06's ``distance.compute_tile_distance_transform``) and the stitch
    information file ``stitchInfo/<name>.mat`` of a primary channel;
 8. **blending** (S07's ``block.process_stitch_block``) as tasks of the job framework, flags in
-   ``zarr_flags/<name>_<uuid>/``, retried three times with twice the CPUs and time each;
+   ``zarr_flags/<name>_<uuid>_<8 hex>/``, retried three times with twice the CPUs and time each;
    'separate' writes each tile on a canvas of its own instead (``block.process_separate_tiles``);
 9. **the z MIP** (merged from the tasks' flags when the volume fits half the memory, else from
    the volume, or by the large-file MIPs), then the result is published by one rename. The
@@ -1108,8 +1109,10 @@ def stitch_volume(
     ``<data>/matlab_stitch/<name>.zarr``, the first tile's name without its last 21
     characters), with its z MIP in ``MIPs/`` (``mip_axis``, Python-only: also its y and x MIPs,
     see ``_blend``). An existing result is kept."""
+    given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.params import matlab_results
     from petakit5d.params.values import to_plain
     from petakit5d.stitch.pair_check import check_mode
@@ -1542,48 +1545,43 @@ def stitch_volume(
 
     # the temporary stitched zarr next to the final one, named after it: it is published by a
     # rename, and the large-file MIPs are named after the final one
+    # it and the flags of its blocks are of these settings, tiles and shifts only: a master that ran
+    # out of time leaves them for the next one of the same call (the MIPs are made from the result
+    # where the flags don't hold them)
+    call = Resumable(
+        uuid, "stitch_volume", given,
+        ignore=("local_worker_num", "local_worker_num_tiles", "max_file_num_per_folder",
+                "max_trial_num", "mip_axis", "save_mip", "unit_wait_time"),
+        inputs=[(p, s, dtype) for p, s in zip(zarr_fullpaths, im_sizes, strict=True)],
+        extra={
+            "shifts": pl.int_xyz_shift, "overlaps": pl.overlap_matrix, "pairs": pl.pairs,
+            "half_regions": pl.half_regions, "full_regions": pl.full_regions,
+            "size": nv_size, "batch_size": bsz, "block_size": blk,
+        },
+    )  # fmt: skip
     if os.name == "nt" and len(uuid) > 4:
-        nv_tmp_fullname = f"{nv_fullname}_{uuid[:4]}"
+        nv_tmp_fullname = f"{nv_fullname}_{uuid[:4]}_{call.digest}"
     else:
-        nv_tmp_fullname = f"{nv_fullname}_{uuid}"
-    nv_tmp_raw_fullname = nv_tmp_fullname
-    fresh_stitch = True
-    if _isdir(nv_tmp_raw_fullname):
-        from petakit5d.io import get_zarr_info
+        nv_tmp_fullname = f"{nv_fullname}_{call.id}"
+    from petakit5d.io import create_zarr
 
-        try:
-            info = get_zarr_info(nv_tmp_raw_fullname)
-            same = (
-                len(info.size) == len(nv_size)
-                and list(info.size) == nv_size
-                and list(info.block_size) == blk
-                # (the port writes only into its own layout)
-                and info.axes == "zyx"
-            )
-        except (OSError, ValueError, KeyError):
-            same = False
-        if same:
-            fresh_stitch = False
-        else:
-            shutil.rmtree(nv_tmp_raw_fullname)
-    # an existing temporary result is kept: a master that ran out of time leaves it for the next
-    if fresh_stitch:
-        from petakit5d.io import create_zarr
-
-        sep = (
-            "/"
-            if math.prod(math.ceil(a / b) for a, b in zip(nv_size, blk, strict=True)) > 10000
-            else "."
-        )
-        create_zarr(
-            nv_tmp_raw_fullname,
+    n_chunks = math.prod(math.ceil(a / b) for a, b in zip(nv_size, blk, strict=True))
+    call.start(
+        nv_tmp_fullname,
+        # (separate tiles are no blocks of it)
+        ""
+        if blend_method.lower() == "separate"
+        else f"{result_root}/zarr_flags/{nv_fsname}_{call.id}/",
+        lambda path: create_zarr(
+            path,
             data_size=nv_size,
             block_size=blk,
             shard_size=None if _empty(shard_size) else _ints(shard_size),
             dtype=dtype,
             compressor=compressor,
-            dim_separator=sep,
-        )
+            dim_separator="/" if n_chunks > 10000 else ".",
+        ),
+    )
 
     # feather blending: the tiles' distance maps
     stitch_path = f"{data_path}/{result_dir}/"
@@ -1683,8 +1681,7 @@ def stitch_volume(
         nv_tmp_fullname=nv_tmp_fullname,
         result_root=result_root,
         nv_fsname=nv_fsname,
-        uuid=uuid,
-        fresh_stitch=fresh_stitch,
+        uuid=call.id,
         num_batches=num_batches,
         task_size=task_size,
         max_file_num_per_folder=int(max_file_num_per_folder),
@@ -1734,11 +1731,9 @@ def _blend(**k: Any) -> None:
     num_tasks = math.ceil(num_batches / task_size)
     debug = bool(k["debug"])
 
-    # the flag folder of this run; flags of an earlier run are removed unless it is resumed
+    # the flag folder of this run (``Resumable.start`` removed flags without a temporary result)
     flag_root = f"{k['result_root']}/zarr_flags/"
     flag_path = f"{k['result_root']}/zarr_flags/{k['nv_fsname']}_{k['uuid']}/"
-    if _isdir(flag_path) and k["fresh_stitch"]:
-        shutil.rmtree(flag_path)
     os.makedirs(flag_path, exist_ok=True)
     group_writable(flag_root)
     group_writable(flag_path)

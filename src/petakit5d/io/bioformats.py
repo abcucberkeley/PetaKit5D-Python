@@ -38,6 +38,7 @@ from collections.abc import Iterator, Sequence
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, same_array, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -180,6 +181,7 @@ def bioformats_to_tiff_or_zarr_file(
     tiff or zarr into ``result_path``, then the task's flag."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import write_tiff, write_zarr
+    from petakit5d.jobs.publish import publish_result, replace_result
 
     uuid = uuid or get_uuid()
     ext = ".zarr" if save_zarr else ".tif"
@@ -196,6 +198,7 @@ def bioformats_to_tiff_or_zarr_file(
             if not over_write and os.path.lexists(fnout):
                 continue
             if save_zarr:
+                tmpout = whole_temporary(tmpout)
                 b = [int(v) for v in block_size]
                 if vc.ndim != len(b):
                     raise BioformatsError(
@@ -205,14 +208,15 @@ def bioformats_to_tiff_or_zarr_file(
                 block = [min(s, k) for s, k in zip(vc.shape, b, strict=True)]
                 nchunks = math.prod(s / k for s, k in zip(vc.shape, block, strict=True))
                 sep = "/" if nchunks > 10000 else "."
-                write_zarr(vc, tmpout, block_size=block, dim_separator=sep)
+                with own_write(tmpout):
+                    write_zarr(vc, tmpout, block_size=block, dim_separator=sep)
+                if over_write:
+                    replace_result(tmpout, fnout, same_array(vc, tmpout))
+                else:
+                    publish_result(tmpout, fnout)
             else:
                 write_tiff(vc, tmpout)
-            if os.path.isdir(fnout) and over_write:
-                import shutil
-
-                shutil.rmtree(fnout)
-            os.replace(tmpout, fnout)
+                os.replace(tmpout, fnout)
     with open(flag_fullname, "w"):
         pass
 
@@ -257,11 +261,13 @@ def bioformats_to_tiff_or_zarr_dataset(
     (``XR_bioformats_to_tiff_or_zarr_wrapper``, without Bio-Formats: the readers of the
     ``formats`` extra), one task per file through the job framework (in this process unless
     ``parse_cluster``)."""
+    given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import simplify_path
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.publish import remove_path
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline.filenames import parse_image_filenames
 
@@ -284,6 +290,8 @@ def bioformats_to_tiff_or_zarr_dataset(
         result_paths.append(rp)
     if not uuid:
         uuid = get_uuid()
+    # (the flags are of these settings only)
+    uuid = Resumable(uuid, "bioformats_to_tiff_or_zarr_dataset", given).id
 
     info = parse_image_filenames(paths, False, list(channel_patterns), data_formats)
     fnames, fsns, fd_inds = info.fnames, info.fsns, info.fd_inds

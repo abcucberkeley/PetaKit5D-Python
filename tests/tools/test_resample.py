@@ -1070,7 +1070,12 @@ def test_large_zarr_keeps_result_of_another_copy(tmp_path, framework_spy):
     # this one runs
     _, fn = write_image(tmp_path, "zarr")
     out = str(tmp_path / "resampled.zarr")
-    framework_spy.action = lambda: os.replace(out + "_test", out)
+
+    def publish():
+        (tmp,) = tmp_path.glob("resampled.zarr_test_????????")
+        os.replace(tmp, out)
+
+    framework_spy.action = publish
     framework_spy.run = False
     rs.resample_zarr(
         fn,
@@ -1100,7 +1105,7 @@ def test_large_zarr_keeps_result_of_another_run(tmp_path, framework_spy):
         uuid="test",
     )
     same_bits(read_zarr(out), published)
-    assert not os.path.isdir(out + "_test"), "the temporary result was left behind"
+    assert not list(tmp_path.glob("resampled.zarr_*")), "the temporary result was left behind"
 
 
 # ---------------------------------------------------------------------------------------------

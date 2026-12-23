@@ -233,7 +233,8 @@ The dataset wrapper keeps the results that exist: resuming a dataset started wit
 without naming the method would deconvolve the files left with OMW while the files done stay RL,
 so name the method and iterations the run started with. The
 wrapper warns once when it keeps results of a call with other settings, and names what differs
-(parity row DC6), as far as `parameters.json` records them (not `matlab_quirks`).
+(parity row DC6), also in `fft_padding`, `gpu_spectra` or `edge_fill`. 1.0.0rc3 and earlier did not
+record those: an OMW dataset they left warns once about `fftPadding`, padded or not. It can't see a difference in `matlab_quirks`.
 
 **Runs started with 1.0.0rc2.** The tasks such a run left (its `call.json` files and function
 strings) hold no `fft_padding`, so under this version they run with the new default: an OMW run
@@ -242,4 +243,8 @@ unchanged, pass `fft_padding='none'` to the wrapper that resumes it (and the met
 started with: the tasks name theirs, but a wrapper called again without them makes new tasks with
 OMW and 2, DC3). A padded decon says so in its
 job log ("FFT domain padded (fft_padding 'mirror'): ..." with the sizes; a decon with no axis to pad
-prints nothing); `parameters.json` does not record the mode.
+prints nothing), and `parameters.json` holds `fftPadding` 'mirror'.
+
+**Large files that 1.0.0rc3 or earlier left unfinished.** A call with the `uuid` of such a run does
+not go on with its blocks, which don't say what settings they were made with: it starts the result
+anew and prints where the old work is (parity row J7). Delete that when its jobs have ended.

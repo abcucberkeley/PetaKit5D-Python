@@ -5,11 +5,12 @@
 into batches of output rows along y, each across the whole x and z, with one more input row on
 each side (MATLAB's borders). ``deskew_rotate_block`` tasks run through the job framework: each
 reads its batches' input rows, deskews and rotates them with ``deskew_rotate_volume`` on the
-output box of the batch, writes them into the temporary result ``<DSR>/<name>.zarr_<uuid>``
-and saves its flag ``<DSR>/zarr_flag/<name>_<uuid>/blocks_<i>_<j>.mat`` (with the MIPs of its
-blocks, for ``tools.mip.mip_zarr`` to merge into the MIP slabs instead of reading the result
-again). Then the MIPs ``<DSR>/MIPs/<name>_MIP_{y,x,z}.tif``, and last the one rename that
-publishes the result: the job framework counts a file as done once its result exists.
+output box of the batch, writes them into the temporary result ``<DSR>/<name>.zarr_<id>``
+and saves its flag ``<DSR>/zarr_flag/<name>_<id>/blocks_<i>_<j>.mat`` (``<id>``: the ``uuid`` and a
+digest of the settings, ``jobs.resume``; with the MIPs of its blocks, for ``tools.mip.mip_zarr`` to
+merge into the MIP slabs instead of reading the result again). Then the MIPs
+``<DSR>/MIPs/<name>_MIP_{y,x,z}.tif``, and last the one rename that publishes the result: the job
+framework counts a file as done once its result exists.
 
 A call records its writer (``jobs.writers``): it waits for a live writer of another call of
 the same result instead of making it a second time, keeps a result another writer published
@@ -941,7 +942,7 @@ def deskew_rotate_zarr(
     """Deskew and rotate a large zarr file in blocks (``XR_deskewRotateZarr``): the batches of
     output rows (``batch_size``'s y; all of x and z), with a border row on each side, as
     ``deskew_rotate_block`` tasks through the job framework (or a local pool of up to 12 workers
-    with ``parse_parfor`` and no cluster) into ``<dir>/<result_dir_str>/<name>.zarr_<uuid>``, then
+    with ``parse_parfor`` and no cluster) into ``<dir>/<result_dir_str>/<name>.zarr_<id>``, then
     its MIPs (``mip_zarr``, merged from the MIPs of the blocks) and the result moved into place.
     Sample scan only. Nothing is done if the result exists; a writer of another call of the
     same result is waited for, and a result another writer published is kept.
@@ -959,13 +960,15 @@ def deskew_rotate_zarr(
     them.
 
     Returns the tasks' done flags (None if nothing was done)."""
+    given = dict(locals())
     from petakit5d.core.bbox import box_to_matlab, boxes_from_matlab
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts
     from petakit5d.deskew_rotate.memory import estimate_deskew_rotate_memory
     from petakit5d.io import create_zarr, get_image_dtype, get_image_size, get_zarr_info
     from petakit5d.jobs import framework, writers
-    from petakit5d.jobs.publish import keep_other_result, publish_result, remove_path
+    from petakit5d.jobs.publish import keep_other_result, publish_result
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
     from petakit5d.jobs.tasks import Task
     from petakit5d.tools.mip import mip_zarr, mip_zarr_batch_size
@@ -995,6 +998,15 @@ def deskew_rotate_zarr(
         print("The output result exists, skip it!", flush=True)
         return None
     print(f"Start Large-file Deskew and Rotate for {frame_fullpath}...", flush=True)
+    # (the temporary result and the flags are of these settings only; the GPU gives the CPU's
+    # voxels, and a task of another size has a flag of another name)
+    info = get_zarr_info(frame_fullpath)
+    call = Resumable(
+        uuid, "deskew_rotate_zarr", given, ignore=("gpu_job", "task_size"),
+        inputs=[(frame_fullpath, info.size, info.dtype)],
+        files=[os.fspath(p) for p in (mask_fullpaths or ())],
+    )  # fmt: skip
+    uuid = call.id
     dsr_tmp = f"{dsr_fullpath}_{uuid}"
     dtype = "uint16" if save_16bit else "single"
     if parse_cluster:
@@ -1065,22 +1077,18 @@ def deskew_rotate_zarr(
         out_size = _zyx(g.out_size)
         out_block = _zyx(g.out_block_size)
 
-        # a temporary result of another size or chunks (an earlier call with other settings)
-        if os.path.isdir(dsr_tmp):
-            info = get_zarr_info(dsr_tmp)
-            if tuple(info.block_size) != out_block or tuple(info.size) != out_size:
-                remove_path(dsr_tmp)
-                remove_path(flag_path, folder_only=True)
-                os.makedirs(flag_path, exist_ok=True)
-        if not os.path.isdir(dsr_tmp):
-            n_chunks = math.prod(math.ceil(o / b) for o, b in zip(out_size, out_block, strict=True))
-            create_zarr(
-                dsr_tmp,
+        n_chunks = math.prod(math.ceil(o / b) for o, b in zip(out_size, out_block, strict=True))
+        call.start(
+            dsr_tmp,
+            flag_path,
+            lambda path: create_zarr(
+                path,
                 data_size=out_size,
                 block_size=out_block,
                 dtype=dtype,
                 dim_separator="/" if n_chunks > 10000 else ".",
-            )
+            ),
+        )
 
         # the tasks save the MIPs of their blocks for the MIP slabs (mip_zarr merges them
         # instead of reading the result again); the option only then, as MATLAB passes it
@@ -1208,6 +1216,7 @@ def deskew_rotate_zarr(
                 cfg = gpu_config_file if gpu_job else config_file
                 message += " " + job_logs_text(data_path, job_log_dir, cfg, gpu_job)
             raise DeskewRotateZarrError(message)
+        call.refuse_missing(inputs, outputs, dsr_fullpath)
 
         # another writer may have published the result: keep it and its MIPs (the same
         # result), and remove this one's temporary result, which can be incomplete

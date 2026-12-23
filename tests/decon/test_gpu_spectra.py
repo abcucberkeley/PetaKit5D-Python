@@ -38,6 +38,12 @@ def test_the_switch_and_its_defaults():
     assert SP.HALF_BY_DEFAULT == ()
     for m in ("omw", "OMW", "simplified", "original", "cudagen"):
         assert SP.resolve_in_place(None, m) == "full"
+    for m in ("original", "cudagen", "Original"):
+        assert SP.check_gpu_spectra("full", m) == "full"
+        for f in (SP.check_gpu_spectra, SP.resolve_in_place):
+            with pytest.raises(ValueError, match="'omw' and 'simplified', not") as e:
+                f("half", m)
+            assert e.value.identifier == "petakit5d:decon:gpuSpectra"
     for m in ("omw", "simplified"):
         assert SP.resolve_in_place("Full", m) == "full" and SP.resolve_in_place("half", m) == "half"
 

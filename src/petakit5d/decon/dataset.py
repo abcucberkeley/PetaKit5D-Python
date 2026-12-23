@@ -9,6 +9,9 @@ in Slurm jobs.
   parameters.json of the call (MATLAB's ``ip.Results``: the values as given, but for the method
   and the iterations, which hold what ran: 'omw' for a method left out and the method's default
   for iterations left out or empty, where MATLAB's hold 'simplified' and 15 or []; parity row DC3).
+  parameters.json also holds what the port's options do where it isn't MATLAB's way
+  (``fftPadding`` 'mirror', ``gpuSpectra`` 'half', ``edgeFill`` 'mean'), after MATLAB's fields
+  (DC6).
 - **PSFs**: with ``psf_gen``, each PSF is cleaned and resampled to ``dz`` (psf_gen_new 'masked',
   1.5) and, for methods other than OMW in any case, cropped to its support
   (``crop_psf_support``), then written to ``<result folder>/psfgen/<psf>_<RLMethod>.tif`` of each
@@ -386,12 +389,14 @@ def _channel_hits(path: str, patterns: Sequence[str]) -> list[bool]:
     return [matlab_regex(p, True).search(path) is not None for p in patterns]
 
 
-def _save_parameters(decon_path: str, pr: dict[str, Any]) -> None:
+def _save_parameters(decon_path: str, pr: dict[str, Any], own: dict[str, Any]) -> None:
+    """parameters.mat and parameters.json (MATLAB's); ``own``: the port's options of this call
+    (``_own_settings``), after MATLAB's fields in parameters.json"""
     from petakit5d.core.textfiles import write_json_file
     from petakit5d.io import write_mat
 
     write_mat(decon_path + "/parameters.mat", {"pr": pr})
-    write_json_file(pr, decon_path + "/parameters.json")
+    write_json_file({**pr, **own}, decon_path + "/parameters.json")
 
 
 # ---------------------------------------------------------------------------------------------
@@ -409,6 +414,25 @@ _CHANNEL_SETTINGS = {"psfFullpaths": None, "background": 100, "scaleFactor": 1}
 _OMW_SETTINGS = ("hannWinBounds", "skewed")
 _OMW_CHANNEL_SETTINGS = {"wienerAlpha": None, "OTFCumThresh": None}
 _LARGE_SETTINGS = ("largeMethod", "batchSize")
+# the port's own options, with the values that are MATLAB's way: recorded when a call's differ (else
+# the file is MATLAB's, byte for byte), so a record without one ran MATLAB's way, or is of a version
+# that didn't record them
+_OWN_SETTINGS = {"fftPadding": "none", "gpuSpectra": "full", "edgeFill": "none"}
+
+
+def _own_settings(
+    method: str, fft_padding: Any, gpu_spectra: Any, edge_fill: Any
+) -> dict[str, str]:
+    """what the port's options do in a call (the defaults resolved), where it isn't MATLAB's way"""
+    from petakit5d.decon import edges, padding, spectra
+
+    did = (
+        padding.resolve(fft_padding, method),
+        spectra.resolve_in_place(gpu_spectra, method),
+        edges.resolve(edge_fill),
+    )
+    pairs = zip(_OWN_SETTINGS.items(), did, strict=True)
+    return {name: v for (name, matlabs), v in pairs if v != matlabs}
 
 
 def _read_parameters(decon_path: str) -> dict[str, Any] | None:
@@ -471,6 +495,10 @@ def _file_settings(pr: dict[str, Any], path: str, channel: str) -> dict[tuple[st
                 v = v * len(channels)
             if k < len(v) and v[k] is not None:
                 out[name, channel] = _one_form(name, v[k])
+    for name, matlabs in _OWN_SETTINGS.items():
+        # (on the CPU the spectra are half ones whatever the option says)
+        if name != "gpuSpectra" or pr.get("gpuJob"):
+            out[name, ""] = pr.get(name, matlabs)
     return out
 
 
@@ -508,12 +536,21 @@ def _other_settings(
         for k, c in enumerate(channels):
             n = of.count(k)
             was, now = (_file_settings(p, paths[d], c) for p in (old, new))
-            other = [key for key in now if key in was and was[key] != now[key]]
+            # (the padding's default follows the method, which is named then)
+            other = [
+                key
+                for key in now
+                if key in was
+                and was[key] != now[key]
+                and (key[0] != "fftPadding" or was["RLMethod", ""] == now["RLMethod", ""])
+            ]
             if not n or not other:
                 continue
             n_other += n
             for name, ch in other:
-                text = f"{_setting_text(was[name, ch])} (now {_setting_text(now[name, ch])})"
+                unknown = name in _OWN_SETTINGS and name not in old
+                text = _setting_text(was[name, ch]) + (" or not recorded" if unknown else "")
+                text += f" (now {_setting_text(now[name, ch])})"
                 found.setdefault((name, text), []).extend([ch] if ch else [])
         if found:
             names = [
@@ -746,7 +783,7 @@ def decon_dataset(
     from petakit5d.decon.spectra import check_gpu_spectra
 
     fft_padding = check_fft_padding(fft_padding)
-    gpu_spectra = check_gpu_spectra(gpu_spectra)
+    gpu_spectra = check_gpu_spectra(gpu_spectra, rl_method)
     edge_fill = check_edge_fill(edge_fill, rl_method)
     from petakit5d.core.ids import get_uuid
     from petakit5d.io.tiff import group_writable
@@ -756,6 +793,7 @@ def decon_dataset(
     from petakit5d.pipeline.filenames import parse_dataset_filenames
 
     pr = {k: to_plain(v) for k, v in matlab_results(decon_dataset, values).items()}
+    own = _own_settings(str(rl_method), fft_padding, gpu_spectra, edge_fill)
     if not uuid:
         uuid = get_uuid()
     paths = _as_list(data_paths)
@@ -800,7 +838,7 @@ def decon_dataset(
             group_writable(decon_path)
         decon_paths.append(decon_path)
         before.append(_read_parameters(decon_path))
-        _save_parameters(decon_path, pr)
+        _save_parameters(decon_path, pr, own)
 
     _generate_psfs(
         psfs, paths, decon_name, method, dz_psf, dz, psf_gen, uuid, matlab_quirks=matlab_quirks

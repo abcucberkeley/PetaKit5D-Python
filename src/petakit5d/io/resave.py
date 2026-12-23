@@ -10,12 +10,11 @@ port's.
 ``resave_zarr`` cuts the output into batches of whole chunks (MATLAB's
 ``XR_zarrChunkCoordinatesExtraction``, batches numbered y fastest, then x, then z), hands groups
 of batches to ``resave_zarr_block`` tasks through the job framework (each task's flag marks it
-done), and moves the temporary result ``<result>_<uuid>`` into place when all are done; a
-result another writer published is kept. Without a cluster, neighboring batches are read and
-written together (up to one chunk per thread, within 1/16 of this process's share of the
-memory), as MATLAB does, and their flags name the group size. Flags keep MATLAB's names and
-values (1-based batch numbers, ``[y x z]`` sizes).
-"""
+done), and moves the temporary result ``<result>_<id>`` (the ``uuid`` and a digest of the settings,
+``jobs.resume``) into place when all are done; a result another writer published is kept. Without a
+cluster, neighboring batches are read and written together (up to one chunk per thread, within 1/16
+of this process's share of the memory), as MATLAB does, and their flags name the group size. Flags
+keep MATLAB's names and values (1-based batch numbers, ``[y x z]`` sizes)."""
 
 from __future__ import annotations
 
@@ -233,6 +232,7 @@ def resave_zarr(
     """Resave a zarr array (or its box ``input_bbox``) as a native array with chunks
     ``block_size`` (``XR_resaveSingleZarr``), in batches of whole chunks through the job
     framework. An existing result is kept."""
+    given = dict(locals())
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.axes import to_yxz
     from petakit5d.core.blocks import zarr_chunk_coordinates
@@ -240,7 +240,8 @@ def resave_zarr(
     from petakit5d.core.paths import fileparts, mkdir_recursive
     from petakit5d.io import create_zarr, get_image_dtype, get_zarr_info
     from petakit5d.jobs import framework
-    from petakit5d.jobs.publish import publish_result, remove_path
+    from petakit5d.jobs.publish import publish_result
+    from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.tasks import Task
 
     del shard_size  # (reserved in MATLAB)
@@ -252,11 +253,14 @@ def resave_zarr(
         _print("The output result exists, skip it!")
         return
     result_path, result_fsname, _ = fileparts(result_fullpath)
-    tmp_path = f"{result_fullpath.removesuffix('/')}_{uuid}"
     if not os.path.isdir(zarr_fullpath):
         raise ResaveError(f"The input file {zarr_fullpath} does not exist, pleast double check!")
 
     info = get_zarr_info(zarr_fullpath)
+    # (the temporary result and the flags are of these settings only)
+    call = Resumable(uuid, "resave_zarr", given, inputs=[(zarr_fullpath, info.size, info.dtype)])
+    uuid = call.id
+    tmp_path = f"{result_fullpath.removesuffix('/')}_{uuid}"
     dtype = info.dtype
     sz = [int(v) for v in info.size]
     out_size = list(sz)
@@ -290,21 +294,18 @@ def resave_zarr(
     if not os.path.isdir(flag_path):
         mkdir_recursive(flag_path)
 
-    if os.path.isdir(tmp_path):
-        tmp_info = get_zarr_info(tmp_path)
-        if list(tmp_info.block_size) != block or list(tmp_info.size) != out_size:
-            remove_path(tmp_path)
-            remove_path(flag_path)
-            os.makedirs(flag_path, exist_ok=True)
-    if not os.path.isdir(tmp_path):
-        nchunks = math.prod(math.ceil(o / b) for o, b in zip(out_size, block, strict=True))
-        create_zarr(
-            tmp_path,
+    nchunks = math.prod(math.ceil(o / b) for o, b in zip(out_size, block, strict=True))
+    call.start(
+        tmp_path,
+        flag_path,
+        lambda path: create_zarr(
+            path,
             data_size=out_size,
             block_size=block,
             dtype=dtype,
             dim_separator="/" if nchunks > 10000 else ".",
-        )
+        ),
+    )
 
     task_size = max(5, math.ceil(num_batch / 5000))
     num_tasks = math.ceil(num_batch / task_size)
@@ -341,6 +342,7 @@ def resave_zarr(
         done = framework.run_tasks(inputs, outputs, tasks, master_compute=master_compute, **common)
     if not all(done):
         raise ResaveError(f"{sum(not d for d in done)} / {len(done)} tasks failed!")
+    call.refuse_missing(inputs, outputs, result_fullpath)
 
     # another copy of this task may have published the result: it is kept (the job framework
     # then reports all batches as done, so this copy's temporary result can be incomplete)

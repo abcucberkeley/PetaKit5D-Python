@@ -63,6 +63,7 @@ from typing import Any
 
 import numpy as np
 
+from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
@@ -697,8 +698,8 @@ def tiff_to_zarr(
         bs = _mmin(sz, bs)
     bs = [int(v) for v in bs]
 
-    tmp = f"{zarr_filename}_{uuid}"
-    if not os.path.isdir(tmp):
+    tmp = whole_temporary(f"{zarr_filename}_{uuid}")
+    with own_write(tmp):
         nchunks = math.prod(math.ceil(s / b) for s, b in zip(sz, bs, strict=True))
         create_zarr(
             tmp,
@@ -716,7 +717,8 @@ def tiff_to_zarr(
             im = _convert(im, numpy_dtype(dtype), threads(None))
         data = _materialize(im)
         del im
-        write_zarr(data, tmp, block_size=_pysize(bs), uuid=not private_tmp)
+        with own_write(tmp):
+            write_zarr(data, tmp, block_size=_pysize(bs), uuid=not private_tmp)
         del data
     else:
         from petakit5d.io import ReadBuffer
@@ -727,14 +729,15 @@ def tiff_to_zarr(
         buf = ReadBuffer() if kept is None else kept
         for i in range(math.ceil(nz / bz)):
             zs, zt = i * bz, min((i + 1) * bz, nz)
-            block = read_tiff(region["path"], range=(z0 + zs, z0 + zt), out=buf)
-            block = _crop_yx(block, (0, y0, x0, 0, y1, x1))
-            write_zarr(
-                block,
-                tmp,
-                bbox=(zs, 0, 0, zt, y1 - y0, x1 - x0),
-                uuid=not private_tmp,
-            )
+            with own_write(tmp):
+                block = read_tiff(region["path"], range=(z0 + zs, z0 + zt), out=buf)
+                block = _crop_yx(block, (0, y0, x0, 0, y1, x1))
+                write_zarr(
+                    block,
+                    tmp,
+                    bbox=(zs, 0, 0, zt, y1 - y0, x1 - x0),
+                    uuid=not private_tmp,
+                )
             del block
 
     # (a result another writer published meanwhile is kept, also with overwrite)

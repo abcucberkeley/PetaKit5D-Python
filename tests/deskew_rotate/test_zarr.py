@@ -428,8 +428,9 @@ def test_large_file_skips_an_existing_result(tmp_path, framework_spy, capsys):
 
 def test_a_temporary_result_of_other_chunks_is_made_again(tmp_path, framework_spy):
     fn, _ = write_input(tmp_path)
-    tmp = str(tmp_path / "DSR" / f"{FSN}.zarr_u1")
-    create_zarr(tmp, data_size=(5, 5, 5), block_size=(5, 5, 5), dtype="uint16")
+    # (as versions that named it after the uuid alone left it)
+    old = str(tmp_path / "DSR" / f"{FSN}.zarr_u1")
+    create_zarr(old, data_size=(5, 5, 5), block_size=(5, 5, 5), dtype="uint16")
     framework_spy.done = False
     with pytest.raises(dz.DeskewRotateZarrError):
         dz.deskew_rotate_zarr(fn, PX, DZ, uuid="u1", **KW)
@@ -437,7 +438,8 @@ def test_a_temporary_result_of_other_chunks_is_made_again(tmp_path, framework_sp
 
     g = dz.large_file_geometry((37, 61, 29), PX, DZ, SKEW, [16, 1024, 1024], [16, 64, 64], None,
                                None, None)  # fmt: skip
-    info = get_zarr_info(tmp)
+    (tmp,) = (tmp_path / "DSR").glob(f"{FSN}.zarr_u1_????????")
+    info = get_zarr_info(str(tmp))
     want = g.out_block_size
     assert tuple(info.block_size) == (want[2], want[0], want[1])
     assert tuple(info.size) == (g.out_size[2], g.out_size[0], g.out_size[1])

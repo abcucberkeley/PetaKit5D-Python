@@ -28,11 +28,11 @@ copies release the GIL).
 ``n5_to_zarr`` and ``zarr_to_n5`` cut the output into batches of whole chunks (MATLAB's
 ``XR_zarrChunkCoordinatesExtraction``, batches numbered y fastest, then x, then z), hand groups
 of them to block tasks through the job framework (each task's flag marks it done), and move the
-temporary result ``<result>_<uuid>`` into place; a result another writer published is kept.
-Zarr results are the port's native arrays; zarr inputs of both layouts are read. Quirks kept:
-MATLAB reads and writes only uint16 and single N5 data (other types raise MATLAB's errors), and
-publishes the result even when tasks still failed after the second try (with a warning here).
-"""
+temporary result ``<result>_<id>`` (the ``uuid`` and a digest of the settings, ``jobs.resume``) into
+place; a result another writer published is kept. Zarr results are the port's native arrays; zarr
+inputs of both layouts are read. Quirks kept: MATLAB reads and writes only uint16 and single N5 data
+(other types raise MATLAB's errors), and publishes the result even when tasks still failed after the
+second try (with a warning here)."""
 
 from __future__ import annotations
 
@@ -786,6 +786,8 @@ def _run(
     task_min: int,
     batch: Sequence[int],
     common: dict,
+    call: Any,
+    result_fullpath: str,
     **kwargs: Any,
 ) -> list[bool]:
     """the tasks of both converters through the job framework, with MATLAB's second try"""
@@ -818,19 +820,20 @@ def _run(
     done = framework.run_tasks(inputs, outputs, tasks, mem_allocate=mem_allocate, **common)
     if not all(done):
         done = framework.run_tasks(inputs, outputs, tasks, mem_allocate=mem_allocate * 2, **common)
+    call.refuse_missing(inputs, outputs, result_fullpath)
     return done
 
 
 def _finish(tmp_path: str, result_fullpath: str, flag_path: str, done: list[bool]) -> None:
-    import warnings
-
+    from petakit5d.jobs.files import batch_file_exist
     from petakit5d.jobs.publish import publish_result
 
-    if not all(done):
-        # (MATLAB moves the result into place without a check)
-        warnings.warn(
-            f"{sum(not d for d in done)} / {len(done)} tasks failed; the result is incomplete",
-            stacklevel=3,
+    if not all(done) and not batch_file_exist([result_fullpath])[0]:
+        # (MATLAB moves the result into place without a check: parity row J7. Another writer that
+        # published its result removed the flags and the temporary result: it is kept)
+        raise N5Error(
+            f"{sum(not d for d in done)} / {len(done)} tasks failed! Nothing is published.",
+            "petakit5d:n5:tasksFailed",
         )
     publish_result(tmp_path, result_fullpath, flag_path)
     _print("Done!")
@@ -897,10 +900,11 @@ def n5_to_zarr(
     through the job framework. ``axes``: the dataset's layout, ``'zyx'`` (standard N5, as
     the port writes it) or ``'yxz'`` (MATLAB's zarrToN5); it can't be told from the file. An
     existing result is kept."""
+    given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import mkdir_recursive
-    from petakit5d.io import create_zarr, get_zarr_info
-    from petakit5d.jobs.publish import remove_path
+    from petakit5d.io import create_zarr
+    from petakit5d.jobs.resume import Resumable
 
     del save_16bit  # (not used in MATLAB)
     n5_fullpath = os.fspath(n5_fullpath)
@@ -911,31 +915,31 @@ def n5_to_zarr(
     if os.path.isdir(result_fullpath):
         _print("The output result exists, skip it!")
         return
-    tmp_path = f"{result_fullpath.removesuffix('/')}_{uuid}"
     if not os.path.isdir(n5_fullpath):
         raise N5Error(f"The input file {n5_fullpath} does not exist, pleast double check!")
     arr = open_n5(n5_fullpath, axes)
     dtype = _adapter_class(arr)
     out_size, block, batch, in_boxes, out_boxes = _batches(arr.shape, bbox, block_size, batch_size)
 
+    # (the temporary result and the flags are of these settings only)
+    call = Resumable(uuid, "n5_to_zarr", given, inputs=[(n5_fullpath, arr.shape, arr.dtype)])
+    uuid = call.id
+    tmp_path = f"{result_fullpath.removesuffix('/')}_{uuid}"
     _print(f"Convert n5 file {n5_fullpath} to zarr ...")
     flag_path = f"{out_path}/zarr_flag/{fsname}_{uuid}/"
     if not os.path.isdir(flag_path):
         mkdir_recursive(flag_path)
-    if os.path.isdir(tmp_path):
-        info = get_zarr_info(tmp_path)
-        if list(info.block_size) != block or list(info.size) != out_size:
-            remove_path(tmp_path)
-            remove_path(flag_path)
-            os.makedirs(flag_path, exist_ok=True)
-    if not os.path.isdir(tmp_path):
-        create_zarr(
-            tmp_path,
+    call.start(
+        tmp_path,
+        flag_path,
+        lambda path: create_zarr(
+            path,
             data_size=out_size,
             block_size=block,
             dtype=dtype,
             zarr_sub_size=None if _empty(zarr_sub_size) else _ints(zarr_sub_size),
-        )
+        ),
+    )
     common = {
         "parse_cluster": parse_cluster,
         "master_compute": master_compute,
@@ -953,6 +957,8 @@ def n5_to_zarr(
         10,
         batch,
         common,
+        call,
+        result_fullpath,
         flip_empty_value=bool(flip_empty_value),
         axes=axes,
     )
@@ -996,10 +1002,11 @@ def zarr_to_n5(
     ``[nx, ny, nz]``; MATLAB writes ``[nz, nx, ny]``, docs/decisions/0009-n5-layout.md),
     ``<folder>/<result_dir_str>/<name>.n5`` (``zarrToN5``), in batches of whole chunks through
     the job framework. Only uint16 and single data (MATLAB's). An existing result is kept."""
+    given = dict(locals())
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import mkdir_recursive
     from petakit5d.io import get_image_dtype, get_image_size
-    from petakit5d.jobs.publish import remove_path
+    from petakit5d.jobs.resume import Resumable
 
     del zarr_sub_size, save_16bit  # (not used in MATLAB)
     zarr_fullpath = os.fspath(zarr_fullpath)
@@ -1010,7 +1017,6 @@ def zarr_to_n5(
     if os.path.isdir(result_fullpath):
         _print("The output result exists, skip it!")
         return
-    tmp_path = f"{result_fullpath.removesuffix('/')}_{uuid}"
     if not os.path.isdir(zarr_fullpath):
         raise N5Error(f"The input file {zarr_fullpath} does not exist, pleast double check!")
     dtype = get_image_dtype(zarr_fullpath, True)
@@ -1019,25 +1025,20 @@ def zarr_to_n5(
         sz = (1, *sz)
     out_size, block, batch, in_boxes, out_boxes = _batches(sz, bbox, block_size, batch_size)
 
+    # (the temporary result and the flags are of these settings only)
+    call = Resumable(uuid, "zarr_to_n5", given, inputs=[(zarr_fullpath, sz, dtype)])
+    uuid = call.id
+    tmp_path = f"{result_fullpath.removesuffix('/')}_{uuid}"
     _print(f"Convert zarr file {zarr_fullpath} to n5 ...")
     flag_path = f"{out_path}/zarr_flag/{fsname}_{uuid}/"
     if not os.path.isdir(flag_path):
         mkdir_recursive(flag_path)
-    if os.path.isdir(tmp_path):
-        try:
-            old = open_n5(tmp_path)
-            same = list(old.block_size) == block and list(old.shape) == out_size
-        except N5Error:
-            same = False
-        if not same:
-            remove_path(tmp_path)
-            remove_path(flag_path)
-            os.makedirs(flag_path, exist_ok=True)
-    if not os.path.isdir(tmp_path):
-        if dtype not in _ADAPTER_TYPE:
-            # (N5Adapter's openToWrite maps single and uint16 only)
-            raise N5Error("Unrecognized function or variable 'dtype'.", "MATLAB:UndefinedFunction")
-        create_n5(tmp_path, out_size, block, _ADAPTER_TYPE[dtype])
+    if dtype not in _ADAPTER_TYPE:
+        # (N5Adapter's openToWrite maps single and uint16 only)
+        raise N5Error("Unrecognized function or variable 'dtype'.", "MATLAB:UndefinedFunction")
+    call.start(
+        tmp_path, flag_path, lambda path: create_n5(path, out_size, block, _ADAPTER_TYPE[dtype])
+    )
     common = {
         "parse_cluster": parse_cluster,
         "master_compute": master_compute,
@@ -1046,7 +1047,17 @@ def zarr_to_n5(
         "config_file": config_file,
     }
     done = _run(
-        zarr_to_n5_block, zarr_fullpath, tmp_path, flag_path, in_boxes, out_boxes, 5, batch, common
+        zarr_to_n5_block,
+        zarr_fullpath,
+        tmp_path,
+        flag_path,
+        in_boxes,
+        out_boxes,
+        5,
+        batch,
+        common,
+        call,
+        result_fullpath,
     )
     _finish(tmp_path, result_fullpath, flag_path, done)
 
