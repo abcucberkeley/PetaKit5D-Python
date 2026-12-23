@@ -460,3 +460,28 @@ Tests, in `tests/stitch/test_dataset.py`:
 - `test_a_stitch_that_the_user_stops_leaves_no_marker`;
 - `test_other_runs_go_on_after_a_volume_that_failed`;
 - `test_cluster_mode_a_refused_primary_leaves_no_marker`.
+
+## Processed tiles in another format than the raw files (ST8; bug fix)
+
+**What MATLAB does.** `stitch_parse_image_list_information.m` checks the image list against the raw
+files in the format of `zarrFile`, which is the processed tiles' format. If the raw files have the other
+one, it lists the processed tiles instead and drops every tile that isn't there yet. The pipeline
+(`XR_microscopeAutomaticProcessing`) with `saveZarr` and raw tiffs starts its stitching after the first
+tile's deskew, so the volume is made of that tile alone, and since the file is then there, it counts as
+done. With `streaming` in jobs the stitching waits for raw files of that name until its limit.
+
+**What the port does.** Raw files count in either format, also where both are there (a folder half
+converted). A processed tile that isn't there yet is waited for, as with equal formats. The volume is the
+one of tiffs throughout, for every combination. Volumes without any processed tile are left out, as in
+MATLAB, unless the pipeline still makes tiles.
+
+**Check older results** (also of the port up to 1.0.0rc3), of the pipeline with `save_zarr=True` and raw
+tiffs, or with raw zarr files and `save_zarr=False`: without jobs a volume as small as one tile, with jobs
+one that lacks any of its tiles ([guide/stitching.md](../guide/stitching.md) says how to see and repair it).
+
+The oracle case `save_zarr_stitch` keeps MATLAB's one tile: the test gives the port MATLAB's listing
+there, so that the rest is still compared.
+
+Tests: `test_tiles_of_the_other_format_are_all_stitched` and
+`test_streaming_finds_raw_tiles_of_the_other_format` in `tests/pipeline/test_automatic.py`,
+`test_processed_tiles_of_a_folder_without_its_last_separator` in `tests/stitch/test_dataset.py`.

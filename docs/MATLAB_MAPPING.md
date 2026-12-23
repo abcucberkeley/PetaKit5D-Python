@@ -1838,7 +1838,7 @@ Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isnumeric` | Chunk size (z, y, x) of zarr results. |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Deconvolve the files as large files. |
 | `largeMethod` | `large_method` | par |  | `'inmemory'` | `'inmemory'` | `@ischar` | Large-file method: 'inmemory' or 'inplace'. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr ([]: the format that is there). (default differs from MATLAB: the format that is there (parity row PL5)) |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr. |
 | `dampFactor` | `damp_factor` | par |  | `1` | `1` | `@isnumeric` | Damp factor of the results. |
 | `scaleFactor` | `scale_factor` | par |  | `[]` | `None` | `@isnumeric` | Scale factor, or one per channel ([]: 1). |
@@ -1896,7 +1896,7 @@ Deskew and/or rotate the files of the datasets ``data_paths`` that match a chann
 | `save3DStack` | `save_3d_stack` | par |  | `true` | `True` | `@islogical` | Save the volumes (else empty result files). |
 | `saveMIP` | `save_mip` | par |  | `true` | `True` | `@islogical` | Save the MIPs of the results. |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Large zarr files: deskew and rotate in blocks. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr ([]: the format that is there). (default differs from MATLAB: the format that is there (parity row PL5)) |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr. |
 | `batchSize` | `batch_size` | par | size_yxz | `[1024,1024,1024]` | `(1024, 1024, 1024)` | `@isvector` | Batch size (z, y, x) of large files. |
 | `blockSize` | `block_size` | par | size_yxz | `[256,256,256]` | `(256, 256, 256)` | `@isvector` | Chunk size (z, y, x) of zarr results. |
@@ -2419,16 +2419,17 @@ Convert each dataset to one Imaris file, ``<data path>/<result_dir_name>/<name>.
 | `blockSize` | `block_size` | par | size_yxz | `[64,64,64]` | `(64, 64, 64)` | `@isnumeric` | Size (z, y, x) of the blocks handed to the Imaris writer. |
 | `inputBbox` | `input_bbox` | par | bbox | `[]` | `None` | `@isnumeric` | Box (z0, y0, x0, z1, y1, x1) every input is cropped to (tiff or zarr). |
 | `converterPath` | `converter_path` | par |  | `''` | `''` | `@ischar` | MATLAB's converter binary: not used, must be empty. |
-| `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the datasets (with taskPerVolume, their volumes) as Slurm jobs. |
+| `parseCluster` | `parse_cluster` | par |  | `true` | `True` | `@islogical` | Run the datasets (one task per volume: their volumes) as Slurm jobs. |
 | `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | This process converts too. |
 | `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Folder of the job logs. |
-| `cpusPerTask` | `cpus_per_task` | par |  | `24` | `24` | `@isnumeric` | CPUs of a Slurm job (a dataset's, or a volume's). |
+| `cpusPerTask` | `cpus_per_task` | par |  | `24` | `24` | `@isnumeric` | CPUs of a Slurm job (a dataset's, or a volume's: then at most 8, unless taskPerVolume is true or its memory needs more). |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the temporary names (empty: a new one). |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (accepted and ignored). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
 | `processBlockSize` | `process_block_size` | par |  | `[]` | `None` |  | Size (z, y, x) of the pieces of a time point held in memory (None: a whole time point; TIFF: along z only). (Python only) |
-| `taskPerVolume` | `task_per_volume` | par |  | `false` | `False` | `@islogical` | One task per time point and channel, all writing into the one file (uint8 and uint16; not on Windows). (Python only) |
-| `localWorkerNum` | `local_worker_num` | par |  | `1` | `1` |  | With taskPerVolume and without a cluster, convert up to this many volumes at once. (Python only) |
+| `taskPerVolume` | `task_per_volume` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| islogical(x)` | One task per time point and channel, all writing into the one file (uint8 and uint16; not on Windows). None: as Slurm jobs, a few at once, where the data and storage allow it. (Python only) |
+| `localWorkerNum` | `local_worker_num` | par |  | `1` | `1` |  | With taskPerVolume true and without a cluster, convert up to this many volumes at once. (Python only) |
+| `checkFreeSpace` | `check_free_space` | par |  | `true` | `True` | `@islogical` | Refuse files that clearly don't fit in the free space (false: only warn). (Python only) |
 
 ### `XR_loadConditionData3D` -> `petakit5d.detection.condition.load_condition_data`
 
@@ -2494,7 +2495,7 @@ Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the 
 | `dataOrder` | `data_order` | par | data_order | `'y,x,z'` | `'z,y,x'` | `@ischar` | Axes of the tile arrays ('z,y,x'). |
 | `objectiveScan` | `objective_scan` | par |  | `false` | `False` | `@islogical` | Objective scan (DS space). |
 | `IOScan` | `io_scan` | par |  | `false` | `False` | `@islogical` | Inverted objective scan (stage coordinates, DSR space). |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | Tiles are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | Tiles are zarr ([]: the format that is there). (default differs from MATLAB: the format that is there (parity row PL5)) |
 | `largeFile` | `large_file` | par |  | `false` | `False` | `@islogical` | Large tiles (registration and maps on MIP slabs). |
 | `poolSize` | `pool_size` | par | size_yxz | `[]` | `None` | `@isnumeric` | Pooling of the MIP slabs (z, y, x) for large files. |
 | `batchSize` | `batch_size` | par | size_yxz | `[512,512,512]` | `(512, 512, 512)` | `@isnumeric` | Batch size (z, y, x) of the blending tasks. |
@@ -2557,7 +2558,7 @@ Deskew/rotate and stitch the datasets' files (XR_microscopeAutomaticProcessing):
 | `zStageScan` | `z_stage_scan` | par |  | `false` | `False` | `@islogical` | Z stage scan. |
 | `save16bit` | `save_16bit` | par | same | `[true,true]` | `(True, True)` | `@(x) (numel(x) == 1 \|\| numel(x) == 2) && islogical(x)` | uint16 results of deskew/rotation and of stitching. |
 | `dzFromEncoder` | `dz_from_encoder` | par |  | `false` | `False` | `@islogical` | Estimate dz from the encoder positions. |
-| `zarrFile` | `zarr_file` | par |  | `false` | `False` | `@islogical` | The files are zarr. |
+| `zarrFile` | `zarr_file` | par |  | `false` | `None` | `@islogical` | The files are zarr ([]: the format that is there). (default differs from MATLAB: the format that is there (parity row PL5)) |
 | `saveZarr` | `save_zarr` | par |  | `false` | `False` | `@islogical` | Save the results as zarr. |
 | `save3DStack` | `save_3d_stack` | par |  | `true` | `True` | `@islogical` | Save the DS and DSR volumes. |
 | `deskew` | `deskew` | par |  | `true` | `True` | `@islogical` | Deskew the files. |

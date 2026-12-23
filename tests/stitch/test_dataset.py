@@ -298,6 +298,44 @@ def test_processed_zarr_tiles(tmp_path):
     np.testing.assert_array_equal(result(tmp_path)[:32, :100, :120], gt)
 
 
+@pytest.mark.parametrize("processed", ["", "DSR"])
+@pytest.mark.parametrize("fmt", ["tif", "zarr"])
+def test_the_format_of_the_tiles_is_found(tmp_path, capsys, fmt, processed):
+    """(pipeline's parity row PL5) without zarr_file the tiles that are there are taken, the
+    processed ones where they are used"""
+    from petakit5d.pipeline import MatlabError
+
+    gt = random_volume(GRID_GT)
+    kw = {"processed_dir_str": processed} if processed else {}
+    if processed:  # (the raw tiles have the other format)
+        write_tiles(tmp_path, gt, save_format="tif" if fmt == "zarr" else "zarr")
+        (tmp_path / "ImageList.csv").unlink()
+    csv = write_tiles(tmp_path, gt, save_format=fmt, tile_dir=processed)
+    with pytest.raises(MatlabError, match=rf"4 \.{fmt} that match.*zarr_file={fmt == 'zarr'} t"):
+        stitch(tmp_path, csv, zarr_file=fmt != "zarr", **kw)
+    capsys.readouterr()
+    stitch(tmp_path, csv, **kw)
+    assert capsys.readouterr().out.count("The input files are zarr") == (fmt == "zarr")
+    shape = tuple(slice(0, n) for n in gt.shape)
+    np.testing.assert_array_equal(result(tmp_path)[shape], gt)
+    with pytest.raises(MatlabError, match="'CamZ'"):
+        stitch(tmp_path, csv, channel_patterns=("CamZ",), **kw)
+
+
+@pytest.mark.parametrize("raw_left", [0, 1])
+def test_processed_tiles_of_a_folder_without_its_last_separator(tmp_path, raw_left):
+    """(parity row ST8) without raw files MATLAB lists the processed tiles in '<folder>DSR'; a
+    raw file of the other format that is left doesn't take the other tiles out"""
+    gt = random_volume(GRID_GT)
+    csv = write_tiles(tmp_path, gt, tile_dir="DSR", save_format="zarr")
+    for fn in sorted((tmp_path / "DSR").glob("*.zarr"))[:raw_left]:
+        (tmp_path / f"{fn.stem}.tif").touch()
+    SD.stitch_dataset(str(tmp_path), csv, dsr=True, xy_pixel_size=PX, axis_order="x,y,z",
+                      resample_type="isotropic", xcorr_shift=False, parse_cluster=False,
+                      channel_patterns=("CamA_ch0",), processed_dir_str="DSR")  # fmt: skip
+    np.testing.assert_array_equal(result(tmp_path)[:32, :100, :120], gt)
+
+
 def test_volume_size_estimate_matches_the_stitched_volume(tmp_path):
     """(volumeSizeEstimateMatchesTheStitchedVolume, the wrapper's part) the wrapper sizes a
     volume's job by stitch_volume_size_estimate, which is the stitched size (S03 tests its

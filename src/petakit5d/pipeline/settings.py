@@ -17,6 +17,9 @@ from __future__ import annotations
 import os
 import re
 from collections.abc import Sequence
+from typing import Any
+
+import numpy as np
 
 from petakit5d.core.dtypes import NAN
 from petakit5d.core.paths import fileparts, matlab_sort_key
@@ -116,6 +119,58 @@ def parse_setting_files(setting_filenames: Sequence[str]) -> list[dict]:
             info.append(dict.fromkeys(FIELDS))
         info[i].update(s)
     return info
+
+
+STEP_TOLERANCE = 0.01  # the stage steps this near (relative) are the same
+
+
+def _setting_file_of(image: str) -> str | None:
+    """the setting file of one image file by parse_image_setting_files's rule, looked for once"""
+    folder, stem, _ = fileparts(image)
+    names = [stem]
+    t = parse_filename_fields([stem])[0]
+    if t is not None:
+        base = f"{t['prefix']}Scan_Iter_{t['Iter']}"
+        names += [f"{base}_{t['x']}x_{t['y']}y_{t['z']}z_{t['t']}t", base]
+    paths = (f"{folder}/{x}_Settings.txt" for x in names)
+    return next((p for p in paths if os.path.isfile(p)), None)
+
+
+def warn_of_stage_step(
+    image: str, dz: Any, flip_zstack: Any = None, parse_setting_file: Any = False
+) -> None:
+    """Warn when the setting file of ``image`` (a dataset's first, of a stage scan) contradicts
+    the call: a stage interval that is not ``dz``, or, unless the setting files decide the flip
+    (parse_setting_file) or it doesn't matter (``flip_zstack`` None), a direction that is not
+    ``flip_zstack``'s. Not MATLAB's (parity row PL6): only a warning, and none without a setting
+    file, or with one that can't be read. Reads at most that one file."""
+    try:
+        fn = _setting_file_of(image)
+        if fn is None:
+            return
+        step = float(_parse_single_setting_file(fn)["StageInterval"])
+        want = float(np.asarray(dz, dtype=np.float64).ravel()[0])
+    except Exception:
+        return
+    if not (np.isfinite(step) and np.isfinite(want)) or step == 0:
+        return
+    said = []
+    if abs(abs(step) - abs(want)) > STEP_TOLERANCE * abs(step):
+        said.append(f"its stage interval is {abs(step):g} um, and dz is {want:g} (dz sets it)")
+    if flip_zstack is not None and not bool(np.any(parse_setting_file)):
+        flip = bool(np.any(flip_zstack))
+        if flip != (step < 0):
+            way = "negative" if step < 0 else "positive"
+            said.append(
+                f"its stage interval is {way}, and flip_zstack is {flip} (flip_zstack sets it, "
+                "parse_setting_file=True takes it from the setting files)"
+            )
+    if said:
+        _warn(
+            f"The setting file of {image} contradicts the call: {'; '.join(said)}. The call's "
+            "values are used.",
+            "petakit5d:pipeline:settingFileDiffers",
+        )
 
 
 NAN_INFO = {"stageOff": NAN, "StageInterval": NAN, "numExiciation": NAN}

@@ -693,6 +693,33 @@ def _exists_in(names: Sequence[str], stems: Sequence[str]) -> np.ndarray:
     return np.array([s in joined for s in stems], dtype=bool)
 
 
+def _tiles_of_processed(
+    data_path: str, processed_dir_str: str, ext: str
+) -> tuple[list[str], list[str]]:
+    """the names of the processed tiles, which are ``ext``, and of the raw files of the other
+    format (parity row ST8: MATLAB doesn't look for these)"""
+    other = ".tif" if ext == ".zarr" else ".zarr"
+    folders = (f"{data_path}/{processed_dir_str}/*{ext}", f"{data_path}/*{other}")
+    made, raw = ([e.name for e in matlab_dir(f)] for f in folders)
+    return made, raw
+
+
+def _still_to_come(tab: Table, made: Sequence[str], raw: Sequence[str], folder: str) -> np.ndarray:
+    """the rows whose raw file has the other format than the processed tiles, and whose processed
+    tile is there or waited for: every one while the pipeline makes the tiles, else those of the
+    volumes with a processed tile, so that volumes without any are left out as in MATLAB (parity
+    row ST8)"""
+    from petakit5d.stitch.dataset import _caller_names, processed_tiles_coming
+
+    stems = [_stem(s) for s in tab["Filename"]]
+    there = _exists_in(raw, stems)
+    if _caller_names.get() or processed_tiles_coming([f"{folder}/x"]):
+        return there
+    volumes = list(zip(*(tab[k] for k in ("fullIter", "camera", "ch", "stack")), strict=True))
+    begun = {v for v, k in zip(volumes, _exists_in(made, stems), strict=True) if k}
+    return there & np.array([v in begun for v in volumes], dtype=bool)
+
+
 def _cellfun_str2double(texts: Sequence[str], lo: int, hi: int) -> np.ndarray:
     from petakit5d.core.text import str2double
 
@@ -742,7 +769,8 @@ def parse_image_list(
     The rows of partial files (``_part<N>.tif``) are dropped, the tile names parsed (the
     mapped names when the file has ``mappedFilename``), rows with names the grammar does not
     match dropped, the rest sorted; tiles not in ``data_path`` (or in
-    ``data_path + processed_dir_str`` when ``data_path`` has none) are dropped unless
+    ``processed_dir_str`` in it when ``data_path`` has none of either format, see
+    ``_still_to_come``) are dropped unless
     ``streaming``; the primary channel is ``primary_ch`` or the first channel found.
     """
     _check_options(xcorr_mode)
@@ -801,11 +829,12 @@ def parse_image_list(
 
     # check whether the image files in the image list file exist
     image_fnames = [e.name for e in matlab_dir(f"{data_path}/*{ext}")]
-    if not image_fnames:
-        if use_processed_data:
-            image_fnames = [e.name for e in matlab_dir(f"{data_path}{processed_dir_str}/*{ext}")]
-        else:
-            raise ImageListError("The tiles do not exist!")
+    made, other = [], []
+    if use_processed_data:
+        made, other = _tiles_of_processed(data_path, processed_dir_str, ext)
+        image_fnames = image_fnames or made
+    elif not image_fnames:
+        raise ImageListError("The tiles do not exist!")
 
     # filter filenames by channel patterns
     if use_map_fname:
@@ -819,6 +848,8 @@ def parse_image_list(
         image_fnames = [x for x, k in zip(image_fnames, include, strict=True) if k]
 
     exist = _exists_in(image_fnames, [_stem(s) for s in tab["Filename"]])
+    if other and not streaming and not exist.all():
+        exist |= _still_to_come(tab, made, other, f"{data_path}/{processed_dir_str}")
     if not exist.all():
         _warn("Some files in the image list file do not exist! Ignore them in the stitching")
         for s in tab["Filename"][~exist]:

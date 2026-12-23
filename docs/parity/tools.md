@@ -261,7 +261,11 @@ rounds (132 to 434 s against 127 to 184 s); not decided there.
 **Not compared:** the speed on macOS and Windows (CI runs the conversions there with the wheels from
 PyPI since 2026-12-02, 1.4.0's since 2026-12-10, for their results).
 
-**One task per volume** (`task_per_volume`, Python only, off by default; no MATLAB counterpart).
+**I8. One task per volume** (`task_per_volume`, Python only; no MATLAB counterpart). By default on a
+cluster for uint8 and uint16 data, with at most 12 jobs of 8 CPUs at once where MATLAB's wrapper has
+one job per dataset ([../guide/imaris.md](../guide/imaris.md)); `False` is MATLAB's way. In cluster
+mode the parameters files have the field `taskPerVolume`, which MATLAB's don't have. A faster way,
+same file; 2026-12-23, standing permission.
 The volumes are converted as separate tasks through Parallel_Imaris_Writer's cluster steps. For
 uint8 and uint16 data the file equals the one-process conversion's: every group, attribute,
 histogram and thumbnail, and every compressed chunk byte for byte; only the chunks' places in the

@@ -29,6 +29,10 @@ the functions that are not ported, each with its reason. Names: the `XR_` prefix
 `Frame` functions are `*_file`, wrappers `*_dataset`, and parameters are MATLAB's names in
 snake_case (`xyPixelSize` is `xy_pixel_size`, `DSRDirName` is `dsr_dir_name`).
 
+Without `zarrFile` (`zarr_file`) the dataset functions take the raw files' format that is there, and a
+call without any file to work on raises an error instead of returning as if done
+([parity/pipeline.md](parity/pipeline.md), PL5). `false` and `true` mean what they do in MATLAB.
+
 A MATLAB call carries over as it is through the MATLAB-name layer:
 
 ```python
@@ -179,7 +183,7 @@ deliberate choices or follow from the language:
 | figures | `.png` and `.fig` | `.png` only, with the `figures` extra | |
 | tiff in the `'libtiff'` and `'imwrite'` modes, and uncompressed | classic TIFF through `saveastiff` | cpp-tiff's BigTIFF; the voxels and tags are the same | both read either |
 | job logs | `Matlab command:` | `Python command:` | |
-| Imaris files (`XR_imaris_conversion_data_wrapper`) | the bundled converter's (Parallel_Imaris_Writer 1.1.0): the size padded to the blocks, placeholder channel names | Parallel_Imaris_Writer's (1.4.0 or newer, the file of 1.2.0 and later), with the `imaris` extra: the image's true size, the channels named after their patterns, the time points from the file names; `converterPath` is not taken; every dataset is checked before anything is made, and a conversion that fails makes the call raise (`petakit5d:imaris:notConverted`) where MATLAB's returns without a file; a Zarr v3 array whose axes the port does not tell (a transpose codec other than the identity and the reversal) is refused | Imaris reads both; the voxels are the same ([parity/tools.md](parity/tools.md), Imaris conversion) |
+| Imaris files (`XR_imaris_conversion_data_wrapper`) | the bundled converter's (Parallel_Imaris_Writer 1.1.0): the size padded to the blocks, placeholder channel names | Parallel_Imaris_Writer's (1.4.0 or newer, the file of 1.2.0 and later), with the `imaris` extra: the image's true size, the channels named after their patterns, the time points from the file names; `converterPath` is not taken; every dataset is checked before anything is made, and a conversion that fails makes the call raise (`petakit5d:imaris:notConverted`) where MATLAB's returns without a file; on a cluster the volumes of a uint8 or uint16 series are converted by several small jobs into the one file (also for a single dataset with `master_compute`, which MATLAB converts in the calling process; `task_per_volume=False`: as MATLAB); a file that clearly does not fit in the free space is refused before anything is made (`check_free_space=False`: only a warning); a Zarr v3 array whose axes the port does not tell (a transpose codec other than the identity and the reversal) is refused | Imaris reads both; the voxels are the same ([parity/tools.md](parity/tools.md), Imaris conversion) |
 
 **Mixing MATLAB and Python stages** on the same data: tiff passes between them unchanged; zarr
 and N5 written by one are read by the other with their axes in another order. A dataset that

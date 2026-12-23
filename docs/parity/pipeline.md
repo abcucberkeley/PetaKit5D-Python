@@ -88,7 +88,11 @@ In the port:
   came or changed after the look before and is dated earlier than that look (the file server's clock
   is behind, or a copy gave it its old time), counts from the first look that saw this time, this
   size and the storage's own time of the last change (`ctime`; NTFS's change time on Windows), which
-  a write moves also where it leaves the size and the time is set back;
+  a write moves also where it leaves the size and the time is set back. That time also moves without
+  a write (a change of mode or owner, a hard link, a rename, a backup that puts access times back or
+  clears Windows' archive bit): each makes such a file wait `min_modify_time` once more. A tool that
+  does it more often than every `min_modify_time` minutes keeps the file from being taken and the run
+  from ending: stop the tool, or start the run again (the files there at the start aren't affected);
 - a file just begun, whose header can't be read yet, is left for later; it ended the run before;
 - a zarr folder's time is that of the last change of its own entries (the chunk files directly
   in it, or their first folders), also in MATLAB: it says nothing about deeper folders, and
@@ -163,3 +167,83 @@ once it has been away for 120 s and no job of it is left, with one warning per d
 names such files.
 
 Test: `test_a_raw_file_that_is_not_there`.
+
+## The values the stitching gets from the pipeline (PL4; bug fix)
+
+**What MATLAB does.** With `stitch` the pipeline deskews with the call's `xyPixelSize`, `dz` and
+`skewAngle`, but calls its stitching without them (`XR_microscopeAutomaticProcessing.m`, the
+function string of `XR_matlab_stitching_wrapper`). The stitching then uses its own defaults, 0.108 um,
+0.5 um and 32.45 degrees. It places the tiles at their stage positions divided by the pixel size, so
+at another pixel size every tile is in the wrong place, without a message. With pixels of 0.0855 um a
+step of 200 um puts the next tile 1852 voxels away instead of 2339. The pipeline doesn't register
+the tiles by default, and 487 voxels are more than the registration may move them. `outputAxisOrder`
+isn't passed either: tiles saved in another axis order than `yxz` are placed along the wrong axes.
+
+**What the port does.** The stitching gets all four, in every way it is run (in the process, as a job,
+with `streaming`, with `online_stitch`): `dz` as the deskew has it (the encoder's with
+`dz_from_encoder`), and the resample factor in the tiles' axis order. 1.0.0rc3 and earlier did as
+MATLAB does.
+
+**What changes.**
+- Nothing at 0.108 um and 32.45 degrees with the default axis order, but the `dz` recorded in the
+  stitching's `parameters.json` and `parameters.mat`.
+- At another pixel size: the size of the stitched volume and the place of every tile.
+- `skew_angle`: only the place of tiles whose setting file says that they were scanned in the other
+  direction (`parse_setting_file`). `dz`: no voxel, as the tiles are deskewed and rotated.
+
+How to find out whether an old result has this fault: [guide/stitching.md](../guide/stitching.md),
+"Stitching in the microscope pipeline". A run that finds volumes placed with another voxel size
+(`xp`, `yp`, `zp` of the first stitch information file) warns (`petakit5d:stitch:otherVoxelSize`): it
+keeps them, and with 'primaryFirst' its new volumes take their places of the tiles.
+
+Not passed on, because it would be wrong: `objective_scan` (the deskewed and rotated tiles are in stage
+coordinates; the stitching's option of that name is for tiles that are not) and `input_bbox` (the
+deskew has cut the tiles already).
+
+Tests, in `tests/pipeline/test_automatic.py`:
+`test_the_stitching_gets_the_pixel_size_the_z_step_and_the_angle` (0.0855, 0.108 and 0.216 um, against
+a call of `stitch_dataset`), `test_every_stitching_gets_the_deskews_values` and
+`test_the_stitching_gets_the_axis_order_of_the_deskewed_tiles`.
+
+## The format of the raw files (PL5)
+
+**What MATLAB does.** `zarrFile` is false unless it is given. On a folder of zarr files the decon prints
+two warnings, then "All output files (0 / 0) are finished!", and returns, as does the pipeline; the
+deskew ends with "Index exceeds the number of array elements", the stitching with "The tiles do not
+exist!". The same happens with tiffs and `zarrFile` true, and with channel patterns that match no file.
+
+**What the port does.** `zarr_file` is None by default (`[]` in the MATLAB-name layer):
+- Only zarr files match the channel patterns: they are taken, with one line. Otherwise tiff, as in
+  MATLAB; one line if zarr files match too.
+- `stitch_dataset` with `processed_dir_str` goes by the processed tiles, or by the raw ones while none
+  is there.
+- An explicit true or false always wins. If only the other format is there, the error says so.
+- No folder has a file to work on: an error (`petakit5d:pipeline:noInputFiles`), before any folder is
+  made or, with `overwrite`, removed. One folder among several: a warning, and the others are done.
+  The pipeline and the decon end as MATLAB's, with its warnings, where results of an earlier run are
+  there (a finished run again, its raw files moved away) and `overwrite` doesn't ask for them anew.
+- With `streaming` the files may come later: no error, and the format is that of the first files seen.
+  Tiffs that come after zarr files are taken from then on.
+
+The results' format is `save_zarr`'s, whatever the input's.
+
+Tests: `test_the_format_of_the_raw_files_is_found`, `test_both_formats_are_there`,
+`test_no_file_to_work_on` and `test_streaming_takes_the_format_that_comes` in
+`tests/pipeline/test_automatic.py`, `test_zarr_files_are_found_without_zarr_file` in
+`tests/decon/test_dataset.py`, `test_the_format_of_the_tiles_is_found` in `tests/stitch/test_dataset.py`.
+
+## A setting file that contradicts the call (PL6)
+
+A wrong `dz` or a missed flip gives a wrong volume without a message. The microscope's setting file
+beside a stage scan holds the stage interval. The port reads the one of each folder's first file and
+warns when the interval is more than 1 % off `dz`, or when its sign isn't `flip_zstack`'s (a negative
+interval is a flipped stack, the rule of `parse_setting_file`). It changes nothing. It isn't done for
+`objective_scan` and `z_stage_scan`, and `stitch_dataset` doesn't do it: `dz` moves no tile that is
+deskewed and rotated.
+
+Test: `test_a_setting_file_that_contradicts_the_call`.
+
+## The job options of the pipeline's stitching (PL7)
+
+`master_compute` and `job_log_dir` reach the jobs of the pipeline's stitching, as they reach its deskew
+jobs. Test: `test_the_stitching_gets_the_job_options`.

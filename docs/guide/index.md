@@ -17,6 +17,10 @@ covers:
   large-file deskew and rotation on a GPU (`gpu_job`);
 - coming from MATLAB, the GUI or PyPetaKit5D: [../migration.md](../migration.md).
 
+The pipeline's stitching (`automatic_processing` with `stitch=True`) is the quick look during
+acquisition, without registration and blending; `stitch_dataset` makes the final volume
+([stitching.md](stitching.md)). For data that is complete, call the pipeline with `streaming=False`.
+
 ## Three ways to call a function
 
 Every user-facing function is declared once, in the parameter registry, and can be called in

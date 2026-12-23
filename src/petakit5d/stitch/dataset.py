@@ -118,6 +118,7 @@ from typing import Any
 import numpy as np
 
 from petakit5d.params import Param, register
+from petakit5d.pipeline.filenames import ZARR_FILE_DIFFERS
 
 __all__ = [
     "FRAME_FORMAT",
@@ -626,7 +627,13 @@ def _sprintf(fmt: str, *args: Any) -> str:
     Param("dataOrder", "@ischar", "Axes of the tile arrays ('z,y,x').", convert="data_order"),
     Param("objectiveScan", "@islogical", "Objective scan (DS space)."),
     Param("IOScan", "@islogical", "Inverted objective scan (stage coordinates, DSR space)."),
-    Param("zarrFile", "@islogical", "Tiles are zarr."),
+    Param(
+        "zarrFile",
+        "@islogical",
+        "Tiles are zarr ([]: the format that is there).",
+        matlab_default="false",
+        differs=ZARR_FILE_DIFFERS,
+    ),
     Param("largeFile", "@islogical", "Large tiles (registration and maps on MIP slabs)."),
     Param(
         "poolSize",
@@ -782,7 +789,7 @@ def stitch_dataset(
     data_order="z,y,x",
     objective_scan=False,
     io_scan=False,
-    zarr_file=False,
+    zarr_file=None,
     large_file=False,
     pool_size=None,
     batch_size=(512, 512, 512),
@@ -837,8 +844,17 @@ def stitch_dataset(
     from petakit5d.stitch.volume import _mip_axis_flags
 
     check_mode(pair_check)
-    pr = {k: to_plain(v) for k, v in matlab_results(stitch_dataset, values).items()}
     mip_axis = _mip_axis_flags(mip_axis)
+    zarr_file = _tiles_are_zarr(
+        [str(p) for p in _as_list(data_paths)][: None if multi_loc else 1],
+        [str(p) for p in _as_list(image_list_fullpaths)][: None if multi_loc else 1],
+        [str(c) for c in _as_list(channel_patterns)],
+        zarr_file,
+        str(processed_dir_str or ""),
+        bool(streaming),
+    )
+    values["zarr_file"] = zarr_file
+    pr = {k: to_plain(v) for k, v in matlab_results(stitch_dataset, values).items()}
 
     # the root folder
     if multi_loc:
@@ -874,6 +890,16 @@ def stitch_dataset(
 
     stitch_info_dir = "stitchInfo"
     stitch_info_path = f"{stitching_rt}/{stitch_info_dir}"
+    _warn_of_other_voxels(
+        stitch_info_path,
+        (xy_pixel_size, dz, skew_angle),
+        resample_type=resample_type,
+        resample_factor=resample_factor,
+        objective_scan=objective_scan,
+        io_scan=io_scan,
+        dsr=dsr,
+        data_order=data_order,
+    )
     _mkdir_shared(stitch_info_path)
     _mkdir_shared(f"{stitching_rt}/tmp")
 
@@ -899,7 +925,7 @@ def stitch_dataset(
         "online_stitch": bool(online_stitch),
         "stitch_info_fullpath": str(stitch_info_fullpath),
         "stitch_info_path": stitch_info_path,
-        "zarr_file": bool(zarr_file),
+        "zarr_file": zarr_file,
         "channel_patterns": [str(c) for c in _as_list(channel_patterns)],
         "use_processed_data": use_processed,
         "processed_dir_str": str(processed_dir_str),
@@ -981,6 +1007,93 @@ def stitch_dataset(
     s["local_worker_num_given"] = not _empty(local_worker_num)
     loop = _Loop(s, max_trial_num=float(max_trial_num))
     loop.run()
+
+
+def _warn_of_other_voxels(folder: str, values: tuple, **kw: Any) -> None:
+    """Warn when the volumes that a run finds were stitched with another voxel size, as those of
+    MATLAB's pipeline are (parity row PL4): they are kept, and with 'primaryFirst' the new volumes
+    take the places of the tiles from the first one's stitch information"""
+    import warnings
+
+    from petakit5d.core.paths import matlab_dir
+    from petakit5d.stitch.geometry import stitch_pixel_sizes
+    from petakit5d.stitch.volume import read_stitch_info
+
+    # (beside them are the files of the stitch blocks)
+    names = [e.name for e in matlab_dir(f"{folder}/*.mat") if "_block_info_" not in e.name]
+    for name in names[:1]:
+        try:
+            info = read_stitch_info(f"{folder}/{name}", ["xp", "yp", "zp"])
+            was = [info[k] for k in ("xp", "yp", "zp")]
+            now = stitch_pixel_sizes(*values, **kw).pixel_sizes
+        except Exception:
+            return  # (a file that can't be read, or values that the stitching refuses)
+        if not np.allclose(was, now, rtol=1e-6, atol=0):
+            sizes = " and ".join(" x ".join(f"{v:.5g}" for v in x) for x in (was, now))
+            w = UserWarning(
+                f"Volumes in {os.path.dirname(folder)} were stitched with another voxel size than "
+                f"this call's (x, y, z: {sizes} um). They are kept, and new volumes can take their "
+                "tiles' places from them: stitch all of them again, in a new or emptied folder."
+            )
+            w.identifier = "petakit5d:stitch:otherVoxelSize"
+            warnings.warn(w, stacklevel=3)
+
+
+def _tiles_are_zarr(
+    paths: list[str],
+    lists: list[str],
+    channels: list[str],
+    zarr_file: Any,
+    processed_dir_str: str,
+    streaming: bool,
+) -> bool:
+    """whether the tiles are zarr (``pipeline.filenames.input_is_zarr``; parity row PL5): the
+    processed ones where they are used and there, else the raw ones"""
+    from petakit5d.pipeline.filenames import _formats_there, input_is_zarr
+
+    given = None if _empty(zarr_file) else bool(zarr_file)
+    if streaming and given is not None:
+        return given
+    for fn in lists:
+        try:
+            with open(fn, encoding="utf-8", errors="replace") as fh:
+                if "mappedFilename" in fh.readline():
+                    channels = [""]  # (the patterns are for the mapped names)
+        except OSError:
+            pass
+    if processed_dir_str:
+        folders = [f"{p}/{processed_dir_str}" for p in paths]
+        if given is None:
+            one = input_is_zarr(folders, channels, needed=False, left_out=False)
+            if one is not None:
+                return one
+        else:
+            there = [_formats_there(f, channels)[0] for f in folders]
+            ext, other = (".zarr", ".tif") if given else (".tif", ".zarr")
+            if any(x[ext] for x in there):
+                return given
+            # (tiles that jobs or the pipeline still make may be of the format given)
+            if (
+                any(x[other] for x in there)
+                and not _caller_names.get()
+                and not processed_tiles_coming([f"{f}/x" for f in folders])
+            ):
+                input_is_zarr(folders, channels, given)  # (raises)
+            input_is_zarr(paths, channels, left_out=False, said=False)  # (raises without any)
+            return given
+    one = input_is_zarr(paths, channels, given, needed=not streaming, left_out=False)
+    return bool(one)
+
+
+def _other_format(paths: Sequence[str]) -> list[str]:
+    """the names of files in the other of the two formats"""
+    from petakit5d.core.paths import fileparts
+
+    out = []
+    for p in paths:
+        folder, stem, ext = fileparts(p)
+        out.append(f"{folder}/{stem}{'.tif' if ext == '.zarr' else '.zarr'}")
+    return out
 
 
 def _mtrue_any(v: Any) -> bool:
@@ -1287,7 +1400,14 @@ class _Loop:
         counter = self.stream_counter
         if s["streaming"]:
             # (batch_file_exist sees tiles that arrived from another machine)
-            if not all(_batch_exist(tile_fullpaths)):
+            there = _batch_exist(tile_fullpaths)
+            if s["use_processed"] and not all(there):
+                # (the raw tiles may have the other format than the processed ones)
+                there = [
+                    a or b
+                    for a, b in zip(there, _batch_exist(_other_format(tile_fullpaths)), strict=True)
+                ]
+            if not all(there):
                 self.stream_counter += 1
                 return
             self.stream_counter = 0
