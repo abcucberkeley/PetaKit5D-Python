@@ -142,7 +142,8 @@ found. The port's dataset functions (`crop_dataset`, `mip_dataset`, `generate_mi
 `zarr_to_tiff_dataset`, `fsc_analysis_dataset`, `fft_spectrum_dataset`, `psf_analysis_dataset`,
 `psf_detection_and_analysis_dataset`, `chromatic_shift_correction_dataset`,
 `flatfield_background_dataset`) say it, in one line a call, as far as it applies to each.
-The voxels and files don't change. TL1, TL2, TL3, TL5 and TL6 are proposed; TL4 is a bug fix, 2026-12-23
+The voxels and files don't change. TL1, TL2, TL3, TL5 and TL6 were decided on
+2026-12-23 (the user's request of that day to check the defaults); TL4 is a bug fix of that day
 (standing permission of 2026-12-21 for reviewed fixes).
 
 - **Failed tasks (TL1).** A warning at the end names the first files that were not made in all
@@ -206,10 +207,10 @@ frame's highest value in 168 random cases, and one uint16 voxel in about 90,000 
 (`zarr.gaussian_aniso_border`, `zarr.single_channels_gaussian`) when each block is filtered as an
 array of its own, as MATLAB does. `large_file` with tiff input
 is an error before anything is made (`petakit5d:unmix:largeFileNeedsZarr`). Results of large files
-made before 2026-12-23 with any of these options, or with a gaussian filter, are MATLAB's: unmix
-them again under another `result_dir_name`, since existing results are kept. `save_16bit` is true by
-default, so large files of single channels, which kept their class, are now rounded to uint16 as
-frames in memory are: `save_16bit=False` keeps them single.
+made by 1.0.0rc3 or earlier with any of these options, or with a gaussian filter, are MATLAB's:
+unmix them again under another `result_dir_name`, since existing results are kept. `save_16bit` is
+None by default: large files keep the class of their channel, as MATLAB's do (frames in memory are
+made uint16); `save_16bit=True` rounds single channels to uint16, with a line that says so.
 
 ## Resampling datasets (`tools.resample`, RS1 and RS2)
 
@@ -229,8 +230,8 @@ results have chunks of 256 whatever is asked for; the port passes it (RS2). The 
 
 Bug fix, 2026-12-23 (standing permission of 2026-12-21 for reviewed fixes). `XR_psf_detection_and_analysis_wrapper` runs its
 detection without `parseCluster` (whose default is true) and its analysis without `xyPixelSize`
-(0.108). The port passes both. For data with another pixel the figures and info files made before
-2026-12-23 by this function have wrong lateral axes, widths and OTFs; `psf_analysis_dataset` called
+(0.108). The port passes both. For data with another pixel the figures and info files that this
+function made in 1.0.0rc3 or earlier have wrong lateral axes, widths and OTFs; `psf_analysis_dataset` called
 by itself was right.
 
 ## Deskew and rotation of files too large for one job (`deskew_rotate.dataset`, DR1)
