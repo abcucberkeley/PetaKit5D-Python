@@ -697,6 +697,13 @@ def test_the_environment_s_config_file_is_for_calls_without_options(tmp_path, fa
     got = [(c["slurm_param"], c["max_job_num"]) for c in spy]
     # (CP2) at most 32 at once, whatever a file allows
     assert got == [("-p env", 32), ("-p own --nice=0", 32), ("-p file", 5)]
+    # (0 is one at a time: with none, nothing would ever be copied)
+    spy.clear()
+    rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / "none"), num_stream=0)
+    rsync.parallel_rsync(
+        str(tmp_path / "src"), str(tmp_path / "of file"), num_stream=0, slurm_param="-p own"
+    )
+    assert [c["max_job_num"] for c in spy] == [1, 1]
 
 
 @needs_bash

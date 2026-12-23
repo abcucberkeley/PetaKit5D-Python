@@ -383,7 +383,7 @@ def parallel_rsync(
             "language": "bash",
             "slurm_param": slurm_param,
             "cpus_per_task": cpus_per_task,
-            "max_job_num": num_stream,
+            "max_job_num": max(1, num_stream),
             "max_trial_num": 1,  # (what is missing then is the next round's)
             "master_compute": master_compute,
             "parse_cluster": parse_cluster,
@@ -392,7 +392,9 @@ def parallel_rsync(
             # (its maxJobNum lowers the number of jobs at once, but doesn't raise it; a blank
             # SlurmParam: without any run_tasks takes the environment's file)
             call = apply_config(call, config_file)
-            call["max_job_num"] = min(num_stream, call["max_job_num"])
+            most = call["max_job_num"]
+            if isinstance(most, (int, float)):  # (anything else: run_tasks' error names the key)
+                call["max_job_num"] = max(1, min(num_stream, most))
             call["slurm_param"] = call["slurm_param"] or " "
         run_tasks(
             [inputs[i] for i in last],
