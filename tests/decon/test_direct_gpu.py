@@ -148,6 +148,7 @@ class Cluster(threading.Thread):
         self.status: dict[int, int] = {}
         self.results: dict[int, set[str]] = {}  # the result folder's zarrs when a job ended
         self.folder = folder
+        self.logs: dict[int, Path] = {}  # what each job printed
         self.peak = 0  # the most volumes that aren't done with a job in the queue
         self.most_jobs = 0  # the most jobs in the queue, ending ones too
         self.twice = False  # whether an array index had two jobs in the queue
@@ -204,7 +205,8 @@ class Cluster(threading.Thread):
         env = dict(os.environ, SLURM_JOB_ID=job, SLURM_ARRAY_JOB_ID=job, SLURM_ARRAY_TASK_ID=task)
         env.update(SLURM_MEM_PER_NODE=str(cpus * 32128), SLURMD_NODENAME="testnode")
         env["SLURM_CPUS_PER_TASK"] = str(cpus)
-        with open(self.folder / f"job_{job}.txt", "w") as fh:
+        self.logs[k] = self.folder / f"job_{job}.txt"
+        with open(self.logs[k], "w") as fh:
             self.running[k] = subprocess.Popen(
                 ["bash", "-c", self.lines[k].split("--wrap=", 1)[1]],
                 env=env,
@@ -266,6 +268,11 @@ def cluster(fake_slurm, tmp_path):
     c.start()
     yield c
     c.end()
+    # (pytest shows it with a test that fails)
+    for k, status in sorted(c.status.items()):
+        if status:
+            text = c.logs[k].read_text(errors="replace")
+            print(f"job {c.key(k)} ended with {status}:\n{text[-4000:]}")
 
 
 def name(t: int) -> str:
