@@ -30,7 +30,7 @@ USERS = {
     "petakit5d.io.resave.resave_zarr": set(),
     "petakit5d.stitch.volume.stitch_volume": {
         "local_worker_num", "local_worker_num_tiles", "max_file_num_per_folder", "max_trial_num",
-        "mip_axis", "save_mip", "unit_wait_time",
+        "mip_axis", "save_mip", "save_processed_tiles", "unit_wait_time",
     },
     "petakit5d.tools.crop.crop_zarr": set(),
     "petakit5d.tools.mip._mip_zarr_files": {"block_flag_fullpaths"},

@@ -74,6 +74,8 @@ import numpy as np
 from petakit5d.params import Param, register
 
 __all__ = [
+    "BlockFunction",
+    "NotBlockLocal",
     "TileFunctionError",
     "erode_volume_by_2d_projection",
     "parse_tile_function",
@@ -535,7 +537,7 @@ class _Parser:
 # ---------------------------------------------------------------------------------------------
 
 _ELEMENTWISE = ("arith", "bin", "cast", "ext")
-_BLOCK = 1 << 22  # elements of a z range of the element-wise steps
+_BLOCK = 1 << 20  # elements of a z range of the element-wise steps
 
 
 class _Fixed:
@@ -561,6 +563,12 @@ class _Fixed:
                 v.flags.writeable = False
                 self.values[id(node)] = v
             return v
+
+    def correct(self, v: np.ndarray, consts: Sequence[Any]) -> np.ndarray:
+        """processFFCorrectionFrame of the volume ``v`` and its constants"""
+        from petakit5d.flatfield import flatfield_correct_file
+
+        return np.asarray(flatfield_correct_file(v, *consts))
 
 
 def _leaves(node: tuple, out: list[tuple]) -> None:
@@ -607,7 +615,7 @@ def _elementwise(node: tuple, x: np.ndarray, owned: bool, fixed: _Fixed) -> np.n
     ):
         return np.asarray(_block(node, vals, np.size))
     plane = max(int(np.prod(v.shape[-2:])) for v in vals.values())
-    # (z ranges of at most about 32 MB of doubles, the widest temporary)
+    # (z ranges of at most about 8 MB of doubles, the widest temporary)
     step = max(1, _BLOCK // max(1, plane))
     ranges = [(a, min(a + step, nz)) for a in range(0, nz, step)]
 
@@ -662,9 +670,7 @@ def _evaluate(node: tuple, x: np.ndarray, owned: bool, fixed: _Fixed) -> tuple[n
         reuse = own and v.flags.c_contiguous and v.flags.writeable
         r = erode_volume_by_2d_projection(v, esize, out=v if reuse else None)
         return r, own or r is not v
-    from petakit5d.flatfield import flatfield_correct_file
-
-    return np.asarray(flatfield_correct_file(v, *consts)), True
+    return fixed.correct(v, consts), True
 
 
 def _unsupported(text: str, why: str) -> NotImplementedError:
@@ -712,9 +718,120 @@ def parse_tile_function(text: str) -> Callable[[np.ndarray], np.ndarray]:
 
     tile_function.matlab_code = src  # type: ignore[attr-defined]
     tile_function.in_place = True  # type: ignore[attr-defined]
+    tile_function.node = node  # type: ignore[attr-defined]
     return tile_function
 
 
 def _calls(node: tuple) -> Sequence[tuple[str, list]]:
     own = [(node[1], node[2])] if node[0] == "call" else []
     return [*own, *(c for ch in _children(node) for c in _calls(ch))]
+
+
+# ---------------------------------------------------------------------------------------------
+# a tile function on a part of the tile
+# ---------------------------------------------------------------------------------------------
+
+
+class NotBlockLocal(Exception):
+    """the function's result in a box needs voxels outside the box; the text says what does"""
+
+
+def _whole_tile_step(node: tuple) -> str:
+    """what of the function needs the whole tile ('' for nothing): the edge erosion, whose
+    projection goes through the tile, and every step that is not known to work voxel by voxel (one
+    added to the parser is that only once it is named here)"""
+    if node[0] == "call" and node[1] == "erodeVolumeBy2DProjection":
+        esize = node[2][1][1]
+        if isinstance(esize, bool) or not isinstance(esize, float) or esize != 0:
+            return "the edge erosion"
+    elif node[0] == "call" and node[1] != "processFFCorrectionFrame":
+        return node[1]
+    elif node[0] not in ("var", "const", "image", "call", *_ELEMENTWISE):
+        return f"the step {node[0]}"
+    return next((w for w in map(_whole_tile_step, _children(node)) if w), "")
+
+
+def _files(node: tuple) -> list[str]:
+    """the image files the function reads"""
+    own: list[Any] = []
+    if node[0] == "image":
+        own = [node[1]]
+    elif node[0] == "call" and node[1] == "processFFCorrectionFrame":
+        own = [a[1] for a in node[2][1:3]]
+    return [str(f) for f in own] + [f for c in _children(node) for f in _files(c)]
+
+
+class _FixedPart:
+    """``_Fixed`` for a box ``(y0, x0, y1, x1)`` of tiles of ``plane`` ``(ny, nx)``: the parts
+    without the volume computed whole, then cut to the box (an axis of one element expands)"""
+
+    def __init__(self, whole: BlockFunction, box: Sequence[int]):
+        self.whole = whole
+        self.box = box
+
+    def _cut(self, a: np.ndarray) -> np.ndarray:
+        cut = []
+        for n, size, lo, hi in zip(
+            a.shape, self.whole.plane, self.box[:2], self.box[2:], strict=True
+        ):
+            if n != size and n != 1:
+                raise TileFunctionError(_SIZES, "MATLAB:sizeDimensionsMustMatch")
+            cut.append(slice(lo, hi) if n == size else slice(None))
+        return a[tuple(cut)]
+
+    def __call__(self, node: tuple) -> np.ndarray:
+        return self._cut(self.whole.fixed(node))
+
+    def correct(self, v: np.ndarray, consts: Sequence[Any]) -> np.ndarray:
+        from petakit5d.flatfield.correction import _correct
+
+        flat, bg = self.whole.flat_field(consts)
+        cast = consts[6] if len(consts) > 6 else True
+        return _correct(v, self._cut(flat), self._cut(bg), consts[2], cast, None, None)
+
+
+class BlockFunction:
+    """A tile function written as MATLAB code (``parse_tile_function``'s forms) for parts of the
+    tiles: ``f(part, box)`` of the tile's part in ``box`` ``(y0, x0, y1, x1)`` is what the
+    function gives there on the whole tile, whose planes are ``plane`` ``(ny, nx)``, for parts of
+    two voxels or more (MATLAB's class functions round one number otherwise than an array). The
+    images it reads are read once, and flat fields are prepared once, for the whole plane: their
+    maximum and their crop to its center are the plane's. ``files``: the image files.
+
+    Raises ``NotBlockLocal`` for a function that needs the whole tile, and
+    ``parse_tile_function``'s errors."""
+
+    def __init__(self, text: str, plane: Sequence[int]):
+        import threading
+
+        f = parse_tile_function(text)
+        self.node = f.node  # type: ignore[attr-defined]
+        why = _whole_tile_step(self.node)
+        if why:
+            raise NotBlockLocal(why)
+        self.plane = (int(plane[0]), int(plane[1]))
+        self.files = list(dict.fromkeys(_files(self.node)))
+        self.fixed = _Fixed()
+        self._flat: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
+        self._lock = threading.Lock()
+
+    def flat_field(self, consts: Sequence[Any]) -> tuple[np.ndarray, np.ndarray]:
+        """the flat field and background of processFFCorrectionFrame's constants, prepared for
+        the whole plane"""
+        from petakit5d.flatfield import prepare_flat_field
+        from petakit5d.io import read_tiff
+
+        key = tuple(consts)
+        with self._lock:
+            if key not in self._flat:
+                more = dict(
+                    zip(("lower_limit", "remove_ff_im_background", "ls_rescale"), consts[3:6],
+                        strict=False)
+                )  # fmt: skip
+                self._flat[key] = prepare_flat_field(
+                    read_tiff(consts[0]), read_tiff(consts[1]), self.plane, **more
+                )
+            return self._flat[key]
+
+    def __call__(self, part: np.ndarray, box: Sequence[int]) -> np.ndarray:
+        return _evaluate(self.node, part, False, _FixedPart(self, box))[0]  # type: ignore[arg-type]

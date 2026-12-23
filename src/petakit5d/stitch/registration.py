@@ -48,6 +48,7 @@ import math
 import os
 import time
 from collections.abc import Sequence
+from typing import Any
 
 import numpy as np
 
@@ -115,29 +116,29 @@ def _max_offset_xyz(max_offset) -> np.ndarray:
     return np.asarray(to_xyz(tuple(float(v) for v in _vec(max_offset))), dtype=np.float64)
 
 
-def _ext(path: str) -> str:
+def _ext(path: Any) -> str:
     from petakit5d.core.paths import fileparts
 
-    return fileparts(path)[2]
+    return fileparts(str(path))[2]
 
 
-def _image_size(path: str, ext: str) -> list[int]:
+def _image_size(path: Any, ext: str) -> list[int]:
     """blockedImage's Size of a tile: tiff [ny nx nz]; zarr the array's [ny nx nz] (2 values for
     a 2D array)"""
-    from petakit5d.io import get_image_size
+    from petakit5d.stitch.tile_source import size_of
 
     if ext not in (".tif", ".zarr"):
         raise RegistrationError(
             "Unrecognized function or variable 'bim_1'.", "MATLAB:UndefinedFunction"
         )
-    s = [int(v) for v in get_image_size(path)]
+    s = [int(v) for v in size_of(path)]
     if ext == ".tif":
         return [s[1], s[2], s[0]]
     return [s[1], s[2], s[0]] if len(s) == 3 else s
 
 
 def _read_region(
-    path: str,
+    path: Any,
     ext: str,
     start: Sequence[float],
     stop: Sequence[float],
@@ -145,7 +146,8 @@ def _read_region(
 ) -> np.ndarray:
     """getIORegion(start, stop) of the tile's adapter: MATLAB's 1-based, inclusive [d1 d2 d3]
     bounds, as a (z, y, x) volume"""
-    from petakit5d.io import read_tiff, read_zarr
+    from petakit5d.io import read_tiff
+    from petakit5d.stitch.tile_source import read_box
 
     s = [int(v) for v in start]
     e = [int(v) for v in stop]
@@ -154,10 +156,8 @@ def _read_region(
         if im.ndim == 2:
             im = im[np.newaxis]
         return np.ascontiguousarray(im[:, s[0] - 1 : e[0], s[1] - 1 : e[1]])
-    a = read_zarr(
-        path, input_bbox=(s[2] - 1, s[0] - 1, s[1] - 1, e[2], e[0], e[1]), num_threads=num_threads
-    )
-    return a[np.newaxis] if a.ndim == 2 else a
+    box = (s[2] - 1, s[0] - 1, s[1] - 1, e[2], e[0], e[1])
+    return read_box(path, box, None, num_threads)
 
 
 def _start_stop(cuboid_1, cuboid_2, cuboid_overlap_12, xyz_voxelsizes):
@@ -740,6 +740,13 @@ def cross_correlation_registration_3d_mip_slabs(
         py="num_threads",
         python_only=True,
     ),
+    Param(
+        "tileSources",
+        "@ischar",
+        "The tiles that are read without a processed copy, the leading one first (made by the "
+        "stitching; empty: none).",
+        python_only=True,
+    ),
     task="S04",
 )
 def cross_correlation_registration(
@@ -764,12 +771,17 @@ def cross_correlation_registration(
     mcc_mode: bool = False,
     config_file: str = "",
     num_threads: int | None = None,
+    tile_sources: str = "",
 ) -> None:
     """The registration of a leading tile with the tiles of its pairs, saved to
     ``xcorr_fullpath`` (``relative_shift_mat``, ``max_xcorr_mat``, 1-based ``pair_indices``; with
     ``large_file`` also each pair's slab results): 2D pairs with ``stitch_2d``, large tiles on
     their MIP slabs (``<xcorr>_mip_slabs.mat`` for one pair, ``<xcorr>_<second tile>_mip_slabs.mat``
-    for more), else 3D pairs. An existing result is kept."""
+    for more), else 3D pairs. An existing result is kept. ``tile_sources``
+    (``tile_source.sources_to_text``): the tiles that have no processed copy, read from the raw
+    ones."""
+    from petakit5d.stitch.tile_source import sources_from_text
+
     if os.path.exists(xcorr_fullpath):
         print(f"The xcorr result {xcorr_fullpath} already exists!")
         return
@@ -781,9 +793,10 @@ def cross_correlation_registration(
     mxm = np.zeros((n_f, 1))
     rs_cells = np.empty((n_f, 1), dtype=object)
     mx_cells = np.empty((n_f, 1), dtype=object)
+    tiles = sources_from_text([img_fullpath_1, *img_fullpath_2], tile_sources)
     for i in range(n_f):
         t0 = time.perf_counter()
-        args = (img_fullpath_1, img_fullpath_2[i])
+        args = (tiles[0], tiles[1 + i])
         kw = {"down_sample": down_sample, "max_offset": max_offset, "num_threads": num_threads}
         if stitch_2d:
             rel, mx = cross_correlation_registration_2d(

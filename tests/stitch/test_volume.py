@@ -466,6 +466,9 @@ def run_frame(name: str, d: str) -> list:
                                             "xyz": ti["xyz"], "tileIdx": ti["tileIdx"],
                                             "flippedTile": None})  # fmt: skip
             fns = []
+        if SCENES[name].fmt == "zarr":
+            # (MATLAB's files: a processed copy of each tile; test_no_copies.py has the way without)
+            args += ["saveProcessedTiles", True]
         matlab.XR_stitching_frame_zarr_dev_v1(fns, q["coordinates"], *args)
         outs.append(read_zarr(f"{r}{q['result']}.zarr"))
     return outs

@@ -510,6 +510,13 @@ def update_deskew_markers(marker_fullpaths: Sequence[str], fd_inds, deskewing) -
     Param("maxWaitLoopNum", "@isnumeric", "Idle rounds before the end (streaming)."),
     Param("mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; passed on, ignored)."),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "saveProcessedTiles",
+        "@(x) isempty(x) || islogical(x)",
+        "Passed on to the stitching, for zarr tiles that it processes first: true writes a "
+        "processed copy of each, false never, empty only where it needs them.",
+        python_only=True,
+    ),
     task="P02",
 )
 def automatic_processing(
@@ -571,6 +578,7 @@ def automatic_processing(
     max_wait_loop_num=10,
     mcc_mode=False,
     config_file="",
+    save_processed_tiles=None,
 ) -> None:
     """Deskew/rotate and stitch the datasets' files (XR_microscopeAutomaticProcessing): see the
     module. Python values: boxes (z0, y0, x0, z1, y1, x1), resample factors (z, y, x), axis
@@ -580,6 +588,7 @@ def automatic_processing(
     from petakit5d.params.values import to_plain
 
     m = {k: to_plain(v) for k, v in matlab_results(automatic_processing, dict(locals())).items()}
+    m["saveProcessedTiles"] = save_processed_tiles  # (Python-only: not among MATLAB's results)
     paths = m["dataPaths"]
     paths = [paths] if isinstance(paths, str) else [str(p) for p in paths]
     n_given = len(paths)
@@ -1521,6 +1530,10 @@ class _State:
             # (the port's, after MATLAB's string: the direction the deskew gave the tiles whose
             # setting files don't say it, PL8)
             func_str = func_str[:-1] + ",'flipZstack',true)"
+        if not _empty(m["saveProcessedTiles"]):
+            # (Python-only, when given)
+            flag = _string(m["saveProcessedTiles"])
+            func_str = f"{func_str[:-1]},'saveProcessedTiles',{flag})"
         return func_str
 
     def _tile_axes(self) -> str:

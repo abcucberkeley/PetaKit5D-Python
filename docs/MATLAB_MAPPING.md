@@ -279,7 +279,7 @@ Create an empty native zarr array (MATLAB ``createzarr``): an existing folder of
 
 ### `cross_correlation_registration_wrapper` -> `petakit5d.stitch.registration.cross_correlation_registration`
 
-The registration of a leading tile with the tiles of its pairs, saved to ``xcorr_fullpath`` (``relative_shift_mat``, ``max_xcorr_mat``, 1-based ``pair_indices``; with ``large_file`` also each pair's slab results): 2D pairs with ``stitch_2d``, large tiles on their MIP slabs (``<xcorr>_mip_slabs.mat`` for one pair, ``<xcorr>_<second tile>_mip_slabs.mat`` for more), else 3D pairs. An existing result is kept.
+The registration of a leading tile with the tiles of its pairs, saved to ``xcorr_fullpath`` (``relative_shift_mat``, ``max_xcorr_mat``, 1-based ``pair_indices``; with ``large_file`` also each pair's slab results): 2D pairs with ``stitch_2d``, large tiles on their MIP slabs (``<xcorr>_mip_slabs.mat`` for one pair, ``<xcorr>_<second tile>_mip_slabs.mat`` for more), else 3D pairs. An existing result is kept. ``tile_sources`` (``tile_source.sources_to_text``): the tiles that have no processed copy, read from the raw ones.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -303,6 +303,7 @@ The registration of a leading tile with the tiles of its pairs, saved to ``xcorr
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | Compiled tasks. |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
 | `numThreads` | `num_threads` | par |  | `[]` | `None` |  | Threads of each pair's reads and NCC (None: the CPUs available). (Python only) |
+| `tileSources` | `tile_sources` | par |  | `''` | `''` | `@ischar` | The tiles that are read without a processed copy, the leading one first (made by the stitching; empty: none). (Python only) |
 
 ### `decon_lucy_function` -> `petakit5d.decon.rl.decon_lucy`
 
@@ -758,7 +759,7 @@ Flat-field correction of a frame in memory with the flat field and the backgroun
 
 ### `processStitchBlock` -> `petakit5d.stitch.block.process_stitch_block`
 
-``processStitchBlock``: blend the batches ``batch_inds`` of the stitched volume (size ``im_size``, batches ``batch_size``) into ``stitch_fullname`` and write the task's flag (see the module). The batches' tiles come from ``per_block_info_fullname`` (JSON, or ``.mat``), else ``stitch_block_info`` (``{k: [TileBlock, ...]}`` for the task's k-th batch, MATLAB's struct); the tiles' paths from ``block_info_fullname``, else ``tile_fns``. ``mip_batch_size`` (Python-only): the flag also gets the y, x and z MIPs of the batches for ``mip_zarr``'s slabs of that batch size. Returns the batches' done flags (None if nothing was done).
+``processStitchBlock``: blend the batches ``batch_inds`` of the stitched volume (size ``im_size``, batches ``batch_size``) into ``stitch_fullname`` and write the task's flag (see the module). The batches' tiles come from ``per_block_info_fullname`` (JSON, or ``.mat``), else ``stitch_block_info`` (``{k: [TileBlock, ...]}`` for the task's k-th batch, MATLAB's struct); the tiles' paths from ``block_info_fullname``, else ``tile_fns``. ``mip_batch_size`` (Python-only): the flag also gets the y, x and z MIPs of the batches for ``mip_zarr``'s slabs of that batch size. ``tile_memory`` (Python-only): the bytes that the parts of the tiles read by several batches may take in memory; the result is the same. Tiles without a processed copy (the block information file has their sources) are read from the raw ones, and an error is raised if one was changed since. Returns the batches' done flags (None if nothing was done).
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -782,6 +783,7 @@ Flat-field correction of a frame in memory with the flat field and the backgroun
 | `saveMIP` | `save_mip` | par |  | `false` | `False` | `@islogical` | Save the batches' z MIPs in the flag. |
 | `mipBatchSize` | `mip_batch_size` | par | size_yxz | `[]` | `None` | `@isnumeric` | Batch size (z, y, x) of the result's MIP slabs: save the batches' y, x and z MIPs for them in the flag (empty: none). (Python only) |
 | `numThreads` | `num_threads` | par |  | `[]` | `None` |  | Threads of the kernels, reads and writes (None: the CPUs this process may use). (Python only) |
+| `tileMemory` | `tile_memory` | par |  | `0` | `0` | `@isscalar` | Bytes for the parts of the tiles that several batches of the task need (0: none kept). (Python only) |
 
 ### `psf_gen_new` -> `petakit5d.decon.psf.psf_gen`
 
@@ -2559,6 +2561,7 @@ Stitch every volume of the image list(s) (XR_matlab_stitching_wrapper): see the 
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; passed on, ignored). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
 | `localWorkerNum` | `local_worker_num` | par |  | `[]` | `None` | `@isnumeric` | Local workers of the frame's tasks and its tile preparation without the cluster (None: by the dataset's size for the tasks, the preparation's own default for the tiles). |
+| `saveProcessedTiles` | `save_processed_tiles` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| islogical(x)` | Zarr tiles that need processing: true writes a processed copy of each (MATLAB's zarr_processed), false processes them as they are read, empty chooses the second where it can and is as fast; the same result. (Python only) |
 
 ### `XR_microscopeAutomaticProcessing` -> `petakit5d.pipeline.automatic.automatic_processing`
 
@@ -2623,6 +2626,7 @@ Deskew/rotate and stitch the datasets' files (XR_microscopeAutomaticProcessing):
 | `maxWaitLoopNum` | `max_wait_loop_num` | par |  | `10` | `10` | `@isnumeric` | Idle rounds before the end (streaming). |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; passed on, ignored). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
+| `saveProcessedTiles` | `save_processed_tiles` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| islogical(x)` | Passed on to the stitching, for zarr tiles that it processes first: true writes a processed copy of each, false never, empty only where it needs them. (Python only) |
 
 ### `XR_MIP_wrapper` -> `petakit5d.tools.mip.mip_dataset`
 
@@ -3194,7 +3198,7 @@ Third-party MATLAB code: its header names an outside author (cmeAnalysis). Its v
 
 ### `XR_stitching_frame_zarr_dev_v1` -> `petakit5d.stitch.volume.stitch_volume`
 
-Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps and files are in the module's docstring): the tiles (``tile_fullpaths``, at stage ``coordinates``) are prepared, registered (a primary channel with ``xcorr_shift``) or placed with a primary channel's shifts (``is_primary_ch`` False, ``stitch_info_fullpath``), blended by ``blend_method`` in batches and published as ``result_path`` (by default ``<data>/matlab_stitch/<name>.zarr``, the first tile's name without its last 21 characters), with its z MIP in ``MIPs/`` (``mip_axis``, Python-only: also its y and x MIPs, see ``_blend``). An existing result is kept.
+Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps and files are in the module's docstring): the tiles (``tile_fullpaths``, at stage ``coordinates``) are prepared, registered (a primary channel with ``xcorr_shift``) or placed with a primary channel's shifts (``is_primary_ch`` False, ``stitch_info_fullpath``), blended by ``blend_method`` in batches and published as ``result_path`` (by default ``<data>/matlab_stitch/<name>.zarr``, the first tile's name without its last 21 characters), with its z MIP in ``MIPs/`` (``mip_axis``, Python-only: also its y and x MIPs, see ``_blend``). An existing result is kept. ``save_processed_tiles`` (Python-only): whether zarr tiles that need processing get a processed copy each first, as in MATLAB, or are processed as they are read (None: that where it can be; ``_tile_sources``); the result is the same.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -3278,6 +3282,7 @@ Stitch one volume from its tiles (``XR_stitching_frame_zarr_dev_v1``; the steps 
 | `localWorkerNum` | `local_worker_num` | par |  | `[]` | `None` | `@isnumeric` | Local worker processes without the cluster (None: 1 for the frame's tasks, the tile preparation's own default for the tiles). (default differs from MATLAB: MATLAB's default 1 stands for 'not given' here (None): the frame's tasks then run one at a time as with 1, and the tile preparation sizes its own local pool; a given 1 runs the tiles one at a time too) |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Keep the temporary results and flags. |
 | `localWorkerNumTiles` | `local_worker_num_tiles` | par |  | `true` | `True` |  | localWorkerNum also sets the tile preparation's workers (false: the preparation's own default; the stitching wrapper's own number). (Python only) |
+| `saveProcessedTiles` | `save_processed_tiles` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| islogical(x)` | Zarr tiles that need processing: true writes a processed copy of each (MATLAB's zarr_processed), false processes them as they are read, empty chooses the second where it can and is as fast; the same result. (Python only) |
 
 ### `XR_tiffToZarr_wrapper` -> `petakit5d.io.convert.tiff_to_zarr_dataset`
 

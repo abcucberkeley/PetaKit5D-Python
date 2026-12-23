@@ -67,8 +67,9 @@ The functions follow MATLAB's classes and arithmetic, bit for bit:
 
 A parsed function reads each image at its first call and keeps it for its later calls (useful
 when your own code applies one parsed function to many arrays). The conversion and the
-stitching parse the function for each tile, so they read the image for each tile, as MATLAB
-does.
+stitching's tile preparation parse the function for each tile, so they read the image for each
+tile, as MATLAB does. A stitching that processes its zarr tiles as it reads them
+([stitching.md](stitching.md)) reads the image once per task.
 
 ## Other functions
 

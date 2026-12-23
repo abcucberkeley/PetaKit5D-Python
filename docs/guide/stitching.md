@@ -1,4 +1,4 @@
-# Stitching: MIPs, the check of the tile matches, distance maps, the pipeline
+# Stitching: MIPs, the check of the tile matches, processed tiles, memory, the pipeline
 
 ## The MIPs of the result
 
@@ -87,6 +87,54 @@ the stitched volume at these tiles (index x, y, z; shifts in voxels):
 between two tiles gives the same warning as a false match; then the match is right and there may be
 nothing to correct. The numbers alone can't tell the two apart.
 
+## Processed tiles without copies
+
+A flat-field correction, a dark subtraction or a crop of the tiles (`process_fun_path`,
+`input_bbox`, `tile_out_bbox`) is applied before the tiles are used. MATLAB writes a
+processed copy of every tile to `zarr_processed/` in the tiles' folder first. For **zarr tiles** the
+port reads the raw tiles instead and processes each part in memory as it is needed. The stitched
+volume, MIPs, shifts and distance maps are the same (parity row ST9,
+[parity/stitch.md](../parity/stitch.md)); the copies, about as large as the tiles, are not written.
+A line in the log says which way was taken.
+
+- **To get the folder back** give **`save_processed_tiles=True`** (Python-only;
+  `--save-processed-tiles true` with `pk5d`, `'saveProcessedTiles', true` in the MATLAB-name layer;
+  `stitch_dataset`, `stitch_volume`).
+- **By default (`None`)** copies are still written where they are needed or faster, and the log says why:
+  - an edge erosion, a resampling or a Python function, which need the whole tile;
+  - `large_file`, `blend_method='separate'`, and `stitch_mip`, which read the tiles by path;
+  - tiles compressed with gzip in chunks of several planes, which are faster with copies (below).
+- If every tile already has its copy in the folder, those are used, as before. Copies of some of the
+  tiles only are left alone and not used.
+- **`False`** never uses copies: where the processing or the tiles' use needs them it is an error
+  (`petakit5d:stitch:copiesNeeded`).
+- **Tiff tiles** are converted to zarr first, as before (with `False` that is an error too).
+
+**Leave the raw tiles and the function's images in place until the stitching ends.** If one is
+removed or changed meanwhile, the stitching ends with an error that names it
+(`petakit5d:stitch:tileChanged`, or in a task that was reading it the reader's error), and no volume
+is published. Run it again once the file is back. Voxels rewritten inside the files of a tile that stays in
+place are not noticed: don't write into tiles that are being stitched.
+
+**Memory.** The part of a tile that several batches of a blending task need is kept until the last
+of them. A task's memory request includes these parts, as far as they fit the CPUs that it has
+anyway. What does not fit is read again for each batch: slower, with the same result.
+
+**On a cluster** a blending task that also processes the tiles blends 10 batches of 512 x 512 x 512
+instead of 20, so that the processing is spread over more jobs.
+
+**Without jobs, tiles with chunks of 500 x 500 x 500 can take a little longer.** In a test on 8 CPUs with
+12 made-up tiles of 601 x 1800 x 512 and a dark subtraction the stitching took 1.00, 1.06 and 1.11 times
+as long as with the copies, on three machines; with chunks of 256 x 256 x 256 it took 0.99 to 1.03 times.
+`save_processed_tiles=True` avoids it. A measured time point of 72 smaller tiles took 0.65 times.
+
+**Tiles compressed with gzip get copies by default if their chunks have several planes.** gzip decodes a
+chunk with one thread, and the blending reads one tile after another. In a test without jobs (8 CPUs, 18
+made-up tiles of 256 x 512 x 512, flat field, registration, `'feather'`) the stitching took 1.36 to 1.48
+times as long without the copies with chunks of 256 x 256 x 256, and 2.4 to 2.5 times with one chunk a tile.
+With one chunk a plane it took 1.02 to 1.05 times, so those tiles are read without copies, as blosc's are
+(zstd and one chunk a tile: not slower). `save_processed_tiles=False` leaves the copies out for gzip too.
+
 ## Memory for the distance maps
 
 With `blend_method='feather'` each blending task reads the parts of the tiles' distance maps where
@@ -117,6 +165,12 @@ ends with `petakit5d:stitch:distanceMapsMissing` (parity row ST6).
 `axis_order`, and `resample_type="isotropic"`: its default, `"xy_isotropic"`, takes the deskewed
 tiles for ones with another voxel size in z, and places tiles at different z wrongly. (If the pipeline
 got a `resample_factor`, give that instead.)
+
+`save_processed_tiles` is passed on to the stitching (section "Processed tiles without copies"). The only
+processing the pipeline asks of its stitching is the edge erosion, which needs whole tiles. So with
+the default `edge_artifacts=2` zarr tiles get their copies, and `False` is an error; with
+`edge_artifacts=0` deskewed zarr tiles (`save_zarr=True`) are read as they are, and the option changes
+nothing.
 
 **For data that is complete, give `streaming=False`.** The default, `streaming=True`, waits for files of
 an acquisition that still runs: on a finished folder it takes about 5 minutes longer.
