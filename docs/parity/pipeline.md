@@ -88,7 +88,11 @@ In the port:
   came or changed after the look before and is dated earlier than that look (the file server's clock
   is behind, or a copy gave it its old time), counts from the first look that saw this time, this
   size and the storage's own time of the last change (`ctime`; NTFS's change time on Windows), which
-  a write moves also where it leaves the size and the time is set back;
+  a write moves also where it leaves the size and the time is set back. That time also moves without
+  a write (a change of mode or owner, a hard link, a rename, a backup that puts access times back or
+  clears Windows' archive bit): each makes such a file wait `min_modify_time` once more. A tool that
+  does it more often than every `min_modify_time` minutes keeps the file from being taken and the run
+  from ending: stop the tool, or start the run again (the files there at the start aren't affected);
 - a file just begun, whose header can't be read yet, is left for later; it ended the run before;
 - a zarr folder's time is that of the last change of its own entries (the chunk files directly
   in it, or their first folders), also in MATLAB: it says nothing about deeper folders, and

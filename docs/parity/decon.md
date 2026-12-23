@@ -844,6 +844,8 @@ that has no result yet if
   not be noticed, and a right one is made again in the time of one file;
 - or the raw file was written after the mask, by the storage's own time of the last change (`ctime`;
   NTFS's change time on Windows): a copy put in its place can have an older modification time.
+  A change of the raw file's mode or owner, a hard link to it or a backup that sets its times or
+  attributes counts as a write too: a right mask is then made again, once for each start of a call.
 
 The log names the mask and the reason, and the other files wait for the new one. With the same
 settings the mask is kept, as jobs may be reading it. So is one that another process of the same
@@ -858,6 +860,9 @@ Not covered: two live calls with different `edge_erosion` in one result folder c
 without a word, as in MATLAB: each one's first file's job replaces the mask, and the other files of
 both take the one that is there (give each call its own `result_dir_name`);
 jobs of the stopped run that still run can make their mask later (cancel them first);
+a call started while another one with the same settings runs, after the raw file was changed (or its
+change time moved): it removes the mask that the other one's jobs use, and a job that starts then
+erodes by its file's own edges, without a word;
 a raw zarr folder counts as written when files were added to it or removed from it; and the record is
 of the last call only: if a call with other settings kept the first file's result (DC6 warns) and that
 result is removed afterwards, its older mask passes for one of that call. If that call was stopped,
