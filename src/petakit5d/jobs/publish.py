@@ -46,6 +46,7 @@ from petakit5d.jobs import files
 __all__ = [
     "keep_other_result",
     "publish_result",
+    "remove_at_once",
     "remove_path",
     "rename_no_replace",
     "replace_result",
@@ -99,7 +100,7 @@ def keep_other_result(
     print(f"The result {result_fullpath} was made by another job, keep it.", flush=True)
     if tmp_fullpath:
         _check_not_result(tmp_fullpath, result_fullpath)
-        remove_path(tmp_fullpath)
+        remove_at_once(tmp_fullpath)
     if flag_path:
         remove_path(flag_path, folder_only=True)
     return True
@@ -133,7 +134,7 @@ def publish_result(
         published = rename_no_replace(tmp_fullpath, result_fullpath)
         if not published:
             print(f"The result {result_fullpath} was made by another job, keep it.", flush=True)
-            remove_path(tmp_fullpath)
+            remove_at_once(tmp_fullpath)
     if flag_path:
         remove_path(flag_path, folder_only=True)
     return published
@@ -269,6 +270,20 @@ def _is_same(path: str, st: os.stat_result) -> bool:
     if _WINDOWS and not (s.st_ino and st.st_ino):
         return False
     return (s.st_dev, s.st_ino) == (st.st_dev, st.st_ino)
+
+
+def remove_at_once(path: str | os.PathLike[str]) -> bool:
+    """``remove_path`` of a temporary result that another job of the same task may still use: it is
+    renamed away first, so that the other one finds it whole or gone. (Of a zarr whose chunk files
+    go one by one it would read zeros, or put what is left in place as the result, and the removal
+    would go on there.)"""
+    path = _strip(os.fspath(path))
+    away = f"{path}_{_uuid.uuid4().hex[:8]}"
+    try:
+        os.rename(path, away)
+    except OSError:  # (gone, or in use on Windows)
+        away = path
+    return remove_path(away)
 
 
 def remove_path(path: str | os.PathLike[str], folder_only: bool = False) -> bool:

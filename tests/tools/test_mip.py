@@ -1769,6 +1769,28 @@ def test_mips_read_from_flags_are_turned_in_their_own_memory(shape, dtype, monke
     same_bits(mip._vol_from_matlab(a.copy(order="F"), owned=True), ref)
 
 
+def test_a_call_that_fails_removes_what_no_later_call_finds(tmp_path, monkeypatch):
+    # (two jobs of a volume: the one that loses finds its temporary result gone)
+    fn = str(tmp_path / "v.zarr")
+    write_zarr(volume((12, 20, 24), "uint16", "left"), fn, block_size=(4, 8, 8))
+
+    def gone(*args):
+        raise mip.MipError("gone")
+
+    monkeypatch.setattr(mip, "_refuse_gone", gone)
+    folder = tmp_path / "MIPs"
+    kw = {"axis": (1, 1, 1), "parse_cluster": False}
+    with pytest.raises(mip.MipError, match="gone"):
+        mip.mip_zarr(fn, **kw)
+    assert [p.name for p in folder.iterdir()] == ["zarr_flag"]
+    assert not list((folder / "zarr_flag").iterdir())
+    # (with an id of the caller's a retry goes on with them)
+    with pytest.raises(mip.MipError, match="gone"):
+        mip.mip_zarr(fn, uuid="mine", **kw)
+    assert len(list(folder.glob("v_?_mine_*.zarr"))) == 3
+    assert len(list((folder / "zarr_flag").iterdir())) == 1
+
+
 def test_xr_mip_zarr_reads_the_zarr_if_a_flag_has_no_mips(tmp_path):
     # all or nothing: the other flags' MIPs are wrong here, so a partial merge would show
     fns, im = zarr_copies(tmp_path, "uint16")

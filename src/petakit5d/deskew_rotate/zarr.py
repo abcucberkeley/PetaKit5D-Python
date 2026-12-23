@@ -1254,7 +1254,8 @@ def deskew_rotate_zarr(
     os.makedirs(flag_path, exist_ok=True)
     # a writer of another call that may still make the result: wait for it; the record is
     # marked ended when this call ends but by publishing (its blocks are skipped then)
-    with writers.recorded_writer(dsr_fullpath, uuid, flag_path):
+    done: list[bool] | None = None
+    with writers.recorded_writer(dsr_fullpath, uuid, flag_path, dsr_tmp):
         if writers.wait(dsr_fullpath, uuid):
             keep_other_result(dsr_fullpath, dsr_tmp, flag_path)
             return None
@@ -1443,7 +1444,7 @@ def deskew_rotate_zarr(
             }
             if gpu_job and parse_cluster:
                 settings = _gpu_blocks_in_jobs(settings)
-            done: list[bool] = []
+            done = []
             for _ in range(2):
                 # (the blocks stop once the result exists: another writer made it)
                 try:

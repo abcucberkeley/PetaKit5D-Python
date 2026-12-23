@@ -38,6 +38,7 @@ pool sizes divided by the factors. Not ported: the ``mean_*`` methods of ``proje
 
 from __future__ import annotations
 
+import glob
 import math
 import os
 import shutil
@@ -215,6 +216,20 @@ def _exist(path: str) -> bool:
     from petakit5d.jobs.files import exist
 
     return exist(path)
+
+
+def _refuse_gone(zarr_fullpath: str, made: int) -> None:
+    """an error if a zarr went away while it was read, also if another one is there now (``made``:
+    ``resume._written`` of it before): its missing chunks read as zeros. (A temporary result goes
+    when another job of the same volume puts it in place as the result; a third job makes it again.)
+    """
+    from petakit5d.jobs.resume import _written
+
+    if not os.path.isdir(zarr_fullpath) or _written(zarr_fullpath) != made:
+        raise MipError(
+            f"{zarr_fullpath} was removed or renamed while its MIPs were made: they are not saved.",
+            "petakit5d:mip:inputRemoved",
+        )
 
 
 def _toc(t0: float) -> None:
@@ -516,7 +531,9 @@ def save_mip_zarr(
     temporary name and moved into place."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import get_image_dtype
+    from petakit5d.jobs.resume import _written
 
+    made = _written(zarr_fullname)
     if not dtype:
         dtype = get_image_dtype(zarr_fullname)
     flags = _flags(axis)
@@ -535,6 +552,7 @@ def save_mip_zarr(
         mips[i] = None
         if mip is None:
             mip = _axis_mip_blockwise(zarr_fullname, i, box)
+        _refuse_gone(zarr_fullname, made)
         print("Done!", flush=True)
         mip_fullname = f"{mip_fullname[:-10]}_MIP_{_LABELS[i]}.tif"
         _publish_tiff(_matlab_image(_cast(mip, dtype)), mip_fullname, uuid)
@@ -1015,6 +1033,7 @@ def mip_block(
     along the MIP axis, 6 with the pooling across it, 9 with resampling factors.
     Nothing is done if the flag exists (unless ``overwrite``)."""
     from petakit5d.io import ReadBuffer, read_zarr, write_zarr
+    from petakit5d.jobs.resume import _written
     from petakit5d.kernels.mip import max_pooling_3d
 
     del uuid, debug
@@ -1033,6 +1052,7 @@ def mip_block(
             return None
     if not os.path.isdir(zarr_fullpath):
         raise MipError(f"The input zarr file {zarr_fullpath} doesnot exist!")
+    made = _written(zarr_fullpath)
     boxes = np.asarray(batch_bboxes, dtype=np.int64).reshape(-1, 6)
     start = _ints(start_coord)
     pool = _floats(pool_size)
@@ -1103,6 +1123,7 @@ def mip_block(
         done[i] = True
         _toc(t0)
     if all(done):
+        _refuse_gone(zarr_fullpath, made)
         open(flag_fullname, "w").close()
     return done
 
@@ -1224,7 +1245,25 @@ def _remove_older(tmp_path: str, mip_path: str, fsname: str) -> None:
                 pass
 
 
-def _mip_zarr(
+def _mip_zarr(zarr_fullpath: str, mip_path: str, fsname: str, *, uuid: str = "", **kw: Any) -> None:
+    """``_mip_zarr_files``. If it fails with an id of its own (uuid ''), by which no later call
+    finds its flags and temporary slabs, they are removed"""
+    from petakit5d.core.ids import get_uuid
+    from petakit5d.jobs.publish import remove_path
+
+    own = "" if uuid else get_uuid()
+    try:
+        _mip_zarr_files(zarr_fullpath, mip_path, fsname, uuid=uuid or own, **kw)
+    except Exception:
+        if own and not kw.get("debug"):
+            folder = glob.escape(mip_path)
+            for name in (f"zarr_flag/*_{own}*", f"*_{own}*.zarr"):
+                for path in glob.glob(f"{folder}/{name}"):
+                    remove_path(path)
+        raise
+
+
+def _mip_zarr_files(
     zarr_fullpath: str,
     mip_path: str,
     fsname: str,
@@ -1480,6 +1519,9 @@ def _mip_zarr(
             raise MipError("Some blocks are not finished!")
         for path in slab_paths:
             call.refuse_missing(inputs, outputs, path)
+        # (the batches' tasks each look at their own reads only)
+        if not all(os.path.isdir(slab_paths[i]) for i in range(3) if flags[i]):
+            _refuse_gone(zarr_fullpath, call.settings["inputs"][0][3])
 
     # a slab another writer put in place (of the same result) is kept
     for i in range(3):

@@ -568,8 +568,13 @@ for folders, so that of two writers the first wins and the second keeps the othe
 `petakit5d.jobs.writers` keeps records of who writes a result
 (`zarr_flag/<name>_<uuid>/writer.txt`): `recorded_writer` (a context manager: registered,
 released in `finally`), `wait` (a second writer waits while the first is alive, from squeue
-and the process), and `orphaned` (block jobs of a writer that is gone skip their work). The
-job entry point turns SIGTERM into an exception, so that the record of a cancelled job is
+and the process), `wait_same` (two jobs of one task, as after an sbatch that failed though Slurm
+took the job: one step looks for the other's record and makes this one's, so that one of them
+works and the other waits; at most 3 minutes for a job that Slurm is ending or has suspended, or
+doesn't answer about), `one_job` (the same around a task without such a record: the stitching of
+a volume; the caller, where it takes over a volume, waits for such a job too), and `orphaned` (block
+jobs of a writer that is gone skip their work).
+The job entry point turns SIGTERM into an exception, so that the record of a cancelled job is
 released at once. The module docstrings hold the rules.
 
 A large result is made in blocks, and a call that is started again with the same `uuid` (a
@@ -589,6 +594,8 @@ file), the contents of the PSF and masks, and the package's version.
   and not removed, since its jobs may still run: delete its `<name>_<uuid>...` folders yourself.
 - **Two processes of the same call** share the work: the temporary result is made under a private
   name and renamed, so only one makes it and neither empties the other's.
+  A temporary result that is given up is renamed away before it is removed
+  (`publish.remove_at_once`), so the other process finds it whole or gone, never in part.
 - **MIPs** beside a result that isn't there yet (of a call that stopped before it published, or of
   a result that was removed) are made again if they are older than the temporary result.
 - `settings.json` in the flag folder holds what the digest was made of.

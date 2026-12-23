@@ -67,7 +67,8 @@ class JobRunner(threading.Thread):
             last,
             'for a in "$@"; do case "$a" in --comment=*) printf %s "${a#--comment=}" > '
             f'"$D/jobs/${{n}}_${{arr}}.comment" ;; esac; done\n'
-            f'echo PD > "$D/state/${{n}}_${{arr}}"\n{last}',
+            # (not over the state of a job that was started meanwhile: noclobber)
+            f'(set -C; echo PD > "$D/state/${{n}}_${{arr}}") 2>/dev/null\n{last}',
         )
         stub.write_text(text)
         # (squeue -o %k: the job's comment, by which a call knows its jobs)

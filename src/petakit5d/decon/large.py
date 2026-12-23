@@ -1170,13 +1170,13 @@ def decon_large_in_place(
     # a job that computes the volume itself: the job of this call that had the volume before may
     # still run (Slurm took it though sbatch failed): wait for it. ``again``: there was one
     alone = in_job_process() and not parse_cluster and not parse_parfor
-    again = writers.wait_same(decon_fullpath, flag_path) if alone else None
+    again = writers.wait_same(decon_fullpath, uuid, flag_path) if alone else None
     if again:
         keep_other_result(decon_fullpath, tmp_path, flag_path)
         return
     # a writer of another call that may still make the result: wait for it; the record is
     # marked ended when this call ends but by publishing (its blocks are skipped then)
-    with writers.recorded_writer(decon_fullpath, uuid, flag_path):
+    with writers.recorded_writer(decon_fullpath, uuid, flag_path, tmp_path):
         if writers.wait(decon_fullpath, uuid):
             keep_other_result(decon_fullpath, tmp_path, flag_path)
             return
@@ -1210,7 +1210,7 @@ def decon_large_in_place(
         file_shapes = batch_shapes(in_boxes)
 
         n_chunks = math.prod(math.ceil(s / b) for s, b in zip(im_size, block, strict=True))
-        call.start(
+        made = call.start(
             tmp_path,
             flag_path,
             lambda path: create_zarr(
@@ -1221,6 +1221,9 @@ def decon_large_in_place(
                 dim_separator="/" if n_chunks > 10000 else ".",
             ),
         )
+        if alone and not made:
+            # (an earlier job's, also if its record was just being taken over by another one)
+            again = False
         # the tasks save the MIPs of their blocks for the MIP slabs (mip_zarr merges them
         # instead of reading the result again)
         zi = get_zarr_info(tmp_path)

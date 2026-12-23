@@ -653,7 +653,8 @@ def crop_zarr(
     tmp_path = f"{crop_fullpath}_{uuid}"
     # a writer of another call that may still make the crop: wait for it; the record is
     # marked ended when this call ends but by publishing (its blocks are skipped then)
-    with writers.recorded_writer(crop_fullpath, uuid, flag_path):
+    done: list[bool] | None = None
+    with writers.recorded_writer(crop_fullpath, uuid, flag_path, tmp_path):
         if writers.wait(crop_fullpath, uuid):
             keep_other_result(crop_fullpath, tmp_path, flag_path)
             return None
@@ -726,7 +727,7 @@ def crop_zarr(
         if parse_cluster or not parse_parfor:
             # (the blocks stop once the result exists: another writer made it)
             mem = block_memory(batch, dtype)
-            done: list[bool] = []
+            done = []
             for k in range(2):
                 done = framework.run_tasks(
                     inputs,
