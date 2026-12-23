@@ -11,6 +11,7 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import subprocess
 import sys
 import threading
@@ -551,6 +552,57 @@ def test_a_volume_that_fails_does_not_end_the_call(tmp_path, cluster, plain, cap
     assert len(cluster.lines) == 6
     assert not (tmp_path / "data" / "matlab_decon" / f"{name(1)}.zarr").exists()
     same_results(tmp_path, plain, [0, 2], clean=False)
+
+
+@pytest.mark.parametrize("direct", [True, False])
+def test_a_run_ends_when_the_raw_file_of_a_volume_goes(
+    tmp_path, cluster, plain, monkeypatch, capsys, direct
+):
+    """a direct volume has 18 tries, not 3: it was given up, and the run went on for ever"""
+    from petakit5d.jobs import files
+
+    make_data(tmp_path, 2)
+    monkeypatch.setattr(files, "LATE_FILE_TIME", 4.0)
+    raw, real, waits = tmp_path / "data" / f"{name(1)}.zarr", files.wait_for_files, []
+
+    def wait(groups, seconds):
+        waits.append(seconds)
+        assert len(waits) < 40, "the run doesn't end"
+        if raw.exists():
+            shutil.rmtree(raw)
+        return real(groups, seconds)
+
+    monkeypatch.setattr(files, "wait_for_files", wait)
+    cfg = configs(tmp_path, cluster.launch, maxJobNum=1, coordinatorCompute=direct)
+    decon(tmp_path, **cfg)
+    said = capsys.readouterr()
+    assert "1 file of" in said.err and "not there any more" in said.err
+    assert f"The deconvolution ends: 1 result not made: {name(1)}" in said.out
+    same_results(tmp_path, plain, [0])
+
+
+@pytest.mark.parametrize("save_zarr", [True, False])
+@pytest.mark.parametrize("direct", [True, False])
+def test_a_finished_first_file_gets_its_mask_from_a_job(tmp_path, cluster, direct, save_zarr):
+    """(parity row DC9) a GPU decon in one piece whose first file has its result but no mask: the
+    job makes only the mask, as a full decon does, with direct GPU jobs on and off (they are the
+    large files', which have no such masks)"""
+    kw = {"large_file": False, "save_zarr": save_zarr}
+    full, root = (make_data(tmp_path / x, 1) for x in ("full", "root"))
+    decon(full, gpu_job=False, parse_cluster=False, edge_erosion=3, **kw)
+    decon(root, gpu_job=False, parse_cluster=False, edge_erosion=0, **kw)
+    out = f"data/matlab_decon/{name(0)}" + (".zarr" if save_zarr else ".tif")
+    mask = f"data/matlab_decon/Masks/{name(0)}_eroded.zarr"
+
+    def stamp(p):
+        return p.stat().st_ino, p.stat().st_mtime_ns
+
+    before = stamp(root / out)
+    cfg = configs(root, cluster.launch, coordinatorCompute=direct)
+    decon(root, edge_erosion=3, **kw, **cfg)
+    assert stamp(root / out) == before, "the finished result was made again"
+    assert files_of(root / mask) == files_of(full / mask)
+    assert len(files_of(root / mask)) > 1
 
 
 def test_a_psf_that_cannot_be_read_fails_in_the_jobs(tmp_path, cluster, capsys):

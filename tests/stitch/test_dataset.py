@@ -732,13 +732,22 @@ def test_other_runs_go_on_after_a_volume_that_failed(tmp_path, frames, monkeypat
     assert len(frames.calls) == 5 and os.path.isfile(marker)
 
 
-def test_missing_processed_tiles_count_as_tries(tmp_path, frames, pauses):
-    """(local mode) processed tiles that aren't there count as tries: max_trial_num rounds"""
+def test_missing_processed_tiles_count_as_tries(tmp_path, frames, pauses, capsys):
+    """(local mode) processed tiles that aren't there count as tries: max_trial_num rounds; the end
+    of the run names the result not made (it said nothing), unless the caller does"""
     gt = random_volume(GRID_GT)
     csv = write_tiles(tmp_path, gt)
     stitch(tmp_path, csv, processed_dir_str="DSR", zarr_file=False, max_trial_num=2)
     assert frames.calls == []
     assert pauses == [5], "The tries were not rounds 5 s apart."
+    line = f"The stitching ends: 1 result not made: {NAME}\n"
+    said = capsys.readouterr().out
+    assert said.count(line) == 1 and ".err" not in said
+    with SD.caller_names_results():
+        stitch(tmp_path, csv, processed_dir_str="DSR", zarr_file=False, max_trial_num=2)
+    assert "not made" not in capsys.readouterr().out
+    stitch(tmp_path, csv, processed_dir_str="DSR", zarr_file=False, max_trial_num=2)
+    assert line in capsys.readouterr().out
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1808,8 +1817,7 @@ def test_secondaries_of_a_primary_without_its_tiles_end(tmp_path, frames, pauses
     assert frames.calls == []
     out = capsys.readouterr().out
     assert "was not made in this run, skip it!" in out
-    # (the pipeline's local mode calls the wrapper after each file, other volumes still to come)
-    assert "not made: " not in out
+    assert out.count("The stitching ends: 2 results not made: ") == 1 and ".err" not in out
     assert sum(pauses) == 10, "The tries were not two rounds 5 s apart."
 
 

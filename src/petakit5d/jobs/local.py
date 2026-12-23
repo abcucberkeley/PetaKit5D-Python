@@ -212,8 +212,13 @@ def run_parfor(call: Call) -> list[bool]:
     # (MATLAB's min, which ignores NaN)
     workers = _available_cpus() if math.isnan(workers) else min(workers, _available_cpus())
 
-    in_exist = _input_exist(call.inputs)
     out_exist = list(batch_file_exist(call.outputs, None, True))
+    in_exist = _input_exist(call.inputs)
+    from petakit5d.jobs.framework import look_for_inputs
+
+    late = [i for i in range(n) if not (in_exist[i] or out_exist[i])]
+    for i in look_for_inputs(call, late):
+        in_exist[i] = True
     todo = [i for i in range(n) if in_exist[i] and not out_exist[i]]
     if todo:
         pool = _Pool(

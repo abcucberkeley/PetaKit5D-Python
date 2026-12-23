@@ -55,15 +55,28 @@ _clock = time.monotonic
 # seconds for which a file has to stay away, with nothing left that makes it, before those that wait
 # for it are given up: shared storage can show a file some time after it was made, and fail to look
 # at one for a moment (the deconvolution's masks, the stitching's information files, the pipeline's
-# tiles)
+# tiles). An input file counts as gone after the same time.
 LATE_FILE_TIME = 120.0
+# the most that the time between two looks counts for it: a round that makes files itself can take
+# hours, and two failed looks that far apart don't say that the file was away between them
+LOOK_GAP = 60.0
 
 
-def overdue(since: dict[Any, float], key: Any) -> bool:
-    """whether LATE_FILE_TIME has passed since the first call for ``key``, whose time is kept in
-    ``since`` (the caller removes the key when the file is seen or can come again)"""
+def overdue(since: dict[Any, tuple[float, float]], key: Any) -> bool:
+    """whether ``key`` was looked for in vain for LATE_FILE_TIME, by the calls for it: ``since``
+    keeps the time so far and that of the last call (the caller removes the key when the file is
+    seen or can come again)"""
     now = _clock()
-    return now - since.setdefault(key, now) >= LATE_FILE_TIME
+    away, last = since.get(key, (0.0, now))
+    away += min(now - last, LOOK_GAP)
+    since[key] = (away, now)
+    return away >= LATE_FILE_TIME
+
+
+def name_some(names: Sequence[str], most: int = 20) -> str:
+    """the first names of a list, for a message"""
+    more = f" and {len(names) - most} more" if len(names) > most else ""
+    return ", ".join(names[:most]) + more
 
 
 def fileparts(path: str) -> tuple[str, str, str]:

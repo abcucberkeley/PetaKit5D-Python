@@ -522,6 +522,7 @@ def run_scenario(name: str, folder: Path) -> dict:
 
 
 @pytest.mark.parametrize("name", sorted(SCENARIOS))
+@pytest.mark.usefixtures("late_looks_at_once")
 def test_commands_equal_matlabs(name, tmp_path, virtual_clock, no_job_variables):
     if name not in MATLAB_HISTORIES:
         pytest.skip("no MATLAB recording of this scenario")
@@ -605,6 +606,7 @@ def test_final_output_ends_the_run(tmp_path, virtual_clock, no_job_variables):
     assert got["history"][-1] == "scancel 1000 1001 1002"
 
 
+@pytest.mark.usefixtures("late_looks_at_once")
 def test_existing_outputs_and_missing_inputs_are_not_submitted(
     tmp_path, virtual_clock, no_job_variables
 ):

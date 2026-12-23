@@ -238,7 +238,7 @@ def test_a_failed_start_leaves_nothing(tmp_path):
     assert not list(tmp_path.glob("r.zarr*"))
 
 
-def test_an_input_that_is_gone(tmp_path):
+def test_an_input_that_is_gone(tmp_path, monkeypatch):
     (tmp_path / "in").mkdir()
     flag = tmp_path / "a.mat"
     flag.touch()
@@ -248,6 +248,13 @@ def test_an_input_that_is_gone(tmp_path):
     with pytest.raises(R.ResumeError, match="Nothing is published") as e:
         call.refuse_missing([there, gone], [str(flag), str(tmp_path / "b.mat")], res)
     assert e.value.identifier == "petakit5d:jobs:inputRemoved"
+    # (one that is there again, after its task was given up)
+    from petakit5d.jobs import framework
+
+    monkeypatch.setattr(framework, "inputs_given_up", {there})
+    with pytest.raises(R.ResumeError, match="Nothing is published"):
+        call.refuse_missing([there], [str(tmp_path / "b.mat")], res)
+    call.refuse_missing([there], [str(flag)], res)
     os.mkdir(res)  # (another writer's result is kept, and its flags are removed)
     call.refuse_missing([there, gone], [str(flag), str(tmp_path / "b.mat")], res)
 

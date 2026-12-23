@@ -17,7 +17,8 @@
 - **First-time-point masks**: with ``edge_erosion`` > 0 and ``save_maskfile``, the mask of the
   file's nonzero voxels (flipped with ``flip_zstack``) eroded by ``edge_erosion`` is saved as
   ``<decon_path>/Masks/<name>_eroded.zarr`` (uint8, replacing an older one) and used as the eroded
-  mask file of the decon (and of the files after it).
+  mask file of the decon (and of the files after it). For a file whose result is there without
+  that mask only the mask is made; MATLAB skips the file (parity row DC9).
 - **GPU jobs** (``gpu_job``): the decon runs with ``use_gpu`` True; a file that doesn't fit on the
   GPU (``GPUOutOfMemoryError`` or another error with one of MATLAB's GPU capacity identifiers) is
   deconvolved on the CPU instead, other errors are raised. With several files and room on the
@@ -222,6 +223,10 @@ def _remove(path: str) -> None:
         remove_path(path)
 
 
+def _mask_path(decon_path: str, fsname: str) -> str:
+    return f"{decon_path}/Masks/{fsname}_eroded.zarr"
+
+
 def _save_mask(fn: str, ext: str, decon_path: str, fsname: str, kw: dict) -> str:
     """the eroded mask of the file's nonzero voxels as <decon_path>/Masks/<name>_eroded.zarr"""
     from petakit5d import io
@@ -239,7 +244,7 @@ def _save_mask(fn: str, ext: str, decon_path: str, fsname: str, kw: dict) -> str
     del im
     mask_path = f"{decon_path}/Masks"
     os.makedirs(mask_path, exist_ok=True)
-    final = f"{mask_path}/{fsname}_eroded.zarr"
+    final = _mask_path(decon_path, fsname)
     tmp = whole_temporary(f"{mask_path}/{fsname}_eroded_{kw['uuid']}.zarr")
     bw = np.asarray(bw).view(np.uint8) if bw.dtype == np.bool_ else bw.astype(np.uint8)
     with own_write(tmp):
@@ -466,6 +471,12 @@ def decon_file(
     n = len(files)
     prefetched: tuple[str, Any] | None = None
     erosion = float(np.asarray(edge_erosion, dtype=np.float64).reshape(-1)[0])
+    mask_kw = {
+        "flip_zstack": flip_zstack,
+        "edge_erosion": edge_erosion,
+        "uuid": uuid,
+        "block_size": block_size,
+    }
     # (a tile the read-ahead staged in GPU memory is not kept past the call)
     try:
         for f, fn in enumerate(files):
@@ -490,6 +501,9 @@ def decon_file(
             dsr_result = f"{dsr_folder}/{fsname}{'.zarr' if save_zarr else '.tif'}"
             if _exist(result):
                 if not overwrite:
+                    lacks_mask = not os.path.isdir(_mask_path(dpath, fsname))
+                    if erosion > 0 and save_maskfile and not large and lacks_mask:
+                        _save_mask(fn, ext, dpath, fsname, mask_kw)
                     print("Deconvolution results already exist, skip it!", flush=True)
                     continue
                 # the decon functions skip existing results, so remove them
@@ -498,18 +512,7 @@ def decon_file(
                     _remove(dsr_result)
             if not large:
                 if erosion > 0 and save_maskfile:
-                    mask_file = _save_mask(
-                        fn,
-                        ext,
-                        dpath,
-                        fsname,
-                        {
-                            "flip_zstack": flip_zstack,
-                            "edge_erosion": edge_erosion,
-                            "uuid": uuid,
-                            "block_size": block_size,
-                        },
-                    )
+                    mask_file = _save_mask(fn, ext, dpath, fsname, mask_kw)
                 t0 = time.perf_counter()
                 rawdata = None
                 if prefetched is not None and prefetched[0] == fn:

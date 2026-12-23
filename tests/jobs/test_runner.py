@@ -535,6 +535,7 @@ def started(call, tmp_path, slurm):
     return rc
 
 
+@pytest.mark.usefixtures("late_looks_at_once")
 def test_runner_settings_for_the_jobs(tmp_path, no_job):
     # tasks done or without input at the start stay in their batches; the master's batch (the
     # last with a missing output) has its own key

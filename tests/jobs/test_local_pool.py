@@ -268,6 +268,7 @@ def test_existing_final_output_skips_all_tasks(tmp_path, pooltasks):
     assert read_log(log_fn) == []
 
 
+@pytest.mark.usefixtures("late_looks_at_once")
 def test_tasks_with_missing_inputs_are_skipped(tmp_path, pooltasks):
     # as in the framework, which reports them as done
     in_fns, out_fns, log_fn = make_tasks(tmp_path, 3)
@@ -527,6 +528,7 @@ def test_parfor_never_runs_tasks_in_this_process(tmp_path, pooltasks):
     assert sorted(read_log(log_fn)) == sorted(out_fns * 2)
 
 
+@pytest.mark.usefixtures("late_looks_at_once")
 def test_parfor_reports_missing_inputs_as_done(tmp_path, pooltasks):
     in_fns, out_fns, log_fn = make_tasks(tmp_path, 3)
     os.remove(in_fns[2])

@@ -447,6 +447,28 @@ def test_an_output_seen_late_is_there_before_the_error(fake_slurm, tmp_path, clo
     assert ended and err.value.tasks == (1,) and Path(lists[1][0]).is_file()
 
 
+@pytest.mark.parametrize("gone", [False, True])
+def test_a_late_input_in_cluster_mode(fake_slurm, tmp_path, clock, monkeypatch, capsys, gone):
+    # shared storage shows task 2's input 60 s late, or it is gone; a list of inputs is looked at
+    # again only when no job of its task is there
+    from petakit5d.jobs import files as jfiles
+
+    monkeypatch.setattr(jfiles, "_pause", clock.sleep)
+    monkeypatch.setattr(jfiles, "_clock", clock.clock)
+    ins, outs, tasks = files(tmp_path, 3)
+    os.remove(ins[1])
+    if not gone:
+        clock.at.append((60, lambda: Path(ins[1]).write_text("x")))
+    fake_slurm.set_job_states("1000_1", ["R", "done"], outs[:1])
+    for k, j in ((2, 1001), (3, 1002), (3, 1001)):
+        fake_slurm.set_job_states(f"{j}_{k}", ["R"] * 5 + ["done"], [outs[k - 1]])
+    clock.at.append((130, lambda: os.path.exists(ins[2]) and os.remove(ins[2])))
+    assert call(tmp_path, ([ins[0], ins[1], [ins[2]]], outs, tasks)) == [True] * 3
+    assert [os.path.exists(o) for o in outs] == [True, not gone, True]
+    lines = [x for x in capsys.readouterr().err.splitlines() if "not run" in x]
+    assert len(lines) == gone and all(ins[1] in x and ins[2] not in x for x in lines)
+
+
 def test_a_running_job_may_still_make_a_refused_batch(fake_slurm, tmp_path, clock):
     # (batch 1 is done, but its job goes on: its task runner took batch 2's task)
     lists = files(tmp_path, 2)

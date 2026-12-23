@@ -286,6 +286,8 @@ class Call:
         self.records = list(records)
         self.settings = dict(settings)
         self.folder: str | None = None
+        # the tasks given up since their input stayed away (framework.look_for_inputs)
+        self.no_input: set[int] = set()
 
     @property
     def n(self) -> int:

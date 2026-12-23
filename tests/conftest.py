@@ -163,3 +163,14 @@ def _zarr_decode_state():
     zarr = sys.modules.get("petakit5d.io.zarr")
     if zarr is not None:
         zarr._decode_failed = zarr._suspect = False
+
+
+@pytest.fixture
+def late_looks_at_once(monkeypatch):
+    """the looks for late files (files.LATE_FILE_TIME) on a clock that their pauses move, so that a
+    test of missing files doesn't wait"""
+    from petakit5d.jobs import files
+
+    now = [0.0]
+    monkeypatch.setattr(files, "_pause", lambda t: now.append(now.pop() + t))
+    monkeypatch.setattr(files, "_clock", lambda: now[0])

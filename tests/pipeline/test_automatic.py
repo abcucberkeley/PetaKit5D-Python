@@ -1497,7 +1497,9 @@ def test_a_marker_just_renewed_is_left_though_stat_shows_it_old(tmp_path, monkey
 def test_a_file_deleted_during_the_run_is_finished(tmp_path, monkeypatch):
     data = tmp_path / "data"
     fns = small_tiles(data, 2)
-    real = A._State._deskew
+    real, waits = A._State._deskew, []
+    monkeypatch.setattr(A, "_wait_for_files", lambda groups, t: waits.append(t))
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
 
     def deskew(self, f, frame, *a):
         if f == 0:
@@ -1648,6 +1650,116 @@ def test_local_run_ends_when_every_deskew_is_given_up(tmp_path, monkeypatch):
     # (each file's deskew twice, then given up, and no stitching)
     assert len(deskews) == 4
     assert stitches == []
+
+
+@pytest.mark.parametrize("clust", [True, False])
+@pytest.mark.parametrize("what", ["missed", "removed", "with_result"])
+def test_a_raw_file_that_is_not_there(tmp_path, fake_slurm, monkeypatch, capsys, what, clust):
+    """missed by one look, removed without its result (given up after the time for late files, with
+    one warning), and removed with its result there (nothing waits, nothing is said)"""
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=k) for k in (0, 1)]
+    for fn in fns:
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        synth.write_tiff(fn, np.zeros(SMALL, np.uint16))
+    waits, looks, real, real_file = [], [], A._exist, A._State._file
+    for k, fn in enumerate(fns, 1):
+        for j in (1000, 1001):
+            fake_slurm.set_job_states(f"{j}_{k}", ["R", "done"], [dsr_of(fn)])
+
+    def exist(path):
+        if what == "missed" and path == fns[1]:
+            looks.append(path)
+            return len(looks) > 1 and real(path)
+        return real(path)
+
+    def file(self, f):
+        if what != "missed" and os.path.exists(fns[1]):
+            os.remove(fns[1])
+            if what == "with_result":
+                os.makedirs(os.path.dirname(dsr_of(fns[1])), exist_ok=True)
+                Path(dsr_of(fns[1])).touch()
+        return real_file(self, f)
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 100, "the run did not end"
+
+    monkeypatch.setattr(A, "_exist", exist)
+    monkeypatch.setattr(A._State, "_file", file)
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    if clust:
+        cluster(dp(data), tmp_path / "logs")
+    else:
+        run(dp(data))
+    lines = [x for x in capsys.readouterr().err.splitlines() if "is given up" in x]
+    assert os.path.exists(dsr_of(fns[0]))
+    if what == "removed":
+        assert jfiles.LATE_FILE_TIME <= sum(waits) <= jfiles.LATE_FILE_TIME + 30
+        assert len(lines) == 1 and os.path.basename(fns[1]) in lines[0]
+        assert os.path.basename(fns[0]) not in lines[0]
+    else:
+        assert os.path.exists(dsr_of(fns[1])) and not lines and sum(waits) <= 30
+
+
+def test_a_removed_raw_file_whose_job_runs_is_waited_for(tmp_path, fake_slurm, monkeypatch, capsys):
+    """the job read the file before it went, and makes its result after more than the time for late
+    files"""
+    data = tmp_path / "data"
+    fns = [tile_fn(data, yi=k) for k in (0, 1)]
+    for fn in fns:
+        os.makedirs(os.path.dirname(fn), exist_ok=True)
+        synth.write_tiff(fn, np.zeros(SMALL, np.uint16))
+    fake_slurm.set_job_states("1000_1", ["R", "done"], [dsr_of(fns[0])])
+    fake_slurm.set_job_states("1001_2", ["R"])
+    waits = []
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 200, "the run did not end"
+        if len(waits) == 1:
+            os.remove(fns[1])
+        if sum(waits) > jfiles.LATE_FILE_TIME + 30:
+            Path(dsr_of(fns[1])).touch()
+
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    cluster(dp(data), tmp_path / "logs")
+    assert sum(waits) > jfiles.LATE_FILE_TIME and os.path.exists(dsr_of(fns[1]))
+    assert "is given up" not in capsys.readouterr().err
+
+
+def test_two_missed_looks_apart_do_not_give_a_raw_file_up(tmp_path, monkeypatch, capsys):
+    """another process makes the file, and the second look at it that fails comes 150 s after the
+    first, after it was seen"""
+    data = tmp_path / "data"
+    fn = tile_fn(data, yi=0)
+    os.makedirs(os.path.dirname(fn), exist_ok=True)
+    synth.write_tiff(fn, np.zeros(SMALL, np.uint16))
+    marker = Path(dsr_of(fn)[:-4] + ".tmp")
+    marker.parent.mkdir(parents=True)
+    marker.touch()
+    waits, failed, real = [], [], A._exist
+
+    def exist(path):
+        if path == fn and (not failed or (sum(waits) >= 150 and len(failed) < 2)):
+            failed.append(sum(waits))
+            return False
+        return real(path)
+
+    def wait(groups, t):
+        waits.append(10)
+        assert len(waits) < 100, "the run did not end"
+        if len(waits) == 20:
+            marker.unlink()
+
+    monkeypatch.setattr(A, "_exist", exist)
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    run(dp(data))
+    assert failed[1] - failed[0] > jfiles.LATE_FILE_TIME and len(waits) >= 20
+    assert os.path.exists(dsr_of(fn)) and "is given up" not in capsys.readouterr().err
 
 
 @pytest.mark.parametrize("late", [None, "late", "unseen"], ids=["removed", "late", "unseen"])

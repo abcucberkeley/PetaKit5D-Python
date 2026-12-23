@@ -24,6 +24,7 @@ import math
 import os
 import re
 import shutil
+import time
 import warnings
 from pathlib import Path
 
@@ -831,14 +832,374 @@ def test_a_mask_of_another_size_is_not_used(tmp_path):
     assert os.path.isfile(d.out(d.fsns[1]))
 
 
-def test_a_finished_first_time_point_without_its_mask_is_deconvolved_again(tmp_path):
+def files_of(path) -> dict[str, tuple[int, int, bytes]]:
+    """a file, or the files of a folder: inode, time and content"""
+    path = Path(path)
+    fs = [path] if path.is_file() else sorted(p for p in path.rglob("*") if p.is_file())
+    return {
+        str(p.relative_to(path)): (p.stat().st_ino, p.stat().st_mtime_ns, p.read_bytes())
+        for p in fs
+    }
+
+
+@pytest.fixture
+def jobs_run_here(monkeypatch):
+    """cluster mode whose jobs run in this process when they are submitted; their task records"""
+    from petakit5d.jobs import tasks
+
+    ran: list[dict] = []
+
+    def submit(task, job_id, task_id, *, output=None, **kw):
+        ran.append(task.record())
+        tasks.run_record(task.record())
+        return 1000 + len(ran), -1, 1
+
+    monkeypatch.setattr(single, "submit_single_job", submit)
+    monkeypatch.setattr(single, "check_single_job_status", lambda *a, **kw: -1)
+    monkeypatch.setattr(single, "job_states", lambda ids, *a, **kw: [-1] * len(ids))
+    return ran
+
+
+@POSIX
+@pytest.mark.parametrize("ext", [".tif", ".zarr"])
+@pytest.mark.parametrize("direct", [True, False])
+@pytest.mark.parametrize("mode", ["local", "jobs", "gpu_jobs"])
+def test_a_finished_first_time_point_without_its_mask_is_kept_and_gets_the_same_mask(
+    tmp_path, fake_slurm, monkeypatch, mode, direct, ext, request
+):
+    """(parity row DC9) the result was deleted and made again to save the mask; now a job makes
+    only the mask, the same voxel for voxel (files and all) as the one of a full decon"""
+    monkeypatch.setattr(D, "DIRECT_GPU_JOBS", direct)
+    kw = {"decon_iter": 2, "save_zarr": ext == ".zarr", "edge_erosion": 3, "flip_zstack": True}
+    kw["zarr_file"] = ext == ".zarr"
+    full, d = (DS(tmp_path / x, n_t=1 + (x == "d"), zero_cols=True, zarr=ext == ".zarr")
+               for x in ("full", "d"))  # fmt: skip
+    run_wrapper(full, **kw)
+    first = Path(d.out(d.fsns[0], ext=ext))
+    run_wrapper(d, **{**kw, "edge_erosion": 0})
+    if ext == ".tif":
+        os.remove(d.out(d.fsns[1]))
+    else:
+        shutil.rmtree(d.out(d.fsns[1], ext=ext))
+    before = files_of(first)
+    watch_rounds(monkeypatch)
+    if mode == "local":
+        run_wrapper(d, **kw)
+    else:
+        ran = request.getfixturevalue("jobs_run_here")
+        if mode == "gpu_jobs":
+            # (the mask's job uses no GPU; the second file's, which would, is not run here)
+            from petakit5d.jobs import tasks
+
+            real = tasks.run_record
+            keep = d.out(d.fsns[1], ext=ext)
+            monkeypatch.setattr(
+                tasks,
+                "run_record",
+                lambda r: real(r) if r["kwargs"]["save_maskfile"] else os.makedirs(keep),
+            )
+        cluster(d, gpu_job=mode == "gpu_jobs", **kw)
+        assert len(ran) == 2 and ran[0]["kwargs"]["gpu_job"] == (mode == "gpu_jobs")
+    assert files_of(first) == before, "the finished result was made again"
+    masks = [f"{x.data}matlab_decon/Masks/{x.fsns[0]}_eroded.zarr" for x in (full, d)]
+    got, want = _read(masks[1]), _read(masks[0])
+    assert got.dtype == want.dtype and got.any() and not got.all()
+    np.testing.assert_array_equal(got, want)
+    a, b = ({k: v[2] for k, v in files_of(m).items()} for m in masks)
+    assert a == b
+    assert os.path.exists(d.out(d.fsns[1], ext=ext))
+    if mode == "local":
+        out = _read(d.out(d.fsns[1], ext=ext))
+        assert out[want > 0].any() and not out[want == 0].any()
+
+
+@pytest.mark.parametrize("record", ["last_call", "none", "stopped_call"])
+def test_a_first_result_kept_without_its_mask_is_named(tmp_path, monkeypatch, capsys, record):
+    """(parity row DC9) made without erosion, it keeps its edges; the last call's record doesn't
+    always tell (DC6's warning). Removed, it is made again with the mask"""
+    d = DS(tmp_path, n_t=2, zero_cols=True)
+    run_wrapper(d, decon_iter=2)
+    os.remove(d.out(d.fsns[1]))
+    if record == "none":
+        for p in Path(d.data + "matlab_decon").glob("parameters.*"):
+            p.unlink()
+    elif record == "stopped_call":
+        with monkeypatch.context() as m:
+            m.setattr(D._Loop, "run", lambda self, s: None)
+            run_wrapper(d, decon_iter=2, edge_erosion=3)
+    said = f"{d.fsns[0]}.tif is there without its mask"
+    capsys.readouterr()
+    run_wrapper(d, decon_iter=2, edge_erosion=3)
+    assert capsys.readouterr().out.count(said) == 1
+    mask = _read(d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr") > 0
+    assert _read(d.out(d.fsns[0]))[~mask].any()
+    os.remove(d.out(d.fsns[0]))
+    run_wrapper(d, decon_iter=2, edge_erosion=3)
+    assert not _read(d.out(d.fsns[0]))[~mask].any() and said not in capsys.readouterr().out
+
+
+@POSIX
+@pytest.mark.parametrize("what", ["fails", "raw_goes"])
+def test_a_finished_first_result_outlives_a_failed_try_for_its_mask(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys, what
+):
+    """(parity row DC9) the job for the mask fails, or the raw file goes while it is queued: the
+    result was deleted before, and lost"""
     d = DS(tmp_path, n_t=2)
     run_wrapper(d, decon_iter=2)
-    first = d.out(d.fsns[0])
-    os.utime(first, (1, 1))
+    os.remove(d.out(d.fsns[1]))
+    before = files_of(d.out(d.fsns[0]))
+
+    def hook(n):
+        if what == "raw_goes" and n == 1:
+            os.remove(d.raws[0])
+
+    waits = watch_rounds(monkeypatch, hook)
+    cluster(d, edge_erosion=2, max_trial_num=2)
+    assert files_of(d.out(d.fsns[0])) == before and len(waits) < 60
+    said = capsys.readouterr()
+    why = "the file is not there any more" if what == "raw_goes" else no_mask(2)
+    lost_mask(said.err, d, why)
+    assert f"The deconvolution ends: 1 result not made: {d.fsns[1]}" in said.out
+
+
+@POSIX
+def test_the_run_waits_for_the_last_job_that_makes_only_the_mask(
+    tmp_path, fake_slurm, pauses, monkeypatch
+):
+    """also where no other file waits for the mask; the job's output is the mask, not the result"""
+    d = DS(tmp_path, n_t=1)
+    run_wrapper(d, decon_iter=2)
+    mask = d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr"
+    fake_slurm.set_job_states("1000_1", ["R"] * 30 + ["done"])
+    groups = []
+
+    def wait(g, t):
+        groups.append(g)
+        assert len(groups) < 30, "the call still runs"
+        if len(groups) == 5:
+            os.makedirs(mask)
+
+    monkeypatch.setattr(jfiles, "wait_for_files", wait)
+    cluster(d, edge_erosion=2, max_trial_num=1)
+    assert fake_slurm.call_count("sbatch") == 1 and len(groups) == 5
+    assert all(g == [[os.path.normpath(mask)]] for g in
+               ([[os.path.normpath(p) for p in x] for x in g] for g in groups))  # fmt: skip
+
+
+@POSIX
+def test_the_run_waits_for_the_mask_s_job_when_the_raw_file_goes(
+    tmp_path, fake_slurm, pauses, monkeypatch
+):
+    """the job has read the file, and still makes the mask"""
+    d = DS(tmp_path, n_t=1)
+    run_wrapper(d, decon_iter=2)
+    fake_slurm.set_job_states("1000_1", ["R"] * 60 + ["done"])
+
+    def hook(n):
+        if n == 1:
+            os.remove(d.raws[0])
+        elif n == 5:
+            os.makedirs(d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr")
+
+    waits = watch_rounds(monkeypatch, hook)
+    cluster(d, edge_erosion=2)
+    assert len(waits) == 5 and os.path.isfile(d.out(d.fsns[0]))
+
+
+def test_a_local_run_that_makes_only_the_mask_doesn_t_wait(tmp_path, monkeypatch):
+    d = DS(tmp_path, n_t=1)
+    run_wrapper(d, decon_iter=2)
+    waits = watch_rounds(monkeypatch)
     run_wrapper(d, decon_iter=2, edge_erosion=2)
-    assert os.stat(first).st_mtime > 1, "The first time point was not deconvolved again."
+    assert waits == []
     assert os.path.isdir(d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr")
+
+
+def test_a_mask_that_another_local_process_makes_is_waited_for(tmp_path, monkeypatch):
+    from petakit5d.jobs import tasks
+
+    d = DS(tmp_path, n_t=1)
+    run_wrapper(d, decon_iter=2)
+    marker = Path(d.out(d.fsns[0], ext=".tmp"))
+    marker.touch()
+    mask = d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr"
+    waits = watch_rounds(monkeypatch, lambda n: n == 3 and os.makedirs(mask))
+    monkeypatch.setattr(tasks, "run_record", lambda r: pytest.fail("made here too"))
+    run_wrapper(d, edge_erosion=2)
+    assert len(waits) == 3 and marker.exists()
+
+
+def stopped_run(d: DS, **kw) -> Path:
+    """a run whose first file made its mask but no result (it was stopped); the mask"""
+    run_wrapper(d, decon_iter=2, **kw)
+    for f in d.fsns:
+        os.remove(d.out(f))
+    return Path(d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr")
+
+
+@POSIX
+def test_a_restart_with_another_erosion_waits_for_its_own_mask(tmp_path, fake_slurm, monkeypatch):
+    """in cluster mode the second file's job started at once, with the mask of the erosion before"""
+    from petakit5d.io import write_zarr
+
+    d = DS(tmp_path, n_t=2)
+    mask = stopped_run(d, edge_erosion=2)
+    fake_slurm.set_job_states("1000_1", ["R"] * 6 + ["done"], [])
+    fake_slurm.set_job_states("1001_2", ["R", "done"], [d.out(d.fsns[1])])
+    calls = []
+
+    def hook(n):
+        calls.append(fake_slurm.call_count("sbatch"))
+        if n == 1:
+            assert not mask.exists() and os.listdir(mask.parent) == []
+        if n == 5:
+            write_zarr(np.ones(IM, np.uint8), str(mask))
+            Path(d.out(d.fsns[0])).touch()
+
+    watch_rounds(monkeypatch, hook)
+    cluster(d, edge_erosion=4)
+    assert calls[:5] == [1] * 5 and calls[-1] == 2
+
+
+@POSIX
+def test_a_local_restart_with_another_erosion_uses_its_own_mask(tmp_path, monkeypatch):
+    """the first file is another process's for two rounds: the second file, made meanwhile, got the
+    mask of the erosion before"""
+    from petakit5d.decon.erosion import decon_mask_edge_erosion
+
+    d = DS(tmp_path, n_t=2, zero_cols=True)
+    stopped_run(d, edge_erosion=2)
+    marker = Path(d.out(d.fsns[0])[:-4] + ".tmp")
+    marker.touch()
+    watch_rounds(monkeypatch, lambda n: n == 2 and marker.unlink())
+    run_wrapper(d, decon_iter=2, edge_erosion=6)
+    new = decon_mask_edge_erosion(_read(d.raws[0]) > 0, 6)
+    for t in range(2):
+        out = _read(d.out(d.fsns[t]))
+        assert np.count_nonzero(out[~new]) == 0 and np.count_nonzero(out[new]) > 0, t
+
+
+@pytest.mark.parametrize(
+    ("case", "kept"),
+    [("same", True), ("other", False), ("flip", False), ("no_record", False),
+     ("unreadable", False), ("raw_changed", False), ("result_there", True),
+     ("no_erosion_between", False), ("other_ftp", False), ("another_first_file", True),
+     ("link", False), ("no_ftp", False), ("other_channel_last", False), ("raw_copied", False)],
+)  # fmt: skip
+def test_which_masks_of_a_stopped_run_are_kept(tmp_path, monkeypatch, capsys, case, kept):
+    d = DS(tmp_path, n_t=2)
+    mask = stopped_run(d, edge_erosion=2)
+    record = Path(d.data + "matlab_decon/parameters.json")
+    if case == "link":
+        os.rename(mask, tmp_path / "elsewhere.zarr")
+        mask.symlink_to(tmp_path / "elsewhere.zarr")
+    ident = os.stat(mask).st_ino
+    monkeypatch.setattr(D._Loop, "run", lambda self, s: None)
+    monkeypatch.setattr(D, "PARAMETER_PAUSE", 0)
+    kw = {"edge_erosion": 2}
+    if case in ("other", "result_there", "link", "no_ftp"):
+        kw = {"edge_erosion": 4, "erode_by_ftp": case != "no_ftp"}
+    if case == "result_there":
+        Path(d.out(d.fsns[0])).touch()
+    elif case == "flip":
+        kw["flip_zstack"] = True
+    elif case == "no_record":
+        record.unlink()
+    elif case == "unreadable":
+        record.write_text(record.read_text()[:40])
+    elif case == "raw_changed":
+        time.sleep(0.05)
+        write_tiff(d.raws[0], _read(d.raws[0])[::-1])
+    elif case == "raw_copied":
+        # (another file with a time from before the mask, as a copy keeps it)
+        time.sleep(0.05)
+        write_tiff(d.raws[0], _read(d.raws[0])[::-1])
+        os.utime(d.raws[0], (1e9, 1e9))
+    elif case == "no_erosion_between":
+        run_wrapper(d, edge_erosion=0)
+        assert mask.exists()
+    elif case == "other_ftp":
+        run_wrapper(d, edge_erosion=4, erode_by_ftp=False)
+        kw = {"edge_erosion": 4}
+    elif case == "another_first_file":
+        # (a call for another channel, whose first file is another one)
+        for f in (d.raws[1], d.raws[1].replace("CamA_ch0", "CamB_ch0")):
+            assert "CamA_ch0" in d.raws[1]
+            write_tiff(f, _read(d.raws[1]))
+        kw = {"edge_erosion": 4, "channel_patterns": ["CamB_ch0"]}
+    elif case == "other_channel_last":
+        # (each channel has its own call, both stopped and started again with another erosion)
+        write_tiff(d.raws[1].replace("CamA_ch0", "CamB_ch0"), _read(d.raws[1]))
+        run_wrapper(d, edge_erosion=4, channel_patterns=["CamB_ch0"])
+        assert mask.exists()
+        kw = {"edge_erosion": 4}
+    capsys.readouterr()
+    run_wrapper(d, **kw)
+    assert mask.exists() == kept and (not kept or os.stat(mask).st_ino == ident)
+    assert os.listdir(mask.parent) == ([mask.name] if kept else [])
+    if case != "other_ftp":
+        said = capsys.readouterr().out
+        assert ("_eroded.zarr is removed" in said) != kept
+        assert ("made again with its file" in said) == (not kept and case != "no_ftp")
+    if case == "link":
+        assert _read(str(tmp_path / "elsewhere.zarr")).shape == IM, "only the link goes"
+
+
+def test_a_call_killed_before_it_removed_the_older_mask_has_not_recorded_its_settings(
+    tmp_path, monkeypatch
+):
+    """else the next call would take the mask for one of the same settings"""
+    d = DS(tmp_path, n_t=2)
+    mask = stopped_run(d, edge_erosion=2)
+    monkeypatch.setattr(D._Loop, "run", lambda self, s: None)
+
+    def killed(*a):
+        raise KeyboardInterrupt
+
+    with monkeypatch.context() as m, pytest.raises(KeyboardInterrupt):
+        m.setattr(D, "_remove_older_mask", killed)
+        run_wrapper(d, edge_erosion=4)
+    assert mask.exists()
+    run_wrapper(d, edge_erosion=4)
+    assert not mask.exists()
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_a_mask_that_another_process_of_the_call_just_made_is_kept(tmp_path, monkeypatch, late):
+    """two processes start with another erosion, and the first one's job makes its mask while the
+    second starts: after it read the last call's settings, or between its look at the mask and the
+    rename (late)"""
+    from petakit5d.io import write_zarr
+    from petakit5d.jobs import publish
+
+    d = DS(tmp_path, n_t=2)
+    mask = stopped_run(d, edge_erosion=2)
+    monkeypatch.setattr(D._Loop, "run", lambda self, s: None)
+    real, same, made = D._read_parameters, publish._is_same, []
+
+    def other_process():
+        if not made:
+            made.append(1)
+            os.rename(mask, tmp_path / "old_mask")
+            write_zarr(np.full(IM, 7, np.uint8), str(mask))
+
+    def read(path):
+        pr = real(path)
+        if not late:
+            other_process()
+        return pr
+
+    def is_same(path, st):
+        ok = same(path, st)
+        if late:
+            other_process()
+        return ok
+
+    monkeypatch.setattr(D, "_read_parameters", read)
+    monkeypatch.setattr(publish, "_is_same", is_same)
+    run_wrapper(d, edge_erosion=4)
+    assert made and os.listdir(mask.parent) == [mask.name] and np.all(_read(str(mask)) == 7)
 
 
 def test_widefield_demo_settings_with_plain_filenames(tmp_path):
@@ -1128,6 +1489,39 @@ def test_a_resumed_dataset_names_the_settings_that_differ(tmp_path, first, then,
     assert len(got) == (1 if names else 0), got
     if names:
         assert all(n in got[0] for n in names) and got[0].count("(now ") == len(names)
+
+
+def test_a_resumed_dataset_names_the_older_mask_that_is_used(tmp_path):
+    """the first file's result is there and keeps its mask: the missing files get that erosion"""
+    d = DS(tmp_path, n_t=2, zero_cols=True)
+    call_on_results(d, made=False, edge_erosion=2)
+    assert "older mask" not in call_on_results(d, made=False, edge_erosion=3)[0]
+    os.remove(d.out(d.fsns[1]))
+    (text,) = call_on_results(d, made=False, edge_erosion=6)
+    assert f"the missing ones are eroded with the older mask {d.data}" in text
+    from petakit5d.decon.erosion import decon_mask_edge_erosion
+
+    out = _read(d.out(d.fsns[1]))
+    old, new = (decon_mask_edge_erosion(_read(d.raws[0]) > 0, e) for e in (2, 6))
+    assert not out[~old].any() and out[~new].any()
+    # (the way out that it names)
+    shutil.rmtree(d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr")
+    os.remove(d.out(d.fsns[1]))
+    before = files_of(d.out(d.fsns[0]))
+    call_on_results(d, made=False, edge_erosion=6)
+    out = _read(d.out(d.fsns[1]))
+    assert files_of(d.out(d.fsns[0])) == before and not out[~new].any() and out[new].any()
+
+
+def test_a_call_that_ends_without_its_psf_has_named_the_other_settings(tmp_path):
+    """the call has recorded its settings by then, so the next one finds nothing to name"""
+    d = DS(tmp_path)
+    call_on_results(d, **RL15)
+    with pytest.warns(UserWarning, match="deconIter 15"), pytest.raises(D.DeconDatasetError):
+        D.decon_dataset(
+            [d.data], channel_patterns=d.channels, psf_fullpaths=[str(tmp_path / "none.tif")],
+            xy_pixel_size=XY, dz=DZ, dz_psf=DZ, parse_cluster=False,
+        )  # fmt: skip
 
 
 def test_spectra_are_compared_between_gpu_calls():
@@ -1463,10 +1857,11 @@ def watch_rounds(monkeypatch, hook=None) -> list[float]:
     return waits
 
 
-NO_MASK = (
-    "its result is there without the mask (remove that result to make both; a file deconvolved in "
-    "blocks makes no mask: set erode_by_ftp to False)"
-)
+def no_mask(n: int) -> str:
+    return (
+        f"its result is there, but it made no mask in {n} {'try' if n == 1 else 'tries'} (a file "
+        "deconvolved in blocks makes none: set erode_by_ftp to False)"
+    )
 
 
 def lost_mask(err: str, d: DS, why: str, files=slice(1, None)) -> None:
@@ -1572,6 +1967,136 @@ def test_files_waiting_for_the_mask_of_a_removed_file_are_given_up(
     lost_mask(capsys.readouterr().err, d, "the file is not there any more")
 
 
+def missed_looks(monkeypatch, path: str, misses) -> list[float]:
+    """looks at a raw file fail while misses(time, number of the look) says so; the times of the
+    failed ones"""
+    real, looks, failed = D._exist, [], []
+
+    def exist(p):
+        if p == path:
+            looks.append(jfiles._clock())
+            if misses(looks[-1], len(looks)):
+                failed.append(looks[-1])
+                return False
+        return real(p)
+
+    monkeypatch.setattr(D, "_exist", exist)
+    return failed
+
+
+@POSIX
+def test_a_raw_file_missed_by_one_look_is_deconvolved(tmp_path, pauses, monkeypatch, capsys):
+    d = DS(tmp_path, n_t=2)
+    failed = missed_looks(monkeypatch, d.raws[1], lambda t, k: k == 1)
+    waits = watch_rounds(monkeypatch)
+    run_wrapper(d)
+    assert failed and all(os.path.isfile(d.out(x)) for x in d.fsns)
+    assert len(waits) == 1 and "is given up" not in capsys.readouterr().err
+
+
+@POSIX
+def test_two_missed_looks_apart_do_not_give_a_raw_file_up(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys
+):
+    """the second file waits for the mask of the first, and the second look at it that fails comes
+    150 s after the first, after the file was seen"""
+    from petakit5d.io import write_zarr
+
+    d = DS(tmp_path, n_t=2)
+    failed = missed_looks(
+        monkeypatch, d.raws[1], lambda t, k: k == 1 or (t >= 150 and len(failed) < 2)
+    )
+    fake_slurm.set_job_states("1000_1", ["R"] * 99, [])
+    fake_slurm.set_job_states("1001_2", ["R", "done"], [d.out(d.fsns[1])])
+
+    def hook(n):
+        if n == 60:
+            os.makedirs(d.data + "matlab_decon/Masks", exist_ok=True)
+            mask = d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr"
+            write_zarr(np.ones(IM, np.uint8), mask)
+            Path(d.out(d.fsns[0])).touch()
+
+    watch_rounds(monkeypatch, hook)
+    cluster(d, edge_erosion=2)
+    assert len(failed) == 2 and failed[1] - failed[0] > jfiles.LATE_FILE_TIME
+    assert os.path.isfile(d.out(d.fsns[1])) and "is given up" not in capsys.readouterr().err
+
+
+def test_missed_looks_a_long_round_apart_do_not_give_a_raw_file_up(
+    tmp_path, pauses, monkeypatch, capsys
+):
+    """locally a round takes as long as its files: the two looks at the first file that fail are
+    10 minutes apart, with none between them"""
+    d = DS(tmp_path, n_t=2)
+    failed = missed_looks(monkeypatch, d.raws[0], lambda t, k: k <= 2)
+    from petakit5d.jobs import tasks
+
+    real, clock = tasks.run_record, jfiles._clock
+    took = []
+    monkeypatch.setattr(jfiles, "_clock", lambda: clock() + sum(took))
+
+    def run_record(record):
+        took.append(600.0)
+        return real(record)
+
+    monkeypatch.setattr(tasks, "run_record", run_record)
+    run_wrapper(d)
+    assert len(failed) == 2 and failed[1] - failed[0] >= 600
+    assert os.path.isfile(d.out(d.fsns[0])) and "given up" not in capsys.readouterr().err
+
+
+@POSIX
+@pytest.mark.parametrize("clust", [True, False])
+@pytest.mark.parametrize("result", [True, False])
+def test_removed_raw_files_are_given_up_with_one_warning(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys, clust, result
+):
+    """two of three files are removed once the run has its list: with their results there nothing
+    waits and nothing is said"""
+    d = DS(tmp_path, n_t=3)
+    waits = watch_rounds(monkeypatch)
+    real = D._Loop.run
+    fake_slurm.set_job_states("1000_3", ["R", "done"], [d.out(d.fsns[2])])
+
+    def run(self, s):
+        for k in (0, 1):
+            os.remove(d.raws[k])
+            if result:
+                Path(d.out(d.fsns[k])).touch()
+        return real(self, s)
+
+    monkeypatch.setattr(D._Loop, "run", run)
+    (cluster if clust else run_wrapper)(d)
+    said = capsys.readouterr()
+    lines = [x for x in said.err.splitlines() if "is given up" in x]
+    assert os.path.isfile(d.out(d.fsns[2]))
+    if result:
+        assert not lines and sum(waits) < 10
+        return
+    assert jfiles.LATE_FILE_TIME <= sum(waits) <= jfiles.LATE_FILE_TIME + 30
+    assert len(lines) == 1 and "2 files" in lines[0]
+    assert all(os.path.basename(d.raws[k]) in lines[0] for k in (0, 1))
+    assert "All output files" not in said.out
+
+
+@POSIX
+def test_a_removed_raw_file_whose_job_runs_is_waited_for(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys
+):
+    d = DS(tmp_path, n_t=1)
+    fake_slurm.set_job_states("1000_1", ["R"])
+
+    def hook(n):
+        if n == 2:
+            os.remove(d.raws[0])
+        if n == 60:
+            Path(d.out(d.fsns[0])).touch()
+
+    waits = watch_rounds(monkeypatch, hook)
+    cluster(d)
+    assert len(waits) == 60 and "is given up" not in capsys.readouterr().err
+
+
 @POSIX
 def test_a_mask_that_shows_up_late_is_used(tmp_path, fake_slurm, pauses, monkeypatch, capsys):
     """shared storage shows the mask 60 s after the first file's only job ended"""
@@ -1592,11 +2117,11 @@ def test_a_mask_that_shows_up_late_is_used(tmp_path, fake_slurm, pauses, monkeyp
 
 
 @POSIX
-def test_a_late_result_of_an_earlier_try_does_not_keep_the_queued_last_try_from_the_mask(
+def test_a_late_result_of_an_earlier_try_stays_while_the_queued_last_try_makes_the_mask(
     tmp_path, fake_slurm, pauses, monkeypatch, capsys
 ):
-    """the first try made its result without a mask, seen when the last try's job is queued: the
-    result is removed, as the job would skip the file; once the job runs, it stays"""
+    """the first try made its result without a mask, seen when the last try's job is queued: that
+    job makes only the mask, and is waited for"""
     from petakit5d.io import write_zarr
 
     d = DS(tmp_path, n_t=2)
@@ -1604,22 +2129,18 @@ def test_a_late_result_of_an_earlier_try_does_not_keep_the_queued_last_try_from_
     fake_slurm.set_job_states("1000_1", ["R", "done"])
     fake_slurm.set_job_states("1001_1", ["PD"] * 60 + ["R"] * 60 + ["done"])
     fake_slurm.set_job_states("1002_2", ["R", "done"], [d.out(d.fsns[1])])
-    removed = []
+    late = []
 
     def hook(n):
-        if fake_slurm.call_count("sbatch") == 2 and not removed:
-            if not out.exists() and not hook.late:
-                out.touch()
-                hook.late = True
-            elif hook.late:
-                removed.append(not out.exists())
+        if fake_slurm.call_count("sbatch") == 2:
+            out.touch() if not late else None
+            late.append(out.exists())
+            if len(late) == 50:
                 write_zarr(np.ones(IM, np.uint8), mask)
-                out.touch()
 
-    hook.late = False
     watch_rounds(monkeypatch, hook)
     cluster(d, edge_erosion=2, max_trial_num=2)
-    assert removed == [True], "the queued job would have skipped the file"
+    assert len(late) >= 50 and all(late), "the result was removed"
     assert fake_slurm.call_count("sbatch") == 3
     assert "is given up" not in capsys.readouterr().err
 
@@ -1628,20 +2149,16 @@ def test_a_late_result_of_an_earlier_try_does_not_keep_the_queued_last_try_from_
 def test_a_last_try_s_result_stays_while_its_job_completes(
     tmp_path, fake_slurm, pauses, monkeypatch, capsys
 ):
-    """(parity row DC7) the last try made a result without a mask, and Slurm still lists its job,
-    as COMPLETING: that is not a queued job"""
-    from petakit5d.jobs.slurm import Slurm
-
+    """(parity row DC9) the last try made a result without a mask, and Slurm still lists its job,
+    as COMPLETING"""
     d = DS(tmp_path, n_t=2)
     out = Path(d.out(d.fsns[0]))
     fake_slurm.set_job_states("1000_1", ["R", *["CG"] * 30, "done"], [out])
-    # (the stand-in's %T is PENDING for every state but running, as in MATLAB's tests)
-    monkeypatch.setattr(Slurm, "job_state", lambda self, key: "COMPLETING")
     watch_rounds(monkeypatch)
     cluster(d, edge_erosion=2, max_trial_num=1)
     assert out.exists(), "the last try's result was removed"
     assert fake_slurm.call_count("sbatch") == 1
-    lost_mask(capsys.readouterr().err, d, NO_MASK)
+    lost_mask(capsys.readouterr().err, d, no_mask(1))
 
 
 @POSIX
@@ -1766,6 +2283,8 @@ def test_a_removed_file_whose_job_still_runs_can_make_its_mask(
         if n == 4:
             os.makedirs(os.path.dirname(mask), exist_ok=True)
             write_zarr(np.ones(IM, np.uint8), mask)
+        if n == 6:
+            Path(d.out(d.fsns[0])).touch()
 
     watch_rounds(monkeypatch, hook)
     cluster(d, edge_erosion=2, max_trial_num=1)
@@ -1774,23 +2293,78 @@ def test_a_removed_file_whose_job_still_runs_can_make_its_mask(
 
 
 @POSIX
-@pytest.mark.parametrize("clust", [True, False])
-def test_a_zarr_result_without_its_mask_ends_the_files_that_need_it(
-    tmp_path, fake_slurm, pauses, monkeypatch, capsys, clust
+def test_missed_looks_at_a_waiting_file_do_not_start_its_wait_for_the_mask_anew(
+    tmp_path, pauses, monkeypatch, capsys
 ):
-    """an earlier run without erosion made the first time point's zarr result: MATLAB's delete
-    leaves a folder, so its mask is never made"""
+    """a look at the second file fails every other round; the first file's mask never comes"""
+    from petakit5d.decon import file as FR
+
+    monkeypatch.setattr(FR, "_save_mask", lambda *a: "")
     d = DS(tmp_path, n_t=2)
     first = Path(d.out(d.fsns[0], ext=".zarr"))
     first.mkdir(parents=True)
+    failed = missed_looks(monkeypatch, d.raws[1], lambda t, k: t % 60 == 30)
+    waits = watch_rounds(monkeypatch)
+    run_wrapper(d, edge_erosion=2, save_zarr=True, max_trial_num=1)
+    assert len(failed) >= 2 and sum(waits) <= jfiles.LATE_FILE_TIME + 60
+    lost_mask(capsys.readouterr().err, d, no_mask(1))
+
+
+@POSIX
+@pytest.mark.parametrize("clust", [True, False])
+def test_a_zarr_result_without_its_mask_gets_it_for_the_files_that_need_it(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys, clust, request
+):
+    """an earlier run without erosion made the first time point's zarr result: MATLAB's delete
+    leaves a folder, so its mask was never made, and the other files were given up"""
+    d = DS(tmp_path, n_t=3)
+    first = Path(d.out(d.fsns[0], ext=".zarr"))
+    first.mkdir(parents=True)
     watch_rounds(monkeypatch)
-    (cluster if clust else run_wrapper)(d, edge_erosion=2, max_trial_num=2, save_zarr=True)
-    assert fake_slurm.call_count("sbatch") == 0 and first.is_dir()
-    lost_mask(
-        capsys.readouterr().err,
-        d,
-        NO_MASK,
+    ran = request.getfixturevalue("jobs_run_here") if clust else None
+    (cluster if clust else run_wrapper)(
+        d, edge_erosion=2, decon_iter=2, max_trial_num=2, save_zarr=True
     )
+    assert os.listdir(first) == [] and (not clust or len(ran) == 3)
+    assert all(os.listdir(d.out(f, ext=".zarr")) for f in d.fsns[1:])
+    assert "is given up" not in capsys.readouterr().err
+
+
+@POSIX
+@pytest.mark.parametrize("batch", [1, 2])
+def test_a_first_file_missed_by_one_look_still_gets_its_mask(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys, batch, jobs_run_here
+):
+    """its result is there, so nothing waits for the raw file; the file that needs the mask keeps
+    the run going, and the next look sees the raw file"""
+    d = DS(tmp_path, n_t=2)
+    run_wrapper(d, decon_iter=2)
+    os.remove(d.out(d.fsns[1]))
+    if batch == 2:
+        monkeypatch.setattr(
+            single, "submit_single_job",
+            lambda t, j, i, task_runner=True, r=single.submit_single_job, **kw: r(t, j, i, **kw),
+        )  # fmt: skip
+    missed_looks(monkeypatch, d.raws[0], lambda t, k: k == 1)
+    watch_rounds(monkeypatch)
+    cluster(d, edge_erosion=2, decon_iter=2, task_batch_num=batch)
+    assert os.path.isfile(d.out(d.fsns[1])) and len(jobs_run_here) == 2
+    assert "is given up" not in capsys.readouterr().err
+
+
+@POSIX
+@pytest.mark.parametrize("clust", [True, False])
+def test_a_finished_dataset_whose_raw_files_were_deleted_needs_no_mask(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys, clust
+):
+    """nothing waits, nothing is submitted, nothing is said"""
+    d = DS(tmp_path, n_t=2)
+    run_wrapper(d, decon_iter=2)
+    monkeypatch.setattr(D, "_exist", lambda p, r=D._exist: p not in d.raws and r(p))
+    waits = watch_rounds(monkeypatch)
+    (cluster if clust else run_wrapper)(d, edge_erosion=2)
+    assert waits == [] and fake_slurm.call_count("sbatch") == 0
+    assert all(os.path.isfile(d.out(f)) for f in d.fsns) and capsys.readouterr().err == ""
 
 
 @POSIX
@@ -1806,7 +2380,7 @@ def test_a_result_that_comes_without_its_mask_is_kept_after_the_last_try(
     cluster(d, edge_erosion=2, max_trial_num=2)
     assert fake_slurm.call_count("sbatch") == 2 and out.is_file()
     said = capsys.readouterr()
-    lost_mask(said.err, d, NO_MASK)
+    lost_mask(said.err, d, no_mask(2))
     assert f"The deconvolution ends: 1 result not made: {d.fsns[1]}" in said.out
 
 

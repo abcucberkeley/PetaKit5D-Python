@@ -44,11 +44,12 @@ jobs.
   looks for the name without the tile count and waits for ever). Missing processed tiles count
   as tries, except in cluster mode while the pipeline's marker ``deskew_in_progress.tmp`` in
   their folder is less than 10 minutes old (``processed_tiles_coming``).
-- **The end of the run:** streaming that ends at its limit, and any run in cluster mode, where a
-  failed job's error does not reach the caller, name the results not made (volumes given up; the
-  first 20), in cluster mode with the folder of the job logs. A local run without streaming says
-  nothing: its frame's error reaches the caller, and the pipeline calls it after each file, with
-  the tiles of other volumes still to come.
+- **The end of the run:** a run names the results not made (volumes given up, such as those whose
+  processed tiles are missing, or left when streaming ends at its limit; the first 20), in
+  cluster mode with the folder of the job logs, since a failed job's error does not reach the
+  caller. Only the local pipeline's calls say nothing (``caller_names_results``): it calls the
+  function after each file, with the tiles of other volumes still to come, and names the results
+  not made itself, at its end.
 - **Values in transit**: MATLAB hands each volume to the frame as a function string that it
   evaluates, here and in its jobs, so every number goes through ``sprintf`` (``%0.10f`` for the
   pixel size, z step, angle, offsets, threshold and edge erosion, ``%d`` for the tile offset,
@@ -105,11 +106,13 @@ are read in their standard forms only (``stitch.tile_functions``).
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
 import math
 import os
 import re
 import time
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -119,6 +122,7 @@ from petakit5d.params import Param, register
 __all__ = [
     "FRAME_FORMAT",
     "StitchDatasetError",
+    "caller_names_results",
     "frame_task",
     "frame_task_string",
     "processed_tiles_coming",
@@ -519,6 +523,20 @@ def _wait(groups: list[list[str]], wait_time: float) -> None:
     from petakit5d.jobs import files
 
     files.wait_for_files(groups, wait_time)
+
+
+_caller_names = contextvars.ContextVar("petakit5d_stitch_caller_names", default=False)
+
+
+@contextlib.contextmanager
+def caller_names_results() -> Iterator[None]:
+    """within it ``stitch_dataset`` doesn't name the results it didn't make: the caller (the local
+    pipeline, whose calls come while other volumes' tiles are still to come) names them"""
+    token = _caller_names.set(True)
+    try:
+        yield
+    finally:
+        _caller_names.reset(token)
 
 
 def processed_tiles_coming(tile_fullpaths: Sequence[str]) -> bool:
@@ -1076,7 +1094,7 @@ class _Loop:
         self._index: dict[bool, dict[tuple, list[int]]] = {}
         self._index_of: tuple = ()
         # since when a secondary waits for the stitch information of primaries that have finished
-        self._no_info: dict[tuple[int, ...], float] = {}
+        self._no_info: dict[tuple[int, ...], tuple[float, float]] = {}
         # the .tmp markers this run made or took over, by volume: the path, its modification
         # time since, and for one taken over the time before
         self._markers: dict[tuple[int, ...], tuple[str, int | None, int | None]] = {}
@@ -1165,7 +1183,7 @@ class _Loop:
     # -- one round ---------------------------------------------------------------------------
     def _rounds(self) -> None:
         s = self.s
-        ends = "The stitching ends" if self.cluster else None
+        ends = "The stitching ends"
         while not self._settled():
             # exit if no new images are transferred
             if s["streaming"] and self.stream_counter > self.stream_max and not self.too_young:
@@ -1197,7 +1215,7 @@ class _Loop:
                     _wait([results, *awaited], ROUND_WAIT)
                 else:
                     _wait([], ROUND_WAIT)
-        if ends is not None:
+        if self.cluster or s["streaming"] or not _caller_names.get():
             self._report_not_made(ends)
         if self.cluster and s["pair_check"] == "warn" and s["xcorr_shift"]:
             self._report_pair_checks()

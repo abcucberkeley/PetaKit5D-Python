@@ -386,6 +386,9 @@ def test_the_same_tasks_writer_before_is_waited_for(tmp_path, fake_slurm, wait_s
     wait_spy.at_call[2] = lambda: fake_slurm.set_job_states("778_4", ["done"])
     assert writers.wait_same(result_fn, flag) is False
     assert len(wait_spy.calls) == 2
+    # (put back in the queue: it may need this job's GPU to start)
+    fake_slurm.set_job_states("778_4", ["PD"])
+    assert writers.wait_same(result_fn, flag) is False and len(wait_spy.calls) == 2
     # (the result comes, and its flag folder goes)
     fake_slurm.set_job_states("778_4", ["R"])
 

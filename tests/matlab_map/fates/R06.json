@@ -37,7 +37,7 @@
         "erodeByFirstTimePointAppliesItsMaskToAllFiles": [
           "pytest:tests/decon/test_dataset.py::test_erode_by_first_time_point_applies_its_mask_to_all_files",
           "pytest:tests/decon/test_dataset.py::test_a_mask_of_another_size_is_not_used",
-          "pytest:tests/decon/test_dataset.py::test_a_finished_first_time_point_without_its_mask_is_deconvolved_again",
+          "pytest:tests/decon/test_dataset.py::test_a_finished_first_time_point_without_its_mask_is_kept_and_gets_the_same_mask",
           "oracle:tests/decon/test_dataset.py::erode_by_ftp.*"
         ],
         "clusterModeWaitsForAControllerOfAnotherCall": [

@@ -347,11 +347,15 @@ def _owner_live(owner: str) -> bool | None:
     m = _OWNER.match(owner)
     if m is None or int(m[1]) <= 0 or (int(m[1]), m[2]) == own_job():
         return _owners_live([owner])[0]
-    from petakit5d.jobs.slurm import Slurm
+    from petakit5d.jobs.slurm import Slurm, job_key
 
     status = Slurm().batch_status([int(m[1])], [int(m[2])] if m[2] else None)[0]
     if status is None:
         return None if shutil.which("squeue") else False
+    if status == 0 and Slurm().job_state(job_key(m[1], m[2])) == "PENDING":
+        # (Slurm put it back in the queue: its process is gone, and may start only once this job
+        # has given its GPU back; then it waits for this one)
+        return False
     return status >= 0
 
 

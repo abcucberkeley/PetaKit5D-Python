@@ -1753,6 +1753,7 @@ def _nothing_published(root, name=NAME):
 
 @pytest.mark.parametrize("during", [False, True, "restored"], ids=["before", "during", "restored"])
 @pytest.mark.parametrize("cluster", [False, True], ids=["local", "cluster"])
+@pytest.mark.usefixtures("late_looks_at_once")
 def test_blending_without_its_per_block_files_is_refused(
     tmp_path, monkeypatch, request, cluster, during
 ):

@@ -787,7 +787,10 @@ class _State:
         n = len(self.fnames)
         self.done = [[False, False] for _ in range(n)]
         self.trials = [[0, 0] for _ in range(n)]
-        self.gone_since: dict[int, float] = {}  # since when a tile that was made is not there
+        # how long a tile that was made, and a raw file still needed, are not there (files.overdue)
+        self.gone_since: dict[int, tuple[float, float]] = {}
+        self.raw_lost: dict[int, tuple[float, float]] = {}
+        self.raw_gone: list[int] = []  # the files a round gave up, since they are not there
         self.active = [[False, False] for _ in range(n)]
         self.job_ids = [[-1, -1] for _ in range(n)]
         self.wait_loop = 0
@@ -871,6 +874,7 @@ class _State:
                 if all(self.done[f]):
                     continue
                 self._file(f)
+            self._say_gone()
 
             if not self.parse_cluster and self.stitch:
                 # a later file's stitching can finish the dataset of files checked before it
@@ -1006,8 +1010,9 @@ class _State:
         data_path = self.paths[fd]
         frame = data_path + fname
         if not _exist(frame):
-            self.done[f] = [True, True]
+            self._raw_missing(f, fsname, fd)
             return
+        self.raw_lost.pop(f, None)
         task_id = (f + 1) % ARRAY_ID_MODULUS
         ds_full = dsr_full = tmp = ""
 
@@ -1127,7 +1132,10 @@ class _State:
                 from petakit5d.deskew_rotate.file import release_kept_buffers
 
                 release_kept_buffers()
-            self._run_here(func_str)
+            from petakit5d.stitch.dataset import caller_names_results
+
+            with caller_names_results():
+                self._run_here(func_str)
             # a try once the deskew of the dataset's files is done or given up (before, the
             # stitching waits for its tiles), so that a stitching without result isn't run every
             # round
@@ -1139,6 +1147,48 @@ class _State:
             self.done[f][1] = True
             if os.path.isfile(stch_tmp):
                 _delete(stch_tmp)
+
+    def _raw_missing(self, f: int, fsname: str, fd: int) -> None:
+        """a raw file that is not there: done if its results are; else given up once it has been
+        away for files.LATE_FILE_TIME and no job of it is left"""
+        from petakit5d.jobs import files, single
+
+        stitched = self.stitch and bool(_dir_names(self._stitch_pattern(f)))
+        ds_full = f"{self.ds_paths[fd]}{fsname}{self.ext}" if self.ds_paths else ""
+        dsr_full = f"{self.dsr_paths[fd]}{fsname}{self.ext}" if self.dsr_paths else ""
+        if stitched or not self.deskew or self._deskewed(ds_full, dsr_full):
+            self.done[f][0] = True
+        if stitched or not self.stitch:
+            self.done[f][1] = True
+        if all(self.done[f]):
+            return
+        first = self.fd_inds.index(fd)
+        for k, i in ((0, f), (1, first)):
+            job_id = self.job_ids[f][k]
+            if self.done[f][k] or job_id <= 0:
+                continue
+            if single.check_single_job_status(job_id, (i + 1) % ARRAY_ID_MODULUS) >= 0:
+                self.raw_lost.pop(f, None)
+                return
+        if files.overdue(self.raw_lost, f):
+            self.done[f] = [True, True]
+            self.raw_gone.append(f)
+
+    def _say_gone(self) -> None:
+        """one warning per data folder names the raw files that a round gave up"""
+        from petakit5d.jobs.files import name_some
+
+        for fd in sorted({self.fd_inds[f] for f in self.raw_gone}):
+            names = [self.fnames[f] for f in self.raw_gone if self.fd_inds[f] == fd]
+            what = "1 file" if len(names) == 1 else f"{len(names)} files"
+            print(
+                f"Warning: the processing of {what} of {self.paths[fd]} is given up, since "
+                f"{'it is' if len(names) == 1 else 'they are'} not there any more: "
+                f"{name_some(names)}.",
+                file=sys.stderr,
+                flush=True,
+            )
+        self.raw_gone = []
 
     def _set_list(self, fd: int, fn: str) -> None:
         while len(self.lists) <= fd:

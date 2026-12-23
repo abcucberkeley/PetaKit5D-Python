@@ -655,11 +655,8 @@ mask is still not there (shared storage can show a file late, or fail to look at
 - the first file's tries (`max_trial_num`) are used up and no job of it is left;
 - Slurm refuses its job (parity row J4);
 - the file was removed during the run, and no job of it is left;
-- its result is there without the mask, and is not made again: a zarr result of an earlier run
-  (MATLAB's `delete` leaves folders), or a tiff result that came without a mask in every try (a file
-  its job deconvolves in blocks makes none: set `erode_by_ftp` to False for such files). That
-  result is kept. (While the last try's job is queued, a result without the mask is removed as
-  before that try: it is an earlier try's, seen late, with which the job would do nothing.)
+- its result is there, and its tries for the mask (DC9) are used up: a file that its job
+  deconvolves in blocks makes no mask, so set `erode_by_ftp` to False for such files.
 
 One warning per dataset names the files, the mask, the first file and the reason; in cluster mode
 the end of the run lists them as not made. Files of other datasets go on, and so does a file whose
@@ -667,9 +664,74 @@ own job is still queued or runs. A first file that another process or call makes
 this run has tries left for it, and for the 120 s after that; MATLAB waits for it without an end.
 Locally, a file whose tries are used up is not run again while others still wait.
 
+A raw file that is not there (also without a mask; proposed): MATLAB counts it as done at the first
+look that misses it, and says nothing, so a look that fails for a moment loses the file's result.
+The port counts it as done at once only if its result is there. Otherwise it is given up once it has
+been away for 120 s and no job of it is left, with one warning per dataset that names such files.
+
 Tests, in `tests/decon/test_dataset.py`: each of the ways above in cluster mode, and all but the
 refusal and the tiff result in local mode; a mask seen 60 s late, a mask that goes while a waiting
 file's own job runs, a first file missed by one look, and an earlier try's late result.
+
+## A finished first time point without its mask (DC9; bug fix, proposed)
+
+**What MATLAB does.** With `edge_erosion` above 0 and `erode_by_ftp`, a first time point's file that
+has its result but not its mask (an earlier call without erosion, or a mask that was removed) loses
+the result: MATLAB deletes it, and the file's job makes both again. If that job fails, or the raw
+file has gone, a finished result is lost. A zarr result is a folder, which `delete` leaves: the job
+then finds the result and does nothing, and the other files wait for the mask for ever.
+
+**What the port does.** It keeps the result. The file's job (`decon_file` with `save_maskfile`) makes
+only the mask, by the same function and so the same as a full job's, and the other files wait for
+it. The run also waits for that job when no other file needs the mask. With the raw file gone,
+nothing is made; files that need the mask are given up as DC7 says.
+
+The first result stays as an earlier call made it. With the same settings that is what MATLAB makes
+again. With other settings it is kept like every other result of the folder: a result made without
+erosion keeps its edges, while the other files are eroded. DC6's warning names the settings if the
+last call there had them. It says nothing if there is no readable record, or if a call since then
+had this call's settings (one that was stopped, or one for another channel). So the run also names
+each first result for which it makes only the mask. To have it made again, remove it.
+
+Tests: `tests/decon/test_dataset.py` (tiff and zarr, local and with jobs, the job failing, the raw
+file going) and `tests/decon/test_direct_gpu.py` (real job commands, direct GPU jobs on and off).
+
+## An older mask of the first time point (DC8; bug fix, proposed)
+
+**What MATLAB does.** The files that need the first time point's mask start once a mask is there.
+After a run that was stopped and started again with another `edge_erosion`, that is the older one:
+they are eroded with it, or, while the first file's job replaces it, with a part of it or by their
+own edges, without a word.
+
+**What the port does.** Before any file starts, the call removes the mask of a dataset's first file
+that has no result yet if
+- the last call in the result folder (`parameters.json`) had another `edge_erosion`, `flip_zstack` or
+  `parse_setting_file`;
+- there is no such record, it can't be read, or that call was for other channels: a wrong mask would
+  not be noticed, and a right one is made again in the time of one file;
+- or the raw file was written after the mask.
+
+The log names the mask and the reason, and the other files wait for the new one. With the same
+settings the mask is kept, as jobs may be reading it. So is one that another process of the same
+call has just made: the masks are looked at before the last call's settings are read, and these are
+recorded after the mask is removed. A first file with a result keeps its mask and is not made
+again: the missing files are eroded with that mask, and DC6's warning says so (if the mask is
+removed, the next call makes it with its own settings, DC9). A call without
+`erode_by_ftp`, or of large files, removes an older mask too (it would pass for one of that call
+later) and makes none.
+
+Not covered: two live calls with different `edge_erosion` in one result folder can mix their masks,
+without a word, as in MATLAB: each one's first file's job replaces the mask, and the other files of
+both take the one that is there (give each call its own `result_dir_name`);
+jobs of the stopped run that still run can make their mask later (cancel them first);
+a raw zarr folder counts as written when files were added to it or removed from it; and the record is
+of the last call only: if a call with other settings kept the first file's result (DC6 warns) and that
+result is removed afterwards, its older mask passes for one of that call. If that call was stopped,
+the next one with its settings erodes the missing files with the older mask too, and DC6 doesn't
+warn again.
+
+Tests, in `tests/decon/test_dataset.py`: the restart in cluster and in local mode, which masks are
+kept, and two processes that start together.
 
 ## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
 

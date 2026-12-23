@@ -152,3 +152,11 @@ this warning. In every case the end of the run names the results not made ("The 
 
 Test: `test_local_run_ends_when_a_deskewed_tile_is_removed` in `tests/pipeline/test_automatic.py`,
 also with tiles that are there again after 60 s.
+
+**A raw file that is not there** (with and without jobs; proposed). MATLAB counts it as done at the
+first look that misses it, and says nothing. The port does so at once only if its results are there
+(the stitched one, or the deskewed one where nothing is stitched). Otherwise the file is given up
+once it has been away for 120 s and no job of it is left, with one warning per data folder that
+names such files.
+
+Test: `test_a_raw_file_that_is_not_there`.

@@ -33,6 +33,11 @@ from petakit5d.params import register
 # the local loop sleeps this long after a round that ran nothing (it waits for another
 # caller's .tmp marker); MATLAB loops without a pause
 LOCAL_IDLE_WAIT = 0.2
+# seconds between two looks for inputs that are not there (look_for_inputs)
+INPUT_LOOK_INTERVAL = 2.0
+# the inputs whose tasks this process gave up: one can be there again when the results of the tasks
+# are put together (resume.Resumable.refuse_missing)
+inputs_given_up: set[str] = set()
 # the local loop also looks at the outputs every this many batches (MATLAB's n_status_check)
 STATUS_CHECK_BATCHES = 10000
 # the default job log folder (relative to the current folder; see J01 for the fallback)
@@ -563,8 +568,8 @@ def run_local(call: Call) -> list[bool]:
             for f in fs:
                 inp = call.inputs[f]
                 if isinstance(inp, list):
-                    if not all(exist(x) for x in inp):
-                        done[f] = True
+                    if not (done[f] or out_exist[f]):
+                        done[f] = input_gone(call, f, [i for i in range(n) if not done[i]])
                 elif not in_exist[f]:
                     done[f] = True
                 out_dir, fsname, ext = fileparts(outputs[f])
@@ -722,15 +727,83 @@ def run_shell(command: str) -> int:
 
 def input_exist(call: Call, out_exist: Sequence[bool]) -> list[bool]:
     """Whether each task's input exists, looked at for the tasks without output (the others
-    count as having it), as MATLAB does; for a list of inputs its first path."""
+    count as having it), as MATLAB does; for a list of inputs its first path. An input that is
+    not there is looked for again (``look_for_inputs``)."""
     flags = list(out_exist)
-    todo = [i for i in range(call.n) if not out_exist[i]]
+    todo = [i for i in range(call.n) if not out_exist[i] and i not in call.no_input]
     if not todo:
         return flags
     paths = [call.inputs[i] if isinstance(call.inputs[i], str) else call.inputs[i][0] for i in todo]
     for i, ok in zip(todo, batch_file_exist(paths, None, True), strict=True):
         flags[i] = ok
+    for i in look_for_inputs(call, [i for i in todo if not flags[i]]):
+        flags[i] = True
     return flags
+
+
+def look_for_inputs(call: Call, tasks: Sequence[int]) -> set[int]:
+    """Tasks whose input a look missed: they are looked for until all their inputs are there,
+    their output is, or files.LATE_FILE_TIME has passed (shared storage can show a file late, or
+    fail to look at one for a moment). The tasks still without an input then are not run (they
+    count as done, MATLAB's rule), and one warning names their inputs. Returns the tasks whose
+    inputs are there."""
+    from petakit5d.jobs import files
+
+    left = [i for i in tasks if i not in call.no_input]
+    there: set[int] = set()
+    if not left:
+        return there
+    paths = {i: [x] if isinstance(x := call.inputs[i], str) else list(x) for i in left}
+    final_out = call.settings.get("final_out_fullpath", "")
+    end = files._clock() + files.LATE_FILE_TIME
+    pause = INPUT_LOOK_INTERVAL
+    while left and (rest := end - files._clock()) > 0:
+        files._pause(min(rest, pause))
+        t0 = time.perf_counter()
+        if final_out and batch_file_exist([final_out])[0]:
+            return there
+        flat = [p for i in left for p in (call.outputs[i], *paths[i])]
+        seen = iter(batch_file_exist(flat, None, True))
+        late = []
+        for i in left:
+            made, *inputs = [next(seen) for _ in range(1 + len(paths[i]))]
+            if made:
+                continue
+            if all(inputs):
+                there.add(i)
+            else:
+                late.append(i)
+        left = late
+        # (many files: at most a fifth of the time is spent on looking)
+        pause = max(INPUT_LOOK_INTERVAL, 4 * (time.perf_counter() - t0))
+    if left:
+        call.no_input.update(left)
+        inputs_given_up.update(p for i in left for p in paths[i])
+        gone = [next((p for p in paths[i] if not exist(p)), paths[i][0]) for i in left]
+        what = "1 task is" if len(left) == 1 else f"{len(left)} tasks are"
+        print(
+            f"Warning: {what} not run, since the input is not there: {files.name_some(gone)}.",
+            file=sys.stderr,
+            flush=True,
+        )
+    return there
+
+
+def input_gone(call: Call, f: int, undone: Sequence[int]) -> bool:
+    """whether an input of a task with a list of inputs is gone (``undone``: the tasks not done,
+    whose lists are looked at with it)"""
+
+    def complete(i: int) -> bool:
+        return all(exist(x) for x in call.inputs[i])
+
+    if f in call.no_input:
+        return True
+    if complete(f):
+        return False
+    if batch_file_exist([call.outputs[f]])[0]:
+        return True
+    late = [i for i in undone if i != f and isinstance(call.inputs[i], list) and not complete(i)]
+    return f not in look_for_inputs(call, [f, *late])
 
 
 def _as_lists(input_paths, output_paths, tasks):

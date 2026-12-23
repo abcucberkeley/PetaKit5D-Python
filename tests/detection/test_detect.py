@@ -1645,7 +1645,12 @@ def test_frame_parallel_raises_for_frames_without_a_result(tmp_path, monkeypatch
     import pytest
 
     from petakit5d.detection import run
-    from petakit5d.jobs import framework
+    from petakit5d.jobs import files, framework
+
+    # (the looks for the missing input, without waiting)
+    now = [0.0]
+    monkeypatch.setattr(files, "_pause", lambda t: now.append(now.pop() + t))
+    monkeypatch.setattr(files, "_clock", lambda: now[0])
 
     REF.make_condition(tmp_path)
     m = _movie(tmp_path)

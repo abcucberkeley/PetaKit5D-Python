@@ -74,7 +74,7 @@ from typing import Any
 
 from petakit5d.jobs import framework
 from petakit5d.jobs.config import default_python_launch_str
-from petakit5d.jobs.files import batch_file_exist, exist, fileparts
+from petakit5d.jobs.files import batch_file_exist, fileparts
 from petakit5d.jobs.refusals import (
     HELD_LIMIT,
     HELD_PAUSE,
@@ -749,8 +749,10 @@ class _ClusterLoop:
             for f in fs:
                 inp = call.inputs[f]
                 if isinstance(inp, list):
-                    if not all(exist(x) for x in inp):
-                        self.done[f] = True
+                    # (a queued or running job may still make the output)
+                    if not (self.done[f] or self.out_exist[f]) and self.cur[f] == GONE:
+                        undone = [i for i in range(n) if not self.done[i] and self.cur[i] == GONE]
+                        self.done[f] = framework.input_gone(call, f, undone)
                 elif not self.in_exist[f]:
                     self.done[f] = True
                 _, fsname, ext = fileparts(call.outputs[f])

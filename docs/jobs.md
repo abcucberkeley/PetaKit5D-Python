@@ -19,7 +19,9 @@ done = run_tasks(input_paths, output_paths, tasks, mem_allocate=20, config_file=
 `run_tasks(input_paths, output_paths, tasks, **params) -> list[bool]`, one done flag per task.
 
 - `input_paths[i]`: a path, or a list of paths. A task whose input is missing is not run
-  and counts as done (MATLAB's behavior).
+  and counts as done (MATLAB's behavior), once the input has been away for two minutes (shared
+  storage can miss a file for a moment); one warning names such inputs. A task whose output is
+  there doesn't need its input.
 - `output_paths[i]`: the path whose existence means task i is done (a file or a folder;
   trailing separators are removed). Tasks publish it last, by one rename.
 - `tasks[i]`: a `Task`, its record (a dict), a callable without arguments or a

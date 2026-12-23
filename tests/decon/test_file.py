@@ -30,6 +30,7 @@ from __future__ import annotations
 import math
 import os
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -536,6 +537,32 @@ def test_saved_erosion_mask_can_be_replaced(tmp_path):
         read_zarr(str(mask)) > 0, decon_mask_edge_erosion(_read(fn) > 0, 2)
     )
     assert sorted(os.listdir(d / "Masks")) == [FSN + "_eroded.zarr"]
+
+
+@pytest.mark.parametrize("save_zarr", [True, False])
+def test_a_result_without_its_mask_gets_only_the_mask(tmp_path, save_zarr):
+    """(parity row DC9) MATLAB skips the file; a mask that is there is not made again, and only a
+    call that saves masks makes one"""
+    make_root(data=lambda s: zero_border(frame(s)))(tmp_path)
+    fn = _fn(tmp_path)
+    kw = {"decon_iter": 2, "edge_erosion": 2, "save_maskfile": True, "save_zarr": save_zarr}
+
+    def content(p):
+        fs = [p] if p.is_file() else sorted(x for x in p.rglob("*") if x.is_file())
+        return [(x.name, x.read_bytes()) for x in fs]
+
+    full, d = tmp_path / "full", tmp_path / "decon"
+    run(fn, str(full), tmp_path, **kw)
+    run(fn, str(d), tmp_path, **{**kw, "edge_erosion": 0})
+    result = d / (FSN + (".zarr" if save_zarr else ".tif"))
+    before, mask = content(result), Path("Masks") / (FSN + "_eroded.zarr")
+    for other in ({"save_maskfile": False}, {"edge_erosion": 0}, {"large_file": True}):
+        run(fn, str(d), tmp_path, **{**kw, **other})
+        assert not (d / mask).exists(), other
+    run(fn, str(d), tmp_path, **kw)
+    assert content(result) == before and content(d / mask) == content(full / mask)
+    run(fn, str(d), tmp_path, **{**kw, "edge_erosion": 4})
+    assert content(d / mask) == content(full / mask), "the mask that was there was replaced"
 
 
 def test_overwrite_recomputes_the_result(root):

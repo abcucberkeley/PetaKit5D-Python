@@ -259,7 +259,10 @@ without a stitch information file, waited for ever. A streaming run that ends at
 volumes not done prints "No new tiles, streaming ends: `<n>` results not made: `<names>`" (the
 first 20). A run in cluster mode that gives volumes up prints the same after "The stitching ends",
 and the folder of the job logs, since a failed job's error does not reach the caller. A local run
-whose primary raises an error ends with that error, as before.
+that gives volumes up, such as those whose processed tiles are missing, prints the same line (MATLAB
+and the port before said nothing), except within the local pipeline, which stitches after each file
+and names the results not made at its own end. A local run whose primary raises an error ends with
+that error, as before.
 
 A resumed run whose primary had not finished (its result not there) now waits for it if the
 earlier stitch information file is there; MATLAB, and the port before, started the secondaries

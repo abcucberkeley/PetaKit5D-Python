@@ -154,10 +154,16 @@ class Resumable:
     def refuse_missing(self, inputs: Sequence[str], flags: Sequence[str], result: str) -> None:
         """Before the result is published: the job framework counts a task whose input is gone as
         done (MATLAB's rule), which would publish its blocks empty. An error if a flag is missing
-        for that; not if another writer's result is there (it is kept, and its flags removed)."""
-        from petakit5d.jobs.files import batch_file_exist
+        for that (also if the input is there again); not if another writer's result is there (it is
+        kept, and its flags removed)."""
+        from petakit5d.jobs.files import batch_file_exist, slash_path
+        from petakit5d.jobs.framework import inputs_given_up
 
-        gone = [i for i, p in enumerate(inputs) if not os.path.exists(p)]
+        gone = [
+            i
+            for i, p in enumerate(inputs)
+            if slash_path(p) in inputs_given_up or not os.path.exists(p)
+        ]
         if not gone or batch_file_exist([result])[0]:
             return
         have = batch_file_exist([flags[i] for i in gone])
