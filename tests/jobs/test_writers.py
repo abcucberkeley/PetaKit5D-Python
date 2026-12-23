@@ -473,6 +473,71 @@ def test_wait_same_records_this_writer(tmp_path, fake_slurm, wait_spy, monkeypat
     assert wait_spy.calls == []
 
 
+@posix_only
+@pytest.mark.timeout(60)
+def test_a_record_another_job_takes_over_first(tmp_path, fake_slurm, wait_spy, monkeypatch):  # noqa: F811
+    """the record of a job that has ended goes, or becomes a live job's, while squeue is asked"""
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag = write_record(flag_root, result_fn, "aaa", "777_4:node2:11")
+    fake_slurm.set_job_states("778_4", ["R"])
+    real, moved = writers._take_record, []
+
+    def gone(*args):
+        monkeypatch.setattr(writers, "_take_record", real)
+        os.remove(flag + "writer.txt")
+        return real(*args)
+
+    monkeypatch.setattr(writers, "_take_record", gone)
+    assert writers.wait_same(result_fn, "aaa", flag) is False  # (not None: there was one)
+
+    # (a live job's record is never moved: a third job would find its place empty)
+    def live(*args):
+        monkeypatch.setattr(writers, "_take_record", real)
+        write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
+        monkeypatch.setattr(writers.os, "rename", lambda *a: moved.append(a))
+        return real(*args)
+
+    write_record(flag_root, result_fn, "aaa", "777_4:node2:11")
+    monkeypatch.setattr(writers, "_take_record", live)
+    wait_spy.at_call[1] = lambda: Path(result_fn).mkdir()
+    assert writers.wait_same(result_fn, "aaa", flag) is True
+    assert not moved and os.listdir(flag) == ["writer.txt"]
+
+
+@posix_only
+@pytest.mark.timeout(60)
+def test_one_job_of_a_task_works_at_a_time(tmp_path, fake_slurm, wait_spy):  # noqa: F811
+    from petakit5d.jobs.tasks import job_process
+
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag = flag_root + "result_aaa/"
+    # (not a job of the framework: no record, no wait)
+    write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
+    fake_slurm.set_job_states("778_4", ["R"])
+    with writers.one_job(result_fn, "aaa", flag) as there:
+        assert there is False and wait_spy.calls == []
+    with job_process():
+        # the other job ends without a result: this one has its turn, and leaves no record
+        wait_spy.at_call[1] = lambda: fake_slurm.set_job_states("778_4", ["done"])
+        with writers.one_job(result_fn, "aaa", flag) as there:
+            assert there is False and len(wait_spy.calls) == 1
+            assert f"owner={writers.my_owner()}\n" in Path(flag, "writer.txt").read_text()
+        assert not os.path.exists(flag)
+        with pytest.raises(ValueError, match="failed"), writers.one_job(result_fn, "aaa", flag):
+            raise ValueError("failed")
+        assert not os.path.exists(flag)
+        # (another job took it over meanwhile: its record stays)
+        with writers.one_job(result_fn, "aaa", flag):
+            write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
+        assert "owner=778_4:node2:12" in Path(flag, "writer.txt").read_text()
+        # the other job's result comes
+        fake_slurm.set_job_states("778_4", ["R"])
+        wait_spy.at_call[2] = lambda: Path(result_fn).mkdir()
+        with writers.one_job(result_fn, "aaa", flag) as there:
+            assert there is True
+        assert not os.path.exists(flag) and len(wait_spy.calls) == 2
+
+
 def test_an_error_after_another_jobs_result_is_not_one(tmp_path, capsys):
     result_fn, flag_root = make_result_folder(tmp_path)
     flag, tmp = flag_root + "result_aaa/", f"{result_fn}_aaa"
@@ -515,6 +580,29 @@ def test_the_wait_for_the_same_task_ends_without_slurms_answer(
     assert len(wait_spy.calls) == writers.UNKNOWN_WAIT / 15
     # (no squeue at all: as gone)
     monkeypatch.setenv("PATH", str(tmp_path))
+    assert writers.wait_same(result_fn, "aaa", flag) is False
+    assert len(wait_spy.calls) == writers.UNKNOWN_WAIT / 15
+
+
+@posix_only
+@pytest.mark.timeout(60)
+@pytest.mark.parametrize("state", ["COMPLETING", "SUSPENDED"])
+def test_a_job_that_slurm_is_ending_is_waited_for_a_while(
+    tmp_path,
+    fake_slurm,  # noqa: F811
+    wait_spy,
+    monkeypatch,
+    state,
+):
+    """its process may go on until it is killed (or later, if it is suspended)"""
+    result_fn, flag_root = make_result_folder(tmp_path)
+    flag = write_record(flag_root, result_fn, "aaa", "778_4:node2:12")
+    # (the fake squeue knows running and pending jobs only)
+    monkeypatch.setattr("petakit5d.jobs.slurm.Slurm.job_state", lambda self, key: state)
+    now = [1000.0]
+    monkeypatch.setattr(writers.time, "monotonic", lambda: now[0])
+    for k in range(1, 100):
+        wait_spy.at_call[k] = lambda: now.__setitem__(0, now[0] + 15)
     assert writers.wait_same(result_fn, "aaa", flag) is False
     assert len(wait_spy.calls) == writers.UNKNOWN_WAIT / 15
 

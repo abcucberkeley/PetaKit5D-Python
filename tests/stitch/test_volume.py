@@ -39,8 +39,11 @@ import glob
 import math
 import os
 import shutil
+import subprocess
+import sys
 import warnings
 from dataclasses import dataclass, field
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -1914,6 +1917,65 @@ def test_flags_removed_by_another_copy_of_the_volume_are_not_refused(tmp_path, m
     _stitch(root, fa, ca, ta, **_SMALL_KW)
     assert "is finished by another job" in capsys.readouterr().out
     assert os.path.isdir(seen["tmp"])
+
+
+@pytest.mark.skipif(not sys.platform.startswith("linux"), reason="a process's start is from /proc")
+def test_a_second_job_of_the_volume_waits_for_the_first(tmp_path, monkeypatch, capsys):
+    # (they shared the temporary result: one that failed removed it while the other published it)
+    from petakit5d.jobs import writers
+    from petakit5d.jobs.tasks import job_process
+
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    result = f"{root}/matlab_stitch/A.zarr"
+    record = Path(f"{root}/matlab_stitch/zarr_flags/A_same_job/writer.txt")
+    kw = {**_SMALL_KW, "result_path": result, "uuid": "same"}
+    first = subprocess.Popen([sys.executable, "-c", "import time; time.sleep(120)"])
+    try:
+        record.parent.mkdir(parents=True)
+        owner = f"0_:{writers.node_name()}:{first.pid}:{writers.process_start(first.pid)}"
+        record.write_text(f"result={result}\nuuid=same\nowner={owner}\n")
+        waits = []
+
+        def wait(groups, limit):
+            waits.append(limit)
+            assert not os.path.exists(f"{root}/matlab_stitch/stitchInfo"), "it didn't wait"
+            if len(waits) == 2:  # (it ends without a result)
+                first.kill()
+                first.wait()
+
+        monkeypatch.setattr(writers.files, "wait_for_files", wait)
+        with job_process():
+            _stitch(root, fa, ca, ta, **kw)
+        assert len(waits) == 2 and "An earlier job of this task" in capsys.readouterr().out
+        monkeypatch.undo()
+        assert os.path.isdir(result) and not record.parent.exists()
+    finally:
+        first.kill()
+        first.wait()
+
+
+def test_flags_removed_by_another_copy_before_this_ones_tasks_end(tmp_path, monkeypatch, capsys):
+    # the other copy finished the tasks and removed their flags while this one waited for the last:
+    # its own tasks then fail. It must leave the temporary result to the other copy, which is
+    # making its MIP (it removed it, and the other published what was left, or nothing)
+    sc = _grid()
+    root = str(tmp_path)
+    fa, ca, ta = _write(sc, root, "A")
+    seen = {"calls": 0}
+
+    def fake(k, c, inputs, outputs):
+        seen["tmp"] = k["nv_tmp_fullname"]
+        seen["calls"] = c
+        shutil.rmtree(os.path.dirname(outputs[0]))
+        return [False] * len(outputs)
+
+    _fake_blend_tasks(monkeypatch, fake)
+    capsys.readouterr()
+    _stitch(root, fa, ca, ta, **_SMALL_KW)
+    assert "is finished by another job" in capsys.readouterr().out
+    assert seen["calls"] == 1 and os.path.isdir(seen["tmp"])
 
 
 def test_flags_and_temporary_result_removed_by_a_failed_copy_are_refused(tmp_path, monkeypatch):

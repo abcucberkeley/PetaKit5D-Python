@@ -48,6 +48,7 @@ import json
 import math
 import os
 import re
+import secrets
 import time
 from collections.abc import Sequence
 from dataclasses import dataclass
@@ -919,7 +920,9 @@ def process_block_info(
     num_blocks = math.prod(b_sub)
     cb, tb, valid = tile_canvas_boxes(int_xyz_shift, im_sizes, nv, data_order, stitch_2d)
 
-    tmp_fn = f"{stitch_info_path}/{nv_fsname}_block_info_task_size_{ts}_{uuid}.mat"
+    # (a name of this process's own: two jobs of one volume have the same uuid)
+    own = f"{uuid}_{secrets.token_hex(4)}"
+    tmp_fn = f"{stitch_info_path}/{nv_fsname}_block_info_task_size_{ts}_{own}.mat"
     block_info_fullname = f"{stitch_info_path}/{nv_fsname}_block_info_task_size_{ts}.mat"
     write_block_info(
         tmp_fn,

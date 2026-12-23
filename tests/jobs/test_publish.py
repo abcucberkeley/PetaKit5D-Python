@@ -545,3 +545,18 @@ def test_race_of_recorded_writers_only_the_first_computes(tmp_path, n, monkeypat
     rr = publish_spy.race_round(tmp_path.as_posix(), n, "folder", mode="writers", prepare=2)
     assert_race(rr)
     assert len(rr.computed) == 1 and len(rr.waited) == n - 1
+
+
+def test_a_temporary_result_is_removed_at_once(tmp_path, monkeypatch):
+    """another job of the same task that reads it finds it whole or gone, never a part of it"""
+    result, tmp = tmp_path / "r.zarr", tmp_path / "r.zarr_u1"
+    for p in (result, tmp):
+        p.mkdir()
+        (p / ".zarray").write_text("{}")
+        (p / "0.0.0").write_text("x")
+    seen = []
+    real = publish._rmtree
+    monkeypatch.setattr(publish, "_rmtree", lambda p: (seen.append(tmp.exists()), real(p)))
+    assert publish.keep_other_result(result, tmp)
+    assert seen == [False] and [p.name for p in tmp_path.iterdir()] == ["r.zarr"]
+    assert publish.remove_at_once(tmp)  # (gone already)

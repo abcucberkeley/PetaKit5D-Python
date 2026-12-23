@@ -1210,7 +1210,7 @@ def decon_large_in_place(
         file_shapes = batch_shapes(in_boxes)
 
         n_chunks = math.prod(math.ceil(s / b) for s, b in zip(im_size, block, strict=True))
-        call.start(
+        made = call.start(
             tmp_path,
             flag_path,
             lambda path: create_zarr(
@@ -1221,6 +1221,9 @@ def decon_large_in_place(
                 dim_separator="/" if n_chunks > 10000 else ".",
             ),
         )
+        if alone and not made:
+            # (an earlier job's, also if its record was just being taken over by another one)
+            again = False
         # the tasks save the MIPs of their blocks for the MIP slabs (mip_zarr merges them
         # instead of reading the result again)
         zi = get_zarr_info(tmp_path)

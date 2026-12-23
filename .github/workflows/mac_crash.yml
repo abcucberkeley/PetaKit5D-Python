@@ -1,0 +1,62 @@
+name: Mac crash trial
+# (on the trial branch only: repeats one test's process on macOS and prints the crash reports)
+on:
+  push:
+    branches: [wheels-trial]
+permissions:
+  contents: read
+  actions: read
+jobs:
+  repeat:
+    name: repeat (Python ${{ matrix.python }})
+    runs-on: macos-15
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        python: ['3.12', '3.14']
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: ${{ matrix.python }}
+      - name: Install
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh run download 51362596574 -n petakit5d-macOS-ARM64 -D whl
+          python -m pip install -q whl/*cp312-abi3*.whl cpp-zarr==1.9.0 pytest pytest-xdist pytest-timeout
+          sw_vers; sysctl -n hw.ncpu hw.memsize
+      - name: Repeat
+        run: |
+          python - <<'P'
+          s = open("tests/jobs/test_zarr_decode_state.py").read()
+          i = s.index("def test_a_decode_error_that_another_chunks_error_hides")
+          a = s.index('code = """', i) + len('code = """')
+          open("/tmp/hides.py", "w").write(s[a:s.index('"""', a)] + "\n")
+          P
+          mkdir -p /tmp/out; cd /tmp
+          one() { d=$(mktemp -d /tmp/rep.XXXXXX); python -X faulthandler /tmp/hides.py "$d" > "/tmp/out/$1.txt" 2>&1; echo $? >> /tmp/out/codes; rm -r "$d"; }
+          export -f one
+          end=$((SECONDS + 1500)); n=0
+          # as beside the suite's workers: more processes than cores
+          while [ $SECONDS -lt $end ]; do seq $n $((n + 59)) | xargs -P 8 -I{} bash -c 'one {}'; n=$((n + 60)); done
+          echo "runs: $n"; sort /tmp/out/codes | uniq -c
+      - name: Crash reports
+        if: always()
+        run: |
+          for f in $(grep -lE "Fatal|Segmentation" /tmp/out/*.txt | head -4); do echo "== $f"; head -80 "$f"; done
+          sleep 20
+          ls -l ~/Library/Logs/DiagnosticReports /Library/Logs/DiagnosticReports 2>/dev/null | tail -20
+          python - <<'P'
+          import glob, json, os
+          for f in sorted(glob.glob(os.path.expanduser("~/Library/Logs/DiagnosticReports/*.ips")))[:4]:
+              d = json.loads(open(f).read().split("\n", 1)[1])
+              print("==", os.path.basename(f), d.get("exception"), d.get("termination"))
+              im = d["usedImages"]
+              for k, t in enumerate(d["threads"]):
+                  print("-- thread", k, "CRASHED" if t.get("triggered") else "", t.get("name", ""))
+                  for fr in t["frames"][:22]:
+                      i = im[fr["imageIndex"]]
+                      print("   ", i.get("name"), fr.get("symbol", ""), hex(fr["imageOffset"]), fr.get("symbolLocation", ""))
+          P

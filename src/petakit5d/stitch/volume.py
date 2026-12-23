@@ -73,12 +73,14 @@ PLAN 4.3). Tile functions written as MATLAB code are read in their standard form
 
 from __future__ import annotations
 
+import functools
 import math
 import os
+import secrets
 import shutil
 import time
 import warnings
-from collections.abc import Sequence
+from collections.abc import Callable, Sequence
 from typing import Any
 
 import numpy as np
@@ -176,6 +178,41 @@ def _half(v: Any) -> list[int] | None:
 def _isdir(path: str) -> bool:
     """MATLAB's ``exist(path, 'dir')``"""
     return os.path.isdir(path)
+
+
+def _default_result(first_tile: str) -> str:
+    """the stitched volume of tiles where result_path isn't given"""
+    from petakit5d.core.paths import fileparts
+
+    data_path, name, _ = fileparts(first_tile)
+    return f"{data_path}/matlab_stitch/{name[:-21]}.zarr"
+
+
+def _one_job(func: Callable[..., None]) -> Callable[..., None]:
+    """The volume's function where two jobs can have the same volume (Slurm took a job whose sbatch
+    failed, so it was submitted again): the second waits for the first one's result, and makes it
+    itself only if that job ended without one. (Both would share the temporary result, and one that
+    failed removed it while the other put it in place.)"""
+
+    @functools.wraps(func)
+    def run(*args: Any, **kw: Any) -> None:
+        from petakit5d.core.paths import fileparts
+        from petakit5d.jobs.writers import one_job
+
+        result, uuid = kw.get("result_path"), kw.get("uuid")
+        tiles = args[0] if args else kw.get("tile_fullpaths")
+        if not result and tiles is not None and len(tiles) and not kw.get("tile_info_fullpath"):
+            result = _default_result(os.fspath(tiles[0]))
+        if not result or not uuid or _isdir(result):
+            return func(*args, **kw)
+        folder, name, _ = fileparts(result)
+        with one_job(result, uuid, f"{folder}/zarr_flags/{name}_{uuid}_job/") as there:
+            if there:
+                _print(f"Stitched result {result} is finished by another job, skip it!")
+                return None
+            return func(*args, **kw)
+
+    return run
 
 
 def _rmtree(path: str) -> None:
@@ -746,17 +783,17 @@ def _slab_merge_fits(
     return merge_memory(im_size, batch_size, block_size, dtype) <= limit
 
 
-def _remove_mips(mip_path: str, fsname: str, axis: Sequence[Any]) -> None:
+def _remove_mips(mip_path: str, fsname: str, axis: Sequence[Any], tmp_path: str) -> None:
     """an earlier result's MIPs that mip_zarr would keep: the MIP tiffs of the flagged axes (z,
-    y, x) and the three MIP slabs"""
-    for lab, f in zip(("z", "y", "x"), axis, strict=True):
-        p = f"{mip_path}/{fsname}_MIP_{lab}.tif"
-        if f and os.path.isfile(p):
-            os.remove(p)
-    for lab in ("y", "x", "z"):
-        p = f"{mip_path}/{fsname}_{lab}.zarr"
-        if os.path.isdir(p):
-            shutil.rmtree(p)
+    y, x) and the three MIP slabs, if they are older than the temporary result (another job of this
+    volume made its own after it, and may have put the result in place)"""
+    from petakit5d.jobs.resume import _written
+
+    made = _written(tmp_path)
+    paths = [f"{mip_path}/{fsname}_MIP_{lab}.tif" for lab, f in zip("zyx", axis, strict=True) if f]
+    for p in (*paths, *(f"{mip_path}/{fsname}_{lab}.zarr" for lab in "yxz")):
+        if os.path.exists(p) and _written(p) < made:
+            _rmtree(p) if os.path.isdir(p) else os.remove(p)
 
 
 def _mip_axis_flags(mip_axis: Any) -> tuple[bool, bool, bool]:
@@ -1033,6 +1070,7 @@ def _process_fun_rows(process_fun_path: Any) -> list[list[str]] | None:
     ),
     task="S08",
 )
+@_one_job
 def stitch_volume(
     tile_fullpaths: Sequence[str],
     coordinates: Any,
@@ -1157,9 +1195,9 @@ def stitch_volume(
         coordinates = np.asarray(a["xyz"], dtype=np.float64)
         tile_idx = a["tileIdx"]
         flipped_tile = a["flippedTile"]
-    data_path, fsname_first, _ = fileparts(tile_fullpaths[0])
+    data_path = fileparts(tile_fullpaths[0])[0]
     if not result_path:
-        result_path = f"{data_path}/matlab_stitch/{fsname_first[:-21]}.zarr"
+        result_path = _default_result(tile_fullpaths[0])
     n_f = len(tile_fullpaths)
 
     mip_axis_flags = _mip_axis_flags(mip_axis)
@@ -1428,7 +1466,8 @@ def stitch_volume(
         if not os.path.exists(xcorr_final):
             from petakit5d.stitch.assignment import shift_assignment
 
-            xcorr_tmp = f"{result_root}/xcorr/{nv_fsname}_{uuid}.mat"
+            # (a name of this process's own: two jobs of one volume have the same uuid)
+            xcorr_tmp = f"{result_root}/xcorr/{nv_fsname}_{uuid}_{secrets.token_hex(4)}.mat"
             xyz_shift, dxyz_shift = shift_assignment(
                 zarr_fullpaths,
                 xcorr_dir,
@@ -1662,7 +1701,9 @@ def stitch_volume(
 
     # the stitch information of a primary channel
     if is_primary_ch:
-        stitch_info_tmp = f"{result_root}/{stitch_info_dir}/{nv_fsname}_{uuid}.mat"
+        stitch_info_tmp = (
+            f"{result_root}/{stitch_info_dir}/{nv_fsname}_{uuid}_{secrets.token_hex(4)}.mat"
+        )
         stitch_info_fullpath = f"{result_root}/{stitch_info_dir}/{nv_fsname}.mat"
         p_im_sz_si = nv_size
         write_stitch_info(
@@ -1744,13 +1785,22 @@ def stitch_volume(
 
 def _blend(**k: Any) -> None:
     """the blending tasks, the MIP and the publication of the stitched volume"""
+    from petakit5d.jobs.writers import other_result_counts
+
+    flag_path = f"{k['result_root']}/zarr_flags/{k['nv_fsname']}_{k['uuid']}/"
+    kept = ("", "") if k["debug"] else (k["nv_tmp_fullname"], flag_path)
+    with other_result_counts(k["nv_fullname"], *kept):
+        _blend_volume(**k)
+
+
+def _blend_volume(**k: Any) -> None:
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.text import num2str, through_text
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.files import batch_file_exist
-    from petakit5d.jobs.publish import publish_result
+    from petakit5d.jobs.publish import publish_result, remove_at_once, remove_path
     from petakit5d.jobs.tasks import Task
     from petakit5d.stitch import block as SB
 
@@ -1876,10 +1926,12 @@ def _blend(**k: Any) -> None:
         # would publish its batches empty: a blending task without its flag must have its
         # per-block file before the framework runs, and its flag after (parity row ST2).
         # Returns True when another copy of this volume (the same uuid) finished the tasks and
-        # removed their flags: it publishes the result
+        # removed their flags: it publishes the result. (Also before a run or a retry, where the
+        # tasks would all fail without the folder, and this copy then remove the temporary result
+        # while the other one makes its MIP.)
         if _isdir(nv_fullname):
             return False
-        if after and not _isdir(flag_path):
+        if not batch_file_exist([flag_path])[0]:
             if not _isdir(nv_tmp):
                 # (the other copy failed: its failure path removed both)
                 raise StitchVolumeError(
@@ -1900,7 +1952,7 @@ def _blend(**k: Any) -> None:
         if not bad:
             return False
         if not debug:
-            _rmtree(nv_tmp)
+            remove_at_once(nv_tmp)
             _rmtree(flag_path)
         raise StitchVolumeError(
             f"{len(bad)} of the {len(inputs)} blending tasks of {nv_fullname} have no per-block "
@@ -1915,7 +1967,8 @@ def _blend(**k: Any) -> None:
 
     done = None
     if not _isdir(nv_fullname):
-        refuse_missing(False)
+        if refuse_missing(False):
+            return
         done = framework.run_tasks(
             inputs, outputs, tasks, cpus_per_task=cpus, mem_allocate=mem, job_time_limit=jtl,
             local_worker_num=k["local_worker_num"], **common,
@@ -1923,7 +1976,8 @@ def _blend(**k: Any) -> None:
     # retries with more CPUs, memory and time, on the same local workers
     for i in range(1, 4):
         if not _isdir(nv_fullname) and not all(done or [False]):
-            refuse_missing(False)
+            if refuse_missing(False):
+                return
             done = framework.run_tasks(
                 inputs, outputs, tasks, cpus_per_task=cpus * 2**i, mem_allocate=mem * 2**i,
                 job_time_limit=jtl * 2**i, local_worker_num=k["local_worker_num"], **common,
@@ -1931,11 +1985,11 @@ def _blend(**k: Any) -> None:
     if done is not None and all(done):
         if refuse_missing(True):
             return
-    else:
-        refuse_missing(False)
+    elif refuse_missing(False):
+        return
     if not _isdir(nv_fullname) and done is not None and not all(done):
         if not debug:
-            _rmtree(nv_tmp)
+            remove_at_once(nv_tmp)
             _rmtree(flag_path)
         if _isdir(nv_fullname):
             _print(f"Stitched result {nv_fullname} is finished by another job, skip it!")
@@ -1951,7 +2005,7 @@ def _blend(**k: Any) -> None:
         k["mip_flags"] is None or not all(batch_file_exist(flags, None, True))
     ):
         if not debug:
-            _rmtree(nv_tmp)
+            remove_at_once(nv_tmp)
             _rmtree(flag_path)
         _print(f"Stitched result {nv_fullname} is finished by another job, skip it!")
         return
@@ -1961,8 +2015,8 @@ def _blend(**k: Any) -> None:
     if fuse_mip and _isdir(nv_tmp):
         fused = SB.merge_block_mips(flags, nv_size, dtype)
     # (the flags with the MIPs of the slabs are removed after mip_zarr has merged them)
-    if not debug and _isdir(flag_path) and slab_mbs is None:
-        shutil.rmtree(flag_path)
+    if not debug and slab_mbs is None:
+        remove_path(flag_path, folder_only=True)
     slab_flags = flags if slab_mbs is not None else []
 
     # the MIP from the temporary result: the caller counts the stitching as done once the
@@ -1985,7 +2039,8 @@ def _blend(**k: Any) -> None:
         # as it is: an earlier result's are replaced, as its z MIP is)
         xy_dir = slash_path(os.path.abspath(mip_path))
         if xy_asked:
-            _remove_mips(xy_dir, k["nv_fsname"], (1, 1, 1) if large_mip else k["mip_axis"])
+            asked = (1, 1, 1) if large_mip else k["mip_axis"]
+            _remove_mips(xy_dir, k["nv_fsname"], asked, nv_tmp)
         if large_mip:
             # data greater than half of the memory: the large-file MIPs (cluster)
             from petakit5d.tools import mip as TM
@@ -2012,12 +2067,18 @@ def _blend(**k: Any) -> None:
             axis = (0, *(int(f) for f in k["mip_axis"][1:]))
             TM._mip_zarr(nv_tmp, xy_dir, k["nv_fsname"], axis=axis, **mip_kw)
         _print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.")
-    if not debug and _isdir(flag_path):
-        shutil.rmtree(flag_path)
+    if not debug:
+        remove_path(flag_path, folder_only=True)
 
     # publish (a result another writer published meanwhile is kept, also for MIP stitching,
     # where MATLAB replaced it)
     if _isdir(nv_tmp):
         publish_result(nv_tmp, nv_fullname)
+    elif not batch_file_exist([nv_fullname])[0]:
+        raise StitchVolumeError(
+            f"The temporary result {nv_tmp} was removed by another copy of this volume (the same "
+            f"uuid), which failed. Nothing is published; stitch this volume again.",
+            _OTHER_COPY,
+        )
     if _isdir(nv_tmp) and not debug:
         shutil.rmtree(nv_tmp)

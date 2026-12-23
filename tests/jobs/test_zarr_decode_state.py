@@ -68,7 +68,8 @@ def data(tmp_path):
 
 def child(code, *args):
     r = subprocess.run(
-        [sys.executable, "-c", code, *map(str, args)],
+        # (faulthandler: a crash says where)
+        [sys.executable, "-X", "faulthandler", "-c", code, *map(str, args)],
         capture_output=True, text=True, timeout=120, env=dict(os.environ, PYTHONPATH=SRC_ROOT),
     )  # fmt: skip
     assert r.returncode == 0, r.stdout + r.stderr

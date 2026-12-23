@@ -11,6 +11,7 @@ from pathlib import Path
 
 import pytest
 
+from petakit5d.core import memory
 from petakit5d.jobs import config, single
 from petakit5d.jobs.framework import run_tasks
 from petakit5d.jobs.single import submit_single_job
@@ -206,6 +207,7 @@ def test_a_process_that_computes_too_says_so(tmp_path, fake_slurm, capsys):
 
 def test_a_coordinating_job_does_not(tmp_path, fake_slurm, capsys, monkeypatch):
     monkeypatch.setenv("SLURM_JOB_ID", "77")
-    monkeypatch.setenv("SLURM_MEM_PER_NODE", "400000")
+    # (not SLURM_MEM_PER_NODE, which only Linux reads: a computer of less than a task's 20.9 GB)
+    monkeypatch.setattr(memory, "get_system_memory", lambda: 400.0)
     run(tmp_path, slurm_param="-p a")
     assert "This process computes" not in capsys.readouterr().out
