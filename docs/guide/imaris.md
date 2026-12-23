@@ -178,7 +178,9 @@ one-process conversion's: the same compressed chunks, histograms, attributes and
 - **Failures:** a volume whose job failed or was killed is converted again (the framework's
   three tries on a cluster) and writes the same bytes to the same place. If one keeps failing the
   call raises `petakit5d:imaris:notConverted` with the number of volumes missing and the first
-  one's cause, and leaves no `.ims`: the volumes that were converted are discarded with it. In
+  one's cause, and leaves no `.ims` of that dataset: its volumes that were converted are discarded
+  with it. Datasets of the call whose volumes are all converted are finished. A volume whose job
+  Slurm refuses for good counts as failed, with `sbatch`'s message as the cause. In
   local mode a volume that failed on the pool is tried once more in the calling process. A task
   killed outright can leave its compressed part (`/dev/shm/piw_part_*`) in its machine's memory. The
   next volume task there that stages its part in memory removes it; a large leftover can take the
@@ -210,7 +212,9 @@ A folder without any matching file gives MATLAB's warning and is skipped.
 A conversion that fails anyway (a truncated chunk, a full disk) runs once wherever it runs in the
 calling process (local mode, and on a cluster a single dataset with `master_compute`); as Slurm
 jobs it gets the framework's three tries. The call then raises `petakit5d:imaris:notConverted`, naming
-each `.ims` that was not written and its cause, in local and cluster mode alike. The result folder
+each `.ims` that was not written and its cause, in local and cluster mode alike. Only if Slurm
+refuses the jobs of whole datasets for good (one job per dataset, without `task_per_volume`) does it
+raise `SlurmSubmitError` instead, with `sbatch`'s message. The result folder
 keeps its `parameters.json` and `parameters.mat`; there is no `.ims` and no new `timepoints.txt`
 line, and the writer removes its temporary file. A conversion killed from outside (a job's time
 limit) can leave the writer's `<name>_<uuid>_<8 hex>.ims` and `.ims.partial`: remove them before

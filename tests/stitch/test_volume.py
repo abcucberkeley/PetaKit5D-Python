@@ -1066,6 +1066,47 @@ def test_a_moved_folder_s_distance_maps_are_missed_before_the_blending(tmp_path,
     np.testing.assert_array_equal(_result(new, name_b)[:32, :100, :120], _gt(sc, "B"))
 
 
+def test_a_feather_stitch_needs_a_primary_stitched_with_feather(tmp_path, monkeypatch):
+    """(parity row ST6) the primary was stitched with another blend method, so its information
+    lists no distance maps: refused once, before any blending task (each failed, with its
+    retries)"""
+    sc = _grid()
+    root = str(tmp_path)
+    kw = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    (fa, ca, ta), (fb, cb, tb) = _write(sc, root, "A"), _write(sc, root, "B")
+    _stitch(root, fa, ca, ta, blend_method="mean", **kw)
+    si = f"{root}/matlab_stitch/stitchInfo/{NAME}.mat"
+    second = {"is_primary_ch": False, "stitch_info_fullpath": si}
+    before = sorted(os.listdir(f"{root}/matlab_stitch/stitchInfo"))
+    from petakit5d.stitch import block as SB
+
+    with monkeypatch.context() as m:
+        m.setattr(SB, "process_stitch_block", lambda *a, **k: pytest.fail("A task was started."))
+        with pytest.raises(V.StitchVolumeError, match="lists no distance maps") as e:
+            _stitch(root, fb, cb, tb, blend_method="feather", **kw, **second)
+    assert e.value.identifier == "petakit5d:stitch:distanceMapsMissing" and si in str(e.value)
+    assert sorted(os.listdir(f"{root}/matlab_stitch/stitchInfo")) == before
+    # what the error says: the primary again with feather, then this volume
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    _stitch(root, fa, ca, ta, blend_method="feather", **kw)
+    _stitch(root, fb, cb, tb, blend_method="feather", **kw, **second)
+    name_b = NAME.replace("CamA", "CamB")
+    np.testing.assert_array_equal(_result(root, name_b)[:32, :100, :120], _gt(sc, "B"))
+
+
+def test_a_feather_stitch_of_one_tile_needs_no_distance_maps(tmp_path):
+    sc = _grid()
+    sc.starts = sc.starts[:1]
+    root = str(tmp_path)
+    kw = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
+    (fa, ca, ta), (fb, cb, tb) = _write(sc, root, "A"), _write(sc, root, "B")
+    _stitch(root, fa, ca, ta, blend_method="mean", **kw)
+    si = f"{root}/matlab_stitch/stitchInfo/{NAME}.mat"
+    _stitch(root, fb, cb, tb, blend_method="feather", is_primary_ch=False,
+            stitch_info_fullpath=si, **kw)  # fmt: skip
+    assert _result(root, NAME.replace("CamA", "CamB")).any()
+
+
 def test_a_volume_with_distance_maps_of_its_own_does_not_need_the_primary_s(tmp_path):
     # (a tile of another size: its maps and block information are made for it)
     sc = _grid(BlendMethod="feather")

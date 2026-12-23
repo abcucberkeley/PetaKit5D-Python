@@ -1995,6 +1995,113 @@ def test_the_volumes_are_the_frameworks_tasks(tmp_path, fake_steps, monkeypatch)
     assert len(fake_steps.finished) == 2
 
 
+NO_NODE = (
+    "sbatch: error: Batch job submission failed: Requested node configuration is not available"
+)
+
+
+@pytest.fixture
+def no_refusals():
+    """no refusals of earlier calls in this process"""
+    from petakit5d.jobs import alternatives, config, single
+
+    def forget():
+        single.reset()
+        alternatives.reset()
+        config.clear_cache()
+
+    forget()
+    yield
+    forget()
+
+
+@not_windows
+@pytest.mark.parametrize("master", [False, True])
+def test_a_refused_volume_does_not_throw_away_the_other_datasets(
+    tmp_path, fake_steps, cluster_here, no_refusals, monkeypatch, master
+):
+    """all volumes but the last are converted when Slurm refuses its larger retry: the dataset
+    that is whole is published, and the documented error names the other's refusal"""
+    from petakit5d.jobs import cluster, framework
+
+    a = dataset(tmp_path, series("tif", tag="ra"), "a")
+    b = dataset(tmp_path, series("tif", tag="rb"), "b")
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    real, sleep, state = framework.run_tasks, cluster._sleep, {"n": 0}
+
+    def run(inputs, outputs, tasks, **kw):
+        state["outputs"] = outputs
+        return real(inputs, outputs, tasks, **kw)
+
+    def pause(t):
+        state["n"] += 1
+        assert state["n"] < 4000, "the call still runs"
+        if state["n"] == 1:
+            for o in state["outputs"][:-1]:
+                Path(o).write_text("{}")
+            cluster_here.fail("sbatch", NO_NODE)
+        return sleep(t)
+
+    monkeypatch.setattr(framework, "run_tasks", run)
+    monkeypatch.setattr(cluster, "_sleep", pause)
+    if master:
+        # (the last volume's own task fails here too)
+        fake_steps.fail = {3: 100}
+    with pytest.raises(imaris.ImarisError, match="not written") as e:
+        conv_matlab([a, b], *AB, "masterCompute", master, "jobLogDir", str(logs),
+                    "taskPerVolume", True, "cpusPerTask", 2)  # fmt: skip
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    said = str(e.value)
+    assert "1 of 2" in said and f"{b}imaris/" in mp(said) and f"{a}imaris/" not in mp(said)
+    if not master:
+        assert "Requested node configuration is not available" in said
+        assert "are kept" not in said, "the converted volumes of b are discarded"
+    assert len(fake_steps.finished) == 1
+    names = sorted(p.name for p in (Path(a) / "imaris").iterdir())
+    assert names == [f"{first_name()}.ims", *LEFT, "timepoints.txt"]
+    assert sorted(p.name for p in (Path(b) / "imaris").iterdir()) == LEFT
+
+
+@not_windows
+def test_refused_volumes_raise_the_documented_error(
+    tmp_path, fake_steps, cluster_here, no_refusals
+):
+    path = dataset(tmp_path, series("tif", tag="ra"), "a")
+    (tmp_path / "logs").mkdir()
+    cluster_here.fail("sbatch", NO_NODE)
+    with pytest.raises(imaris.ImarisError, match="node configuration is not available") as e:
+        conv_matlab(path, *AB, "masterCompute", False, "jobLogDir", str(tmp_path / "logs"),
+                    "taskPerVolume", True)  # fmt: skip
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+
+
+@not_windows
+@pytest.mark.parametrize("fits", [False, True])
+def test_one_volume_that_does_not_fit_this_job_gets_a_job_s_tries(
+    tmp_path, fake_steps, cluster_here, no_refusals, monkeypatch, fits
+):
+    from petakit5d.jobs import framework
+
+    for name, value in (("JOB_ID", "77"), ("CPUS_ON_NODE", "1"), ("MEM_PER_NODE", "1024")):
+        monkeypatch.setenv(f"SLURM_{name}", value)
+    monkeypatch.setattr(imaris, "_volume_task_memory", lambda *a: 0.5 if fits else 200.0)
+    tries = []
+
+    def run(inputs, outputs, tasks, **kw):
+        tries.append(kw.get("max_trial_num"))
+        for o in outputs:
+            Path(o).touch()
+        return [True] * len(tasks)
+
+    monkeypatch.setattr(framework, "run_tasks", run)
+    path = dataset(tmp_path, series("tif", nt=1, cams=("CamA",), tag="on"), "a")
+    (tmp_path / "logs").mkdir()
+    conv_matlab(path, "channelPatterns", ["CamA"], "masterCompute", True, "jobLogDir",
+                str(tmp_path / "logs"), "taskPerVolume", True, "cpusPerTask", 1)  # fmt: skip
+    assert tries == [1 if fits else None]
+
+
 def test_a_volume_that_is_done_is_not_converted_again(tmp_path, fake_steps):
     done = tmp_path / "v.done"
     imaris.convert_volume_to_ims("w", 3, str(done))

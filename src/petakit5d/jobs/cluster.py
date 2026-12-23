@@ -1022,20 +1022,34 @@ class _ClusterLoop:
         if any(st is None or st >= 0 for st in states) or self._all_outputs_now():
             return
         self._look_at_outputs([i for i in range(self.n) if not self.done[i]])
+        # (the caller may go on with what is there: jobs that just ended have their time for it)
+        self._await_late_outputs()
         batches = [b for b in sorted(self.refused) if not self._batch_done(b)]
         if not batches:
             return
         place, message = self.refused[batches[0]]
-        tasks = sum(not self.done[f] for b in batches for f in self._batch(b))
+        tasks = [f for b in batches for f in self._batch(b) if not self.done[f]]
         kind = "GPU jobs" if self.gpu else "jobs"
         config = self.s.get("config_file") or ""
-        raise SlurmSubmitError(
-            f"Slurm refuses the {kind} of {len(batches)} of {self.nb} batches ({tasks} tasks), "
+        # (the flags of a large file's blocks are in a folder with the call's uuid)
+        flags = os.path.basename(os.path.dirname(os.path.dirname(self.call.outputs[tasks[0]])))
+        if flags.startswith("zarr_flag"):
+            kept = (
+                "Correct them and run it again. The blocks made so far are used only by a call "
+                "with the same uuid and settings; another one starts at the first block."
+            )
+        else:
+            kept = "Correct them and run it again: finished results are kept."
+        err = SlurmSubmitError(
+            f"Slurm refuses the {kind} of {len(batches)} of {self.nb} batches "
+            f"({len(tasks)} tasks), "
             f'and this doesn\'t pass by itself. sbatch says for batch {batches[0]}: "{message}". '
             f"Its options: {options_text(place)}"
             + (f" (config file {config})" if config else "")
-            + ". Correct them and run it again: finished tasks are kept."
+            + f". {kept}"
         )
+        err.tasks = tuple(tasks)
+        raise err
 
     def _submitted(self, b: int, fs: range, job_id: int, state: int, trial: int) -> None:
         for x in fs:

@@ -36,7 +36,11 @@ in Slurm jobs.
 - **First time point** (``edge_erosion`` > 0 with ``erode_by_ftp``, not for large files): the
   first file of each dataset saves its eroded mask (``Masks/<name>_eroded.zarr``; a finished
   file without its mask is deconvolved again), and the others wait for it and use it (their own
-  erosion if its size differs, with MATLAB's warning).
+  erosion if its size differs, with MATLAB's warning). Once that mask can't come any more (the
+  first file's tries are used up, Slurm refuses its job, the file is gone, or its result is there
+  and can't be made again) and has stayed away for two minutes, the files that wait for it are
+  given up with one warning per dataset that names them and the reason; MATLAB waits for ever
+  (parity row DC7).
 - **Resumed datasets**: existing results are kept whatever made them. If the last call in a result
   folder (its ``parameters.json``) had other settings for results that this call keeps, one
   warning names the folder and the settings that differ
@@ -1063,6 +1067,7 @@ class _Loop:
         self.active = [False] * n_files
         self.other_writer = [False] * n_files
         self.refused = [False] * n_files  # given up, since Slurm refuses their jobs
+        self.mask_lost: dict[int, float] = {}  # by dataset: since when no mask can come any more
         self.psf_shapes: dict[str, tuple[int, ...]] = {}  # (the borders' PSFs)
         self.gpu: dict[str, Any] | None = None  # the GPU jobs' settings, if volumes may be direct
         self.direct: dict[int, bool] = {}
@@ -1125,6 +1130,9 @@ class _Loop:
             cands: list[dict[str, Any]] = []
             listings = [_listing(p) for p in s["decon_paths"]] if self.cluster else []
             awaited: list[str] = []
+            # (by dataset: why no mask comes any more, and the files that wait for it)
+            no_mask: dict[int, str] = {}
+            lost: dict[int, list[int]] = {}
             for f in range(self.n):
                 if self.done[f]:
                     continue
@@ -1144,6 +1152,9 @@ class _Loop:
                     self.done[f] = True
                     if os.path.isfile(tmp_marker):
                         os.remove(tmp_marker)
+                elif self.refused[f] or (not self.cluster and self.trials[f] >= self.max_trial):
+                    # (given up; on the cluster the last job of the others is still looked at)
+                    continue
 
                 erode_mask = ""
                 save_mask = False
@@ -1151,21 +1162,27 @@ class _Loop:
                     mask_fn = s["mask_paths"][fd] or ""
                     if f == s["ftp_inds"][fd]:
                         save_mask = True
-                        # a result without the mask is computed again, to save the mask
+                        # a result without the mask is computed again, to save the mask, while
+                        # there are tries left (or the last one is queued: this result is an
+                        # earlier try's, seen late, with which the job would do nothing)
                         if (
                             self.done[f]
                             and not os.path.isdir(mask_fn)
                             and not (self.cluster and _in_listing(mask_fn))
+                            and (self.trials[f] < self.max_trial or self._job_pending(f))
                         ):
-                            self.done[f] = False
                             _delete(result)
+                            # (a zarr result stays, so it would not be computed again)
+                            self.done[f] = _exist(result)
                     elif not self.done[f]:
                         erode_mask = mask_fn
                         if not F.batch_file_exist([erode_mask])[0]:
-                            if self.refused[s["ftp_inds"][fd]]:
-                                self._give_up(f, f"{result} (its mask {mask_fn} is not made)")
-                                continue
-                            awaited.append(erode_mask)
+                            if fd not in no_mask:
+                                no_mask[fd] = self._why_no_mask(s, fd)
+                            if no_mask[fd] and self._job_status(f) < 0:
+                                lost.setdefault(fd, []).append(f)
+                            else:
+                                awaited.append(erode_mask)
                             continue
                         from petakit5d.io import get_image_size
 
@@ -1225,6 +1242,15 @@ class _Loop:
                     self.done[f] = True
                     if os.path.isfile(tmp_marker):
                         os.remove(tmp_marker)
+
+            self.mask_lost = {fd: t for fd, t in self.mask_lost.items() if fd in lost}
+            for fd, files in lost.items():
+                mask_fn = s["mask_paths"][fd]
+                if not F.overdue(self.mask_lost, fd) or F.batch_file_exist([mask_fn])[0]:
+                    # (it may still show up, or was made since this round looked)
+                    awaited.append(mask_fn)
+                else:
+                    self._give_up_waiting(s, files, mask_fn, no_mask[fd])
 
             if self.cluster and cands:
                 self._submit(s, cands, batch_files, auto_batch, batch_num, nice)
@@ -1381,17 +1407,82 @@ class _Loop:
             "direct": direct,
         }
 
-    def _give_up(self, f: int, output: str, err: Exception | None = None) -> None:
-        """a file whose job Slurm refuses for good, or whose mask such a file would make"""
+    def _give_up(self, f: int, output: str = "", err: Exception | None = None) -> None:
+        """a file whose job Slurm refuses for good (err), or whose mask is not made"""
         from petakit5d.jobs import single
 
         if err is not None:
             single.give_up(err, output)
-        else:
-            print(f"Warning: {output} is given up.", file=sys.stderr)
         self.refused[f] = True
-        self.trials[f] = max(self.trials[f], math.ceil(self.max_trial))
+        self.trials[f] = max(self.trials[f], self.max_trial)
         self.active[f] = False
+
+    def _job_status(self, f: int) -> int:
+        """the status of a file's last job: 0 queued, above 0 running, below 0 ended or none"""
+        from petakit5d.jobs import single
+
+        if not self.cluster or self.job_ids[f] <= 0:
+            return -1
+        return single.check_single_job_status(self.job_ids[f], self.job_task_ids[f])
+
+    def _job_pending(self, f: int) -> bool:
+        """whether a file's last job is in the queue and has not started. (The status 0 of
+        _job_status is every state that Slurm lists other than running, so also the COMPLETING of
+        a job that has just made the file's result.)"""
+        from petakit5d.jobs.slurm import Slurm, job_key
+
+        if self._job_status(f) != 0:
+            return False
+        key = job_key(self.job_ids[f], self.job_task_ids[f] % ARRAY_ID_MODULUS)
+        return Slurm().job_state(key) == "PENDING"
+
+    def _why_no_mask(self, s: dict[str, Any], fd: int) -> str:
+        """why the first time point's file of a dataset, whose mask is not there, makes none any
+        more; '' while it still may"""
+        f = s["ftp_inds"][fd]
+        if self.refused[f]:
+            return "Slurm refuses its job"
+        if self.done[f]:
+            # (its job can still run: the file was removed after the job was submitted)
+            if self._job_status(f) >= 0:
+                return ""
+            if not _exist(s["paths"][fd] + s["fnames"][f]):
+                return "the file is not there any more"
+            from petakit5d.core.paths import fileparts
+            from petakit5d.jobs.files import batch_file_exist
+
+            name = fileparts(s["fnames"][f])[1] + (".zarr" if s["save_zarr"] else ".tif")
+            if not batch_file_exist([f"{s['decon_paths'][fd]}/{name}"])[0]:
+                # (a look missed the file, so it counted as done: it is made after all)
+                self.done[f] = False
+                return ""
+            return (
+                "its result is there without the mask (remove that result to make both; a file "
+                "deconvolved in blocks makes no mask: set erode_by_ftp to False)"
+            )
+        if self.trials[f] >= self.max_trial and not self.active[f]:
+            n = self.trials[f]
+            return f"it made no result in {n} {'try' if n == 1 else 'tries'}"
+        return ""
+
+    def _give_up_waiting(self, s: dict[str, Any], files: list[int], mask: str, why: str) -> None:
+        """gives up the files of a dataset that wait for its first time point's mask"""
+        from petakit5d.core.paths import fileparts
+
+        fd = s["fd_inds"][files[0]]
+        names = [fileparts(s["fnames"][f])[1] for f in files]
+        more = f" and {len(names) - 20} more" if len(names) > 20 else ""
+        what = "1 file" if len(files) == 1 else f"{len(files)} files"
+        print(
+            f"Warning: the deconvolution of {what} of {s['paths'][fd]} is given up: "
+            f"{', '.join(names[:20])}{more}. With edge_erosion and erode_by_ftp they need the "
+            f"mask of the first time point, {mask}, and {s['fnames'][s['ftp_inds'][fd]]} makes "
+            f"none: {why}.",
+            file=sys.stderr,
+            flush=True,
+        )
+        for f in files:
+            self._give_up(f)
 
     def _filled_batch_memory(self, s, frame, size) -> float | None:
         """GB the largest batch of a large file needs with ``edge_fill`` (whose batches can be

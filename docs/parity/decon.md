@@ -612,6 +612,36 @@ one, and the wrapper warns (DC6). No file mixes the two: the temporary result an
 call belong to its settings, also when it names the `uuid` of an earlier call (J7), and a retry of
 the same call makes the same batches.
 
+## Files that wait for a mask that never comes (DC7; bug fix, proposed)
+
+With `edge_erosion` above 0 and `erode_by_ftp`, the first time point's file of each dataset saves
+the mask of its edges, and the dataset's other files wait for it.
+
+**What MATLAB does.** The files wait for the mask without an end, also when the first file can't
+make it any more. The wrapper never returns, and a job that runs it holds its node until its time
+limit.
+
+**What the port does.** It gives up the files that wait once one of these has held for 120 s and the
+mask is still not there (shared storage can show a file late, or fail to look at one for a moment):
+- the first file's tries (`max_trial_num`) are used up and no job of it is left;
+- Slurm refuses its job (parity row J4);
+- the file was removed during the run, and no job of it is left;
+- its result is there without the mask, and is not made again: a zarr result of an earlier run
+  (MATLAB's `delete` leaves folders), or a tiff result that came without a mask in every try (a file
+  its job deconvolves in blocks makes none: set `erode_by_ftp` to False for such files). That
+  result is kept. (While the last try's job is queued, a result without the mask is removed as
+  before that try: it is an earlier try's, seen late, with which the job would do nothing.)
+
+One warning per dataset names the files, the mask, the first file and the reason; in cluster mode
+the end of the run lists them as not made. Files of other datasets go on, and so does a file whose
+own job is still queued or runs. A first file that another process or call makes is waited for while
+this run has tries left for it, and for the 120 s after that; MATLAB waits for it without an end.
+Locally, a file whose tries are used up is not run again while others still wait.
+
+Tests, in `tests/decon/test_dataset.py`: each of the ways above in cluster mode, and all but the
+refusal and the tiff result in local mode; a mask seen 60 s late, a mask that goes while a waiting
+file's own job runs, a first file missed by one look, and an earlier try's late result.
+
 ## The default method: OMW with 2 iterations (DC3; approved by the user, 2026-12-17)
 
 **What MATLAB does.** XR_decon_data_wrapper, XR_RLdeconFrame3D, RLdecon_large_in_memory,

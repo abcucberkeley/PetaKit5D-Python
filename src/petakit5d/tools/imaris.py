@@ -788,6 +788,7 @@ class _VolumeDataset:
         self.volumes: list[str] = []  # the file of each task
         self.done: list[str] = []  # the done file of each task
         self.error = ""
+        self.refused: dict[str, str] = {}  # sbatch's message, by the done file of a refused task
 
     def plan(self) -> None:
         """PIW's plan, and the done files' names (a failure is kept for the wrapper's error)"""
@@ -821,7 +822,7 @@ class _VolumeDataset:
         bad = [i for i, ok in enumerate(there) if not ok]
         if bad:
             i = bad[0]
-            why = "its task left no result (see the job logs)"
+            why = self.refused.get(self.done[i], "its task left no result (see the job logs)")
             error = _done_error_file(self.done[i])
             if os.path.isfile(error):
                 with open(error, encoding="utf-8") as fh:
@@ -860,6 +861,7 @@ def _convert_by_volume(datasets: Sequence[_VolumeDataset], memory: float, **call
     from petakit5d.jobs import framework
     from petakit5d.jobs.config import cluster_config_value
     from petakit5d.jobs.files import batch_file_exist
+    from petakit5d.jobs.refusals import SlurmSubmitError
     from petakit5d.jobs.tasks import Task
 
     # (a dataset whose result exists is kept as it is, as by the framework)
@@ -872,9 +874,17 @@ def _convert_by_volume(datasets: Sequence[_VolumeDataset], memory: float, **call
             outputs += d.done
             tasks += [Task.of(convert_volume_to_ims, d.workdir, i, f) for i, f in enumerate(d.done)]
         if tasks:
-            framework.run_tasks(
-                inputs, outputs, tasks, mem_allocate=memory, **_tries(len(tasks), call), **call
-            )
+            tries = _tries(len(tasks), call, memory)
+            try:
+                framework.run_tasks(inputs, outputs, tasks, mem_allocate=memory, **tries, **call)
+            except SlurmSubmitError as e:
+                # (the call's other jobs have ended: the datasets whose volumes are all converted
+                # are finished, and the error of the others names the refusal)
+                # (without what the refusal says is kept: a dataset not finished keeps nothing)
+                text = str(e).partition(" Correct them and run it again")[0]
+                why = {outputs[i]: text for i in e.tasks}
+                for d in todo:
+                    d.refused = why
         for d in todo:
             d.finish()
     finally:
@@ -888,12 +898,13 @@ def _convert_by_volume(datasets: Sequence[_VolumeDataset], memory: float, **call
 # ---------------------------------------------------------------------------------------------
 
 
-def _tries(n: int, call: dict[str, Any]) -> dict[str, int]:
+def _tries(n: int, call: dict[str, Any], memory: float | None = None) -> dict[str, int]:
     """one try wherever the conversion runs in this process (local mode, or one task with master
-    compute on a cluster): a conversion that fails is not run again; Slurm jobs get the
-    framework's tries"""
+    compute on a cluster, if its memory (GB) fits this process's own job): a conversion that fails
+    is not run again; Slurm jobs get the framework's tries"""
+    from petakit5d.jobs import framework
     from petakit5d.jobs.config import cluster_config_value
-    from petakit5d.jobs.coordinator import coordinator_computes
+    from petakit5d.jobs.coordinator import coordinator_computes, settings_master_fit
     from petakit5d.jobs.tasks import in_job_process
 
     config, computes = call["config_file"], call["master_compute"]
@@ -901,7 +912,14 @@ def _tries(n: int, call: dict[str, Any]) -> dict[str, int]:
         computes = coordinator_computes(config)
     else:
         computes = cluster_config_value(config, "masterCompute", computes)
-    here = not call["parse_cluster"] or (n == 1 and bool(computes))
+    here = not call["parse_cluster"]
+    if not here and n == 1 and bool(computes):
+        # (as run_tasks decides it)
+        settings = {p.python: p.default for p in framework.RUN_TASKS_PARAMS}
+        settings.update(call, mem_allocate=memory)
+        if config:
+            settings = framework.apply_config(settings, config)
+        here = settings_master_fit(settings).fits
     return {"max_trial_num": 1} if here else {}
 
 

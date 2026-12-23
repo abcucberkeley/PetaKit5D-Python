@@ -1056,6 +1056,8 @@ class _Loop:
         # the image list's rows by volume (_tiles), made anew each round
         self._index: dict[bool, dict[tuple, list[int]]] = {}
         self._index_of: tuple = ()
+        # since when a secondary waits for the stitch information of primaries that have finished
+        self._no_info: dict[tuple[int, ...], float] = {}
         # the .tmp markers this run made or took over, by volume: the path, its modification
         # time since, and for one taken over the time before
         self._markers: dict[tuple[int, ...], tuple[str, int | None, int | None]] = {}
@@ -1342,11 +1344,14 @@ class _Loop:
         if not is_primary and not any(
             _batch_exist([stitch_info_fullpath, self._own_names(sub)[1]])
         ):
+            if self._primary_left_no_info(sub, stitch_info_fullpath):
+                return
             awaited.append([stitch_info_fullpath])
             if self.seen[sub]:
                 self.stream_counter = counter
             self.seen[sub] = True
             return
+        self._no_info.pop(sub, None)
 
         rt = s["stitching_rt"]
         save_fsname = self._name(
@@ -1482,12 +1487,58 @@ class _Loop:
             return True
         # its primary was given up in this run (failed, refused or its tiles missing) and left
         # no file of this run
+        if self._own_job_lives(sub):
+            return True
         self.trials[sub] += 1
-        if self.trials[sub] >= self.max_trial:
+        # (with max_trial_num=inf a primary is given up only for good, its job refused: no count
+        # of rounds would end the wait)
+        if self.trials[sub] >= self.max_trial or math.isinf(self.max_trial):
             from petakit5d.core.paths import fileparts
 
+            self.trials[sub], self.active[sub] = max(self.trials[sub], self.max_trial), False
             pname = fileparts(self._own[prim[0]][1])[1]
             _print(f"The primary channel's result {pname} was not made in this run, skip it!")
+        return True
+
+    def _own_job_lives(self, sub) -> bool:
+        """whether a secondary's own job, submitted while its stitch information file was there,
+        is still queued or runs (it is not looked at while the secondary waits for that file)"""
+        if not self.active[sub]:
+            return False
+        from petakit5d.jobs import single
+
+        job_id, task_id = int(self.job_ids[sub]), self._task_ids[tuple(sub)]
+        return single.check_single_job_status(job_id, task_id) >= 0
+
+    def _primary_left_no_info(self, sub, stitch_info_fullpath: str) -> bool:
+        """whether a secondary's stitch information file, which is not there, can't come any more:
+        every volume of this run that makes it as a primary is done or given up, and so is not
+        stitched (the file was removed, or its result is an earlier run's without it), and the
+        file has stayed away for files.LATE_FILE_TIME. Then the secondary is given up (parity row
+        ST3; MATLAB waits for ever)"""
+        from petakit5d.jobs import files
+
+        prim = self._primaries(sub, stitch_info_fullpath)
+        if (
+            not prim
+            or any(
+                not self.done[p] and (self.trials[p] < self.max_trial or self.active[p])
+                for p in prim
+            )
+            or self._own_job_lives(sub)
+        ):
+            self._no_info.pop(sub, None)
+            return False
+        if not files.overdue(self._no_info, sub):
+            return False
+        from petakit5d.core.paths import fileparts
+
+        self.active[sub] = False
+        self.trials[sub] = max(self.trials[sub], self.max_trial)
+        _print(f"{fileparts(self._own_names(sub)[1])[1]} can't be stitched, skip it! The primary "
+               f"channel's result {self._own[prim[0]][1]} is there, but its stitch information "
+               f"file {stitch_info_fullpath} is not: remove that result, so that it is stitched "
+               "again and writes the file.")  # fmt: skip
         return True
 
     def _report_not_made(self, ends: str) -> None:

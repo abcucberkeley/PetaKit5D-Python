@@ -301,6 +301,21 @@ def _check_distance_maps(stitch_info_fullpath: str) -> None:
         )
 
 
+def _tiles_share_a_batch(int_xyz_shift, im_sizes, nv_size, bsz, data_order, stitch_2d) -> bool:
+    """whether two tiles are in one batch, where a feather stitch needs their distance maps (as
+    ``blockinfo.organize_blocks`` gives the batches their tiles)"""
+    from petakit5d.stitch import geometry as G
+
+    boxes, _, valid = G.tile_canvas_boxes(int_xyz_shift, im_sizes, nv_size, data_order, stitch_2d)
+    b = np.asarray(boxes, dtype=np.int64).reshape(-1, 6)[np.asarray(valid, dtype=bool)]
+    bs = np.asarray(bsz, dtype=np.int64)
+    first, last = b[:, :3] // bs, (b[:, 3:] - 1) // bs
+    for i in range(len(b) - 1):
+        if np.any(np.all((first[i + 1 :] <= last[i]) & (first[i] <= last[i + 1 :]), axis=1)):
+            return True
+    return False
+
+
 def _check_primary_block_info(
     stitch_info_fullpath: str,
     task_size: int,
@@ -1518,6 +1533,21 @@ def stitch_volume(
             stitch_info_fullpath, task_size, batch_size, bsz, num_batches,
             int(max_file_num_per_folder), im_sizes, nv_size, tuple(int(v) for v in border_size),
         )  # fmt: skip
+    if (
+        not is_primary_ch
+        and blend_method.lower() == "feather"
+        and not imdist_fullpaths
+        and np.array_equal(im_sizes, p_tile_sizes_si)
+        and _tiles_share_a_batch(pl.int_xyz_shift, im_sizes, nv_size, bsz, data_order, stitch_2d)
+    ):
+        raise StitchVolumeError(
+            f"The stitch information file {stitch_info_fullpath} lists no distance maps, with "
+            f"which a feather stitch blends the tiles where they meet: the primary channel was "
+            f"stitched with another blend_method. Stitch this volume with the primary's, or the "
+            f"primary channel again with blend_method='feather' (delete its stitched result "
+            f"first; its registration in xcorr/ is used again), then this volume.",
+            _MAPS_MISSING,
+        )
     block_info_fullname, per_block_info_fullpaths, block_info_bytes = SBI.process_block_info(
         pl.int_xyz_shift,
         im_sizes,

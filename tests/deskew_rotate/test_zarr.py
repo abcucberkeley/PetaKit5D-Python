@@ -16,6 +16,7 @@ batch; and the port's own rules (the geometry, the MIPs of blocks from MATLAB's 
 
 from __future__ import annotations
 
+import json
 import os
 import subprocess
 import sys
@@ -355,6 +356,29 @@ def test_large_file_blocks_of_an_ended_task_are_skipped(tmp_path, framework_spy,
     assert run_record(task.record()) is None
     assert not os.path.isfile(flag), "the block of an ended task was deskewed"
     writers.reset()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
+def test_refused_gpu_blocks_name_their_config_file(tmp_path, fake_slurm, monkeypatch):
+    # (this process has no GPU: the blocks get the file's values, with no master compute)
+    from petakit5d.gpu import device
+    from petakit5d.jobs import framework
+    from petakit5d.jobs.refusals import SlurmSubmitError
+
+    def refused(*a, **kw):
+        assert kw["config_file"] == "", "the block call got the file itself"
+        raise SlurmSubmitError("Slurm refuses the GPU jobs.")
+
+    monkeypatch.setattr(framework, "run_tasks", refused)
+    monkeypatch.setattr(device, "usable_gpu_count", lambda: (0, "", 0))
+    fn, _ = write_input(tmp_path)
+    cfg = tmp_path / "gpu.json"
+    cfg.write_text(json.dumps({"SlurmParam": "-p gpu_test --gres=gpu:1", "masterCompute": True}))
+    (tmp_path / "logs").mkdir()
+    kw = {**KW, "parse_cluster": True, "job_log_dir": str(tmp_path / "logs"), "save_mip": False}
+    with pytest.raises(SlurmSubmitError, match="refuses the GPU jobs") as e:
+        dz.deskew_rotate_zarr(fn, PX, DZ, gpu_job=True, gpu_config_file=str(cfg), **kw)
+    assert str(cfg) in str(e.value)
 
 
 @pytest.mark.skipif(

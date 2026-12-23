@@ -344,6 +344,22 @@ def test_the_error_names_the_config_file_and_gpu_jobs(fake_slurm, tmp_path, cloc
     assert str(fn) in str(err.value)
 
 
+def test_the_error_says_what_a_new_call_goes_on_from(fake_slurm, tmp_path, clock):
+    # results are kept; the flags of a large file's blocks are in a folder named by the uuid
+    ins, outs, tasks = files(tmp_path, 3)
+    fake_slurm.fail("sbatch", PARTITION)
+    Path(outs[0]).write_text("done")
+    with pytest.raises(SlurmSubmitError, match="run it again: finished results are kept") as err:
+        call(tmp_path, (ins, outs, tasks))
+    assert err.value.tasks == (1, 2) and "uuid" not in str(err.value)
+    flags = [f"{tmp_path}/DSR//zarr_flag/x_u1//block_{k}.mat" for k in range(3)]
+    with pytest.raises(
+        SlurmSubmitError, match="only by a call with the same uuid and settings"
+    ) as err:
+        call(tmp_path, (ins, flags, tasks))
+    assert "are kept" not in str(err.value) and err.value.tasks == (0, 1, 2)
+
+
 def test_a_refusal_that_passes_is_waited_for(fake_slurm, tmp_path, clock, capsys):
     lists = files(tmp_path, 2)
     fake_slurm.fail("sbatch", SUBMIT_LIMIT)
@@ -400,6 +416,35 @@ def test_running_jobs_end_before_the_error(fake_slurm, tmp_path, clock, tries):
     assert Path(lists[1][0]).read_text() == "by the job"
     assert clock.now - 1000 >= 150, "the call didn't wait for its running job"
     assert fake_slurm.call_count("sbatch") == 4
+
+
+def test_an_output_seen_late_is_there_before_the_error(fake_slurm, tmp_path, clock):
+    # batch 1's only job ends, and shared storage shows its output 20 s later: the caller, which
+    # may go on with what is there, gets the error after that
+    lists = files(tmp_path, 2)
+    fake_slurm.set_job_states("1000_1", ["R"] * 20 + ["done"], None)
+    from petakit5d.jobs import cluster
+
+    real, query, ended = cluster._ClusterLoop._submitted, cluster._ClusterLoop._query, []
+
+    def submitted(self, b, *a):
+        fake_slurm.fail("sbatch", PARTITION)
+        refusals.forget_accepted()  # (as if batch 1 had other options)
+        real(self, b, *a)
+
+    def queried(self, *a):
+        query(self, *a)
+        if self.trials[0] and self.cur[0] < 0 and not ended:
+            ended.append(clock.now)
+            late = clock.now - 1000 + 20
+            clock.at.append((late, lambda: Path(lists[1][0]).write_text("by the job")))
+
+    with pytest.MonkeyPatch.context() as mp:
+        mp.setattr(cluster._ClusterLoop, "_submitted", submitted)
+        mp.setattr(cluster._ClusterLoop, "_query", queried)
+        with pytest.raises(SlurmSubmitError, match=r"1 of 2 batches \(1 tasks\)") as err:
+            call(tmp_path, lists, max_trial_num=1)
+    assert ended and err.value.tasks == (1,) and Path(lists[1][0]).is_file()
 
 
 def test_a_running_job_may_still_make_a_refused_batch(fake_slurm, tmp_path, clock):

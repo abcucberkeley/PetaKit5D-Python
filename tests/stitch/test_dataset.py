@@ -1588,6 +1588,161 @@ def test_cluster_mode_looks_for_the_primary_s_result_each_second(tmp_path, fake_
     assert not waits_of_a_second_problem(pauses, 7), waits_of_a_second_problem(pauses, 7)
 
 
+@pytest.mark.parametrize("missed", [False, True], ids=["late", "seen_and_missed"])
+def test_stitch_information_that_shows_up_late_is_used(tmp_path, monkeypatch, capsys, frames,
+                                                       missed):  # fmt: skip
+    """the primary's result is seen 60 s before its stitch information file; an absence before,
+    ended by a look that saw the file, doesn't count (missed)"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    rt = data / "matlab_stitch"
+    (rt / f"{NAME}.zarr").mkdir(parents=True)
+    info = rt / "stitchInfo" / f"{NAME}.mat"
+    info.parent.mkdir()
+    waits = []
+    # (the frame makes no result at first: the volume stays, and its file goes for a moment)
+    ends = 200 if missed else 60
+
+    def act(kw):
+        if sum(waits) >= ends:
+            os.makedirs(kw["result_path"], exist_ok=True)
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 60, "the call still runs"
+        t = sum(waits)
+        there = t in (100, 105) or t >= ends if missed else t >= ends
+        info.touch() if there else info.unlink(missing_ok=True)
+
+    frames.action = act
+    monkeypatch.setattr(SD, "_wait", wait)
+    monkeypatch.setattr(SD, "_marker_age", lambda *a: math.inf)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), max_trial_num=9)
+    assert "skip it" not in capsys.readouterr().out
+    assert (rt / f"{name_of(0, 'B')}.zarr").is_dir()
+
+
+@POSIX
+@pytest.mark.parametrize("primary", ["done", "given_up"])
+def test_a_secondary_whose_job_and_information_are_gone_ends(
+    tmp_path, fake_slurm, frames, monkeypatch, capsys, primary
+):
+    """the secondary's job is submitted while the stitch information is there; the file goes and
+    the job ends without a result: it is given up once, after its job (it stayed "active", and the
+    run went on for ever)"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    rt = data / "matlab_stitch"
+    info = rt / "stitchInfo" / f"{NAME}.mat"
+    info.parent.mkdir(parents=True)
+    waits = []
+    job = "1000_2" if primary == "done" else "1001_2"
+    if primary == "done":
+        (rt / f"{NAME}.zarr").mkdir()
+        info.touch()
+    else:
+        fake_slurm.set_job_states("1000_1", ["R", "R", "done"])
+    fake_slurm.set_job_states(job, ["R"] * 50 + ["done"])
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 100, "the call still runs"
+        if primary == "given_up" and len(waits) == 1:
+            info.touch()
+        if len(waits) == 3:
+            info.unlink()
+
+    monkeypatch.setattr(SD, "_wait", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+            master_compute=False, max_trial_num=1)  # fmt: skip
+    assert fake_slurm.call_count("sbatch") == (1 if primary == "done" else 2)
+    out = capsys.readouterr().out
+    assert out.count("skip it!") == 1
+    # (its job was seen running 50 times, once a round or twice)
+    assert len(waits) >= 45, "given up while its job ran"
+
+
+@POSIX
+def test_a_late_result_of_a_given_up_primary_without_its_information_ends(
+    tmp_path, fake_slurm, frames, monkeypatch, capsys
+):
+    """the primary's tries are used up, then its result shows up, but not its stitch information:
+    the secondary is given up after the time for late files"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    result = data / "matlab_stitch" / f"{NAME}.zarr"
+    waits, late, real = [], [], SD._Loop._primary_wait
+
+    def primary_wait(self, sub, info, awaited):
+        if self.trials[0, 0, 0, 0, 0] >= 2 and not self.active[0, 0, 0, 0, 0] and not late:
+            late.append(len(waits))
+            result.mkdir()
+        return real(self, sub, info, awaited)
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 100, "the call still runs"
+
+    monkeypatch.setattr(SD._Loop, "_primary_wait", primary_wait)
+    monkeypatch.setattr(SD, "_wait", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+            master_compute=False, max_trial_num=2)  # fmt: skip
+    assert late and fake_slurm.call_count("sbatch") == 2
+    assert sum(waits[late[0] :]) == jfiles.LATE_FILE_TIME
+    assert "its stitch information file" in capsys.readouterr().out
+
+
+@POSIX
+def test_cluster_mode_counts_a_last_try_that_ends_within_a_round(
+    tmp_path, fake_slurm, frames, monkeypatch, capsys
+):
+    # the job writes its result and ends between the round's look and its squeue: the volume is
+    # done, not reported as not made
+    data = tmp_path / "data"
+    csv = write_tiles(data, random_volume(GRID_GT))
+    real = single.job_states
+
+    def states(job_ids, task_ids):
+        os.makedirs(data / "matlab_stitch" / f"{NAME}.zarr", exist_ok=True)
+        return real(job_ids, task_ids)
+
+    monkeypatch.setattr(single, "job_states", states)
+    monkeypatch.setattr(SD, "_wait", lambda groups, t: None)
+    cluster(data, csv, tmp_path / "logs", master_compute=False, max_trial_num=1)
+    assert fake_slurm.call_count("sbatch") == 1
+    assert "not made" not in capsys.readouterr().out
+
+
+@pytest.mark.parametrize("mode", ["primaryFirst", "primary"])
+def test_a_secondary_of_a_finished_primary_without_its_information_ends(
+    tmp_path, monkeypatch, capsys, frames, mode
+):
+    """(parity row ST3) the primary's result is there from an earlier stitching, its stitch
+    information file is not: no volume of this run makes the file, and the secondary is given up
+    with what to do (MATLAB, and the port before, waited for it for ever)"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    first = data / "matlab_stitch" / f"{NAME}.zarr"
+    first.mkdir(parents=True)
+    waits = []
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 60, "the call still runs"
+
+    monkeypatch.setattr(SD, "_wait", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    stitch(data, csv, channel_patterns=("CamA_ch0", "CamB_ch0"), xcorr_mode=mode, max_trial_num=2)
+    out = capsys.readouterr().out
+    assert sum(waits) == jfiles.LATE_FILE_TIME, "shared storage may show the file that late"
+    assert out.count("can't be stitched, skip it!") == 1
+    assert name_of(0, "B") in out and f"stitchInfo/{NAME}.mat" in out and first.is_dir()
+    assert not frames.calls
+
+
 @POSIX
 @pytest.mark.parametrize("info", [True, False], ids=["earlier_info", "no_info"])
 def test_cluster_mode_secondaries_of_a_failed_primary_end(tmp_path, fake_slurm, pauses, frames,
@@ -2169,6 +2324,24 @@ def test_an_unchanged_stitch_info_counts_as_the_earlier_one(tmp_path, fake_slurm
     finally:
         jfiles._pause = real
     assert seen == [(res_a.name, True, False), (res_b.name, True, True)]
+
+
+@POSIX
+@pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])
+@pytest.mark.parametrize("tries", [2, np.inf])
+def test_a_secondary_of_a_refused_primary_is_given_up(tmp_path, fake_slurm, monkeypatch, capsys,
+                                                      frames, tries, xcorr_mode):  # fmt: skip
+    """(parity rows ST3 and J4) Slurm refuses the primary's job for good: its secondary is given
+    up, with any limit of tries"""
+    data = tmp_path / "data"
+    csv = _two_channels(data)
+    asked = refuse_task(monkeypatch, 1)
+    _rounds_guard(monkeypatch, 50)
+    cluster(data, csv, tmp_path / "logs", channel_patterns=("CamA_ch0", "CamB_ch0"),
+            xcorr_mode=xcorr_mode, master_compute=False, max_trial_num=tries)  # fmt: skip
+    assert asked == [1] and fake_slurm.call_count("sbatch") == 0
+    out = capsys.readouterr().out
+    assert out.count(f"The primary channel's result {NAME} was not made in this run") == 1
 
 
 @pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])

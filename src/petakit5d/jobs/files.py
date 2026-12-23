@@ -20,6 +20,7 @@ import re
 import sys
 import time
 from collections.abc import Sequence
+from typing import Any
 
 # more paths than this in a folder: list it instead of checking each path (MATLAB's value)
 MAX_NAME_CHECK_NUM = 100
@@ -48,6 +49,19 @@ def slash_path(path: str | os.PathLike) -> str:
 # wait_for_files' clock and pause (tests replace them)
 _pause = time.sleep
 _clock = time.monotonic
+
+# seconds for which a file has to stay away, with nothing left that makes it, before those that wait
+# for it are given up: shared storage can show a file some time after it was made, and fail to look
+# at one for a moment (the deconvolution's masks, the stitching's information files, the pipeline's
+# tiles)
+LATE_FILE_TIME = 120.0
+
+
+def overdue(since: dict[Any, float], key: Any) -> bool:
+    """whether LATE_FILE_TIME has passed since the first call for ``key``, whose time is kept in
+    ``since`` (the caller removes the key when the file is seen or can come again)"""
+    now = _clock()
+    return now - since.setdefault(key, now) >= LATE_FILE_TIME
 
 
 def fileparts(path: str) -> tuple[str, str, str]:

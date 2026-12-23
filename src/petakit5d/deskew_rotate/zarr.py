@@ -968,6 +968,7 @@ def deskew_rotate_zarr(
     from petakit5d.io import create_zarr, get_image_dtype, get_image_size, get_zarr_info
     from petakit5d.jobs import framework, writers
     from petakit5d.jobs.publish import keep_other_result, publish_result
+    from petakit5d.jobs.refusals import SlurmSubmitError
     from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
     from petakit5d.jobs.tasks import Task
@@ -1195,7 +1196,13 @@ def deskew_rotate_zarr(
             done: list[bool] = []
             for _ in range(2):
                 # (the blocks stop once the result exists: another writer made it)
-                done = framework.run_tasks(inputs, outputs, tasks, **settings)
+                try:
+                    done = framework.run_tasks(inputs, outputs, tasks, **settings)
+                except SlurmSubmitError as e:
+                    if not (gpu_job and gpu_config_file) or settings["config_file"]:
+                        raise
+                    # (_gpu_blocks_in_jobs passed the file's values, not its name)
+                    raise SlurmSubmitError(f"{e} The config file: {gpu_config_file}.") from None
                 if all(done):
                     break
         else:

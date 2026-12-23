@@ -78,6 +78,7 @@ from __future__ import annotations
 import math
 import os
 import re
+import sys
 import time
 import warnings
 from collections.abc import Sequence
@@ -769,6 +770,7 @@ class _State:
         n = len(self.fnames)
         self.done = [[False, False] for _ in range(n)]
         self.trials = [[0, 0] for _ in range(n)]
+        self.gone_since: dict[int, float] = {}  # since when a tile that was made is not there
         self.active = [[False, False] for _ in range(n)]
         self.job_ids = [[-1, -1] for _ in range(n)]
         self.wait_loop = 0
@@ -877,11 +879,10 @@ class _State:
             else:
                 break
             self._new_files()
-        if self.parse_cluster:
-            self._report_not_made()
+        self._report_not_made()
 
     def _report_not_made(self) -> None:
-        """at the end of a run with jobs: the files' results not made (given up)"""
+        """at the end of a run: the files' results not made (given up)"""
         from petakit5d.core.paths import fileparts
         from petakit5d.jobs import single
 
@@ -896,7 +897,9 @@ class _State:
             self._stitch_pattern(f): None for f in range(len(self.fnames)) if not self.done[f][1]
         }
         results += [p for p in left if not _dir_names(p)]
-        single.report_not_made("The processing ends", results, self.job_error_fname)
+        single.report_not_made(
+            "The processing ends", results, self.job_error_fname, jobs=self.parse_cluster
+        )
 
     def _stitch_pattern(self, f: int) -> str:
         """the stitched result of a file's volume (a pattern for dir): the file's name up to its
@@ -1046,11 +1049,30 @@ class _State:
 
         if self.done[f][1]:
             return
-        if not self.parse_cluster and (not _exist(frame) or not _exist(dsr_full)):
-            # (a file whose deskew was given up has no tile to stitch: its stitching is given
-            # up too, so that a run whose deskews were all given up ends)
-            if not self.done[f][0] and self.trials[f][0] >= self.max_trial:
-                self.trials[f][1] = max(self.trials[f][1], self.max_trial)
+        if self.parse_cluster or (_exist(frame) and _exist(dsr_full)):
+            self.gone_since.pop(f, None)
+        else:
+            # (a file whose deskew was given up, or whose tile was removed after it was made, has
+            # no tile to stitch: its stitching is given up too, so that the run ends)
+            from petakit5d.jobs import files
+
+            if not self.done[f][0]:
+                gone = self.trials[f][0] >= self.max_trial
+            elif _exist(frame) and _batch_exist(dsr_full):
+                # (exist() can miss a tile another node just made: that one is waited for)
+                gone = False
+                self.gone_since.pop(f, None)
+            else:
+                gone = files.overdue(self.gone_since, f)
+            if gone and self.trials[f][1] < self.max_trial:
+                what = f"its deskewed tile {dsr_full}" if _exist(frame) else "the file"
+                print(
+                    f"Warning: the stitching of {data_path}{fname} is given up: {what} is not "
+                    "there.",
+                    file=sys.stderr,
+                    flush=True,
+                )
+                self.trials[f][1] = self.max_trial
             return
         # (locally, the dataset's stitching was tried and gave no result)
         if not self.parse_cluster and self.trials[f][1] >= self.max_trial:
@@ -1283,7 +1305,7 @@ class _State:
             except single.JobRefusedError as err:
                 # (its tries are used up; the next round sees that it has no job)
                 single.give_up(err, output or f"the stitching of file {task_id}'s dataset")
-                return job_id, single.GONE, math.ceil(self.max_trial - trials)
+                return job_id, single.GONE, self.max_trial - trials
         return job_id, single.check_single_job_status(job_id, task_id), 0
 
 

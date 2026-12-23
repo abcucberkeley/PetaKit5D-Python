@@ -260,9 +260,14 @@ whose primary raises an error ends with that error, as before.
 
 A resumed run whose primary had not finished (its result not there) now waits for it if the
 earlier stitch information file is there; MATLAB, and the port before, started the secondaries
-with that file. A primary whose result is there but whose stitch information file was deleted
-makes a secondary still to stitch wait for the file for ever, as in MATLAB: delete the primary's
-result too, so that it is stitched again and writes the file.
+with that file.
+
+A primary whose result is there but whose stitch information file was deleted is not stitched
+again, so nothing makes the file. MATLAB's secondary waits for it for ever; the port's waits
+until the file has been away for 120 s (shared storage can show it late) and is then given up, with a
+message that names the file and the result (amendment, proposed). A job of the secondary's own that
+is still queued or runs is waited for first. Delete the primary's result too, so that it is
+stitched again and writes the file.
 
 Unchanged, in local and cluster mode:
 - a first stitch without streaming: the secondaries start once the primary has written the
@@ -397,6 +402,11 @@ stitch information file, and the ways out:
   (`xcorr/<name>.mat`) is used again, its maps and stitch information are made anew. Then stitch
   the other volumes.
 
+A primary stitched with another blend method has no maps, and its file lists none: a feather
+stitch that would need them (two of its tiles in one batch) is refused in the same way, with the
+same identifier. Its ways out are the primary's blend method, or the primary stitched again with
+`blend_method='feather'` after deleting its result.
+
 The paths in the file stay MATLAB's. A volume whose tiles have other sizes than the primary's
 makes maps of its own and is not refused, nor are the other blend methods. In cluster mode each
 volume's job is refused by itself, with the error in its log.
@@ -404,7 +414,9 @@ volume's job is refused by itself, with the error in its log.
 Tests, in `tests/stitch/test_volume.py`:
 - `test_a_moved_folder_s_distance_maps_are_missed_before_the_blending`, both ways out;
 - `test_a_volume_with_distance_maps_of_its_own_does_not_need_the_primary_s`;
-- `test_stitch_information_without_distance_maps_is_not_refused`.
+- `test_stitch_information_without_distance_maps_is_not_refused`;
+- `test_a_feather_stitch_needs_a_primary_stitched_with_feather` and
+  `test_a_feather_stitch_of_one_tile_needs_no_distance_maps`.
 
 ## The marker of a stitch that is refused, stopped or given up (ST7; proposed)
 

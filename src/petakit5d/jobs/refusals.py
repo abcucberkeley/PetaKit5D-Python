@@ -139,9 +139,11 @@ _NEVER_STARTS = frozenset(
 
 
 class SlurmSubmitError(RuntimeError):
-    """Slurm refuses a call's jobs for a reason that doesn't pass by itself."""
+    """Slurm refuses a call's jobs for a reason that doesn't pass by itself. ``tasks``: the
+    indices of the tasks not done of the batches it refuses (``run_tasks``)."""
 
     identifier = "petakit5d:jobs:submissionRefused"
+    tasks: tuple[int, ...] = ()
 
 
 class JobRefusedError(SlurmSubmitError):

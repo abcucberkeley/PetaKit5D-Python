@@ -11,7 +11,7 @@ of MATLAB's `generic_computing_frameworks_wrapper`), and takes its parameters:
 | `master_compute` | `masterCompute` | `True` | the calling process runs tasks too (the jobs of large volumes compute blocks either way: `coordinatorCompute`, below) |
 | `cpus_per_task`, `mem_allocate` | `cpusPerTask`, `memAllocate` | per function | what a task needs |
 | `job_log_dir` | `jobLogDir` | `"../job_logs"` | the job logs, and the call folders of the jobs |
-| `gpu_job` | `GPUJob` | `False` | GPU jobs (decon with `gpu_job=True`) |
+| `gpu_job` | `GPUJob` | `False` | GPU jobs (decon, and the blocks of the large-file deskew and rotation, with `gpu_job=True`) |
 
 `parse_cluster=False` runs the tasks in this process (local mode), as in MATLAB;
 `local_worker_num` > 1 runs them on a pool of local processes first. The full list of the
@@ -106,6 +106,10 @@ Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the 
   since a restarted controller can refuse a good account for up to an hour. Where each file has a
   job of its own (deconvolution, stitching, the live pipeline), a file whose job is refused is
   given up with a warning and the others go on; wait for the running jobs before you start again.
+  The files that need a given-up file's result are given up with it (the first time point's edge
+  mask in the deconvolution), after two minutes in which that result could still show up. The live
+  pipeline doesn't stitch a dataset again once its stitching is given up, also not for tiles that
+  come later: run it again to stitch them.
   With `masterCompute` the block and task calls and the stitching compute the tasks themselves
   meanwhile, one at a time; the deconvolution with a job per file and the live pipeline don't.
   Limits that pass, such as the number of jobs you may submit, are waited for.

@@ -1065,9 +1065,11 @@ def _submit_error(options: tuple, array_id: int, config_file: str) -> SlurmSubmi
     return SlurmSubmitError(text + "Correct them and run it again; finished results are kept.")
 
 
-def report_not_made(ends: str, results: Sequence[str], job_error_fname: str | None) -> None:
-    """at the end of a call: the results that are not there (those of files given up), and where
-    the errors of failed jobs are"""
+def report_not_made(
+    ends: str, results: Sequence[str], job_error_fname: str | None, *, jobs: bool = True
+) -> None:
+    """at the end of a call: the results that are not there (those of files given up), and, for a
+    call with jobs, where the errors of failed jobs are"""
     from petakit5d.core.paths import fileparts
     from petakit5d.jobs.files import batch_file_exist
 
@@ -1080,6 +1082,8 @@ def report_not_made(ends: str, results: Sequence[str], job_error_fname: str | No
         f"{ends}: {len(names)} result{'s' if len(names) > 1 else ''} not made: "
         f"{', '.join(names[:20])}{more}"
     )
+    if not jobs:
+        return
     logs = fileparts(job_error_fname or DEFAULT_JOB_ERROR_FNAME)[0]
     print(f"    The errors of failed jobs are in the job logs (.err): {logs}", flush=True)
 

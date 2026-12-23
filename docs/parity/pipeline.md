@@ -56,3 +56,23 @@ Tests, in `tests/pipeline/test_automatic.py`:
 - `test_streaming_ends_in_a_gap_longer_than_max_modify_time`;
 - `test_streaming_ends_when_the_raw_files_are_moved_away`;
 - `test_streaming_waits_for_the_first_files`.
+
+## A deskewed tile that is gone before its stitching (PL3; bug fix, proposed)
+
+Without jobs (`parse_cluster=False`) the pipeline stitches a file's volume once its deskewed tile
+is there.
+
+**What MATLAB does.** A tile that was removed after its deskew is waited for without an end: the
+file counts as deskewed, so nothing makes the tile again. The same holds for a file whose deskew
+used up its tries.
+
+**What the port does.** Such a file's stitching is given up, with one warning that names the file
+and the tile, and the run ends. A tile that was made has to be away for 120 s first, since shared
+storage can show a file late or fail to look at one for a moment. In a dataset with several tiles,
+a file whose own tile is there still runs the dataset's stitching, without a result; once every
+file's deskew is done, that uses up the stitching's one try, and the run ends without the 120 s and
+this warning. In every case the end of the run names the results not made ("The processing ends:
+`<n>` results not made: `<names>`"), as with jobs.
+
+Test: `test_local_run_ends_when_a_deskewed_tile_is_removed` in `tests/pipeline/test_automatic.py`,
+also with tiles that are there again after 60 s.

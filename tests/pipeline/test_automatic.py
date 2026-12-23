@@ -541,6 +541,17 @@ def test_a_refused_file_does_not_end_the_pipeline(
 
 
 @POSIX
+def test_a_refused_file_ends_with_any_limit_of_tries(
+    tmp_path, fake_slurm, pauses, monkeypatch, capsys
+):
+    small_tiles(tmp_path / "data", 1)
+    asked = refuse_task(monkeypatch, 1)
+    cluster(dp(tmp_path / "data"), tmp_path / "logs", max_trial_num=np.inf)
+    assert asked == [1], "the refused file was submitted again"
+    assert "The processing ends: 1 result not made" in capsys.readouterr().out
+
+
+@POSIX
 def test_cluster_mode_wait_grows_with_unfinished_files(tmp_path, fake_slurm, monkeypatch):
     """(clusterModeWaitGrowsWithUnfinishedFiles) 0.3 s per unfinished file, for their results"""
     fns = small_tiles(tmp_path / "data", 20)
@@ -1490,6 +1501,88 @@ def test_local_run_ends_when_every_deskew_is_given_up(tmp_path, monkeypatch):
     assert stitches == []
 
 
+@pytest.mark.parametrize("late", [None, "late", "unseen"], ids=["removed", "late", "unseen"])
+def test_local_run_ends_when_a_deskewed_tile_is_removed(tmp_path, monkeypatch, capsys, late):
+    """the DSR files are gone between their deskew and the stitching: the run ends without it and
+    names them (it waited for the tiles for ever, as their deskew is done); tiles that are there
+    again after 60 s (shared storage), or that only exist() misses for longer, are stitched"""
+    data, csv = two_tiles(tmp_path)
+    real, stitches, waits = A._State._deskewed, [], []
+    run_here = A._State._run_here
+
+    def deskewed(self, ds_full, dsr_full):
+        there = real(self, ds_full, dsr_full)
+        if there and not waits and late != "unseen":
+            os.rename(dsr_full, f"{dsr_full}.away")
+        return there
+
+    def spy(self, func_str):
+        if func_str.startswith("XR_matlab_stitching_wrapper("):
+            stitches.append(func_str)
+            os.makedirs(stitched(data), exist_ok=True)
+            return None
+        return run_here(self, func_str)
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 20, "the run did not end"
+        if late == "late" and sum(waits) == 60:
+            for fn in os.listdir(f"{data}DSR"):
+                os.rename(f"{data}DSR/{fn}", f"{data}DSR/{fn.removesuffix('.away')}")
+
+    def exist(path):
+        if late == "unseen" and "/DSR/" in path and sum(waits) < 180:
+            return False
+        return real_exist(path)
+
+    real_exist = A._exist
+    monkeypatch.setattr(A, "_exist", exist)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    monkeypatch.setattr(A._State, "_deskewed", deskewed)
+    monkeypatch.setattr(A._State, "_run_here", spy)
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", max_trial_num=2)
+    err = capsys.readouterr().err
+    if late:
+        assert len(stitches) == 1 and "is given up" not in err
+        return
+    assert stitches == [] and not os.listdir(f"{data}matlab_stitch")
+    assert sum(waits) == jfiles.LATE_FILE_TIME
+    lines = [x for x in err.splitlines() if "is given up" in x]
+    assert len(lines) == 2
+    for k, line in enumerate(lines):
+        fn = tile_fn(data, yi=k)
+        assert os.path.basename(fn) in line and os.path.basename(dsr_of(fn)) in line
+
+
+@pytest.mark.parametrize("k", [0, 1])
+def test_local_run_without_one_of_two_tiles_names_the_result_not_made(
+    tmp_path, monkeypatch, capsys, k
+):
+    """(parity row PL3) one of the volume's two deskewed tiles is removed: the other's file runs
+    the stitching, which makes nothing, and the end of the run says so"""
+    data, csv = two_tiles(tmp_path)
+    want, real, waits = dsr_of(tile_fn(data, yi=k)), A._State._deskewed, []
+
+    def deskewed(self, ds_full, dsr_full):
+        there = real(self, ds_full, dsr_full)
+        if there and os.path.basename(dsr_full) == os.path.basename(want):
+            os.remove(dsr_full)
+        return there
+
+    def wait(groups, t):
+        waits.append(t)
+        assert len(waits) < 20, "the run did not end"
+
+    monkeypatch.setattr(A._State, "_deskewed", deskewed)
+    monkeypatch.setattr(A, "_wait_for_files", wait)
+    monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
+    run(data, stitch=True, image_list_fullpaths=[csv], axis_order="-x,y,z", max_trial_num=2)
+    out = capsys.readouterr().out
+    assert not os.path.exists(stitched(data))
+    assert out.count("The processing ends: 1 result not made: ") == 1 and ".err" not in out
+
+
 def test_the_result_is_found_with_any_msec_field(tmp_path, strings):
     """(AutomaticProcessingTest/clusterModeFindsTheResultOfTilesWithOtherMsecFields, here
     locally) a stitched volume has its first tile's msec field, which another file of the
@@ -1539,6 +1632,37 @@ def test_local_tries_end_a_file_without_result(tmp_path, monkeypatch):
     monkeypatch.setattr(jfiles, "wait_for_files", wait)
     run(dp(data), max_trial_num=3)
     assert len(runs) == 3 and waits == [30.0, 30.0]
+
+
+@POSIX
+@pytest.mark.parametrize("what", ["deskew", "stitch"])
+def test_a_last_try_that_ends_within_a_round_is_counted(
+    tmp_path, fake_slurm, monkeypatch, capsys, what
+):
+    """the job writes its result and ends between the round's look and the check of its job: it
+    is not reported as not made, nor submitted again"""
+    data, csv = two_tiles(tmp_path)
+    tiles = [dsr_of(tile_fn(data, yi=k)) for k in (0, 1)]
+    if what == "stitch":
+        os.makedirs(f"{data}DSR")
+        for fn in tiles:
+            Path(fn).touch()
+    real = single.check_single_job_status
+
+    def status(*a, **kw):
+        if what == "deskew":
+            for fn in tiles:
+                Path(fn).touch()
+        else:
+            os.makedirs(stitched(data), exist_ok=True)
+        return real(*a, **kw)
+
+    monkeypatch.setattr(single, "check_single_job_status", status)
+    monkeypatch.setattr(jfiles, "wait_for_files", lambda g, t: False)
+    kw = {"stitch": True, "image_list_fullpaths": [csv]} if what == "stitch" else {}
+    cluster(data, tmp_path / "logs", max_trial_num=1, master_compute=False, **kw)
+    assert fake_slurm.call_count("sbatch") == (1 if what == "stitch" else 2)
+    assert "not made" not in capsys.readouterr().out
 
 
 @POSIX

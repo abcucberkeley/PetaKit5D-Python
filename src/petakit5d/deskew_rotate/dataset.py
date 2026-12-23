@@ -367,7 +367,7 @@ def deskew_rotate_dataset(
     from petakit5d.io import get_image_dtype, get_image_size
     from petakit5d.jobs import framework
     from petakit5d.jobs.coordinator import coordinator_computes, coordinator_nice
-    from petakit5d.jobs.slurm import check_slurm_cluster
+    from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline.filenames import parse_dataset_filenames
 
@@ -645,7 +645,11 @@ def deskew_rotate_dataset(
                     nice=coord_nice,
                 )
     if not all(done):
-        raise DeskewRotateDatasetError(f"{sum(not d for d in done)} / {len(done)} failed")
+        message = f"{sum(not d for d in done)} / {len(done)} failed"
+        if parse_cluster:
+            # (the files' jobs have the errors, also those of their GPU blocks' jobs)
+            message += ". " + job_logs_text(paths[-1], job_log_dir, config_file, False)
+        raise DeskewRotateDatasetError(message)
 
 
 _ARGS = (
