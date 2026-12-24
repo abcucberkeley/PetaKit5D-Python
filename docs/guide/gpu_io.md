@@ -341,7 +341,7 @@ Every fallback gives the same results; what differs is where the work runs.
   names the batch and its size: a GPU task's batch is never deconvolved on the CPU. Use a smaller
   `batch_size`, a GPU with more memory, or `fft_padding='none'` (the padded FFT domain, parity row
   DC2, can need more GPU memory: 0.80-1.28 times on the GPU loop, a few percent more on the
-  half-spectrum path; the error gives both needs). In the one-piece decon, a
+  half-spectrum path, up to about 1.65 times where the padded y and x are both odd; the error gives both needs). In the one-piece decon, a
   file that doesn't fit is
   deconvolved on the CPU, as before.
 

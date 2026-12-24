@@ -118,7 +118,7 @@ iterations on that size and crops the result back. It is the default for OMW (th
 RL ('simplified', MATLAB's wrappers' default method) keeps MATLAB's result unless you pass
 `fft_padding='mirror'`. The padded decon is faster on an A100 and on the CPU (by about 10% on
 average in a benchmark sweep), about even on a Titan V. Its GPU memory is a few percent more than the unpadded
-call's on half spectra (OMW's default, below), and 0.80-1.28 times it on MATLAB's full ones: a block batch sized close to the GPU's memory can fail,
+call's on half spectra (OMW's default, below; up to about 1.65 times it where the padded y and x are both odd), and 0.80-1.28 times it on MATLAB's full ones: a block batch sized close to the GPU's memory can fail,
 with an error that names `fft_padding='none'` and a smaller `batch_size` as the remedies. The result differs
 from MATLAB's near the data's ends: with OMW and 2 iterations by less than a change of the batch
 size does; with RL and many iterations by more, also at the seams between a large file's batches;
@@ -159,7 +159,7 @@ filled (Python-only options of `decon_dataset`, `decon_file`, the large-file fun
   with the row's mean near its edge before the iterations, x is padded, and the filled voxels
   are 0 in the result. The large-file functions take x as one batch where that has at most 1.5 times
   the voxels of a usual batch; it then needs up to 1.5 times the memory of the decon without the
-  option. For a volume of 767 x 7147 x 1441 voxels with batches of 1024, about 33 GiB of GPU memory
+  option (on half spectra up to about 2.2 times where the FFTs' y and x are both odd). For a volume of 767 x 7147 x 1441 voxels with batches of 1024, about 33 GiB of GPU memory
   are estimated with the fill on half spectra (OMW's default), 48 with the fill on full ones and 35 on
   full ones without it (estimates, not measurements): on GPUs of 40 and 48 GB use it on half spectra. The batches, and what is filled, follow from the data and the call: neither the
   memory nor the GPU, nor whether the CPU or a GPU deconvolves, changes them. Leave it off where

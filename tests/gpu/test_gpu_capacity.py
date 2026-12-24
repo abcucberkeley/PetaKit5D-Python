@@ -267,9 +267,10 @@ _PADDED = textwrap.dedent(
                 key = f"{method} {'mex' if use else 'loop'} {ballast}"
                 try:
                     f = rl_gpu.decon_lucy_omw if method == "omw" else rl_gpu.decon_lucy
+                    layout = "auto" if method == "omw" else None  # (as a file's decon asks)
                     a = (tile, pf, pb, 2) if method == "omw" else (tile, pf, 2)
                     r = f(*a, background=100.0, use_gpu=True, use_mex=use, edge_erosion=4,
-                          fft_padding="mirror")
+                          fft_padding="mirror", layout=layout)
                     out[key] = hashlib.sha1(cp.asnumpy(r[0]).tobytes()).hexdigest()
                 except Exception as e:
                     out[key] = f"error {type(e).__name__}: {e}"
@@ -283,11 +284,13 @@ _PADDED = textwrap.dedent(
 
 
 @pytest.mark.gpu
-def test_padded_gpu_read_batch_fits_the_check_with_the_tile_held(gpu, tmp_path):
+@pytest.mark.parametrize("ny", [1032, 1121], ids=["even", "odd"])  # (padded: 1050 and 1125)
+def test_padded_gpu_read_batch_fits_the_check_with_the_tile_held(gpu, tmp_path, ny):
     """R2-6: a padded decon of a tile read into GPU memory (OMW and RL, the loop and the
     half-spectrum paths) completes, with the same result, on a GPU whose free memory is cut to
     the check's figure with the tile counted as held (the tile is retired right after the pad);
-    with the tile counted as new memory on top (the check before) the check would refuse it"""
+    with the tile counted as new memory on top (the check before) the check would refuse it. Padded
+    to an odd length along y, OMW's half spectra are halved along x (parity row DC4)"""
     cp = gpu
     from petakit5d.decon import padding as FP
     from petakit5d.decon import rl_gpu
@@ -295,13 +298,14 @@ def test_padded_gpu_read_batch_fits_the_check_with_the_tile_held(gpu, tmp_path):
     # (y and x not 7-smooth: padded to (96, 1050, 540). The tile, 105 MB, must exceed the slack
     # plus 16 MiB (80 MiB) left over the check's figure: then a check that counted it on top would
     # refuse here, and a call that kept the tile past the pad would run out of memory)
-    shape = (96, 1032, 530)
+    shape = (96, ny, 530)
     pads = FP.fft_pads(shape, "mirror")
     assert pads is not None
     assert int(np.prod(shape)) * 2 > rl_gpu._SLACK + (16 << 20)
     # (the largest of the four calls' needs, with one spectrum as the plan's work area, and 1 GiB
     # for the CUDA context and the libraries' buffers)
     padded = FP.padded_shape(shape, pads)
+    assert padded[1] % 2 == ny % 2
     most = max(
         rl_gpu.memory_need(m, padded, np.uint16, use_mex=u, mask=True).total
         for m in ("omw", "simplified")
@@ -310,7 +314,8 @@ def test_padded_gpu_read_batch_fits_the_check_with_the_tile_held(gpu, tmp_path):
     if cp.cuda.Device().mem_info[0] < most + (1 << 30):
         pytest.skip(f"needs {(most >> 20) + 1024} MiB of free GPU memory")
     fn = str(tmp_path / "a.zarr")
-    io.write_zarr(np.tile(H.frame(1, (48, 258, 265)), (2, 4, 2)), fn)
+    a = np.tile(H.frame(1, (48, 258, 265)), (2, 5, 2))[:, :ny]
+    io.write_zarr(np.ascontiguousarray(a), fn)
     p = subprocess.run(
         [sys.executable, "-c", _PADDED, fn], capture_output=True, text=True, timeout=900
     )

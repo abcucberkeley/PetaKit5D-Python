@@ -371,7 +371,9 @@ the whole call (reads and writes included):
     come from cuFFT's plan work areas at some sizes: 1064 padded to 1080 along z needs a 9.06 GB work
     area where 1064 needs none (+28%); others drop it (1036, 1044, 1066 along y: -15 to -20%); the
     sweep's median need ratio is 1.006 (the extra voxels). The work areas vary by GPU and cuFFT version.
-  - The half-spectrum path (`use_mex`): +0.3 to +3%.
+  - The half-spectrum path (`use_mex`): +0.3 to +3%. Not in this sweep: where the padded y and x are
+    both odd the FFT's work area is four times as large (DC4), and the need can be up to about 1.65 times the
+    unpadded one (computed: 768 x 1124 x 1124, padded to 768 x 1125 x 1125, 34.4 against 23.5 GiB).
   - A batch read into GPU memory: the check counts the read tile as held, padded or not, so its
     figure is the need less the tile in both modes. Padded, the padded copy is new (in the need) and
     the tile is given back right after the pad, before the OTFs (half-spectrum OMW) or the
@@ -504,8 +506,8 @@ spectra (`decon_lucy(use_mex=True)`'s kernels) for 'omw' and 'simplified', with 
 work and at most sizes 13 to 32% less GPU memory: 26 bytes per voxel of the FFTs against 30 to 38 for
 OMW on uint16 data without a mask, where 38 are the sizes at which cuFFT's complex plan needs a work
 area (256 x 1792 x 512) and 30 those at which it needs none (500 x 1800 x 512: measured peaks 11.9
-against 14.4 GiB). With an odd length of the halved axis cuFFT's real plans can need more, 38 bytes
-against 30 at 210 x 1800 x 525; the memory check before a decon counts the plan's real size. Data those kernels don't take (double data, a background per voxel, `debug`, an axis of one
+against 14.4 GiB). With an odd length of the axis that is halved (y and x both odd for OMW: below) cuFFT's
+real plans need more, 38 bytes against 30 at 210 x 525 x 525; the memory check before a decon counts the plan's real size. Data those kernels don't take (double data, a background per voxel, `debug`, an axis of one
 voxel) run on full spectra. With 'original' and 'cudagen', which have no such FFTs, `'half'` is an
 error (`petakit5d:decon:gpuSpectra`). No effect on the CPU, whose kernels work on half spectra
 already. A block task that runs out of GPU memory advises `gpu_spectra='half'` only where its decon
@@ -517,6 +519,42 @@ MATLAB's, and a GPU call's `'half'` in `parameters.json`. The id of a large file
 flags (J7) holds the resolved value, so the blocks of one file never mix the two, also when a version with another
 default goes on with a `uuid`; on the CPU, where the option does nothing, it changes neither the id nor `parameters.json`. `decon_lucy` and `decon_lucy_omw` don't take the option: on a
 GPU they run MATLAB's loop unless `use_mex=True`. Every comparison with MATLAB runs with `'full'`.
+
+**Which axis is halved.** The half spectra are halved along y, as those of MATLAB's GPU mex, with one
+exception: OMW from files runs on half spectra halved along x where the FFTs' length along y is odd and
+the one along x even (`spectra.layout_by_size`; the lengths after `fft_padding` and `edge_fill`, not the
+data's). It is always on and has no option. The reason is cuFFT: at an odd length of the halved
+axis its real FFTs are slower and need a work area of 16 bytes per voxel instead of 4 (at small sizes,
+such as 96 x 125 x 250, 4 as well), so a decon needs 38 bytes per voxel instead of 26 (peaks measured on
+an A100 at 256 x 525 x 1024, uint16 without a mask: 38.0 halved along y, 26.0 along x). OMW with 2
+iterations (uint16, data and result as a call has them, sizes up to 767 x 1029 x 1050 voxels), time halved
+along x over time halved along y:
+
+| Lengths | A100 | B200 |
+|---|---|---|
+| y odd, x even (7 sizes) | 0.77-0.85 | 0.66-0.87 |
+| y and x even | 0.97-1.05 | no difference shown (one size) |
+| y even, x odd (one size) | 1.25 | about 1.8, few and noisy calls |
+
+(Medians. The same way run twice differed by at most 2% on the A100, once by 9%. On the B200, which other
+jobs shared, it differed by up to 11% at the odd y and by 18 and 23% with y and x even; of the fastest calls
+the odd y took 0.72-0.87 there.)
+
+So the other sizes stay as they are: with y even there is nothing to gain, and with y and x both odd either
+axis has the slow FFTs and the larger work area. `'simplified'`, `'full'`, the CPU, and direct calls of
+`decon_lucy_omw(use_mex=True)`, which keep the mex's bits, don't change either.
+
+The two differ by rounding only. Two blocks of a real light-sheet timepoint (76 x 525 x 1024 and 76 x 540
+x 1024 voxels, two channels), uint16 results halved along x against along y: with 2 iterations 50 to 793
+voxels in a million differ, all by 1, and both are about equally far from the iterations in double
+precision (rms 3e-6 to 6e-6 of the value). With 10 iterations 115 to 1,915 in a million differ, by at most
+26, and the rms error halved along x is up to 1.7 times that along y; on one block both ways are 5 to 8
+times farther from the double-precision iterations than `'full'` (rms 3.5e-5 of the value along x, 2.3e-5
+along y, 4.5e-6 with `'full'`).
+
+The size alone decides, so a result repeats within one version. The option, the records and the id of a large
+file's temporary result are the same for both axes: a file begun with 1.0.0rc4 or earlier and finished
+with a later version can have blocks of both roundings (its odd batches), and so can the files of a dataset.
 
 **The difference** is rounding: both ways are single precision, and against the same iterations in
 double precision each is off by about as much (in 56 small generated volumes, dim to very bright, with and
@@ -552,7 +590,7 @@ a call can hold as much as before at its peak, or more: what is free is used to 
 A100 the first call of a process held 70 GiB at its peak instead of 75 and later calls 70 instead of 60; on the
 B200 71 instead of 76, then 66 instead of 71; on a 48 GB card (batches of 1024 x 1056 x 1024) 46 instead of 42-43 of
 the 47 free. A batch that has no room beside that runs again without it, so a call that fits with `'full'` fits
-with `'half'` (checked with 47, 41 and 5 to 7 GiB free). For files in one piece the memory check of `'half'` is closer: with
+with `'half'`, except where the FFTs' y and x are both odd, which need more with `'half'` (above; checked with 47, 41 and 5 to 7 GiB free). For files in one piece the memory check of `'half'` is closer: with
 free memory less than about 3 bytes per voxel above what it asks for (where `'full'` doesn't fit at all), a later
 file of a call can be deconvolved on the CPU (its last bits can differ from the GPU's).
 
@@ -730,7 +768,9 @@ Before the iterations:
   take them, borders and padding included) and at most 2^31 - 1; else the usual batches, each filled
   and padded. Without the fill the batches are never merged.
 - **Memory.** Such a batch needs up to 1.5 times the memory of a usual batch without the option; on a GPU
-  on half spectra (OMW's default, DC4: 26 against 30 to 38 bytes per voxel) about that of a usual batch on full ones. The cluster jobs ask for
+  on half spectra (OMW's default, DC4: 26 against 30 to 38 bytes per voxel) about that of a usual batch on full ones,
+  but up to about 2.2 times that of a usual batch on half spectra where its FFTs' y and x are both odd (38 bytes
+  per voxel). The cluster jobs ask for
   the host memory that their largest batch needs: 1 GB and, per voxel of its FFTs, 40 bytes on the
   CPU (120 for double data) or 16 beside a GPU. For a file in one piece MATLAB's request, 40 bytes per
   voxel of the data, doesn't count the pads: where it is less, the job asks for 32 (OMW) or 38

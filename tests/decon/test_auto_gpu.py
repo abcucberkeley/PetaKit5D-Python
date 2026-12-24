@@ -383,6 +383,31 @@ def test_the_need_of_a_file():
     assert A.gpu_need((127, 256, 256), "uint16", **need) == prime.total + prime.plan + rl_gpu._SLACK
 
 
+def test_the_need_of_a_file_with_an_odd_length_along_y():
+    """half spectra are halved along x there (parity row DC4); where x is odd too, the FFT's work
+    area is four half spectra"""
+    from petakit5d.decon import rl_gpu
+
+    need = {**NEED, "method": "omw", "mask": False}
+    even = A.gpu_need((128, 256, 250), "uint16", **need)
+    odd = A.gpu_need((128, 125, 256), "uint16", **need)
+    native = rl_gpu.memory_need("omw", (128, 125, 256), use_mex=True, layout="native")
+    assert odd == native.total + rl_gpu._SLACK
+    assert (odd - rl_gpu._SLACK) / (125 * 256) < 1.01 * (even - rl_gpu._SLACK) / (256 * 250)
+    both = A.gpu_need((128, 125, 225), "uint16", **need) - rl_gpu._SLACK
+    assert both >= 38 * 128 * 125 * 225
+    assert both == rl_gpu.memory_need("omw", (128, 125, 225), use_mex=True).total
+    # (that work area does not grow with a prime factor above 7)
+    prime = A.gpu_need((128, 121, 225), "uint16", **need) - rl_gpu._SLACK
+    assert prime == rl_gpu.memory_need("omw", (128, 121, 225), use_mex=True).total
+    # ('simplified' stays in MATLAB's layout, full spectra have none)
+    rl = {**need, "method": "simplified", "gpu_spectra": "half"}
+    want = rl_gpu.memory_need("simplified", (128, 125, 256), use_mex=True).total
+    assert A.gpu_need((128, 125, 256), "uint16", **rl) == want + rl_gpu._SLACK
+    want = rl_gpu.memory_need("omw", (128, 125, 256)).total + rl_gpu._SLACK
+    assert A.gpu_need((128, 125, 256), "uint16", **{**need, "gpu_spectra": "full"}) == want
+
+
 @pytest.mark.parametrize("block", [None, (32, 32, 32)])
 @pytest.mark.parametrize("fill", [None, "mean", "lines"])
 def test_the_need_of_the_largest_batch(block, fill):

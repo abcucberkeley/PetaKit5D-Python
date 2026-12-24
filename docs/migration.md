@@ -221,7 +221,7 @@ result unless you pass `fft_padding='mirror'`. OMW is the port's default method 
 that names no method is padded. Axes whose sizes have no prime factor above 13 are not
 padded (their FFTs are about as fast). Padding is faster on an A100 and on the CPU, about even on a
 Titan V (parity/decon.md). On half spectra, OMW's default on a GPU (below), its GPU memory need is a few
-percent above the unpadded call's; on MATLAB's full spectra 0.80-1.28 times it (cuFFT's plan work
+percent above the unpadded call's (up to about 1.65 times it where the padded y and x are both odd); on MATLAB's full spectra 0.80-1.28 times it (cuFFT's plan work
 areas decide; they vary by GPU). So a block batch sized close to the GPU's memory can run out of
 it with padding on: block batches never fall back to the CPU and are not made smaller. Pass
 `fft_padding='none'` or a smaller `batch_size`; the error gives both figures. It changes the result near the data's ends: on a real
@@ -267,6 +267,11 @@ value they ran with, also under the same `uuid` (parity row J7), and block tasks
 they were submitted. The jobs of whole files that 1.0.0rc3 or earlier queued name no `gpuSpectra`: those that
 start after the upgrade run on half spectra, without a warning, so let them end before you upgrade if the
 series must be made one way.
+
+After 1.0.0rc4, OMW's half spectra are halved along x instead of y where the FFTs' length along y is odd and
+the one along x even: 15 to 23% less time there on an A100, less GPU memory, and other last bits (parity
+row DC4). Nothing in the records tells the two apart: an OMW run on GPUs that rc4 began and a later version
+finishes can hold both roundings, also in one large file, without a warning.
 
 **Behaviour change: copying a folder and SIM on a cluster.** `XR_parallel_rsync_wrapper` ends with an error
 if rsync can't copy every file, sends at most 32 jobs at once unless `numStream` is given, and is one rsync

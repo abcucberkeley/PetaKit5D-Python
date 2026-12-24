@@ -299,6 +299,67 @@ def test_the_datasets_function_strings_carry_the_switch(spy, tmp_path, monkeypat
         assert json.load(f).get("gpuSpectra") == ("half" if half else None)
 
 
+@pytest.mark.parametrize(
+    ("method", "shape", "want"),
+    [
+        ("omw", (48, 45, 36), "native"),
+        ("omw", (47, 45, 36), "native"),  # (z does not count)
+        ("omw", (45, 36), "native"),
+        ("omw", (48, 44, 36), "matlab"),
+        ("omw", (48, 44, 35), "matlab"),
+        ("omw", (48, 45, 35), "matlab"),
+        ("omw", (45, 35), "matlab"),
+        ("simplified", (48, 45, 36), "matlab"),
+    ],
+)
+def test_the_layout_by_the_size(method, shape, want):
+    """half spectra along x where OMW's FFTs have an odd length along y and an even one along x"""
+    assert SP.layout_by_size(method, shape) == want
+    assert SP.halved(method, shape) == shape[-1 if want == "native" else -2]
+
+
+def test_only_a_files_decon_chooses_by_the_size():
+    assert SP.default_layout() == "matlab"
+    with pytest.raises(KeyError), SP.by_size():
+        assert SP.default_layout() == "auto"
+        raise KeyError
+    assert SP.default_layout() == "matlab"
+
+
+@pytest.mark.parametrize("kw", [{}, {"edge_fill": "mean"}, {"rl_method": "simplified"}])
+def test_a_decon_made_in_the_overlap_function_keeps_its_own_layout(tmp_path, monkeypatch, kw):
+    """the caller's function runs inside the file's decon, but its calls are direct ones"""
+    fn, psf = _files(tmp_path, False)
+    around = []
+    real = rl.decon_lucy_omw
+
+    def omw(*a, **k):
+        around.append(SP.default_layout())
+        r = real(*a, **k)
+        around.append(SP.default_layout())
+        return r
+
+    omw.__pk5d_spec__ = real.__pk5d_spec__
+    monkeypatch.setattr(rl, "decon_lucy_omw", omw)
+    r = F.rl_decon_file(fn, str(tmp_path / "o" / "a.tif"), psf, H.XY, H.DZ, H.DZ, decon_iter=2,
+                        background=H.BG, use_gpu=False, overlap_fcn=SP.default_layout,
+                        **kw)  # fmt: skip
+    assert r.overlap_out == "matlab" and SP.default_layout() == "matlab"
+    assert around == ([] if "rl_method" in kw else ["auto", "auto"])
+
+
+def test_an_error_of_the_overlap_function_leaves_no_layout_behind(tmp_path):
+    fn, psf = _files(tmp_path, False)
+
+    def fail():
+        raise KeyError(SP.default_layout())
+
+    with pytest.raises(KeyError, match="matlab"):
+        F.rl_decon_file(fn, str(tmp_path / "o" / "a.tif"), psf, H.XY, H.DZ, H.DZ, decon_iter=2,
+                        background=H.BG, use_gpu=False, overlap_fcn=fail)  # fmt: skip
+    assert SP.default_layout() == "matlab"
+
+
 def test_the_cpu_decon_does_not_depend_on_the_switch(tmp_path):
     from petakit5d import io
 

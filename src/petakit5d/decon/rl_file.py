@@ -853,7 +853,7 @@ def _backprojector(
 def _decon_call(rawdata, psf, psf_b, n_iter, method, kw, threads):
     """the switch of RLdecon's methods: (result, err_mat or None, iterations, overlap output)"""
     from petakit5d.decon import rl
-    from petakit5d.decon.spectra import half_on_gpu
+    from petakit5d.decon.spectra import by_size, half_on_gpu
 
     common = {
         "background": kw["background"],
@@ -882,7 +882,16 @@ def _decon_call(rawdata, psf, psf_b, n_iter, method, kw, threads):
         r = _registered(rl.decon_lucy, (rawdata, psf, n_iter), common)
         return r.decon, r.err_mat, r.iterations, r.overlap_out
     if method == "omw":
-        r = _registered(rl.decon_lucy_omw, (rawdata, psf, psf_b, n_iter), common)
+        fn = common["overlap_fcn"]
+        if callable(fn):  # (a decon that the caller's function makes keeps its own layout)
+
+            def outside() -> Any:
+                with by_size(False):
+                    return fn()
+
+            common["overlap_fcn"] = outside
+        with by_size():  # (which axis half spectra on a GPU are halved along)
+            r = _registered(rl.decon_lucy_omw, (rawdata, psf, psf_b, n_iter), common)
         return r.decon, r.err_mat, None, r.overlap_out
     if method == "original":
         from petakit5d.decon.other_methods import rl_decon_original

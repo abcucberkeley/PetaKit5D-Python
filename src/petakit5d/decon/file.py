@@ -24,7 +24,8 @@
   GPU (``GPUOutOfMemoryError`` or another error with one of MATLAB's GPU capacity identifiers) is
   deconvolved on the CPU instead, other errors are raised. With several files and room on the
   GPU for the decon twice over (for uint16 data 26 bytes per voxel for OMW on half spectra, its
-  default, 38 on full ones, 34 and 42 for RL: ``gpu_has_room``), the next file is read while the
+  default, 38 on full ones, 34 and 42 for RL; 12 more on half spectra with an odd length of the
+  halved axis: ``gpu_has_room``), the next file is read while the
   GPU deconvolves (``overlap_fcn``), if it will be deconvolved in one piece, and handed to its own
   decon.
 
@@ -181,12 +182,14 @@ def gpu_has_room(
     """whether the GPU has the memory of a decon of im_size free twice over (MATLAB's loops on the
     GPU take about 38 (OMW) or 42 bytes per voxel; R04's peaks for uint16 data are the same), at
     the size of its FFT domain (``fft_padding``: the data's, or padded, ``decon.padding``); on half
-    spectra (``gpu_spectra`` 'half') 26 and 34 (``rl_gpu.memory_need`` for uint16 data);
+    spectra (``gpu_spectra`` 'half') 26 and 34 (``rl_gpu.memory_need`` for uint16 data), with an odd
+    length of the halved axis (``spectra.halved``) 12 more, the FFT's larger work area;
     ``edge_fill`` pads by the PSF's size, not known here (``_ROOM_REACH``, ``_ROOM_LINES``)"""
     from petakit5d.decon import edges, spectra
     from petakit5d.decon.padding import fft_pads, padded_shape, resolve
 
-    if spectra.resolve(gpu_spectra, method) == "half":
+    half = spectra.resolve(gpu_spectra, method) == "half"
+    if half:
         per_voxel = 26 if method == "omw" else 34
     else:
         per_voxel = 38 if method == "omw" else 42
@@ -199,6 +202,8 @@ def gpu_has_room(
         reach = edges.Lines(_ROOM_LINES) if fill == "lines" else _ROOM_REACH
         pads = edges.fill_pads(im_size, pads, reach)
     size = padded_shape(im_size, pads)
+    if half and spectra.halved(method, size) % 2:
+        per_voxel += 12
     return free >= 2 * per_voxel * float(np.prod(np.asarray(size, dtype=np.float64)))
 
 
