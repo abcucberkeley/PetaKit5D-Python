@@ -11,6 +11,7 @@ made on Linux. The cases compare path texts with ``/`` for every separator (``po
 """
 
 import os
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -508,6 +509,18 @@ def test_z_aniso_sine():
     for (a, ps), z in probes.items():
         assert cond._z_aniso(0.5, a, ps, False) == z
     assert cond._z_aniso(0.5, 31.5, 0.104, True) == 0.5 / 0.104
+
+
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
+def test_a_link_to_itself_is_no_movie_folder(tmp_path):
+    """is_dir() raises for it; the search for the movies ended there"""
+    for k in (1, 2):
+        (tmp_path / f"Ex{k:02d}").mkdir()
+    for d in (tmp_path, tmp_path / "Ex01"):
+        (d / "Ex03").symlink_to(d / "Ex03")
+    (tmp_path / "away").symlink_to(tmp_path / "Ex02", target_is_directory=True)
+    found = cond.find_movies(str(tmp_path))
+    assert [Path(p).name for p in found] == ["Ex01", "Ex02"]
 
 
 def test_interactive_branches_are_errors(tmp_path):

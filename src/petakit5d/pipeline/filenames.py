@@ -661,7 +661,11 @@ def names_there(folder: str) -> dict[str, list[str]]:
                 if e.name.endswith(".zarr"):
                     out[".zarr"].append(e.name)
                 elif e.name.endswith(".tif"):
-                    out["folders" if e.is_dir() else ".tif"].append(e.name)
+                    try:
+                        folder_there = e.is_dir()
+                    except OSError:  # (a link that leads to itself: the other names still count)
+                        folder_there = False
+                    out["folders" if folder_there else ".tif"].append(e.name)
     except OSError:
         pass
     return {k: sorted(v) for k, v in out.items()}

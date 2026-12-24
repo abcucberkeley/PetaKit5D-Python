@@ -294,7 +294,7 @@ def find_movies(
                 entries = sorted(os.scandir(d), key=lambda e: e.name)
             except OSError:
                 continue
-            nxt += [_sep(slash_path(e.path)) for e in entries if e.is_dir()]
+            nxt += [_sep(slash_path(e.path)) for e in entries if os.path.isdir(e.path)]
         levels.append(nxt)
     found = [[p for p in level if sel in _name(p).lower()] for level in levels]
     if not any(found):

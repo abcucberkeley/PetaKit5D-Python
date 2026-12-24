@@ -1244,6 +1244,25 @@ def test_a_time_point_without_setting_files_goes_as_a_series_scanned_backwards(
     assert len(w) == 1 and ("the other files of the channel" in str(w[0].message)) == by_series
 
 
+@pytest.mark.skipif(os.name == "nt", reason="needs symbolic links")
+def test_a_link_to_itself_does_not_hide_the_other_names(tmp_path):
+    """is_dir() raises for it; the listing ended there"""
+    from petakit5d.pipeline.filenames import names_there
+
+    def loop(name):
+        (tmp_path / name).symlink_to(tmp_path / name)
+
+    loop("loop0.tif")
+    names = [f"a{i}.tif" for i in range(4)] + [f"z{i}.zarr" for i in range(4)]
+    for n in names:
+        (tmp_path / n).touch()
+    (tmp_path / "old.tif").mkdir()
+    loop("loop1.tif")  # (one at each end of the listing, in the order of making or against it)
+    there = names_there(str(tmp_path))
+    assert there[".zarr"] == names[4:] and there["folders"] == ["old.tif"]
+    assert there[".tif"] == [*names[:4], "loop0.tif", "loop1.tif"]
+
+
 HALF_SETTINGS = "x\nX Stage Offset, Interval (um), # of Pixels for Excitation (0) :\t0\t-0."
 
 
