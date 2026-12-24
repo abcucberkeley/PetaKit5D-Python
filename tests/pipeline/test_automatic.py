@@ -1238,6 +1238,207 @@ def test_a_streaming_run_names_a_tile_whose_direction_became_known_too_late(tmp_
     assert len(said) == 2 and "flip_zstack" in said[0] and "overwrite" in said[1], said
 
 
+class _SettingWritten:
+    """tiles of a run on ``_Acquisition``'s clock, 5 minutes old; the setting files of the tiles
+    ``which`` are empty until ``ready`` minutes from the start (None: for ever; ``again``: written
+    again at every pause), and no result ``dsr`` of theirs is made before"""
+
+    def __init__(self, monkeypatch, data, which, ready, again=False):
+        self.acq = _Acquisition(monkeypatch)
+        texts = {p: p.read_text() for p in [settings_of(data)[k] for k in which]}
+        for p in texts:
+            p.write_text("")
+        old = time.time() - 300
+        for p in Path(data).glob("*.tif"):
+            os.utime(p, (old, old))
+        self.dsr = [dsr_of(str(p).replace("_Settings.txt", ".tif")) for p in texts]
+        pause = self.acq._pause
+
+        def paused(seconds):
+            if ready is None or self.acq.t < ready:
+                assert not any(map(os.path.exists, self.dsr))
+            pause(seconds)
+            if ready is not None and self.acq.t >= ready:
+                for p, text in texts.items():
+                    p.write_text(text)
+            elif again:
+                for p in texts:
+                    p.write_text("x" * len(self.acq.pauses))
+                    os.utime(p, (time.time(),) * 2)
+
+        monkeypatch.setattr(jfiles, "_pause", paused)
+
+
+SCANNED = {"dz": 0.3, "stitch": True, "axis_order": "-x,y,z", "parse_setting_file": True}
+
+
+@pytest.mark.parametrize("which", [(1,), (0, 1)], ids=["one", "both"])
+@pytest.mark.parametrize("flipped", [0, 1], ids=["forward", "back"])
+@pytest.mark.parametrize("limits", [{}, {"max_modify_time": 1, "max_wait_loop_num": 1}],
+                         ids=["defaults", "short"])  # fmt: skip
+def test_a_tile_waits_while_its_setting_file_is_written(
+    tmp_path, monkeypatch, limits, flipped, which
+):
+    """(streaming, parity row PL8) no result of it is made before, the run doesn't end (with the
+    short limits it would after the first look), and its direction is its file's, the opposite
+    of the other tile's; the volume waits for it. The run ended with MATLAB:badsubscript"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=(1,) if flipped else (0,))
+    kw = {**SCANNED, "image_list_fullpaths": [csv]}
+    run(data, **kw)
+    tiles = sorted(Path(data, "DSR").glob("*.tif"))
+    want = [read_tiff(str(p)) for p in tiles] + [read_zarr(stitched(data))]
+    shutil.rmtree(Path(data, "DSR"))
+    shutil.rmtree(Path(data, "matlab_stitch"))
+    w = _SettingWritten(monkeypatch, data, which, ready=1.5)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        w.acq.run(data, **kw, **limits)
+    for p, x in zip(tiles, want[:2], strict=True):
+        same(read_tiff(str(p)), x)
+    same(read_zarr(stitched(data)), want[2])
+    said = [str(x.message) for x in record]
+    assert not [x for x in said if "etting file" in x], said
+
+
+@pytest.mark.parametrize("ready", [1.5, None], ids=["written", "never"])
+def test_a_setting_file_that_stays_unreadable_ends_the_run_after_two_minutes(
+    tmp_path, monkeypatch, ready
+):
+    """with MATLAB's error, as before; the other tile is processed by then"""
+    from petakit5d.pipeline import MatlabError
+
+    data, _ = tiles_at(tmp_path, 0.108, 0.3, flipped=(0,))
+    w = _SettingWritten(monkeypatch, data, (1,), ready=ready)
+    kw = {"dz": 0.3, "parse_setting_file": True}
+    if ready is None:
+        with pytest.raises(MatlabError, match="Index exceeds") as e:
+            w.acq.run(data, **kw)
+        assert e.value.identifier == "MATLAB:badsubscript" and 1.5 <= w.acq.t <= 2.5
+        assert settings_of(data)[1].name in str(e.value)
+    else:
+        w.acq.run(data, **kw)
+    assert os.path.isfile(w.dsr[0]) == (ready is not None)
+    assert os.path.isfile(dsr_of(str(settings_of(data)[0]).replace("_Settings.txt", ".tif")))
+
+
+def test_a_setting_file_that_keeps_changing_is_named_once(tmp_path, monkeypatch):
+    """(parity rows PL2 and PL8) after 20 minutes, 10 times those it must stay the same, as an image
+    is; the run goes on waiting, and processes the tiles once the files can be read"""
+    data, _ = tiles_at(tmp_path, 0.108, 0.3)
+    w = _SettingWritten(monkeypatch, data, (0, 1), ready=30, again=True)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        w.acq.run(data, dz=0.3, parse_setting_file=True)
+    held = [str(x.message) for x in record
+            if getattr(x.message, "identifier", "") == "petakit5d:jobs:fileHeldBack"]  # fmt: skip
+    assert len(held) == 1 and all(p.name in held[0] for p in settings_of(data)), held
+    assert (
+        re.search("for 2[0-2] minutes", held[0]) and "until its setting file can be read" in held[0]
+    )
+    assert w.acq.t >= 30 and all(map(os.path.isfile, w.dsr))
+
+
+@pytest.mark.parametrize("ready", [0, 1], ids=["at once", "after a wait"])
+def test_a_setting_file_no_image_waits_for_is_not_named(tmp_path, monkeypatch, ready):
+    """it was read, and changes for more than 20 minutes afterwards, in a way that can't be parsed:
+    the warning said that it was held back and that the run did not end before"""
+    data, _ = tiles_at(tmp_path, 0.108, 0.3)
+    w = _SettingWritten(monkeypatch, data, (1,) if ready else (), ready=ready)
+    for p in Path(data).glob("*.tif"):
+        os.utime(p, (time.time() - 90,) * 2)  # (the run goes on until they are 40 minutes old)
+    setting, pause = settings_of(data)[1], jfiles._pause
+
+    def paused(seconds):
+        pause(seconds)
+        if w.acq.t >= ready + 1:
+            setting.write_text("x" * len(w.acq.pauses))
+            os.utime(setting, (time.time(),) * 2)
+
+    monkeypatch.setattr(jfiles, "_pause", paused)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        w.acq.run(data, dz=0.3, parse_setting_file=True, max_modify_time=40, max_wait_loop_num=1)
+    assert w.acq.t >= 30 and len(list(Path(data, "DSR").glob("*.tif"))) == 2
+    assert [x for x in record if "held back" in str(x.message)] == []
+
+
+def test_a_tile_without_a_setting_file_waits_for_its_neighbours(tmp_path, monkeypatch):
+    """(streaming, parity row PL8) while that is still being written: the tile was deskewed as
+    flip_zstack says, the wrong way, and the volume was wrong"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=(0, 1))
+    kw = {**SCANNED, "image_list_fullpaths": [csv]}
+    run(data, **kw)
+    tiles = sorted(Path(data, "DSR").glob("*.tif"))
+    want = [read_tiff(str(p)) for p in tiles] + [read_zarr(stitched(data))]
+    shutil.rmtree(Path(data, "DSR"))
+    shutil.rmtree(Path(data, "matlab_stitch"))
+    w = _SettingWritten(monkeypatch, data, (1,), ready=1)
+    settings_of(data)[0].unlink()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        w.acq.run(data, **kw)
+    for p, x in zip(tiles, want[:2], strict=True):
+        same(read_tiff(str(p)), x)
+    same(read_zarr(stitched(data)), want[2])
+    said = [str(x.message) for x in record if "etting file" in str(x.message)]
+    assert len(said) == 1 and tiles[0].name in said[0], said
+    assert ": flipped, as the other tiles" in said[0]
+
+
+def test_no_wait_for_a_setting_file_without_streaming(tmp_path, monkeypatch):
+    """the pipeline, the deskew and the decon: MATLAB's error at once"""
+    from petakit5d.decon import decon_dataset
+    from petakit5d.deskew_rotate import deskew_rotate_dataset
+    from petakit5d.pipeline import MatlabError
+
+    data, _ = tiles_at(tmp_path, 0.108, 0.3)
+    w = _SettingWritten(monkeypatch, data, (1,), ready=None)
+    kw = {"parse_setting_file": True, "channel_patterns": ("CamA_ch0",), "parse_cluster": False}
+    for call in (
+        lambda: run(data, dz=0.3, parse_setting_file=True),
+        lambda: deskew_rotate_dataset(data, dz=0.3, **kw),
+        lambda: decon_dataset(data, dz=0.3, psf_fullpaths=[str(settings_of(data)[0])], **kw),
+    ):
+        with pytest.raises(MatlabError, match="Index exceeds") as e:
+            call()
+        assert e.value.identifier == "MATLAB:badsubscript"
+    assert w.acq.pauses == []
+
+
+@pytest.mark.parametrize("what", ["written", "never", "tile to come"])
+def test_the_pipelines_own_stitching_waits_for_a_setting_file_too(tmp_path, monkeypatch, what):
+    """within the pipeline's process, whose call for the volume says nothing of its streaming; not
+    where the pipeline has still to deskew the tile"""
+    from petakit5d.pipeline import MatlabError
+    from petakit5d.stitch.dataset import caller_names_results
+
+    data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=(0,))
+    run(data, dz=0.3, parse_setting_file=True)
+    kw = {"parse_setting_file": True}
+    want = stitch_directly(data, csv, **kw)
+    shutil.rmtree(Path(data, "direct"))
+    w = _SettingWritten(monkeypatch, data, (1,), ready=None if what == "never" else 0.1)
+    if what == "tile to come":
+        os.remove(w.dsr[0])
+    w.dsr = []  # (made before)
+    with pytest.raises(MatlabError, match="Index exceeds"):
+        stitch_directly(data, csv, **kw)
+    assert w.acq.pauses == []
+    with caller_names_results():
+        if what == "written":
+            same(stitch_directly(data, csv, **kw), want)
+            assert w.acq.t >= 0.1
+        elif what == "never":
+            with pytest.raises(MatlabError, match="Index exceeds"):
+                stitch_directly(data, csv, **kw)
+            assert 1.6 <= w.acq.t <= 2.2
+        else:
+            # (the pipeline's calls have one try)
+            with pytest.raises(FileNotFoundError):
+                stitch_directly(data, csv, max_trial_num=1, **kw)
+            assert w.acq.pauses == []
+
+
 def test_a_volume_without_setting_files_goes_as_a_series_scanned_backwards(tmp_path):
     """(parity row PL8) deskew and stitching alike: the volume is the one with all setting files"""
     data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=(0, 1))

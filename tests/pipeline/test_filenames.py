@@ -1244,6 +1244,79 @@ def test_a_time_point_without_setting_files_goes_as_a_series_scanned_backwards(
     assert len(w) == 1 and ("the other files of the channel" in str(w[0].message)) == by_series
 
 
+HALF_SETTINGS = "x\nX Stage Offset, Interval (um), # of Pixels for Excitation (0) :\t0\t-0."
+
+
+@pytest.mark.parametrize("text", ["", HALF_SETTINGS], ids=["empty", "half"])
+def test_an_image_waits_while_its_setting_file_is_written(tmp_path, text, recwarn):
+    """(streaming, parity row PL8) one that can't be parsed and was just changed: its image is left
+    for later, as one that is still being written, with no guess (the other image has the opposite
+    direction) and no warning; an older one, and any without streaming, is MATLAB's error"""
+    names = [GROUP_IMAGE.format(0, "A", y) + ".tif" for y in range(2)]
+    _tiffs(tmp_path, names)
+    _age([tmp_path / n for n in names], 10)
+    sets = [tmp_path / n.replace(".tif", "_Settings.txt") for n in names]
+    write_stage_settings(sets[1], "-0.3")
+    sets[0].write_text(text)
+
+    def look(streaming=True, **kw):
+        paths = [str(tmp_path) + "/"]
+        return parse_dataset_filenames(paths, ["CamA"], True, False, False, [], streaming, 1, **kw)
+
+    r = look()
+    assert r.fnames == names[1:] and r.flip_zstack.tolist() == [True] and r.left_out.tolist() == [1]
+    assert r.ftp_inds.tolist() == [0] and r.gfnames == [names[1:]]
+    assert len(r.fd_inds) == len(r.partialvols) == len(r.data_sizes) == 1
+    # (its direction is known from an earlier look: it doesn't wait)
+    r = look(known={str(tmp_path / names[0]): 0.3})
+    assert r.fnames == names and r.flip_zstack.tolist() == [False, True]
+    assert not r.left_out.any()
+    # both images: none is there yet
+    write_stage_settings(sets[1], "")
+    r = look()
+    assert r.fnames == [] and r.flip_zstack.size == 0 and r.left_out.tolist() == [1]
+    assert r.ftp_inds.tolist() == [-1]
+    write_stage_settings(sets[1], "-0.3")
+    with pytest.raises(MatlabError, match="Index exceeds") as e:
+        look(streaming=False)
+    assert e.value.identifier == "MATLAB:badsubscript"
+    _age([sets[0]], 3)
+    with pytest.raises(MatlabError, match="Index exceeds"):
+        look()
+    write_stage_settings(sets[0], "0.3")
+    r = look()
+    assert r.fnames == names and r.flip_zstack.tolist() == [False, True]
+    assert not r.left_out.any() and [str(w.message) for w in recwarn.list] == []
+
+
+def test_an_image_without_a_setting_file_waits_for_its_time_points_only(tmp_path, recwarn):
+    """(streaming, parity row PL8) the first time point's other setting file is still being written;
+    the second one has none, and is taken at once"""
+    names = [GROUP_IMAGE.format(it, "A", y) + ".tif" for it in range(2) for y in range(2)]
+    _tiffs(tmp_path, names)
+    _age([tmp_path / n for n in names], 10)
+    half = tmp_path / names[1].replace(".tif", "_Settings.txt")
+    half.write_text(HALF_SETTINGS)
+
+    def look():
+        paths = [str(tmp_path) + "/"]
+        return parse_dataset_filenames(paths, ["CamA"], True, False, False, [], True, 1)
+
+    r = look()
+    assert r.fnames == names[2:] and r.left_out.tolist() == [1]
+    (w,) = recwarn.list
+    assert all(n in str(w.message) for n in names[2:])
+    assert not any(n in str(w.message) for n in names[:2])
+    write_stage_settings(half, "-0.3")
+    r = look()
+    assert sorted(r.fnames) == sorted(names) and not r.left_out.any() and r.flip_zstack.all()
+    _age([half], 3)
+    half.write_text(HALF_SETTINGS)
+    _age([half], 3)
+    with pytest.raises(MatlabError, match=f"Index exceeds.*{half.name}"):
+        look()
+
+
 def test_dataset_tiffs_are_written_without_the_tiff_library(tmp_path, monkeypatch):
     # dataSizes holds the bytes of the files groupPartialVolumeFiles only lists: a tiff
     # library's layout must not decide them

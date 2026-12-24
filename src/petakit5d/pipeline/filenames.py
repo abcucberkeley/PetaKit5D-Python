@@ -985,7 +985,9 @@ def parse_dataset_filenames(
     stage interval; a file without one goes as the others of its time point and channel, else as
     flip_zstack or, if that is off, flipped where all others of its channel are, with one warning
     (``settings.scan_flips``; parity row PL8; ``said`` and ``known``: the files already named and
-    the stage intervals read, over the looks of a run).
+    the stage intervals read, over the looks of a run). In streaming mode a file whose setting
+    file can't be parsed and was changed in the last two minutes is left for later, too, as one that
+    is still being written (``left_out``), and one without a setting file of its time point with it.
     Each folder's first file of the first matching channel pattern is its first time point
     (ftp_inds), with its eroded mask path in the decon folder when decon is set.
     """
@@ -1084,10 +1086,27 @@ def parse_dataset_filenames(
         from petakit5d.pipeline.settings import scan_flips
 
         frame_fullpaths = [data_paths[fd_inds[i]] + fnames[i] for i in range(nf)]
-        flip = scan_flips(frame_fullpaths, bool(flip_zstack), said, known=known)
-        if not flip.size:
+        run = looks if streaming else None
+        waiting: list[str] = []
+        flip = scan_flips(
+            frame_fullpaths, bool(flip_zstack), said, known=known, looks=run, waiting=waiting
+        )
+        if not flip.size and not waiting:
             # struct() without fields: no images, or only partial volume files
             raise MatlabError('Unrecognized field name "StageInterval".', "MATLAB:nonExistentField")
+        if waiting:
+            # (their directions are left out already)
+            late = set(waiting)
+            keep = [f not in late for f in frame_fullpaths]
+            for d in {d for d, k in zip(fd_inds, keep, strict=True) if not k}:
+                left_out[d] = True
+                fnames_cell[d] = [x for x in fnames_cell[d] if data_paths[d] + x not in late]
+            fnames = [x for x, k in zip(fnames, keep, strict=True) if k]
+            fd_inds = [x for x, k in zip(fd_inds, keep, strict=True) if k]
+            gfnames = [x for x, k in zip(gfnames, keep, strict=True) if k]
+            partialvols = [x for x, k in zip(partialvols, keep, strict=True) if k]
+            data_sizes = [x for x, k in zip(data_sizes, keep, strict=True) if k]
+            nf = len(fnames)
 
     ftp_inds = np.full(nd, -1, np.int64)
     mask_fullpaths: list[str | None] = [None] * nd

@@ -1425,6 +1425,7 @@ class _Loop:
             tile_fullpaths = [f"{s['paths'][0]}/{x}" for x in fnames]
 
         flipped: np.ndarray | None = None
+        waiting: list[str] = []  # (the tiles whose setting files are still being written)
         if s["parse_setting_file"]:
             from petakit5d.pipeline.settings import scan_flips
 
@@ -1432,7 +1433,12 @@ class _Loop:
                 # (here in the pipeline's process, whose deskew has named them)
                 self.flips_said.update(tile_fullpaths)
             flipped = scan_flips(
-                tile_fullpaths, s["flip_zstack"], self.flips_said, dataset=self._directions
+                tile_fullpaths,
+                s["flip_zstack"],
+                self.flips_said,
+                dataset=self._directions,
+                looks=self._setting_looks(),
+                waiting=waiting,
             )
 
         # streaming: the tiles must be there; processed tiles must be there
@@ -1478,6 +1484,11 @@ class _Loop:
                 return
         else:
             processed_dir_str = ""
+        if waiting:
+            # (the volume waits as with a raw tile that is still being written; after the look for
+            # the processed tiles: the pipeline, in this process, has to make one that is missing)
+            self.too_young = True
+            return
 
         specify_cam = _mtrue(info.specify_cam)
         prefix = info.prefix
@@ -1893,9 +1904,15 @@ class _Loop:
             tab, paths = self.info.tab, self.s["paths"]
             did = tab["did"] if self.s["multi_loc"] else [1] * tab.height
             self._scanned = scan_directions(
-                [f"{paths[int(d) - 1]}/{x}" for d, x in zip(did, tab["Filename"], strict=True)]
+                [f"{paths[int(d) - 1]}/{x}" for d, x in zip(did, tab["Filename"], strict=True)],
+                looks=self._setting_looks(),
             )
         return self._scanned
+
+    def _setting_looks(self) -> Any:
+        """the run's looks where a setting file can still be written: while streaming, and within
+        the pipeline's process, whose call for these tiles says nothing of its streaming"""
+        return self.looks if self.s["streaming"] or _caller_names.get() else None
 
     def _rows(self, sub):
         """the image list's rows (tiles) of a volume"""

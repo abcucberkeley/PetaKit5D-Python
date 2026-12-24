@@ -14,10 +14,12 @@ whether the z stack is flipped. Results are dicts with MATLAB's field names (``s
 
 from __future__ import annotations
 
+import math
 import os
 import re
+import time
 from collections.abc import Callable, Sequence
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
@@ -31,6 +33,9 @@ from petakit5d.pipeline.filenames import (
     parse_filename_fields,
     regexp_names,
 )
+
+if TYPE_CHECKING:
+    from petakit5d.jobs.files import Looks
 
 __all__ = ["parse_image_setting_files", "parse_setting_files"]
 
@@ -105,20 +110,69 @@ def parse_setting_files(setting_filenames: Sequence[str]) -> list[dict]:
     it; its entry gets None values when a later file is read (and no entry when none is).
     A file without the stage line fails.
     """
+    return _parse_setting_files(setting_filenames)
+
+
+def _being_written(fn: str, looks: Looks, states: dict[str, tuple[float, float]]) -> bool:
+    """whether a file was changed less than files.LATE_FILE_TIME ago (``looks``: of the run);
+    ``states`` gets its time and size (NaN: gone)"""
+    from petakit5d.jobs import files
+
+    try:
+        st = files.opened_stat(fn)
+    except OSError:  # (gone since it was read: the next look finds what is there)
+        states[fn] = math.nan, math.nan
+        return True
+    states[fn] = st.st_mtime, float(st.st_size)
+    age = looks.age(fn, *states[fn], time.time())
+    return not age * 60 >= files.LATE_FILE_TIME  # (NaN: gone, too)
+
+
+def _parse_setting_files(
+    setting_filenames: Sequence[str],
+    looks: Looks | None = None,
+    unfinished: dict[str, tuple[float, float]] | None = None,
+) -> list[dict]:
+    """``parse_setting_files``. ``looks`` (a streaming run's): a file that can't be parsed and may
+    still be written (``_being_written``) gets NaN values, and ``unfinished`` its time and size"""
     from petakit5d.jobs.files import batch_file_exist
 
     setting_filenames = list(setting_filenames)
     exists = batch_file_exist(setting_filenames)
     info: list[dict] = []
+    unfinished = {} if unfinished is None else unfinished
     for i, fn in enumerate(setting_filenames):
         if not exists[i]:
             _warn(f"Setting file {fn} does not exist, skip it.")
             continue
-        s = _parse_single_setting_file(fn)
+        try:
+            s = _parse_single_setting_file(fn)
+        except MatlabError as err:
+            if looks is None:
+                raise
+            if not _being_written(fn, looks, unfinished):
+                raise MatlabError(f"{err} (The setting file {fn}.)", err.identifier) from err
+            s = dict(NAN_INFO)
+        else:
+            if looks is not None:
+                looks.let_go(fn)
         while len(info) <= i:
             info.append(dict.fromkeys(FIELDS))
         info[i].update(s)
     return info
+
+
+def _warn_changing(states: dict[str, tuple[float, float]], looks: Looks) -> None:
+    """names, once, the setting files that keep changing while images wait for them (``states``:
+    their times and sizes)"""
+    from petakit5d.jobs.files import LATE_FILE_TIME
+
+    minutes = LATE_FILE_TIME / 60
+    until = (
+        "an image waits until its setting file can be read (one that can't be read and has "
+        f"stayed the same for {minutes:g} minutes is an error)"
+    )
+    looks.warn_held(list(states), list(states.values()), minutes, time.time(), until)
 
 
 STEP_TOLERANCE = 0.01  # the stage steps this near (relative) are the same
@@ -203,12 +257,17 @@ def _scan_groups(image: str) -> tuple[tuple, tuple] | None:
     return (*channel, t["Iter"], t["stack"]), channel
 
 
-def scan_directions(images: Sequence[str], flips: Sequence[bool | None] | None = None) -> dict:
+def scan_directions(
+    images: Sequence[str],
+    flips: Sequence[bool | None] | None = None,
+    looks: Looks | None = None,
+) -> dict:
     """The scan directions (flipped or not) that the setting files of images give, by time point
     and channel and by channel (``_scan_groups``). ``flips``: each image's where they were read
-    already (None: it has no setting file)"""
+    already (None: it has no setting file). ``looks``: as for ``scan_flips``, whose images that
+    wait say nothing here"""
     if flips is None:
-        images, info, _ = _image_settings(images)
+        images, info, _ = _image_settings(images, looks)
         flips = [_flip_of(s["StageInterval"]) for s in info]
     found: dict[tuple, set[bool]] = {}
     for f, flip in zip(images, flips, strict=True):
@@ -236,6 +295,8 @@ def scan_flips(
     *,
     known: dict[str, float] | None = None,
     dataset: Callable[[], dict] | None = None,
+    looks: Looks | None = None,
+    waiting: list[str] | None = None,
 ) -> np.ndarray:
     """Whether each image's z stack is flipped, by its setting file: a negative stage interval. An
     image without a setting file goes as the others of its time point and channel where all that
@@ -247,13 +308,30 @@ def scan_flips(
 
     known: the stage intervals read at earlier looks, by image: one holds when its setting file is
     gone or can't be seen later.
-    dataset: gives the ``scan_directions`` of the whole dataset (default: those of the images)"""
-    images, info, _ = _image_settings(image_filenames)
+    dataset: gives the ``scan_directions`` of the whole dataset (default: those of the images)
+    looks: those of a streaming run, where a setting file can be seen while it is written: with one
+    that can't be parsed and was changed less than files.LATE_FILE_TIME ago an image has no
+    direction yet, nor has one without a setting file of the same time point and channel, which
+    goes as that one. No guess or warning is made for them: ``waiting`` gets their names, for the
+    caller to leave them for a later look, and the result is without them (without ``looks``, and
+    once the file is older, its error is raised, as MATLAB's)"""
+    held: dict[str, tuple[str, tuple[float, float]]] = {}
+    images, info, _ = _image_settings(image_filenames, looks, held)
     steps = [s["StageInterval"] for s in info]
     if known is not None:
         known.update((f, x) for f, x in zip(images, steps, strict=True) if _flip_of(x) is not None)
         steps = [known.get(f) for f in images]
     own = [_flip_of(x) for x in steps]
+    if looks is not None and held:
+        unknown = [f for f, v in zip(images, own, strict=True) if v is None]
+        wait = set(unknown).intersection(held)
+        _warn_changing(dict(held[f] for f in unknown if f in held), looks)
+        points = {g[0] for g in map(_scan_groups, wait) if g}
+        wait |= {f for f in unknown if (g := _scan_groups(f)) and g[0] in points}
+        if waiting is not None:
+            waiting += [f for f in images if f in wait]
+        own = [v for f, v in zip(images, own, strict=True) if f not in wait]
+        images = [f for f in images if f not in wait]
     flips = np.array([bool(v) for v in own], dtype=bool)
     none = [i for i, v in enumerate(own) if v is None]
     if not none:
@@ -290,9 +368,12 @@ def scan_flips(
 
 def _image_settings(
     image_filenames: Sequence[str],
+    looks: Looks | None = None,
+    held: dict[str, tuple[str, tuple[float, float]]] | None = None,
 ) -> tuple[list[str], list[dict], list[bool]]:
     """``parse_image_setting_files`` without its warning: the images less the partial volume files,
-    their values, and whether each has a setting file"""
+    their values, and whether each has a setting file. ``held`` gets the images whose setting file
+    is still being written (``looks``), with that file, its time and size"""
     from petakit5d.jobs.files import batch_file_exist, exist
 
     rx = matlab_regex(r"^(?!.*_part[0-9]*.tif).*$")
@@ -340,7 +421,15 @@ def _image_settings(
 
     uniq = sorted({s for s in sfn_cell if s is not None}, key=matlab_sort_key)
     index = {s: k for k, s in enumerate(uniq)}
-    uniq_info = parse_setting_files(uniq)
+    if looks is None:
+        uniq_info = parse_setting_files(uniq)
+    else:
+        unfinished: dict[str, tuple[float, float]] = {}
+        uniq_info = _parse_setting_files(uniq, looks, unfinished)
+        if held is not None:
+            for f, s in zip(image_filenames, sfn_cell, strict=True):
+                if s in unfinished:
+                    held[f] = s, unfinished[s]
     out = []
     for s in sfn_cell:
         if s is None:

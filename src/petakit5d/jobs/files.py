@@ -241,13 +241,22 @@ class Looks:
                 since, _ = states[mtime, size] = now, new
         return (now - since) / 60
 
+    def let_go(self, path: str) -> None:
+        """a file is not held back any more: ``warn_held`` counts anew if it is again"""
+        self._held.pop(path, None)
+
     def warn_held(
-        self, paths: Sequence[str], stats: Sequence[tuple[float, float]], minutes: float, now: float
+        self,
+        paths: Sequence[str],
+        stats: Sequence[tuple[float, float]],
+        minutes: float,
+        now: float,
+        until: str | None = None,
     ) -> None:
         """At the end of a look: a warning that names each file that has been held back for
         HELD_TIMES x ``minutes`` (at least HELD_MINUTES), as it keeps changing: once per file and
         run, those of a look together. It changes nothing: the file is taken once it has stayed the
-        same for ``minutes``"""
+        same for ``minutes`` (or as the text ``until`` says)"""
         long: dict[tuple[str, ...], list[tuple[str, float]]] = {}  # (by what keeps changing)
         for p, (mtime, size) in zip(paths, stats, strict=True):
             if p in self._held_said:
@@ -272,18 +281,21 @@ class Looks:
             self._held_said.add(p)
             long.setdefault(tuple(what), []).append((p, held))
         for changing, files in long.items():
-            _warn_held([p for p, _ in files], min(h for _, h in files), minutes, changing)
+            _warn_held([p for p, _ in files], min(h for _, h in files), minutes, changing, until)
 
 
-def _warn_held(paths: list[str], held: float, minutes: float, what: Sequence[str]) -> None:
+def _warn_held(
+    paths: list[str], held: float, minutes: float, what: Sequence[str], until: str | None
+) -> None:
     import warnings
 
     keeps = f"{what[0]} keeps" if len(what) == 1 else f"{' and '.join(what)} keep"
     has = "has" if len(paths) == 1 else f"({len(paths)} files) have"
+    until = until or f"a file is taken once it has stayed the same for {minutes:g} minutes"
     w = UserWarning(
         f"{name_some(paths)} {has} been held back for {held:.0f} minutes, since {keeps} changing: "
-        f"a file is taken once it has stayed the same for {minutes:g} minutes, and the run does "
-        "not end before. If nothing writes it any more, stop the program that changes it."
+        f"{until}, and the run does not end before. If nothing writes it any more, stop the "
+        "program that changes it."
     )
     w.identifier = "petakit5d:jobs:fileHeldBack"  # type: ignore[attr-defined]
     warnings.warn(w, stacklevel=4)
