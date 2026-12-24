@@ -27,6 +27,7 @@ from __future__ import annotations
 import functools
 import os
 import re
+import warnings
 from pathlib import Path
 from unittest import mock
 
@@ -1299,6 +1300,193 @@ def test_images_without_all_channels_are_left_out(tmp_path, framework_spy):
     assert unify(call["tasks"][1].args[0][1]) == unify(f"{p2}{FSN.format('CamB')}.tif"), (
         "Not unmixed with CamB."
     )
+
+
+# the counted part of the names; msecAbs differ between the channels (parity row UM2)
+COUNTS = {
+    "Iter": "Scan_Iter_{t:04d}_0000_{c}_CAM1_stack0000_488nm_{ms:07d}msec_{ms:010d}msecAbs"
+    "_000x_000y_000z_0000t",
+    "stack": "Scan_Iter_0000_0000_{c}_CAM1_stack{t:04d}_488nm_{ms:07d}msec_{ms:010d}msecAbs"
+    "_000x_000y_000z_0000t",
+    "t": "Scan_Iter_0000_0000_{c}_CAM1_stack0000_488nm_{ms:07d}msec_{ms:010d}msecAbs"
+    "_000x_000y_000z_{t:04d}t",
+    "z layers": "Scan_Iter_0000_0000_{c}_CAM1_stack0000_488nm_{ms:07d}msec_{ms:010d}msecAbs"
+    "_{t:03d}z",
+    "stack only": "Ex1_{c}_stack{t:04d}_{ms:010d}msecAbs",
+}
+CHANNELS = ("CamA_ch0", "CamB_ch0", "CamB_ch1")
+
+
+def write_times(folder, form, times, late=(0, 7, 670), number=None):
+    """a channel's files at its ``times``: time point t of channel c is constant,
+    (t + 1) * 20**c, so that the sum of the channels tells which files were mixed. The
+    channels are ``late`` ms after the first; ``number(c, t)``: another number in the names"""
+    names = {}
+    for c, ts in enumerate(times):
+        for t in ts:
+            n = t if number is None else number(c, t)
+            name = form.format(t=n, c=CHANNELS[c], ms=2003 * t + late[c])
+            names[c, t] = name
+            write_tiff(np.full((2, 3, 4), (t + 1) * 20**c, np.uint16), f"{folder}/{name}.tif")
+    return names
+
+
+def mixed(folder, n):
+    """the results' names and, for each, the time point of each of the n channels in it"""
+    out = {}
+    for f in sorted(Path(folder, "Unmixed").glob("*.tif")):
+        v = np.unique(read_tiff(str(f)))
+        assert v.size == 1
+        out[f.stem] = [int(v[0]) // 20**c % 20 - 1 for c in range(n)]
+    return out
+
+
+def unmix_times(paths, n, **kw):
+    """the channels' sum; the warnings about channels, by their text"""
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        unmix.unmix_channels_dataset(
+            paths, unmix_factors=(1,) * n, const_background=0, channel_patterns=CHANNELS[:n],
+            **LOCAL_KW, **kw,
+        )  # fmt: skip
+    assert {w.filename for w in rec} <= {__file__}
+    return [str(w.message) for w in rec if "channel" in str(w.message)]
+
+
+def left_out(folder, n, of, first):
+    return (
+        "Some images do not have all channels and are excluded for unmixing! "
+        f"{folder}/: {n} of {of} groups of files, the first with {first}.tif."
+    )
+
+
+@pytest.mark.parametrize("n", [2, 3])
+@pytest.mark.parametrize("form", COUNTS)
+def test_channels_are_paired_by_the_time_point_of_their_names(tmp_path, form, n):
+    names = write_times(tmp_path, COUNTS[form], [range(12)] * n)
+    assert unmix_times(str(tmp_path), n) == []
+    assert mixed(tmp_path, n) == {names[0, t]: [t] * n for t in range(12)}
+
+
+@pytest.mark.parametrize(
+    "times",
+    [
+        ([0, 1, 3, 4, 5], range(6)),
+        (range(6), [0, 1, 3, 4, 5]),
+        ([0, 2, 3, 4, 5], [0, 1, 2, 3, 5]),
+        ([1, 2, 3], range(3)),
+        ([0, 2, 3, 4], range(5), [0, 1, 2, 4]),
+    ],
+)
+@pytest.mark.parametrize("form", COUNTS)
+def test_a_time_point_that_a_channel_lacks_is_left_out(tmp_path, form, times):
+    n = len(times)
+    names = write_times(tmp_path, COUNTS[form], times)
+    both = set(times[0]).intersection(*times[1:])
+    (text,) = unmix_times(str(tmp_path), n)
+    m = len(set().union(*times))
+    assert f"! {slash_path(tmp_path)}/: {m - len(both)} of {m} groups of files" in text
+    assert mixed(tmp_path, n) == {names[0, t]: [t] * n for t in both}
+
+
+@pytest.mark.parametrize("form", COUNTS)
+def test_channels_in_folders_of_their_own_are_paired_by_time_point(tmp_path, form):
+    """the grouping over the folders, and per folder of several datasets"""
+    folders = [tmp_path / x for x in ("a", "b", "c", "d")]
+    for f in folders:
+        f.mkdir()
+    names = write_times(folders[0], COUNTS[form], [range(1, 6), []])
+    write_times(folders[1], COUNTS[form], [[], [0, 1, 2, 4, 5]])
+    (text,) = unmix_times([str(f) for f in folders[:2]], 2)
+    a, b = map(slash_path, folders[:2])
+    assert f"{a}/, {b}/: 2 of 6 groups of files" in text
+    assert mixed(folders[0], 2) == {names[0, t]: [t, t] for t in (1, 2, 4, 5)}
+
+    names = write_times(folders[2], COUNTS[form], [range(1, 6), range(5)])
+    write_times(folders[3], COUNTS[form], [range(5), range(5)])
+    (text,) = unmix_times([str(f) for f in folders[2:]], 2)
+    assert f"{slash_path(folders[2])}/: 2 of 6 groups of files" in text
+    assert mixed(folders[2], 2) == {names[0, t]: [t, t] for t in range(1, 5)}
+    assert [*mixed(folders[3], 2).values()] == [[t, t] for t in range(5)]
+
+
+@pytest.mark.parametrize("late", [0, 7])
+@pytest.mark.parametrize(
+    "number",
+    [
+        lambda c, t: 2 * t + c,  # one count through both cameras: no number in common
+        lambda c, t: t if c else 2 * t,  # CamA has a second channel
+        lambda c, t: t + c,  # CamB counts from 1
+    ],
+)
+def test_cameras_that_count_their_own_images_are_paired_by_matlabs_rule(tmp_path, number, late):
+    """the numbers of one time point differ, its msecAbs are the same or near; Iter is the time"""
+    form = COUNTS["Iter"].replace("stack0000", "stack{s:04d}")
+    names = {}
+    for c in (0, 1):
+        for t in range(6):
+            name = form.format(t=t, s=number(c, t), c=CHANNELS[c], ms=2003 * t + c * late)
+            names[c, t] = name
+            write_tiff(np.full((2, 3, 4), (t + 1) * 20**c, np.uint16), f"{tmp_path}/{name}.tif")
+    assert unmix_times(str(tmp_path), 2) == []
+    assert mixed(tmp_path, 2) == {names[0, t]: [t, t] for t in range(6)}
+
+
+def test_cameras_that_count_from_other_numbers_with_one_msecabs(tmp_path):
+    names = write_times(tmp_path, COUNTS["stack"], [range(6)] * 2, (0, 0), lambda c, t: t + c)
+    assert unmix_times(str(tmp_path), 2) == []
+    assert mixed(tmp_path, 2) == {names[0, t]: [t, t] for t in range(6)}
+
+
+@pytest.mark.parametrize("case", ["stray", "series", "pattern"])
+def test_matlabs_pairs_of_unlike_numbers_are_warned_of(tmp_path, case):
+    """a file without numbers, two series in a folder, a pattern of two channels: MATLAB's rule
+    decides, and the warning counts its groups of unlike time points"""
+    form = COUNTS["stack"]
+    names = write_times(tmp_path, form, [range(6)] * 2)
+    pats = CHANNELS[:2]
+    if case == "stray":
+        write_tiff(np.full((2, 3, 4), 1, np.uint16), f"{tmp_path}/CamA_ch0_mean.tif")
+    elif case == "series":
+        for name in names.values():
+            os.rename(f"{tmp_path}/{name}.tif", f"{tmp_path}/ex1_{name}.tif")
+        write_times(tmp_path, "ex2_" + form, [range(6)] * 2)
+    else:
+        pats = ("CamA", "CamB")
+        for t in range(6):
+            name = form.format(t=t, c="CamA_ch1", ms=2003 * t + 1000)
+            write_tiff(np.full((2, 3, 4), t + 1, np.uint16), f"{tmp_path}/{name}.tif")
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        unmix.unmix_channels_dataset(
+            str(tmp_path), unmix_factors=(1, 1), const_background=0, channel_patterns=pats,
+            **LOCAL_KW,
+        )  # fmt: skip
+    (w,) = [w for w in rec if isinstance(w.message, unmix.UnmixWarning)]
+    assert w.message.identifier == "petakit5d:unmix:unlikeFiles"
+    assert w.filename == __file__
+    pairs = mixed(tmp_path, 2)
+    wrong = sum(a != b for name, (a, b) in pairs.items() if name != "CamA_ch0_mean")
+    assert wrong > 0
+    assert f"/: the files of {wrong} of {len(pairs)} groups may not belong" in str(w.message)
+
+
+def test_each_folder_that_lacks_files_is_named_with_pythons_filter(tmp_path):
+    """one call after the other, and two folders of a call: Python shows one text once"""
+    folders = [tmp_path / str(k) for k in range(4)]
+    for f in folders:
+        f.mkdir()
+        names = write_times(f, COUNTS["stack"], [[0, 2, 3], range(4)])
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.resetwarnings()
+        warnings.simplefilter("default")
+        for paths in (str(folders[0]), str(folders[1]), [str(f) for f in folders[2:]]):
+            unmix.unmix_channels_dataset(
+                paths, unmix_factors=(1, 1), const_background=0, channel_patterns=CHANNELS[:2],
+                **LOCAL_KW,
+            )  # fmt: skip
+    got = [str(w.message) for w in rec if "all channels" in str(w.message)]
+    assert got == [left_out(slash_path(f), 1, 4, names[1, 1]) for f in folders]
 
 
 def test_zarr_input_and_output(tmp_path):

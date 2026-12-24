@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import os
 import sys
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -1246,6 +1247,48 @@ def test_moving_crop_counts_time_points_per_channel(tmp_path):
         s = box[:3] if n.endswith("t0000") else last
         got = read_tiff(f"{path}Cropped/{n}.tif")
         same_bits(got, cut(ims[n], (*s, *(a + 5 if q == 0 else a + 10 for q, a in enumerate(s)))))
+
+
+@pytest.mark.parametrize(
+    ("form", "times", "text"),
+    [
+        ("Cam{}_ch0_stack{:04d}", (range(4), range(4)), None),
+        # each lacks another file, or one lacks its first
+        ("Cam{}_ch0_stack{:04d}", ([0, 2, 3], [0, 1, 3]), "file 2 is CamA_ch0_stack0002.tif in"),
+        ("Cam{}_ch0_stack{:04d}", (range(1, 4), range(4)), "file 1 is CamA_ch0_stack0001.tif in"),
+        # the last one only: the boxes of the others are right
+        ("Cam{}_ch0_stack{:04d}", (range(3), range(4)), None),
+        ("Cam{}_ch0_stack{:04d}", ([], range(4)), None),
+        # names that don't tell
+        ("Cam{}_ch0_{:04d}", ([0, 2, 3], [0, 1, 3]), None),
+        ("Cam{}_ch0_{:04d}", (range(3), range(4)), "CamA_ch0 has 3 files and CamB_ch0 4"),
+    ],
+)
+def test_moving_crop_of_channels_with_other_files_warns(tmp_path, form, times, text):
+    """a file's box follows its number in its channel, as MATLAB's; a warning says where the
+    channels' boxes can differ at one time point (parity row CR2)"""
+    im = volume(IM_SIZE, "uint16", "cr2")
+    names = [[form.format(c, t) for t in ts] for c, ts in zip("AB", times, strict=True)]
+    for n in sum(names, []):
+        write_tiff(im, f"{tmp_path}/{n}.tif")
+    with warnings.catch_warnings(record=True) as rec:
+        warnings.simplefilter("always")
+        for kind in ("moving", "fixed"):
+            crop.crop_dataset(
+                str(tmp_path), (0, 0, 0, 5, 10, 10), crop_type=kind, last_start_coords=(0, 0, 6),
+                channel_patterns=CHANNELS, result_dir_name=kind, **LOCAL_KW,
+            )  # fmt: skip
+    found = [w for w in rec if isinstance(w.message, crop.CropWarning)]
+    assert len(found) == (text is not None)
+    if text:
+        assert text in str(found[0].message)
+        assert found[0].message.identifier == "petakit5d:crop:unlikeFiles"
+        assert found[0].filename == __file__
+    last = max(map(len, names)) - 1
+    for channel in names:
+        for k, n in enumerate(channel):
+            x = int(6 * k / last + 0.5)
+            same_bits(read_tiff(f"{tmp_path}/moving/{n}.tif"), im[:5, :10, x : x + 10])
 
 
 def test_center_crop_of_odd_sizes(tmp_path):

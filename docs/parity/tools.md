@@ -134,6 +134,24 @@ way. `crop_dataset` looks at all the data paths before it makes anything and rai
 (`petakit5d:crop:folderNotFound`) that names those that are not folders. For folders without files
 to crop see TL3 below.
 
+## A moving crop of channels with different files (`tools.crop`, CR2)
+
+A warning, 2026-12-24 (standing permission of 2026-12-21 for reviewed fixes). With `crop_type='moving'`
+the box moves in equal steps from file to file of a channel, in MATLAB and in the port: a file's time
+point is its number in its channel, and the last position belongs to the last file of the channel with
+the most files. If a channel lacks a time point, its later files are counted one too low, and their box
+is one step behind that of the other channels. The crops are as before; `crop_dataset` warns
+(`petakit5d:crop:unlikeFiles`), per folder and for each channel against the first one that has files:
+
+- where the iteration, stack, tile and time numbers of the names show files of different time points
+  at the same number;
+- where the numbers of files differ and the names don't show that only the last files are missing (then
+  the boxes of the others are right, and nothing is said).
+
+Names that tell nothing and equal numbers of files give no warning. Channels in folders of their own are not
+compared: each folder is a dataset, whose last file gets the last position, so a file that one of them
+lacks changes all of its boxes but the first and the last.
+
 ## What the dataset functions say (`pipeline.datasets`, TL1 to TL6)
 
 MATLAB's wrappers end the same way whether all their files were made, some failed, or none was
@@ -220,6 +238,61 @@ made by 1.0.0rc3 or earlier with any of these options, or with a gaussian filter
 unmix them again under another `result_dir_name`, since existing results are kept. `save_16bit` is
 None by default: large files keep the class of their channel, as MATLAB's do (frames in memory are
 made uint16); `save_16bit=True` rounds single channels to uint16, with a line that says so.
+
+## Which files are unmixed together (`tools.unmix`, UM2)
+
+Bug fix, 2026-12-24 (standing permission of 2026-12-21 for reviewed fixes). MATLAB's
+`groupImageFilenamesByChannels` gives each file the free file of the other channel whose name has the
+longest common start plus end. The start ends at the camera's letter, so what follows it counts from the
+end only, and there the last digits of `msecAbs` come before the stack number. Two kinds of data get
+wrong pairs, that is, a channel is unmixed with another time point's image:
+
+- **The time points are counted by `stack`** (`Iter` is the same in all names) and the channels'
+  `msecAbs` differ. Nothing has to be missing, and there was no message. In an example of 12 time points
+  2003 ms apart, with CamB 7 ms after CamA, all 12 pairs were wrong.
+- **A channel lacks a file** that is not the last one: pairs after it can be wrong, also with `Iter`.
+
+`unmix_channels_dataset` pairs the files by the iteration, stack, tile and time numbers of their names
+(`pipeline.filenames.group_channels_by_time_point`). A time point that a channel lacks is left out,
+with MATLAB's warning "Some images do not have all channels and are excluded for unmixing!", to which
+the port adds the folder, how many groups of files are left out and a file of the first one. MATLAB's
+rule, which is `group_image_filenames_by_channels` as before, still decides where the names don't tell
+the time points:
+
+- a file has no such numbers, or two files of a channel have the same ones;
+- no time point is in all channels: each camera counts its own images. With three or more channels one
+  time point must be in every one of them, since only such groups are unmixed;
+- the channels were taken together, by `msecAbs`, but have other numbers: these cameras count their own
+  images too. A file counts as evidence where its nearest file in the other channel is at least 10 times
+  nearer than the second nearest, and half or more of these files must have other numbers. This is not
+  looked at where a channel has one `msecAbs` twice.
+
+Where MATLAB's pairs were of one time point, the groups and their order are the same, but for cameras
+that count their own images and are not recognized (below).
+
+**A warning where MATLAB's rule can be wrong** (`petakit5d:unmix:unlikeFiles`, once a folder). Where a
+file has no numbers or a channel has the same ones twice, and with three or more channels of which every
+two share time points but not all, the port compares the numbers within MATLAB's groups and warns if they
+differ. It says in how many groups, and names two files of the first one. A single stray file such as
+`CamA_ch0_mean.tif`, two series in one folder, or a pattern that takes two channels (`CamA` where there
+are `CamA_ch0` and `CamA_ch1`) lead to it. The groups stay MATLAB's.
+
+**What the names can't tell.**
+
+- Cameras that count their own images, share some numbers and whose `msecAbs` are far apart (half a period,
+  say) or missing look like channels that lack files. Their files are paired by the numbers, which is
+  wrong for them, and the time points that seem to be missing are left out, with the warning.
+- Cameras that count their own images and are recognized get MATLAB's pairs, without a message. These can be
+  wrong too: where `stack` counts and the `msecAbs` differ, MATLAB's rule is no better than above.
+- A channel that comes almost a whole period after the other (more than ten elevenths of it) is nearest to
+  the next time point. It is taken for a camera that counts its own images, and MATLAB's rule decides.
+
+**Check older results** of the port up to 1.0.0rc4, and of MATLAB, if one of these is true of the raw
+files' names: the time points are counted by `stack` and the channels' `msecAbs` differ, or a channel
+lacks a file. Unmix such data again under another `result_dir_name`, since existing results are kept.
+**This doesn't repair data for which MATLAB's rule still decides**: folders with a file without
+numbers, with several series or with patterns that take several channels each (the warning above names
+them; sort the files or give other patterns first), and cameras that count their own images.
 
 ## Resampling datasets (`tools.resample`, RS1 and RS2)
 

@@ -1063,6 +1063,44 @@ def _warn_of_other_voxels(folder: str, values: tuple, **kw: Any) -> None:
             warnings.warn(w, stacklevel=3)
 
 
+def _tile_indices(tab: Any) -> np.ndarray:
+    """the tile indices of rows of the image list (tiles x (x, y, z, did))"""
+    return np.column_stack([np.asarray(tab[k], dtype=np.float64) for k in ("x", "y", "z", "did")])
+
+
+def _warn_of_other_tiles(volume: str, tab: Any, primary: Any) -> None:
+    """Warn when a volume that takes its tiles' shifts and places from a primary has other tiles
+    than it: the frame takes them in the list's order (parity row ST10). Volumes that number their
+    tiles apart (no index in common), or give one index to several tiles, are not compared."""
+    import warnings
+
+    from petakit5d.core.callers import caller_level
+
+    def indices(t: Any) -> list[tuple]:
+        # (the folders by their order: the channels can each be in one of their own)
+        v = _tile_indices(t)
+        v[:, 3] = np.unique(v[:, 3], return_inverse=True)[1]
+        return list(map(tuple, v.tolist()))
+
+    a, b = indices(tab), indices(primary)
+    if a == b or len(a) != len(b):  # (another number of tiles is refused)
+        return
+    if len(set(a)) < len(a) or len(set(b)) < len(b) or set(a).isdisjoint(b):
+        return
+    k = next(i for i, (p, q) in enumerate(zip(a, b, strict=True)) if p != q)
+    here, there = (t["Filename"][k] for t in (tab, primary))
+    w = UserWarning(
+        f"{volume}: its tiles are not those of the primary volume whose shifts and tile places it "
+        f"takes, or are in another order: tile {k + 1} of {len(a)} is {here} here and {there} in "
+        "the primary. The tiles are matched by their order, so tiles can get another tile's shift "
+        "or place, and the volume can be stitched wrongly. Give both volumes the same tiles, "
+        "numbered alike, or register each volume by itself (xcorr_mode='all'), and stitch again "
+        "in another result folder: existing results are kept."
+    )
+    w.identifier = "petakit5d:stitch:otherTiles"
+    warnings.warn(w, stacklevel=caller_level())
+
+
 def _tiles_are_zarr(
     paths: list[str],
     lists: list[str],
@@ -1233,6 +1271,8 @@ class _Loop:
         # each primary stitch information file before the primary's first try (its modification
         # time; None: not there), recorded at the primary's first visit or a secondary's first look
         self._first_info: dict[str, int | None] = {}
+        # the secondaries whose tiles were compared with their primary's
+        self._compared: set[tuple[int, ...]] = set()
         # the image list's rows by volume (_tiles), made anew each round
         self._index: dict[bool, dict[tuple, list[int]]] = {}
         self._index_of: tuple = ()
@@ -1413,9 +1453,7 @@ class _Loop:
             ]
         )
         # the data path's number is part of the tile indices
-        tile_idx = np.column_stack(
-            [np.asarray(cur[k], dtype=np.float64) for k in ("x", "y", "z", "did")]
-        )
+        tile_idx = _tile_indices(cur)
         fnames = [str(x) for x in cur["Filename"]]
         nf = len(fnames)
         if s["multi_loc"]:
@@ -1584,6 +1622,16 @@ class _Loop:
             if os.path.isfile(tmp_fname):
                 _delete(tmp_fname)
             return
+
+        if not is_primary and sub not in self._compared:
+            self._compared.add(sub)
+            if xcorr_mode == "primaryFirst":
+                _warn_of_other_tiles(fsname, cur, info.primary_tab)
+            elif xcorr_mode == "primary":
+                # (without camera names the first stack's, as the file above)
+                st0 = st if specify_cam else 0
+                key = (info.ch[0], info.cam[0], fi, info.stackn[st0])
+                _warn_of_other_tiles(fsname, cur, self._tiles(*key))
 
         func_str = self._func_str(
             sub, tile_fullpaths, xyz, tile_idx, flipped, cur, save_fname, fsname,

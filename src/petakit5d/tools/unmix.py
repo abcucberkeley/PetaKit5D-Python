@@ -50,6 +50,9 @@ channels of factor 0. Here:
   as MATLAB's; ``save_16bit`` true or false, where it is given, makes them uint16 or single (files
   that are read whole are uint16 without it).
 
+The dataset function pairs the channels' files by the time point in their names; MATLAB's rule, the
+longest common start plus end of two names, can pair files of different ones (parity row UM2).
+
 Differences: integer-class factors, backgrounds or offsets are taken as doubles (MATLAB's code
 would compute in that integer class).
 """
@@ -71,6 +74,7 @@ from petakit5d.params import Param, register
 
 __all__ = [
     "UnmixError",
+    "UnmixWarning",
     "extension_available",
     "unmix_channels_block",
     "unmix_channels_dataset",
@@ -88,6 +92,14 @@ _F32 = np.dtype(np.float32)
 
 class UnmixError(RuntimeError):
     """An error MATLAB raises here; ``identifier`` is its error id (empty for ``error(msg)``)."""
+
+    def __init__(self, message: str, identifier: str = ""):
+        super().__init__(message)
+        self.identifier = identifier
+
+
+class UnmixWarning(UserWarning):
+    """A warning of the port's; ``identifier`` is its id (``petakit5d:unmix:<name>``)."""
 
     def __init__(self, message: str, identifier: str = ""):
         super().__init__(message)
@@ -1328,6 +1340,36 @@ def unmix_channels_zarr(
 # ---------------------------------------------------------------------------------------------
 
 
+def _warn_of_groups(
+    folder: str, names: Sequence[str], groups: np.ndarray, unlike: Sequence[tuple[int, int]]
+) -> None:
+    """say which files are left out, and which may be unmixed with another time point's"""
+    from petakit5d.core.callers import caller_level
+
+    left = groups[np.any(groups < 0, axis=1)]
+    if len(left):
+        warnings.warn(
+            "Some images do not have all channels and are excluded for unmixing! "
+            f"{folder}: {len(left)} of {len(groups)} groups of files, the first with "
+            f"{names[left[0].max()]}.",
+            stacklevel=caller_level(),
+        )
+    if len(unlike):
+        a, b = (names[i] for i in unlike[0])
+        w = UnmixWarning(
+            f"{folder}: the files of {len(unlike)} of {len(groups) - len(left)} groups may not "
+            f"belong together: {a} and {b} are unmixed together, though the iteration, stack, tile "
+            "and time numbers in their names differ. The numbers can't decide here (a file has "
+            "none, two files of a channel have the same ones, or no time point is in all channels),"
+            " so the files are paired by the likeness of their names, as in MATLAB. Give each "
+            "folder the files of one series, with channel patterns that take one channel each, and "
+            "move other files out. Then unmix into another result_dir_name: existing results are "
+            "kept.",
+            "petakit5d:unmix:unlikeFiles",
+        )
+        warnings.warn(w, stacklevel=caller_level())
+
+
 @register(
     "XR_unmix_channels_data_wrapper",
     Param("dataPaths", "@(x) ischar(x) || iscell(x)", "Dataset folders (one or several)."),
@@ -1422,11 +1464,12 @@ def unmix_channels_dataset(
     debug: bool = False,
 ) -> None:
     """Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wrapper``): the
-    files are grouped by channel (``channel_patterns``, in each folder, or over the folders when
-    each holds one channel), groups without every channel are left out (a warning), and each group
-    is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with ``large_file``, with the same
-    options and the same voxels) through the job framework, its result in ``<data
-    path>/<result_dir_name>/``."""
+    files of a time point are grouped (the channels by ``channel_patterns``, in each folder, or
+    over the folders when each holds one channel; the time points by the numbers in the names where
+    they tell, else by MATLAB's rule: parity row UM2), groups without every channel are left out (a
+    warning), and each group is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with
+    ``large_file``, with the same options and the same voxels) through the job framework, its result
+    in ``<data path>/<result_dir_name>/``."""
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import simplify_path
@@ -1437,7 +1480,7 @@ def unmix_channels_dataset(
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline import datasets
     from petakit5d.pipeline.filenames import (
-        group_image_filenames_by_channels,
+        group_channels_by_time_point,
         parse_image_filenames,
     )
 
@@ -1508,24 +1551,17 @@ def unmix_channels_dataset(
         )
     )
     if single_per_folder:
-        groups = group_image_filenames_by_channels(fnames, channel_patterns, ch_inds)
+        sets = [(", ".join(paths), list(range(len(fnames))))]
     else:
-        parts = []
-        for d in range(nd):
-            idx = [i for i in range(len(fnames)) if fd_inds[i] == d]
-            g = group_image_filenames_by_channels(
-                [fnames[i] for i in idx], channel_patterns, [ch_inds[i] for i in idx]
-            )
-            if g.size:
-                # (-1: no file of the channel in the group)
-                parts.append(np.where(g >= 0, np.asarray(idx, np.int64)[np.maximum(g, 0)], -1))
-        groups = np.concatenate(parts, axis=0) if parts else np.zeros((0, nc), np.int64)
-    incomplete = np.any(groups < 0, axis=1)
-    if incomplete.any():
-        warnings.warn(
-            "Some images do not have all channels and are excluded for unmixing!", stacklevel=2
-        )
-        groups = groups[~incomplete]
+        sets = [(paths[d], [i for i in range(len(fnames)) if fd_inds[i] == d]) for d in range(nd)]
+    parts = [np.zeros((0, nc), np.int64)]
+    for folder, idx in sets:
+        names = [fnames[i] for i in idx]
+        g, unlike = group_channels_by_time_point(names, channel_patterns, [ch_inds[i] for i in idx])
+        _warn_of_groups(folder, names, g, unlike)
+        # (-1: no file of the channel in the group)
+        parts.append(np.asarray(idx, np.int64)[g[np.all(g >= 0, axis=1)]])
+    groups = np.concatenate(parts, axis=0)
 
     ci = int(channel_ind)
     # (the large-file tasks, unmix_channels_zarr, always write zarr)

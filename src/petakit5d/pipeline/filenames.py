@@ -5,6 +5,7 @@
 ``parse_dataset_filenames``              XR_parseImageFilenames (the pipeline's file list)
 ``input_is_zarr``                        the format of the raw files (not MATLAB's; row PL5)
 ``group_image_filenames_by_channels``    groupImageFilenamesByChannels
+``group_channels_by_time_point``         the same by the names' time points (not MATLAB's; row UM2)
 ``matches_channel_pattern``              the channel pattern test (channel_regexp_pattern)
 ``matlab_regex``                         a MATLAB regular expression as a compiled ``re``
 ``parse_filename_fields``                the tile name grammar of XR_parseSettingFiles_wrapper
@@ -36,8 +37,10 @@ differences (each pinned by an oracle case in tests/pipeline/test_filenames.py):
 
 from __future__ import annotations
 
+import bisect
 import fnmatch
 import functools
+import itertools
 import math
 import os
 import re
@@ -60,6 +63,7 @@ __all__ = [
     "ImageFilenames",
     "MatlabError",
     "contains_text",
+    "group_channels_by_time_point",
     "input_is_zarr",
     "group_image_filenames_by_channels",
     "matches_channel_pattern",
@@ -459,6 +463,7 @@ _TIME_POINT = tuple(
         r"stack(\d+)",
         r"_(-?\d+)x_(-?\d+)y_(-?\d+)z",
         r"_(\d+)t(?![a-z0-9])",
+        r"_(-?\d+)z(?![a-z0-9])",  # (a stitched z layer has no x and y)
     )
 )
 
@@ -686,6 +691,70 @@ def group_image_filenames_by_channels(
     if not rows:
         return np.zeros((0, 0), np.int64)
     return np.array(rows, np.int64) - 1
+
+
+def _count_apart(filenames: Sequence[str], channels: Sequence[dict]) -> bool:
+    """whether files of two channels that were taken together have other numbers: each channel
+    counts its own images. A file is evidence where its nearest file of the other channel by msecAbs
+    is at least 10 times nearer than the second nearest; half or more of the evidence decides.
+    There is none where a channel has one msecAbs twice"""
+    found = [re.search(r"(\d+)msecAbs", f) for f in filenames]
+    if None in found:
+        return False
+    at = [{int(found[i][1]): p for p, i in c.items()} for c in channels]
+    if any(len(a) < len(c) for a, c in zip(at, channels, strict=True)):
+        return False
+    for a, b in itertools.combinations(at, 2):
+        few, many = sorted((a, b), key=len)
+        times = sorted(many)
+        other = []
+        for ms, p in few.items():
+            j = bisect.bisect(times, ms)
+            near = sorted((abs(t - ms), t) for t in times[max(0, j - 2) : j + 2])
+            if len(near) < 2 or 10 * near[0][0] <= near[1][0]:
+                other.append(p != many[near[0][1]])
+        if other and 2 * sum(other) >= len(other):
+            return True
+    return False
+
+
+def group_channels_by_time_point(
+    filenames: Sequence[str], channel_patterns: Sequence[str], ch_inds: Sequence[int]
+) -> tuple[np.ndarray, list[tuple[int, int]]]:
+    """``group_image_filenames_by_channels``, but a row holds the files of one time point where the
+    names tell it by their iteration, stack, tile and time numbers (parity row UM2). MATLAB's rule
+    can take another time point's file: the last digits of msecAbs count more than the stack.
+
+    The names tell if every file has such numbers, no two files of a channel have the same ones,
+    at least one time point is in every channel, and the channels don't count their images apart
+    (``_count_apart``); otherwise the rows are MATLAB's. The rows are in the order of their first
+    files, as MATLAB's; -1: the channel lacks the time point.
+
+    Also returns two files of unlike numbers for each of MATLAB's full rows that has such, if every
+    two channels share some numbers: they may be of different time points. None for channels that
+    count apart.
+    """
+    points = [_time_point(f) for f in filenames]
+    channels: list[dict] = [{} for _ in channel_patterns]
+    for i, (p, c) in enumerate(zip(points, ch_inds, strict=True)):
+        channels[c][p] = i
+    told = (
+        None not in points
+        and sum(map(len, channels)) == len(points)
+        and bool(set(points).intersection(*channels))
+    )
+    if told and not _count_apart(filenames, channels):
+        rows = [[c.get(p, -1) for c in channels] for p in dict.fromkeys(points)]
+        return np.array(rows, np.int64), []
+    groups = group_image_filenames_by_channels(filenames, channel_patterns, ch_inds)
+    if told or any((a.keys() & b.keys()) <= {None} for a, b in itertools.combinations(channels, 2)):
+        return groups, []
+    unlike = []
+    for row in groups[np.all(groups >= 0, axis=1)].tolist():
+        others = [i for i in row if points[i] != points[row[0]]]
+        if others and all(points[i] for i in row):
+            unlike.append((row[0], others[0]))
+    return groups, unlike
 
 
 # ---------------------------------------------------------------------------------------------
