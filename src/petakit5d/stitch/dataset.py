@@ -108,6 +108,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import itertools
 import math
 import os
 import re
@@ -1188,6 +1189,9 @@ class _Loop:
         shape = self.dims
         self.row_exist = np.ones(shape, dtype=bool)
         self.done = np.zeros(shape, dtype=bool)
+        # the volumes skipped though they have tiles (they count as done): named at the end of the
+        # run if their results are not there then
+        self.skipped: list[tuple[int, ...]] = []
         self.trials = np.zeros(shape, dtype=np.float64)
         self.max_trial = float(max_trial_num)
         self.active = np.zeros(shape, dtype=bool)
@@ -1381,6 +1385,8 @@ class _Loop:
             # if the primary channel is missing, the other channels of the time point are
             # skipped in 'primary' mode
             if ncam == 0 and c == 0 and xcorr_mode == "primary":
+                others = itertools.product(range(self.dims[1]), range(self.dims[3]))
+                self.skipped += [(n, cam_, st, c_, z) for cam_, c_ in others]
                 self.row_exist[n, :, st, :, z] = False
                 self.done[n, :, st, :, z] = True
             return
@@ -1395,6 +1401,7 @@ class _Loop:
                    "channel, skip it!")  # fmt: skip
             for fn in cur["Filename"]:
                 _print(f"    {{'{fn}'}}")
+            self.skipped.append(tuple(int(v) for v in sub))
             self.done[sub] = True
             return
 
@@ -1761,13 +1768,15 @@ class _Loop:
 
     def _report_not_made(self, ends: str) -> None:
         """at the end of the run: the results not made (volumes not done: given up, or at the
-        end of streaming waiting for tiles or for their primary), and in cluster mode where the
-        errors of failed jobs are (they don't reach the caller)"""
+        end of streaming waiting for tiles or for their primary; skipped, since the primary has
+        another number of tiles or none), and in cluster mode where the errors of failed jobs are
+        (they don't reach the caller)"""
         from petakit5d.core.paths import fileparts
 
         results = []
-        for sub in map(tuple, np.argwhere(~self.done)):
-            own = self._own_names(sub) if self.row_exist[sub] else None
+        left = [t for t in map(tuple, np.argwhere(~self.done)) if self.row_exist[t]]
+        for sub in dict.fromkeys(left + self.skipped):
+            own = self._own_names(sub)  # (None without tiles)
             if own is not None:
                 results.append(own[1])
         # (a job's result can appear after its volume's last round)

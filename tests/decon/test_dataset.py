@@ -1774,6 +1774,26 @@ def test_cluster_mode_checks_few_jobs_soon(tmp_path, fake_slurm, monkeypatch):
     assert waits == [3.0, 3.0]
 
 
+@POSIX
+def test_the_command_line_ends_with_1_without_all_results(tmp_path, fake_slurm, monkeypatch):
+    """(parity row TL1) the fake jobs make no results; the function itself doesn't raise. With all
+    results there: 0"""
+    from petakit5d.cli.main import main
+
+    d = DS(tmp_path)
+    monkeypatch.setattr(jfiles, "wait_for_files", lambda g, t: False)
+    (tmp_path / "logs").mkdir()
+    kw = {"channel_patterns": d.channels, "psf_fullpaths": d.psfs, "dz": DZ, "dz_psf": DZ,
+          "background": BG, "gpu_job": False, "parse_cluster": True, "max_trial_num": 1,
+          "decon_iter": 2, "job_log_dir": str(tmp_path / "logs")}  # fmt: skip
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    call = ["decon_dataset", json.dumps([d.data]), *argv]
+    with pytest.warns(single.SingleJobWarning, match="The deconvolution ends: 1 result not made"):
+        assert main(call) == 1
+    call[call.index("--parse-cluster=true")] = "--parse-cluster=false"
+    assert main(call) == 0 and os.path.isfile(d.out(d.fsns[0]))
+
+
 def test_zarr_files_are_found_without_zarr_file(tmp_path, capsys):
     """(pipeline's parity row PL5) MATLAB's decon of a zarr folder without zarrFile, of a folder
     without a match and of an empty one ends as if done"""

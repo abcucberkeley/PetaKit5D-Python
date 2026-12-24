@@ -148,7 +148,16 @@ The voxels and files don't change. TL1, TL2, TL3, TL5 and TL6 were decided on
 
 - **Failed tasks (TL1).** A warning at the end names the first files that were not made in all
   tries and the folder of the job logs. The function returns as before; `pk5d` ends with exit
-  status 1. `pk5d-master` keeps the exit status of MATLAB's master.
+  status 1. `pk5d-master` keeps the exit status of MATLAB's master. The deconvolution, the stitching
+  and the microscope pipeline, which warn of results not made at their end (J10), end `pk5d` in the
+  same way after 1.0.0rc4 (up to it: 0). Among these results are those of raw files that went during
+  the pipeline's run, and of volumes that the stitching skips as MATLAB's does: where the primary
+  has another number of tiles (`'primaryFirst'`) or none at that time point (`'primary'`). What
+  counts is what is there at the end of the run, so a volume whose last tiles come in time is none
+  of them. A pipeline whose stitching was asked for and switched off, since an image list isn't there
+  or their number isn't that of the data paths, processes the tiles as MATLAB's does, with its
+  warning; it says at its end that nothing was stitched, and `pk5d` ends with exit status 1, also
+  where the volumes are there from an earlier run and only the list has gone since.
 - **Results of other settings (TL2).** A result that exists is kept, whatever made it. The warning
   compares the call with the `parameters.mat` or `.json` of the last call in that result folder and
   names the settings that differ (paths, patterns, job options and the input's format don't count).

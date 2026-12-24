@@ -130,7 +130,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 
 - Dataset functions write results into subfolders of the data folder, and job logs beside it (`job_log_dir`).
 - Errors carry MATLAB's identifier in `.identifier` (the port's own: `petakit5d:<area>:<name>`); `pk5d` exits 0,
-  1 (the function raised, or a tool's or SIM's tasks failed) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
+  1 (the function raised, or warned of results not made) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
 - Windows: paths longer than 260 characters fail unless long paths are enabled (`docs/guide/install.md`).
 - Not supported: Python 3.15, free-threaded Pythons, Intel Macs, Linux on ARM. `pk5d list --all` adds the
   functions not ported yet.

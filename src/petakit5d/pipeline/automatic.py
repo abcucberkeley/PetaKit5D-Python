@@ -640,6 +640,7 @@ class _State:
         self.deskew = bool(m["deskew"])
         self.rotate = bool(m["rotate"])
         self.stitch = bool(m["stitch"])
+        self.stitch_off = False  # (asked for, and switched off for want of the image lists)
         self.dsr_combined = bool(m["DSRCombined"])
         self.flip_zstack = bool(m["flipZstack"])
         self.flips_said: set[str] = set()  # (the files named since they have no setting file)
@@ -701,6 +702,7 @@ class _State:
                         "please make sure image list files are provided for each dataset!"
                     )
                     self.stitch = False
+                    self.stitch_off = True
                 else:
                     for d in range(nd):
                         if not _exist(self.lists[d]):
@@ -709,6 +711,7 @@ class _State:
                                 "option as False"
                             )
                             self.stitch = False
+                            self.stitch_off = True
                             break
             if self.stitch and not m["save3DStack"] and not self._volumes_saved():
                 # (the stitching stopped at the first tile, an empty file: PL9)
@@ -905,6 +908,8 @@ class _State:
         self.gone_since: dict[int, tuple[float, float]] = {}
         self.raw_lost: dict[int, tuple[float, float]] = {}
         self.raw_gone: list[int] = []  # the files a round gave up, since they are not there
+        # all of the run's: which of their results (deskewed, stitched) were not there
+        self.not_there: dict[int, tuple[bool, bool]] = {}
         self.active = [[False, False] for _ in range(n)]
         self.job_ids = [[-1, -1] for _ in range(n)]
         self.wait_loop = 0
@@ -1030,24 +1035,33 @@ class _State:
         self._report_not_made()
 
     def _report_not_made(self) -> None:
-        """at the end of a run: the files' results not made (given up)"""
+        """at the end of a run: the files' results not made (given up, or their raw files went)"""
         from petakit5d.core.paths import fileparts
         from petakit5d.jobs import single
 
+        missing = [
+            self.not_there.get(f, (not done[0], not done[1])) for f, done in enumerate(self.done)
+        ]
         results = []
         for f in range(len(self.fnames)):
             name = f"{fileparts(self.fnames[f])[1]}{self.ext}"
             fd = self.fd_inds[f]
-            if not self.done[f][0]:
+            if missing[f][0]:
                 results.append(f"{(self.dsr_paths if self.rotate else self.ds_paths)[fd]}{name}")
         # (a volume's stitched result has the name of its first tile: named by its pattern)
-        left = {
-            self._stitch_pattern(f): None for f in range(len(self.fnames)) if not self.done[f][1]
-        }
+        left = {self._stitch_pattern(f): None for f in range(len(self.fnames)) if missing[f][1]}
         results += [p for p in left if not _dir_names(p)]
         single.report_not_made(
             "The processing ends", results, self.job_error_fname, jobs=self.parse_cluster
         )
+        if self.stitch_off:
+            from petakit5d.pipeline import datasets
+
+            # (the warning came when it was switched off, as MATLAB's)
+            print(
+                "The processing ends: nothing was stitched, for want of the image lists", flush=True
+            )
+            datasets.count_failed()
 
     def _stitch_pattern(self, f: int) -> str:
         """the stitched result of a file's volume (a pattern for dir): the file's name up to its
@@ -1356,6 +1370,7 @@ class _State:
                 self.raw_lost.pop(f, None)
                 return
         if files.overdue(self.raw_lost, f):
+            self.not_there[f] = (not self.done[f][0], not self.done[f][1])
             self.done[f] = [True, True]
             self.raw_gone.append(f)
 

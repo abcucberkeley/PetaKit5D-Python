@@ -852,6 +852,23 @@ def test_tries_double_the_resources(tmp_path, framework_spy):
     assert all(x["max_trial_num"] == 2 for x in c)
 
 
+def test_the_command_line_ends_with_1_after_failed_files(tmp_path, framework_spy, capsys):
+    """(parity row TL1) this function raises"""
+    from petakit5d.cli.main import main
+
+    path, _ = write_dataset(tmp_path / "d", names=(FSN_A0,))
+    argv = [
+        "deskew_rotate_dataset",
+        path,
+        "--parse-cluster=false",
+        '--channel-patterns=["CamA_ch0"]',
+    ]
+    assert main(argv) == 0
+    framework_spy.done = False
+    assert main(argv) == 1
+    assert "1 / 1 failed" in capsys.readouterr().err
+
+
 @pytest.mark.skipif(os.name == "nt", reason="The fake Slurm needs a POSIX shell.")
 def test_the_error_names_the_job_logs(tmp_path, fake_slurm, framework_spy):
     path, _ = write_dataset(tmp_path / "d", names=(FSN_A0,))

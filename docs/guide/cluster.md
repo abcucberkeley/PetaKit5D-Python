@@ -172,7 +172,7 @@ isn't there is an error.
 Without a configuration file the jobs go to Slurm's default partition without a memory request; one
 warning per process says so (not where `SBATCH_MEM_PER_CPU` or the like is set). A call that ends
 without all of its results prints which are missing and where the job logs are, and gives the same
-line as a warning.
+line as a warning; `pk5d` then ends with exit status 1.
 
 A process outside Slurm's jobs that submits tasks with `masterCompute` on (the default) computes
 tasks too, on all the CPUs it may use, and a single task without a job: one line says so. On a shared

@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -786,6 +787,47 @@ def test_missing_processed_tiles_count_as_tries(tmp_path, frames, pauses, capsys
     assert "not made" not in capsys.readouterr().out
     stitch(tmp_path, csv, processed_dir_str="DSR", zarr_file=False, max_trial_num=2)
     assert line in capsys.readouterr().out
+
+
+def test_the_command_line_ends_with_1_without_all_results(tmp_path, frames, pauses):
+    """(parity row TL1) processed tiles that aren't there; the function itself doesn't raise"""
+    from petakit5d.cli.main import main
+
+    csv = write_tiles(tmp_path, random_volume(GRID_GT))
+    kw = {"dsr": True, "channel_patterns": ["CamA_ch0"], "primary_ch": "CamA_ch0",
+          "parse_cluster": False, "max_trial_num": 1, "zarr_file": False,
+          "processed_dir_str": "DSR"}  # fmt: skip
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    with pytest.warns(single.SingleJobWarning, match="The stitching ends: 1 result not made"):
+        assert main(["stitch_dataset", dp(tmp_path), str(csv), *argv]) == 1
+    assert frames.calls == []
+
+
+@pytest.mark.parametrize("mode", ["primaryFirst", "primary"])
+def test_the_command_line_ends_with_1_after_skipped_volumes(tmp_path, pauses, mode):
+    """(parity row TL1) CamB's volume of a time point where it has fewer tiles than the primary of
+    the first one ('primaryFirst'), or where there is no tile of the primary ('primary'); ends with
+    0 once its result is there"""
+    from petakit5d.cli.main import main
+
+    _grid(tmp_path, 4, 4)
+    csv = _grid(tmp_path, 4, 3, it=1)
+    if mode == "primary":
+        rows = Path(csv).read_text().splitlines(keepends=True)
+        Path(csv).write_text("".join(r for r in rows if "Iter_0001_0000_CamA" not in r))
+    kw = {**ST3_KW, "xy_pixel_size": PX, "axis_order": "x,y,z", "xcorr_shift": False, "dsr": True,
+          "resample_type": "isotropic", "primary_ch": "CamA_ch0", "parse_cluster": False,
+          "xcorr_mode": mode}  # fmt: skip
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    match = f"The stitching ends: 1 result not made: {name_of(1, 'B')}"
+    with pytest.warns(single.SingleJobWarning, match=match):
+        assert main(["stitch_dataset", dp(tmp_path), str(csv), *argv]) == 1
+    folder = tmp_path / "matlab_stitch"
+    assert len(list(folder.glob("*.zarr"))) == (3 if mode == "primaryFirst" else 2)
+    (folder / f"{name_of(1, 'B')}.zarr").mkdir()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", single.SingleJobWarning)
+        assert main(["stitch_dataset", dp(tmp_path), str(csv), *argv]) == 0
 
 
 # ---------------------------------------------------------------------------------------------

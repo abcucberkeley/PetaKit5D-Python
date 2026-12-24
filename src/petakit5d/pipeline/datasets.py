@@ -301,12 +301,13 @@ _failed = 0
 
 
 def failed_calls() -> int:
-    """how many calls of this process ended with failed tasks (``warn_failed``)"""
+    """how many calls of this process ended without all of their results (``warn_failed``,
+    ``jobs.single.warn_not_made``)"""
     return _failed
 
 
 def count_failed() -> None:
-    """for a function that warns of its failed tasks itself: they count in ``failed_calls``"""
+    """for a function that warns of its missing results itself: they count in ``failed_calls``"""
     global _failed
     _failed += 1
 

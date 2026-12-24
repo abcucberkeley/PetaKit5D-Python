@@ -181,6 +181,8 @@ def test_gpu_jobs_that_ask_for_no_gpu(tmp_path, fake_slurm, monkeypatch):
 
 
 def test_results_not_made_are_a_warning_too(tmp_path, capsys):
+    from petakit5d.pipeline import datasets
+
     results = [str(tmp_path / f"vol_{k}.tif") for k in range(3)]
     Path(results[1]).write_text("x")
     with pytest.warns(single.SingleJobWarning) as record:
@@ -191,9 +193,15 @@ def test_results_not_made_are_a_warning_too(tmp_path, capsys):
     assert line + "\n" in capsys.readouterr().out
     with pytest.warns(single.SingleJobWarning, match="vol_2$"):
         single.report_not_made("The call ends", results, "", jobs=False)
+    # (what pk5d ends with exit status 1 by: parity row TL1)
+    n = datasets.failed_calls()
+    with pytest.warns(single.SingleJobWarning):
+        single.report_not_made("The call ends", results, "", jobs=False)
+    assert datasets.failed_calls() == n + 1
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         single.report_not_made("The call ends", results[1:2], "/logs/a.err")
+    assert datasets.failed_calls() == n + 1
 
 
 def test_a_process_that_computes_too_says_so(tmp_path, fake_slurm, capsys):

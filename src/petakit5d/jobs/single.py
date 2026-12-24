@@ -1103,7 +1103,11 @@ def report_not_made(
 
 def warn_not_made(line: str, logs: str = "") -> None:
     """a call that returns without all of its results (MATLAB's only prints, or says nothing):
-    the line it printed as a warning, with the folder of the job logs"""
+    the line it printed as a warning, with the folder of the job logs; ``pk5d`` then ends with
+    exit status 1 (parity row TL1)"""
+    from petakit5d.pipeline import datasets
+
+    datasets.count_failed()
     where = f" (the errors of failed jobs are in {logs})" if logs else ""
     warnings.warn(SingleJobWarning(line + where, "petakit5d:jobs:resultsNotMade"), stacklevel=3)
 

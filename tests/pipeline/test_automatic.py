@@ -43,6 +43,7 @@ from petakit5d.io import read_tiff, read_zarr, write_zarr
 from petakit5d.jobs import files as jfiles
 from petakit5d.jobs import single
 from petakit5d.pipeline import automatic as A
+from petakit5d.pipeline import datasets
 from petakit5d.stitch import distance as sd
 from petakit5d.testing import oracle, slurm_fake, synth
 from petakit5d.testing.cases import Case, InPath, Tree
@@ -588,6 +589,72 @@ def test_a_refused_file_ends_with_any_limit_of_tries(
     cluster(dp(tmp_path / "data"), tmp_path / "logs", max_trial_num=np.inf)
     assert asked == [1], "the refused file was submitted again"
     assert "The processing ends: 1 result not made" in capsys.readouterr().out
+
+
+@POSIX
+def test_the_command_line_ends_with_1_without_all_results(tmp_path, fake_slurm, pauses, capsys):
+    """(parity row TL1) the fake jobs make no results; the function itself doesn't raise"""
+    from petakit5d.cli.main import main
+
+    small_tiles(tmp_path / "data", 1)
+    (tmp_path / "logs").mkdir()
+    kw = {**LOCAL, "parse_cluster": True, "job_log_dir": str(tmp_path / "logs"), "max_trial_num": 1}
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    with pytest.warns(single.SingleJobWarning, match="The processing ends: 1 result not made"):
+        assert main(["automatic_processing", dp(tmp_path / "data"), *argv]) == 1
+
+
+def test_a_volume_skipped_until_its_last_tile_comes_is_no_missing_result(
+    tmp_path, monkeypatch, capsys
+):
+    """(parity row TL1) the pipeline's stitching skips the second time point while it has fewer
+    tiles than the first ('primaryFirst'), and makes it later in the run: pk5d ends with 0"""
+    from petakit5d.cli.main import main
+
+    data, csv = tiles_at(tmp_path, 0.108, 0.3)
+    acq = _Acquisition(monkeypatch)
+    lines = Path(csv).read_text().splitlines()
+    first = sorted(Path(data).glob("*.tif"))
+    for p in first:
+        _age(p, 5)
+        later = p.with_name(p.name.replace("Iter_0000_", "Iter_0001_"))
+        if p != first[-1]:
+            shutil.copy(p, later)
+            _age(later, 5)
+
+    def come():
+        if acq.t >= 3 and not later.exists():
+            shutil.copy(first[-1], later)
+            os.utime(later, (time.time(),) * 2)
+
+    acq._come = come
+    more = [x.replace("Iter_0000_", "Iter_0001_") for x in lines[1:]]
+    Path(csv).write_text("\n".join([*lines, *more]) + "\n")
+    kw = {**LOCAL, "streaming": True, "dz": 0.3, "stitch": True, "image_list_fullpaths": [csv],
+          "axis_order": "-x,y,z", "xcorr_mode": "primaryFirst"}  # fmt: skip
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", single.SingleJobWarning)
+        assert main(["automatic_processing", data, *argv]) == 0
+    assert "skip it!" in capsys.readouterr().out
+    assert [os.path.isdir(stitched(data, it)) for it in range(2)] == [True, True]
+
+
+@pytest.mark.parametrize("lists", [["none.csv"], []], ids=["mistyped", "none"])
+def test_a_stitching_switched_off_is_a_missing_result(tmp_path, capsys, lists):
+    """(parity row TL1) for want of the image list; the tiles are processed, and pk5d ends with 1"""
+    from petakit5d.cli.main import main
+
+    data, _ = tiles_at(tmp_path, 0.108, 0.3)
+    kw = {**LOCAL, "dz": 0.3, "stitch": True, "image_list_fullpaths": [data + x for x in lists]}
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    with pytest.warns(UserWarning, match="set stitch option as False|does not match that of"):
+        assert main(["automatic_processing", data, *argv]) == 1
+    assert "The processing ends: nothing was stitched" in capsys.readouterr().out
+    assert len(list(Path(data, "DSR").glob("*.tif"))) == 2
+    kw["stitch"] = False
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    assert main(["automatic_processing", data, *argv]) == 0
 
 
 @POSIX
@@ -2288,10 +2355,17 @@ def test_a_raw_file_that_is_not_there(tmp_path, fake_slurm, monkeypatch, capsys,
     monkeypatch.setattr(A._State, "_file", file)
     monkeypatch.setattr(A, "_wait_for_files", wait)
     monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
-    if clust:
-        cluster(dp(data), tmp_path / "logs")
-    else:
-        run(dp(data))
+    n = datasets.failed_calls()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always", single.SingleJobWarning)
+        if clust:
+            cluster(dp(data), tmp_path / "logs")
+        else:
+            run(dp(data))
+    # (a run without all of its results: pk5d ends with 1, parity row TL1)
+    said = [str(w.message) for w in record if "not made" in str(w.message)]
+    assert datasets.failed_calls() - n == len(said) == (what == "removed")
+    assert all(f"1 result not made: {Path(fns[1]).stem}" in x for x in said)
     lines = [x for x in capsys.readouterr().err.splitlines() if "is given up" in x]
     assert os.path.exists(dsr_of(fns[0]))
     if what == "removed":
