@@ -14,6 +14,7 @@ import os
 import shutil
 import time
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -111,12 +112,16 @@ def _files(root, *folders):
     return out
 
 
-def _same_as_with_copies(tmp_path, sc, *, least=1, **kw):
+def _same_as_with_copies(tmp_path, sc, *, least=1, kept=0, **kw):
+    """the same files with the same contents both ways (kept: the distance maps that stay without
+    copies only)"""
     a = _run(tmp_path / "a", sc, True, **kw)
     b = _run(tmp_path / "b", sc, None, **kw)
     assert os.path.isdir(f"{a}/zarr_processed") and not os.path.exists(f"{b}/zarr_processed")
     fa, fb = _files(a), _files(b)
-    assert sorted(fa) == sorted(fb) and len(fa) > least
+    more = [n for n in sorted(fb) if n not in fa]
+    assert [n for n in sorted(fa) if n not in fb] == [] and len(fa) > least
+    assert len(more) == kept and all(n.startswith("imdist/") for n in more), more
     assert [n for n in fa if fa[n] != fb[n]] == []
     # (not a volume of zeros)
     assert np.frombuffer(fa[f"./{NAME}.zarr"][2], np.uint8).any()
@@ -181,12 +186,20 @@ def test_uint16_results_that_wrap(tmp_path):
     assert np.mean(read_zarr(f"{a}/zarr_processed/{n}") < raw - 200) > 0.05
 
 
-def test_a_secondary_with_its_own_block_information(tmp_path):
+@pytest.mark.parametrize("pc", [False, True], ids=["posix", "windows"])
+def test_a_secondary_with_its_own_block_information(tmp_path, monkeypatch, pc):
+    """(Windows' shared folder: with copies the secondary's maps replace the primary's, as MATLAB's
+    do)"""
+    from petakit5d.stitch import distance
+
+    monkeypatch.setattr(distance, "_is_pc", lambda: pc)
     sc = _zarr(_grid())
     sc.secondary, sc.short_tile = {}, 1
     with warnings.catch_warnings():
         warnings.simplefilter("ignore", V.StitchVolumeWarning)
-        _same_as_with_copies(tmp_path, sc, blend_method="feather", secondary=True, **SMALL)
+        _same_as_with_copies(
+            tmp_path, sc, kept=int(pc), blend_method="feather", secondary=True, **SMALL
+        )
 
 
 def test_distance_maps_per_tile_and_local_workers(tmp_path):
@@ -724,11 +737,13 @@ def test_a_volume_leaves_the_maps_that_others_blend_with(tmp_path, monkeypatch, 
 
 
 @pytest.mark.parametrize("pc", [False, True], ids=["posix", "windows"])
-@pytest.mark.parametrize("before", ["same", "B without copies", "B with copies", "own copies"])
+@pytest.mark.parametrize(
+    "before", ["same", "B without copies", "B with copies", "own copies", "no record"]
+)
 def test_no_maps_of_a_changed_tile_are_kept(tmp_path, monkeypatch, before, pc):
     """the maps of a volume whose tile was changed since are made again, also where the record is
-    another volume's (Windows' shared folder) or is of copies that are gone (an earlier version's
-    result folder): the maps and the result are those of a new folder"""
+    another volume's (Windows' shared folder), is of copies that are gone (an earlier version's
+    result folder) or is gone: the maps and the result are those of a new folder"""
     from petakit5d.stitch import distance
 
     # (a function that keeps a tile's zeros, which the maps are made of)
@@ -753,6 +768,10 @@ def test_no_maps_of_a_changed_tile_are_kept(tmp_path, monkeypatch, before, pc):
         _stitch(root, *_write(sc, root, "B"), save_processed_tiles=save, **fun, **kw)
     elif before == "own copies":
         shutil.rmtree(f"{root}/zarr_processed")
+    elif before == "no record":
+        records = list(Path(f"{root}/matlab_stitch/imdist").rglob("parameters.mat"))
+        assert len(records) == 1
+        records[0].unlink()
     change(root)
     shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
     _stitch(root, [f"{root}/{n}" for n in names], *places, **fun, **kw)
@@ -761,6 +780,92 @@ def test_no_maps_of_a_changed_tile_are_kept(tmp_path, monkeypatch, before, pc):
     maps = [n for n in fresh if n.startswith("imdist/")]
     assert maps and any(fresh[n] != old[n] for n in maps)
     assert [n for n in [*maps, f"./{NAME}.zarr"] if new[n] != fresh[n]] == []
+
+
+@pytest.mark.parametrize("pc", [False, True], ids=["posix", "windows"])
+@pytest.mark.parametrize("why", ["asked for", "the function needs them"])
+def test_no_maps_of_raw_tiles_are_kept_for_copies(tmp_path, monkeypatch, why, pc):
+    """a volume stitched without copies and then with them (of a tile that was changed since, or by
+    another function, for which they are made by themselves): the maps are those of the copies"""
+    from petakit5d.stitch import distance
+
+    monkeypatch.setattr(distance, "_is_pc", lambda: pc)
+    sc, low = _zarr(_grid()), "@(x)min(x,3000)"
+    kw = {"blend_method": "feather", **SMALL}
+    fns, *places = _write(sc, str(tmp_path / "names"))
+    names = [os.path.basename(fn) for fn in fns]
+
+    def change(root):
+        first = f"{root}/{names[0]}"
+        a = np.asarray(read_zarr(first)).copy()
+        a[:, :, : a.shape[2] // 2] = 0
+        shutil.rmtree(first)
+        write_zarr(first, a, (16, 32, 32))
+
+    asked = why == "asked for"
+    root = _run(tmp_path / "a", sc, None, fun=low, before=None if asked else change, **kw)
+    old = _files(root)
+    if asked:
+        change(root)
+    else:
+        with open(f"{root}/fun.txt", "w", newline="\n") as f:
+            f.write(ERODE + "\n")
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    fun = {"process_fun_path": [[f"{root}/fun.txt"]]}
+    save = True if asked else None
+    _stitch(root, [f"{root}/{n}" for n in names], *places, save_processed_tiles=save, **fun, **kw)
+    assert os.path.isdir(f"{root}/zarr_processed")
+    new = _files(root)
+    fresh = _files(_run(tmp_path / "b", sc, save, fun=low if asked else ERODE, before=change, **kw))
+    maps = [n for n in fresh if n.startswith("imdist/")]
+    assert maps and any(fresh[n] != old[n] for n in maps)
+    assert [n for n in [*maps, f"./{NAME}.zarr"] if new[n] != fresh[n]] == []
+
+
+def test_only_a_volume_s_own_maps_go_and_each_at_once(tmp_path, monkeypatch):
+    """in Windows' shared folder: another volume's maps stay, also of a tile whose name begins with
+    this one's, and with ``single_dist_map`` False and other tile positions; a map that another call
+    has just removed is no error; and none is removed chunk by chunk under its own name"""
+    from petakit5d.jobs import publish
+    from petakit5d.stitch import distance
+
+    monkeypatch.setattr(distance, "_is_pc", lambda: True)
+    sc = _zarr(_grid())
+    kw = {"blend_method": "feather", "single_dist_map": False, **SMALL}
+    root = _run(tmp_path / "a", sc, None, fun="@(x)min(x,3000)", **kw)
+    folder = f"{root}/matlab_stitch/imdist"
+    fns, c, t = _write(sc, root, "B")
+    fun = {"process_fun_path": [[f"{root}/fun.txt"]]}
+    _stitch(root, fns, c, t, **fun, **kw)
+    maps = sorted(n for n in os.listdir(folder) if n.endswith(".zarr"))
+    first = next(n for n in maps if "CamB" in n)
+    longer = first.replace("_wr_", "_b_wr_")
+    shutil.copytree(f"{folder}/{first}", f"{folder}/{longer}")
+    others = [n for n in maps if "CamA" in n] + [longer]
+    assert len(others) == len(fns) + 1
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME_B}.zarr")
+    c = c.copy()
+    c[-1, 0] += 0.108 * 4
+    listdir, remove, gone = os.listdir, publish.remove_path, []
+
+    def listed(path="."):  # (each name twice: the second is of a map that is gone by then)
+        names = listdir(path)
+        return names * 2 if os.path.normpath(path) == os.path.normpath(folder) else names
+
+    def removed(path, *a, **k):
+        gone.append(os.path.basename(str(path)))
+        return remove(path, *a, **k)
+
+    monkeypatch.setattr(distance.os, "listdir", listed)
+    monkeypatch.setattr(publish, "remove_path", removed)
+    _stitch(root, fns, c, t, **fun, **kw)
+    monkeypatch.undo()
+    now = sorted(n for n in os.listdir(folder) if n.endswith(".zarr"))
+    assert [n for n in others if n not in now] == []
+    of_b = [n for n in gone if "CamB" in n and "_wr_" in n]
+    # (each map once under another name; the second time nothing is there under its own)
+    assert len(of_b) == 2 * len(fns)
+    assert sum(not n.endswith(".zarr") for n in of_b) == len(fns)
 
 
 @pytest.mark.parametrize("cli", [False, True], ids=["python", "cli"])

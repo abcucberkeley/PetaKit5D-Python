@@ -60,25 +60,24 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 - Python API and `pk5d`: volumes `(z, y, x)`; boxes `(z0, y0, x0, z1, y1, x1)`, 0-based and end-exclusive;
   sizes `(z, y, x)`. `petakit5d.matlab`, `pk5d-master`, config and parameter files: MATLAB's values, boxes
   `[ymin xmin zmin ymax xmax zmax]`, 1-based and inclusive; sizes `[y x z]`. Both have the same defaults:
-  MATLAB's, but for the decon's below and all-zero chunks of zarr DSR results (parity row F11).
+  MATLAB's, but for the decon's below and other parity rows (all-zero zarr chunks F11, input format PL5).
 - For example `matlab.XR_crop_dataset(folder, [1, 1, 1, 100, 100, 50], resultDirName="Cropped", parseCluster=False)`
-  (`from petakit5d import matlab`); `decon_dataset([folder], psf_fullpaths=[...], channel_patterns=[...], dz_psf=...,
-  background=100)` takes one PSF per channel pattern.
+  (`from petakit5d import matlab`); `decon_dataset([folder], psf_fullpaths=[...], channel_patterns=[...], dz=...,
+  dz_psf=..., background=100)` takes one PSF per channel pattern.
 - Results are MATLAB's bit for bit on Linux with the exact FFT backend; else last bits differ in FFT-based and
   a few other steps (`docs/guide/index.md`, "Results"). Deliberate differences: `docs/parity/index.md`.
 - Deconvolution defaults to OMW (`rl_method='omw'`; MATLAB's wrappers: 'simplified') with
   `decon_iter` by the method: 2 for OMW, 15 for the others; a value given wins (parity row DC3).
   MATLAB's result: `rl_method='simplified'`, `decon_iter=15`; its OMW: `fft_padding='none'`,
   `gpu_spectra='full'` (its RLdecon, `rl_decon_file`: OMW, `decon_iter=15`).
-- OMW deconvolution pads axes whose size has a prime factor above 13 to 7-smooth sizes (mirror) by
-  default (`fft_padding`, Python-only; RL keeps MATLAB's result unless `fft_padding='mirror'`): faster
-  on an A100 and the CPU, about even on a Titan V; the GPU memory check up to 1.30x (full spectra), so a
-  block batch near the GPU's limit can fail; results differ near the
-  ends (more with many iterations) (parity row DC2).
+- OMW deconvolution pads axes whose size has a prime factor above 13 to 7-smooth sizes (mirror) by default
+  (`fft_padding`, Python-only; RL only with `fft_padding='mirror'`): mostly faster; up to 1.30x the GPU
+  memory (full spectra), so a block batch near the GPU's limit can fail; results differ near the ends, more
+  with many iterations (parity row DC2).
 - OMW on a GPU runs on half spectra by default (`gpu_spectra='half'`, Python-only): faster FFTs, other last
   bits (DC4). Off by default: `edge_fill='lines'` (`'mean'`: x only), for empty voxels beside the data (DC5):
   `docs/guide/index.md`, "Results". Tests that compare OMW with MATLAB name MATLAB's `fft_padding` and `gpu_spectra`.
-- Worked examples with real imaging parameters: the demo scripts `examples/phase1/*.py`; their data downloads,
+- Worked examples with real imaging parameters: `examples/phase1/*.py`; their data,
   and how to deconvolve deskewed and rotated data: `docs/guide/examples.md`, "The datasets".
 
 ### Environment variables and settings
@@ -130,7 +129,7 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 
 - Dataset functions write results into subfolders of the data folder, and job logs beside it (`job_log_dir`).
 - Errors carry MATLAB's identifier in `.identifier` (the port's own: `petakit5d:<area>:<name>`); `pk5d` exits 0,
-  1 (the function raised, or a tool's or SIM's tasks failed) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
+  1 (the function raised, or warned of results not made) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
 - Windows: paths longer than 260 characters fail unless long paths are enabled (`docs/guide/install.md`).
 - Not supported: Python 3.15, free-threaded Pythons, Intel Macs, Linux on ARM. `pk5d list --all` adds the
   functions not ported yet.
@@ -169,16 +168,16 @@ export PYTHONPATH=$PWD/src PETAKIT5D_EXT_DIR=$PWD/../pk5d-build/petakit5d/_ext
 ### Test
 
 ```sh
-python -m pytest -q tests/test_smoke.py tests/test_openmp_runtime.py   # quick: the modules load (seconds)
-python -m pytest -v -rfEx --timeout=900                                 # the suite, as CI runs it
-ruff check . && ruff format --check .                                   # lint and format, as CI runs them
-python tools/gen_mapping.py --check                                     # the generated mapping is current
+python -m pytest -q tests/test_smoke.py tests/test_openmp_runtime.py  # quick: the modules load (seconds)
+python -m pytest -v -rfEx --timeout=900  # the suite, as CI runs it
+ruff check . && ruff format --check .  # lint and format, as CI runs them
+python tools/gen_mapping.py --check  # the generated mapping is current
 ```
 
-- Cost: the suite took 28 minutes on 8 CPUs (Linux, Python 3.12), with about 10 GB of memory, plus 5 GB of
-  temporary files; it uses every CPU it may use. Before a commit: the suite, ruff and the generator's check pass
-  (`ruff format` also checks the `python` blocks of Markdown files, this one's included). CI's ruff is the one
-  in `requirements/linux-x86_64-py312.txt`; the `dev` extra's may be newer and find other things.
+- Cost: an hour on 8 CPUs (Linux, Python 3.12; it uses every CPU it may use), about 10 GB of memory and 2.4 GB
+  of temporary files (a failed test keeps its folder). Before a commit: the suite, ruff and the generator's check
+  pass (`ruff format` also checks the `python` blocks of Markdown files). CI's ruff is the one in
+  `requirements/linux-x86_64-py312.txt`; the `dev` extra's may be newer and find other things.
 - Markers: `gpu`, `cluster`, `demodata`, `slow`, `oracle`; the first three skip unless what they need is there.
 - Oracle tests compare with MATLAB references kept in the repository (no MATLAB needed to run them); a new
   or changed case needs a reference made with MATLAB (`docs/testing.md`).
@@ -187,7 +186,7 @@ python tools/gen_mapping.py --check                                     # the ge
 
 | Tests | Need | Run |
 |---|---|---|
-| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu` (4 minutes and 6 GB of memory on a Titan V with 8 CPUs; tests whose references come from another GPU model skip): after a change to GPU code (`cpp/cuda/`, `src/petakit5d/gpu/`, the modules that use it), and before a release |
+| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu` (4 minutes, 6 GB of memory on a Titan V; tests with another GPU model's references skip): after a change to GPU code (`cpp/cuda/`, `src/petakit5d/gpu/`, the modules that use it), and before a release |
 | a real cluster (marker `cluster`; CI uses a one-node Slurm) | `PETAKIT5D_TEST_SLURM_CONFIG`: a cluster configuration file; `PETAKIT5D_TEST_SLURM_SCRATCH`: a folder every node sees | `python -m pytest tests -m cluster` |
 | the reference store, MATLAB's sources, the exact FFT backend | `PETAKIT5D_GOLDEN_DIR`, `PETAKIT5D_ORACLE_DIR` (`docs/testing.md`); FFTW libraries, `PETAKIT5D_FFTW` and `PETAKIT5D_FFT=exact` | the suite with them set |
 | demo data (marker `demodata`) | `PETAKIT5D_DEMO_DATA`: the folder of the demo datasets (downloads: `docs/guide/examples.md`, "The datasets"); a test skips without its dataset, some also without the reference store or an extra | `python -m pytest -m demodata` (about 200 s, 26 GB of memory) |
@@ -195,7 +194,7 @@ python tools/gen_mapping.py --check                                     # the ge
 ### CI
 
 - `.github/workflows/python.yml`: pushes to `main` and `dev`, pull requests, by hand. The suite on ubuntu-24.04,
-  macos-15 and windows-2025 with Python 3.12 and 3.14 (Windows: MinGW-w64 and MSVC), ruff, this file's check and
+  macos-15 and windows-2025 with Python 3.12 and 3.14 (Linux: 3.11 too; Windows: MinGW-w64 and MSVC), ruff, this file's check and
   `tools/check_extras.py` (each extra resolves, on PyPI as of its date; needs `uv`), the cluster tests
   on a one-node Slurm; every job gates. Limits: 75 min Linux, 120 macOS, 100 Windows, 60 cluster.
 - `.github/workflows/wheels.yml`: tags `v*`, the branch `wheels-trial`, by hand. Builds, audits and tests the

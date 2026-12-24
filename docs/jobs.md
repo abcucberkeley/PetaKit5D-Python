@@ -69,7 +69,9 @@ default and meaning of each):
 same keys in config files) are accepted and ignored. Types are checked as MATLAB's
 inputParser checks them (`parse_cluster=1` is an error).
 
-A config file (JSON; `.mat` through `petakit5d.io.matfile`) overrides the parameters: its keys
+A config file (JSON; `.mat` through `petakit5d.io.matfile`) overrides the parameters, but for a
+call's own `slurm_constraint` and `slurm_alternatives`, which go before those of the environment's
+file (`PETAKIT5D_CONFIG_FILE`, `PETAKIT5D_GPU_CONFIG_FILE`): its keys
 match the MATLAB names without regard to case (`MemPerCPU` sets `mem_per_cpu`), and `[]`
 (MATLAB's empty) is `None` where a parameter takes `None`.
 

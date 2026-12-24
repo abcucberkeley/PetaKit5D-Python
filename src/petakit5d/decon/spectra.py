@@ -3,7 +3,7 @@ DC4).
 
 ``'half'``: the iterations run on half spectra (real-to-complex FFTs, the kernels of MATLAB's
 decon_lucy_rfft_gpu_mex: ``kernels.decon_gpu.LucyRFFTGPU``), which hold everything the full
-spectrum of real data does: half the FFT work and about two thirds of the GPU memory. The same
+spectrum of real data does: half the FFT work and at most sizes 13 to 32% less GPU memory. The same
 arithmetic up to its rounding, so the results differ in their last bits: of a real timepoint's two
 channels (uint16) 2.0 and 4.5 voxels in a million, by one count (OMW, 2 iterations). The brighter
 the data and the more iterations, the more (parity row DC4's table).
@@ -53,10 +53,10 @@ GPU_SPECTRA_PARAM = Param(
     "gpuSpectra",
     None,
     "The spectra of the deconvolution's FFTs on a GPU ('omw' and 'simplified'): 'half' (real FFTs: "
-    "half the FFT work, about two thirds of the GPU memory; the last bits differ, a few uint16 "
-    "voxels in a million by 1 for usual data, more for very bright data or many iterations: parity "
-    "row DC4) or 'full' (MATLAB's loop, its bits); None: the method's default, 'half' for OMW and "
-    "'full' for the others. No effect on the CPU, which runs on half spectra already.",
+    "half the FFT work, at most sizes 13 to 32% less GPU memory; the last bits differ, a few "
+    "uint16 voxels in a million by 1 for usual data, more for very bright data or many iterations: "
+    "parity row DC4) or 'full' (MATLAB's loop, its bits); None: the method's default, 'half' for "
+    "OMW and 'full' for the others. No effect on the CPU, which runs on half spectra already.",
     python_only=True,
 )
 # the block task's: a record without the option is one of a run on full spectra

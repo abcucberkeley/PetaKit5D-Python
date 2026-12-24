@@ -99,7 +99,7 @@ formats = [
 ]
 # the Imaris conversion (tools.imaris): Parallel_Imaris_Writer's Python package (Apache-2.0); it
 # bundles its own readers and does not depend on cpp-tiff or cpp-zarr
-imaris = ["parallel-imaris-writer>=1.4.0,<2"]
+imaris = ["parallel-imaris-writer>=1.5.0,<2"]
 
 [tool.scikit-build]
 minimum-version = "build-system.requires"
@@ -207,6 +207,8 @@ markers = [
     "oracle: compares with MATLAB references (the store, or the repo manifests)",
 ]
 xfail_strict = true
+# (the folders of passed tests go at once: a full run kept 22 GB of them, and now uses 2.4 GB at most)
+tmp_path_retention_policy = "failed"
 
 [tool.ruff]
 line-length = 100

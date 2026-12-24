@@ -142,6 +142,45 @@ def test_the_environment_config_is_for_calls_that_give_none(tmp_path, fake_slurm
     assert run(tmp_path / "local", parse_cluster=False) == []
 
 
+def test_the_calls_own_constraint_and_places_go_before_the_environments(tmp_path, monkeypatch):
+    """the file's other values hold; its own places are not those of the call's constraint"""
+    from petakit5d.jobs import framework
+
+    entry = {"SlurmParam": "-p of_the_file"}
+    mine = write_config(
+        tmp_path / "mine.json", "-p env", SlurmConstraint="-C old", SlurmAlternatives=[entry]
+    )
+    monkeypatch.setenv(config.CONFIG_FILE_VARIABLE, mine)
+    seen = []
+
+    class SeenError(Exception):
+        pass
+
+    def derived(s):
+        others = s["slurm_alternatives"]
+        seen.append((s["slurm_param"], s["slurm_constraint"], others and list(others)))
+        raise SeenError
+
+    monkeypatch.setattr(framework, "_derived_settings", derived)
+    places = [{"SlurmParam": "-p of_the_call"}]
+    calls = (
+        {}, {"slurm_alternatives": []}, {"slurm_alternatives": ()}, {"slurm_alternatives": {}},
+        {"slurm_constraint": "-C new"}, {"slurm_constraint": "-C new", "slurm_alternatives": []},
+        {"slurm_alternatives": places},
+        {"slurm_constraint": "-C new", "slurm_alternatives": places},
+        # (a given file still overrides the call, as MATLAB's)
+        {"slurm_constraint": "-C new", "config_file": mine},
+    )  # fmt: skip
+    for kw in calls:
+        with pytest.raises(SeenError):
+            run_tasks(*make_tasks(tmp_path, 1), parse_cluster=True, **kw)
+    assert seen == [
+        *[("-p env", "-C old", [entry])] * 4, *[("-p env", "-C new", None)] * 2,
+        ("-p env", "-C old", places),
+        ("-p env", "-C new", places), ("-p env", "-C old", [entry]),
+    ]  # fmt: skip
+
+
 def test_jobs_without_a_config_file_are_warned_of_once(tmp_path, fake_slurm):
     assert run(tmp_path) == [NO_CONFIG]
     assert "--mem" not in fake_slurm.calls("sbatch")[0]
@@ -180,7 +219,22 @@ def test_gpu_jobs_that_ask_for_no_gpu(tmp_path, fake_slurm, monkeypatch):
     assert ids(4, config_file=cpu) == []
 
 
+def test_a_gpu_request_that_the_calls_own_options_replace(tmp_path, fake_slurm, monkeypatch):
+    """the environment's file asks for the GPU in its constraint, which the call's own replaces: the
+    warning is of what the jobs get"""
+    gpu = write_config(tmp_path / "gpu.json", "-p gpu8", SlurmConstraint="--gres=gpu:1")
+    monkeypatch.setenv(config.GPU_CONFIG_FILE_VARIABLE, gpu)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        config.warn_no_gpu(gpu)  # (the file by itself asks for one)
+    assert run(tmp_path, gpu_job=True, slurm_constraint="-C big") == [NO_GPU]
+    call = fake_slurm.calls("sbatch")[0]
+    assert "-C big" in call and "--gres" not in call
+
+
 def test_results_not_made_are_a_warning_too(tmp_path, capsys):
+    from petakit5d.pipeline import datasets
+
     results = [str(tmp_path / f"vol_{k}.tif") for k in range(3)]
     Path(results[1]).write_text("x")
     with pytest.warns(single.SingleJobWarning) as record:
@@ -191,9 +245,15 @@ def test_results_not_made_are_a_warning_too(tmp_path, capsys):
     assert line + "\n" in capsys.readouterr().out
     with pytest.warns(single.SingleJobWarning, match="vol_2$"):
         single.report_not_made("The call ends", results, "", jobs=False)
+    # (what pk5d ends with exit status 1 by: parity row TL1)
+    n = datasets.failed_calls()
+    with pytest.warns(single.SingleJobWarning):
+        single.report_not_made("The call ends", results, "", jobs=False)
+    assert datasets.failed_calls() == n + 1
     with warnings.catch_warnings():
         warnings.simplefilter("error")
         single.report_not_made("The call ends", results[1:2], "/logs/a.err")
+    assert datasets.failed_calls() == n + 1
 
 
 def test_a_process_that_computes_too_says_so(tmp_path, fake_slurm, capsys):

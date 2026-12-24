@@ -34,10 +34,10 @@ Values are the Python API's (docs/conventions.md, PLAN 3.2): boxes `(z0, y0, x0,
 0-based and end-exclusive; sizes and per-axis vectors `(z, y, x)`. The call above is
 `XR_crop_dataset(..., [1 1 1 100 100 50], 'BatchSize', [512 512 512], 'pad', true)` in MATLAB.
 
-Exit status: 0; 1 when the function raised (its traceback is printed) or warned at its end of tasks
-that failed in all their tries ([parity](parity/tools.md), TL1: the tools, the file conversions and the
-SIM functions; the deconvolution, deskewing and stitching raise or print them); 2 for a usage or
-argument error. A result is printed as JSON (or its repr).
+Exit status: 0; 1 when the function raised (its traceback is printed) or warned at its end of results
+that were not made ([parity](parity/tools.md), TL1: the tools, the file conversions, the SIM functions,
+the deconvolution, the stitching and the microscope pipeline; the deskew and rotation raise); 2 for a
+usage or argument error. A result is printed as JSON (or its repr).
 
 ## `pk5d-master`
 
@@ -64,7 +64,8 @@ The argument grammar of the compiled master (`mcc/parsers/mccMaster.m` and the g
   starts with `{` (cells: `{'a','b'}`, `{'a';'b'}`), `[` or `@` where the validator allows
   those, else the text itself (`Cropped`, a path). Then the function's own validator checks
   the value (`pad 1` and `pad TRUE` are `MATLAB:InputParser:ArgumentFailedValidation`: 1 is
-  a double and `TRUE` is no MATLAB name, so `str2num` gives `[]`).
+  a double and `TRUE` is no MATLAB name, so `str2num` gives `[]`). A flag without a validator is read in
+  the same way, and takes 1 and 0 too ([parity](parity/io.md), PM2).
 - **MATLAB's values**: boxes `[ymin xmin zmin ymax xmax zmax]` 1-based, sizes `[y x z]`, as in
   MATLAB; the registry's conversion kinds give the function the port's values.
 - **Quirks kept from MATLAB**: a pair that names a positional argument (`inputBbox [...]` after

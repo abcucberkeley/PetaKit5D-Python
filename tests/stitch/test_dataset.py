@@ -30,6 +30,7 @@ import os
 import re
 import shutil
 import time
+import warnings
 from dataclasses import dataclass, field
 from pathlib import Path
 from types import SimpleNamespace
@@ -786,6 +787,47 @@ def test_missing_processed_tiles_count_as_tries(tmp_path, frames, pauses, capsys
     assert "not made" not in capsys.readouterr().out
     stitch(tmp_path, csv, processed_dir_str="DSR", zarr_file=False, max_trial_num=2)
     assert line in capsys.readouterr().out
+
+
+def test_the_command_line_ends_with_1_without_all_results(tmp_path, frames, pauses):
+    """(parity row TL1) processed tiles that aren't there; the function itself doesn't raise"""
+    from petakit5d.cli.main import main
+
+    csv = write_tiles(tmp_path, random_volume(GRID_GT))
+    kw = {"dsr": True, "channel_patterns": ["CamA_ch0"], "primary_ch": "CamA_ch0",
+          "parse_cluster": False, "max_trial_num": 1, "zarr_file": False,
+          "processed_dir_str": "DSR"}  # fmt: skip
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    with pytest.warns(single.SingleJobWarning, match="The stitching ends: 1 result not made"):
+        assert main(["stitch_dataset", dp(tmp_path), str(csv), *argv]) == 1
+    assert frames.calls == []
+
+
+@pytest.mark.parametrize("mode", ["primaryFirst", "primary"])
+def test_the_command_line_ends_with_1_after_skipped_volumes(tmp_path, pauses, mode):
+    """(parity row TL1) CamB's volume of a time point where it has fewer tiles than the primary of
+    the first one ('primaryFirst'), or where there is no tile of the primary ('primary'); ends with
+    0 once its result is there"""
+    from petakit5d.cli.main import main
+
+    _grid(tmp_path, 4, 4)
+    csv = _grid(tmp_path, 4, 3, it=1)
+    if mode == "primary":
+        rows = Path(csv).read_text().splitlines(keepends=True)
+        Path(csv).write_text("".join(r for r in rows if "Iter_0001_0000_CamA" not in r))
+    kw = {**ST3_KW, "xy_pixel_size": PX, "axis_order": "x,y,z", "xcorr_shift": False, "dsr": True,
+          "resample_type": "isotropic", "primary_ch": "CamA_ch0", "parse_cluster": False,
+          "xcorr_mode": mode}  # fmt: skip
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    match = f"The stitching ends: 1 result not made: {name_of(1, 'B')}"
+    with pytest.warns(single.SingleJobWarning, match=match):
+        assert main(["stitch_dataset", dp(tmp_path), str(csv), *argv]) == 1
+    folder = tmp_path / "matlab_stitch"
+    assert len(list(folder.glob("*.zarr"))) == (3 if mode == "primaryFirst" else 2)
+    (folder / f"{name_of(1, 'B')}.zarr").mkdir()
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", single.SingleJobWarning)
+        assert main(["stitch_dataset", dp(tmp_path), str(csv), *argv]) == 0
 
 
 # ---------------------------------------------------------------------------------------------
@@ -2901,6 +2943,120 @@ def test_setting_files_flip_tiles(tmp_path, frames):
         stitch(tmp_path, csv, parse_setting_file=True, flip_zstack=True, result_dir_name="b")
     want = [[0, 1, 1, 1][k] for k in order]
     assert list(frames.calls[1]["flipped_tile"]) == want
+
+
+@pytest.mark.parametrize("ends", [True, False], ids=["written", "never"])
+def test_a_volume_waits_while_a_tiles_setting_file_is_written(
+    tmp_path, frames, monkeypatch, recwarn, ends
+):
+    """(streaming, parity row PL8) as with a raw tile that is still being written: the volume waits
+    as a whole, the run doesn't end meanwhile, and the tile's direction is its file's, the opposite
+    of the others'. A file that stays unreadable is MATLAB's error once it is two minutes old, and
+    at once without streaming"""
+    from petakit5d.pipeline import MatlabError
+
+    gt = random_volume(GRID_GT)
+    csv = write_tiles(tmp_path, gt)
+    real, now, pauses = time.time, [0.0], []
+    old = real() - 600
+    names = [stitch_tile_name(t["idx"]) for t in cut_tiles(gt, GRID_STARTS, GRID_TILE)]
+    for n in names:
+        _settings(tmp_path / f"{n}_Settings.txt", "-0.3")
+        os.utime(tmp_path / f"{n}.tif", (old, old))
+    half = tmp_path / f"{names[1]}_Settings.txt"
+    half.write_text("x\n")
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+
+    def pause(t):
+        assert frames.calls == [] and now[0] < 200
+        pauses.append(t)
+        now[0] += t
+        if ends and now[0] >= 30:
+            _settings(half, "0.3")
+
+    monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(time, "time", lambda: real() + now[0])
+    # (without the waiting tile the run would end after the first round without a new one)
+    rounds = SD._Loop._rounds
+
+    def short(self):
+        self.stream_max = 0
+        rounds(self)
+
+    monkeypatch.setattr(SD._Loop, "_rounds", short)
+    with pytest.raises(MatlabError, match="Index exceeds"):
+        stitch(tmp_path, csv, parse_setting_file=True)
+    assert pauses == []
+    if ends:
+        stitch(tmp_path, csv, parse_setting_file=True, streaming=True)
+        (call,) = frames.calls
+        tiles = [os.path.basename(p) for p in call["tile_fullpaths"]]
+        flips = dict(zip(tiles, map(bool, call["flipped_tile"]), strict=True))
+        assert flips == {f"{n}.tif": n != names[1] for n in names}
+        assert not [w for w in recwarn.list if "etting file" in str(w.message)]
+    else:
+        with pytest.raises(MatlabError, match="Index exceeds"):
+            stitch(tmp_path, csv, parse_setting_file=True, streaming=True)
+        assert frames.calls == [] and 100 <= now[0] < 130
+
+
+def _setting_files_written(tmp_path, monkeypatch, ready, first=True):
+    """4 tiles of a volume scanned backwards, 10 minutes old, whose setting files can't be read and
+    are written again at each pause of a virtual clock until ``ready`` s (the first one can be left
+    out), when they can be: their names, the image list and the clock"""
+    gt = random_volume(GRID_GT)
+    csv = write_tiles(tmp_path, gt)
+    real, now = time.time, [0.0]
+    names = [stitch_tile_name(t["idx"]) for t in cut_tiles(gt, GRID_STARTS, GRID_TILE)]
+    sets = [tmp_path / f"{n}_Settings.txt" for n in names[0 if first else 1 :]]
+    old = real() - 600
+    for n in names:
+        os.utime(tmp_path / f"{n}.tif", (old, old))
+
+    def write():
+        for p in sets:
+            if now[0] < ready:
+                p.write_text("x\n" * (1 + int(now[0]) % 2))
+            else:
+                _settings(p, "-0.3")
+            os.utime(p, (time.time(),) * 2)
+
+    def pause(t):
+        now[0] += t
+        write()
+
+    monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(time, "time", lambda: real() + now[0])
+    write()
+    return names, csv, now
+
+
+def test_a_setting_file_that_keeps_changing_is_named_once(tmp_path, frames, monkeypatch, recwarn):
+    """(streaming, parity row PL8) after 20 minutes, 10 times those it must stay the same, as the
+    images are (PL2); the run goes on waiting, and stitches the volume once they can be read"""
+    names, csv, now = _setting_files_written(tmp_path, monkeypatch, 1800)
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    stitch(tmp_path, csv, parse_setting_file=True, streaming=True)
+    (call,) = frames.calls
+    assert all(call["flipped_tile"]) and now[0] >= 1800
+    held = [w.message for w in recwarn.list
+            if getattr(w.message, "identifier", "") == "petakit5d:jobs:fileHeldBack"]  # fmt: skip
+    assert len(held) == 1 and all(f"{n}_Settings.txt" in str(held[0]) for n in names)
+    assert "until its setting file can be read" in str(held[0])
+
+
+def test_a_tile_without_a_setting_file_is_not_said_to_be_guessed_before_the_others_are_read(
+    tmp_path, frames, monkeypatch, recwarn
+):
+    """(streaming, parity row PL8) the one warning says what it was taken for in the end"""
+    names, csv, _ = _setting_files_written(tmp_path, monkeypatch, 30, first=False)
+    frames.action = lambda kw: os.makedirs(kw["result_path"])
+    stitch(tmp_path, csv, parse_setting_file=True, streaming=True)
+    (call,) = frames.calls
+    assert len(call["flipped_tile"]) == 4 and all(call["flipped_tile"])
+    said = [str(w.message) for w in recwarn.list if "etting file" in str(w.message)]
+    assert len(said) == 1 and names[0] in said[0], said
+    assert ": flipped, as the other tiles" in said[0]
 
 
 def test_processed_tiles_coming(tmp_path):

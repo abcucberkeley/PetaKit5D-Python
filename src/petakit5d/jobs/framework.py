@@ -406,9 +406,10 @@ def run_tasks(
     The other parameters are those of MATLAB's generic_computing_frameworks_wrapper in
     snake_case and its order, with its defaults (RUN_TASKS_PARAMS lists them with their
     meaning), and ``python_launch_str``, which takes the place of ``matlab_launch_str``.
-    A config file's values override them, its keys matched without regard to case. The
-    MATLAB-only parameters (mcc_mode, matlab_launch_str, mcr_cache_root, mcr_param,
-    mcc_master_str) are accepted and ignored.
+    A config file's values override them, its keys matched without regard to case (but for a
+    call's own slurm_constraint and slurm_alternatives, which go before those of the
+    environment's file). The MATLAB-only parameters (mcc_mode, matlab_launch_str,
+    mcr_cache_root, mcr_param, mcc_master_str) are accepted and ignored.
 
     Local mode (no cluster, or one task with master_compute) runs the tasks in order in
     this process, as MATLAB does: a ``<output name>.tmp`` marker in the output folder (or
@@ -422,13 +423,21 @@ def run_tasks(
     settings = {p.python: given[p.python] for p in RUN_TASKS_PARAMS}
     inputs, outputs, task_list = _as_lists(input_paths, output_paths, tasks)
     _check_types(settings)
+    own: dict[str, Any] = {}
     if parse_cluster and cluster_type == "slurm" and not (config_file or slurm_param):
         # (neither a config file nor Slurm options: the environment's file)
         from petakit5d.jobs.config import default_config_file, gpu_config
 
         settings["config_file"] = gpu_config("", "") if gpu_job else default_config_file()
+        # what the call says of the jobs' places goes before that file (a constraint: before the
+        # file's other places too, which need not meet it)
+        if slurm_constraint:
+            own = {"slurm_constraint": slurm_constraint,
+                   "slurm_alternatives": slurm_alternatives or None}  # fmt: skip
+        elif slurm_alternatives:
+            own = {"slurm_alternatives": slurm_alternatives}
     if settings["config_file"]:
-        settings = apply_config(settings, settings["config_file"])
+        settings = {**apply_config(settings, settings["config_file"]), **own}
         _check_types(settings)
     # in a job of the framework (a coordinating job) its own switch, but for GPU tasks (it goes
     # into master_compute: the call's files keep their settings)

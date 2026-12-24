@@ -148,7 +148,7 @@ From the repository's root, build the extension modules in a build tree outside 
 point the package at it:
 
 ```
-pip install -r requirements/linux-x86_64-py312.txt   # or: pip install ".[dev]"
+pip install -r requirements/linux-x86_64-py312.txt   # Linux, Python 3.12; the build tools, pytest, ruff
 cmake -S . -B ../pk5d-build -G Ninja
 cmake --build ../pk5d-build
 export PYTHONPATH=$PWD/src PETAKIT5D_EXT_DIR=$PWD/../pk5d-build/petakit5d/_ext

@@ -6,7 +6,7 @@ Parallel_Imaris_Writer's Python API, where MATLAB runs the converter's command l
 
 ## Install
 
-The conversion needs Parallel_Imaris_Writer 1.4.0 or newer, the `imaris` extra:
+The conversion needs Parallel_Imaris_Writer 1.5.0 or newer, the `imaris` extra:
 
 ```
 pip install "petakit5d[imaris]"
@@ -14,7 +14,7 @@ pip install "petakit5d[imaris]"
 
 (From a clone, `pip install ".[imaris]"`: [install.md](install.md).)
 
-Parallel_Imaris_Writer 1.4.0 is on PyPI as wheels for CPython 3.9 to 3.15 on Linux x86-64
+Parallel_Imaris_Writer 1.5.0 is on PyPI as wheels for CPython 3.9 to 3.15 on Linux x86-64
 (manylinux_2_28), macOS ARM (13 or newer) and Windows x86-64, and for the free-threaded 3.14t and
 3.15t on Linux and macOS, so the extra installs wherever PetaKit5D-Python does.
 
@@ -90,31 +90,67 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
 - **Types:** uint8, uint16, uint32 and single (float32). Other types raise before anything is
   written: convert them to uint16 or single first.
 - **A box** (`input_bbox`) crops every time point and channel, TIFF and zarr alike. The files may
-  then differ in size, as long as each contains the box.
-- **TIFF files of different heights or widths, with a box:** Parallel_Imaris_Writer's conversion
-  (1.2.0 to 1.4.0) scrambles every file whose height or width differs from the first file's, with
-  no error. PetaKit5D-Python goes around it: such a dataset is converted volume by volume through
-  the writer's cluster steps, within its one task, and the result is right. This takes uint8 and
-  uint16 data on Linux and macOS; other types, and Windows, are refused
-  (`petakit5d:imaris:boxOfDifferentSizes`): crop the files first (`petakit5d.tools.crop_dataset`)
-  and convert the cropped ones without a box. The result folder must then be on storage as
-  "One task per volume" describes, a killed conversion can leave the same files, and the job needs
-  the memory of a volume's task (beside the volume, its compressed part).
-  Not affected: zarr arrays, files that differ in planes only, 2D files that differ in width only,
-  `task_per_volume`.
+  then differ in size, as long as each contains the box, whatever their type.
 - **`.ims` files made by PetaKit5D-Python 1.0.0rc3 or earlier** from TIFF files with a box are wrong
-  if the files differ in height or width: the volumes of the files that differ from the first one
-  (the first channel's first time point) are scrambled, the others are right. To find them: in the
-  result folder, `parameters.json` has an `inputBbox` and `zarrFile` false, and `timepoints.txt`
-  lists the files whose sizes to compare. Convert those datasets again with this version, after
-  removing the old `.ims` (or with `overwrite=True`, which removes the whole result folder): a
-  result that exists is kept, without a message that it is wrong. With 1.0.0rc3 itself, which has
-  no `task_per_volume`, crop the files first and convert the cropped ones without a box.
-- **Known limits of Parallel_Imaris_Writer 1.4.0 and earlier** (a later version fixes both):
-  - In rare cases Imaris and h5py misread a chunk of the `.ims` file, with no error.
-  - The conversion of single or uint32 data can run without end if the data hold infinities or
-    values around 1e30 and more, or are 1.0 almost everywhere with a few values just below it
-    (masks, ratios). Cancel it and convert to uint16 first.
+  if the files differ in height or width (a fault of Parallel_Imaris_Writer 1.2.0 to 1.4.0): the
+  volumes of the files that differ from the first one (the first channel's first time point) are
+  scrambled, the others are right. To find them: in the result folder, `parameters.json` has an
+  `inputBbox` and `zarrFile` false, and `timepoints.txt` lists the files whose sizes to compare.
+  Convert those datasets again with this version, after removing the old `.ims` (or with
+  `overwrite=True`, which removes the whole result folder): a result that exists is kept, without a
+  message that it is wrong.
+- **Other files made by PetaKit5D-Python 1.0.0rc4 or earlier**, or with Parallel_Imaris_Writer 1.4.0
+  or earlier (`Version` in the file's `DataSetInfo/ImarisDataSet`), can have the faults below. This
+  version doesn't make them, except that an input replaced by one of the same size and type during a
+  conversion can still go unnoticed (the next item, "Don't change the files"). "Measured" means that
+  we saw the fault with 1.4.0, "notes" that we have it from the writer's release notes for 1.5.0
+  only. Where the file itself doesn't tell, compare its volumes (`parallel_imaris_writer.read_ims`)
+  with the inputs, or convert again, as above.
+
+  In these the voxels at full resolution are wrong or missing:
+  - **An input replaced or cut short while it was converted** (measured for one replaced by another
+    size, number of planes or type; notes for one cut short and for a folder listing that broke off
+    with a storage error): wrong or missing images. The file doesn't tell. Suspect it if an input's
+    modification time is later than the `.ims`'s or shortly before it.
+  - **One task per volume (1.0.0rc4 only), and an input written again between the tasks** (measured):
+    old and new images mixed. The file doesn't tell; the times are a hint, as above.
+  - **One task per volume (1.0.0rc4 only), and a job killed just as it ran a finished volume's task
+    once more** (notes): 4 KB of that volume's part can be zeros. The file doesn't tell, and `verify`
+    can pass. Suspect it if jobs of the conversion were killed or run again.
+  - **A folder given twice in one dataset, the second time through a link or in another spelling**
+    (measured through a link): the series is in the file twice, one after the other. The file has
+    twice as many time points as there are images of a channel, and `timepoints.txt` lists each file
+    under both folders.
+  - **Written to a Windows share that was full or over its quota, from Linux or macOS** (notes):
+    missing data. `parallelimariswriter verify` finds most of these files, not all, so convert again
+    whatever was written to a share that may have been full.
+  - **Two datasets of a call with one result file** (`result_dir_name="../ims"` and first files of one
+    name; measured; a fault of the port, not of the writer): the `.ims` is right, but holds the first
+    dataset only. The second one's folder is not in `timepoints.txt`.
+
+  In these the voxels at full resolution are right:
+  - **Chunks that other programs misread** (notes): rarely, in very noisy data, Imaris and h5py show
+    wrong voxels, with no error. `verify` doesn't find it; `read_ims` of 1.5.0 reads the chunks right,
+    so a difference between it and h5py (with hdf5plugin) shows them. Don't save such a file again
+    with Imaris or h5repack, which would keep the wrong voxels: convert again.
+  - **uint32 values of 4294967168 or more, written on Linux or Windows** (notes): they can be 0 in the
+    smaller resolution levels. Look for zeros in `read_ims(f, resolution_level=1)` where the full
+    resolution has such values. Convert again if you use the smaller levels.
+  - **The display range** of single data with small values (measured: 0 to 1 gave the range 0 to 0),
+    with NaN, infinities or values such as -3.4e38 (notes), or of uint32 and single data above
+    2147483647 (notes): Imaris opens the file white, or with a senseless range. Set it in Imaris, or
+    convert again.
+- **Don't change the files while they are converted.** A file that is replaced by one of another
+  size or type before the writer comes to it fails the conversion. With one task per volume (below)
+  so does a file written again, or only touched, between the call's plan and its volume's task (told
+  from its size and time; of a zarr array only its metadata file is looked at). Other changes are not
+  noticed, such as a file of the same size and type in a conversion of a dataset as one task: the
+  result has the images that were there when they were read, so old and new ones can be mixed, and
+  time points written after the call began can be missing. If a run still writes its results, convert
+  them once it has ended. An `.ims` made before that is kept by the next call: remove it first, or use
+  `overwrite=True`.
+- **Files whose names begin with `._`**, which macOS writes beside the files on a network share, are
+  left out.
 
 ## Memory, threads and the cluster
 
@@ -129,10 +165,9 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
 - The writer holds one time point of one channel at a time, plus compressed blocks waiting to
   be written. `process_block_size` (Python only) bounds the voxels of a time point held at once
   (TIFF files only along z), for data whose time points do not fit the job's memory.
-- Calls from several threads of one process are safe: the port lets one conversion (a dataset's, or
-  a volume's) run at a time in a process, since in Parallel_Imaris_Writer 1.4.0 the volume tasks of
-  two datasets in two threads can swap their data. To convert datasets side by side, use processes
-  or jobs. Your own direct calls of `parallel_imaris_writer.cluster_task` are not covered.
+- Calls from several threads of one process are safe, but the writer runs one conversion (a
+  dataset's, or a volume's) at a time in a process. To convert datasets side by side, use processes
+  or jobs; don't fork a process while one of its threads converts (the writer raises in the child).
 
 ## One task per volume
 
@@ -213,7 +248,7 @@ on a cluster, `taskPerVolume` in the result folder's `parameters.json` say which
 - **Failures:** a volume whose job failed or was killed is converted again (the framework's
   three tries on a cluster) and writes the same bytes to the same place. If one keeps failing the
   call raises `petakit5d:imaris:notConverted` with the number of volumes missing and the first
-  one's cause, and leaves no `.ims` of that dataset: its volumes that were converted are discarded
+  one's cause (also for a file that was written again before its task ran: convert again), and leaves no `.ims` of that dataset: its volumes that were converted are discarded
   with it. Datasets of the call whose volumes are all converted are finished. A volume whose job
   Slurm refuses for good counts as failed, with `sbatch`'s message as the cause. In
   local mode a volume that failed on the pool is tried once more in the calling process. A task
@@ -235,17 +270,17 @@ the size from them (times 8/7 for the smaller resolution levels). It raises
 for storage whose free space is told wrong, or grows while the call runs.
 
 It can't see a quota that the storage doesn't report, nor what others write meanwhile; storage that
-tells no size at all isn't checked. The writer doesn't check the space itself. A file written to
-storage that runs full can be damaged without an error (Parallel_Imaris_Writer 1.4.0, in rare cases,
-seen on Linux with Windows shares). If the storage was full or over a quota, check the file:
+tells no size at all isn't checked. The writer doesn't check the space itself: on storage that runs
+full the conversion ends with an error and leaves no `.ims`. (With Parallel_Imaris_Writer 1.4.0 and
+earlier, files written to a full Windows share from Linux or macOS could miss data without an
+error: "The call" above.) To check an older file, written to storage that was full or over a quota:
 
 ```
 parallelimariswriter verify file.ims
 ```
 
 It takes seconds and finds missing parts from the file's metadata, as the writer does at the end of every
-conversion; it doesn't decode the image data, so it doesn't find every damage. To be sure, convert again
-once there is room.
+conversion; it doesn't decode the image data, so it doesn't find every damage. To be sure, convert again.
 
 ## Errors
 
@@ -261,11 +296,11 @@ of them:
 | `petakit5d:imaris:mixedLayouts` | a dataset has zarr arrays of both layouts |
 | `petakit5d:imaris:unsupportedLayout` | a Zarr v3 array whose axes the port does not tell (a transpose codec other than the identity and the reversal, or one cpp-zarr does not read) |
 | `petakit5d:imaris:badBbox` | a box the writer cannot crop to (a start below 0, an end not after its start, an open end, a single file smaller than the box) |
-| `petakit5d:imaris:boxOfDifferentSizes` | TIFF files of different heights or widths with a box, of a type other than uint8 and uint16, or on Windows ("The call" above) |
-| `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers, `block_size` or `process_block_size` not three whole numbers of at least 1, `local_worker_num` not a number, or given without `task_per_volume=True` (through `petakit5d.matlab` it is then ignored, as MATLAB ignores names it does not know) |
+| `petakit5d:imaris:sameResult` | two different datasets of the call would be written to the same `.ims` (a `result_dir_name` such as `../ims`, and first files of one name). A dataset given twice is converted once. Two separate calls are not refused: the second finds the first one's file, keeps it and converts nothing |
+| `petakit5d:imaris:badValue` | `pixel_sizes` not three positive numbers (also once written with 20 decimals, as MATLAB passes them, and as the 32-bit floats of the file: 1e-50 is refused), `block_size` or `process_block_size` not three whole numbers of at least 1, `local_worker_num` not a number, or given without `task_per_volume=True` (through `petakit5d.matlab` it is then ignored, as MATLAB ignores names it does not know) |
 | `petakit5d:imaris:taskPerVolume` | `task_per_volume=True` with data that are not uint8 or uint16, or on Windows |
 | `petakit5d:imaris:noSpace` | the files to write clearly don't fit in the free space, unless `check_free_space=False` ("Free space" above) |
-| `petakit5d:imaris:inputFiles` | the writer's rules for the file set: a pattern without files, a file of two patterns, channels with different numbers of files |
+| `petakit5d:imaris:inputFiles` | the writer's rules for the file set: a pattern without files, a file of two patterns, channels with different numbers of files, a folder given twice in one dataset (also through a link) |
 
 A folder without any matching file gives MATLAB's warning and is skipped.
 
@@ -286,9 +321,12 @@ may stay. In cluster mode the Slurm check makes the job log folder (`<data path>
 ## What differs from MATLAB
 
 MATLAB's wrapper runs the converter it bundles, Parallel_Imaris_Writer 1.1.0. The port's file is
-1.4.0's (1.2.0's, 1.3.0's and 1.3.1's but for the writer's version and the ImageJ stacks above),
-which MATLAB's wrapper also writes when it is given 1.4.0's command line as its `converterPath`;
-the port's files equal those. Against the
+1.5.0's. Its content (voxels, metadata, histograms, compressed chunks) is that of 1.2.0 to 1.4.0
+but for the writer's version, the faults listed above ("The call", the ImageJ stacks among them), the
+display range of single data where that is narrow (below about 17: 1.5.0 keeps its fraction) and, in
+single and uint32 data, now and then the histograms of the smaller resolution levels. The chunks lie
+in another order in the file, so compare contents, not bytes. MATLAB's wrapper writes the same but
+for these when it is given 1.4.0's command line as its `converterPath`. Against the
 bundled converter's files the voxels are the same, but 1.2.0 and later record the image's true
 size (1.1.0 padded it to the blocks, and its histograms and thumbnail counted the padding), name
 the channels after their patterns, take the time points from the file names and the start from

@@ -136,7 +136,7 @@ def _no_fit(
         ident,
         f"Batch {bi + 1} ({size} voxels, z, y, x) does not fit on the GPU even with {freed} "
         "freed: use "
-        + ("gpu_spectra='half' (about two thirds of the memory, DC4), " if try_half else "")
+        + ("gpu_spectra='half' (less memory at most sizes, DC4), " if try_half else "")
         + "a smaller batch_size or a GPU with more memory, or "
         + (
             # (fft_padding='none' leaves x padded then)

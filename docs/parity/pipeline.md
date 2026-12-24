@@ -274,7 +274,18 @@ setting files there no voxel changes.
 While streaming, a tile can come before the others of its volume and before its own setting file. It
 is taken when its time has come, as before; if the setting files that come later give it the other
 direction, one warning names it (`petakit5d:pipeline:lateSettingFile`): process it again then. What
-a setting file said holds for the run, also when the file is moved away. MATLAB's rule for new files
+a setting file said holds for the run, also when the file is moved away. A tile whose setting
+file is there but still being written (it can't be parsed, and was changed less than two minutes ago)
+waits, as one that is itself still being written (PL2): no direction is guessed and nothing is made
+of it, the run doesn't end, and the next look reads the file again. A tile without a setting file of
+the same time point and channel waits with it, since it goes as that one; the other tiles don't wait.
+The stitching waits with the whole volume. A setting file that keeps changing and still can't be
+read after 20 minutes is named once, as such an image is (`petakit5d:jobs:fileHeldBack`), and the run
+goes on waiting. Up to 1.0.0rc4 a file that can't be parsed ended the run with `MATLAB:badsubscript`,
+as it does MATLAB's. One that is older still gives that error (while streaming, with the file's
+name), and so does any without streaming, at once; only where a setting file becomes unreadable
+between the deskew and the stitching in the pipeline's own process can that take up to two minutes
+there, too. MATLAB's rule for new files
 (the last file's direction) is gone; for a series scanned backwards the rule above gives the same.
 
 Not covered: a tile that is in the folder but not in the image list counts for the deskew and not
@@ -284,6 +295,10 @@ Tests: `test_a_tile_without_a_setting_file_goes_as_the_others_of_its_volume` and
 `test_a_time_point_without_setting_files_goes_as_a_series_scanned_backwards` in
 `tests/pipeline/test_filenames.py`;
 `test_a_volume_without_setting_files_goes_as_a_series_scanned_backwards`,
+`test_a_tile_waits_while_its_setting_file_is_written`,
+`test_a_tile_without_a_setting_file_waits_for_its_neighbours`,
+`test_a_setting_file_that_keeps_changing_is_named_once`,
+`test_a_setting_file_no_image_waits_for_is_not_named`,
 `test_a_tile_without_its_setting_file_has_its_place`,
 `test_tiles_without_any_setting_file_go_by_flip_zstack`,
 `test_the_stitching_gets_flip_zstack_with_the_setting_files_only`,

@@ -60,6 +60,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 import shutil
 import sys
 from collections.abc import Callable, Sequence
@@ -1035,6 +1036,7 @@ def compute_tile_distance_transform(
     from petakit5d.core.text import sprintf, through_text
     from petakit5d.io import get_image_size, read_mat, write_mat
     from petakit5d.jobs.framework import run_tasks
+    from petakit5d.jobs.publish import remove_at_once
     from petakit5d.jobs.tasks import Task
     from petakit5d.stitch.tile_source import VARIABLE, sources_in, sources_to_text
 
@@ -1058,24 +1060,29 @@ def compute_tile_distance_transform(
     a = read_mat(block_info_fullname, ["overlap_matrix", "ol_region_cell", "overlap_map_mat"])
     om, regions, omap = a["overlap_matrix"], a["ol_region_cell"], a["overlap_map_mat"]
     param_fullname = dist_path + "parameters.mat"
-    if os.path.isfile(param_fullname):
-        if source_text and sources_in(param_fullname) != source_text:
-            # (tiles read without a processed copy: the maps are of other tiles or another
-            # processing, or of copies, of which the record doesn't say what they were made of.
-            # Only this volume's are removed: on Windows the folder is shared, its record is the
-            # last volume's, and other volumes can blend with theirs. Before the new record is
-            # written: a kill in between leaves no old map that it vouches for)
-            own = tuple(f"{fileparts(p)[1]}_" for p in paths)
-            for name in os.listdir(dist_path):
-                if name.startswith(own) and name.endswith(".zarr"):
-                    shutil.rmtree(dist_path + name)
-        elif not _same_setting(param_fullname, om, regions, bool(single_dist_map)):
-            print(
-                "The existing distance transforms are not in the same setting as current "
-                "running, delete them!",
-                flush=True,
-            )
-            shutil.rmtree(dist_path)
+    recorded = os.path.isfile(param_fullname)
+    made_of = sources_in(param_fullname) if recorded else ""
+    setting = (param_fullname, om, regions, bool(single_dist_map))
+    if made_of != source_text or (source_text and not _same_setting(*setting)):
+        # (the maps are of other raw tiles or another processing than this call's, or one of the
+        # two is of copies: a record doesn't say what copies were made of, and those of now can be
+        # of a tile that was changed since its map was made. Only this volume's are removed: on
+        # Windows the folder is shared, its record is the last volume's, and other volumes can blend
+        # with theirs. Before the new record is written: a kill in between leaves no old map that it
+        # vouches for. Each is renamed away first: of a map whose chunks go one by one a call that
+        # blends with it would read zeros)
+        own = "|".join(re.escape(fileparts(p)[1]) for p in paths)
+        for name in os.listdir(dist_path):
+            if re.fullmatch(rf"(?:{own})_(?:z_pooling_[\d_]+_)?wr_.*\.zarr", name):
+                if not remove_at_once(dist_path + name):
+                    raise DistanceError(f"The old distance map {dist_path}{name} can't be removed.")
+    elif recorded and not _same_setting(*setting):
+        print(
+            "The existing distance transforms are not in the same setting as current "
+            "running, delete them!",
+            flush=True,
+        )
+        shutil.rmtree(dist_path)
     os.makedirs(dist_path, exist_ok=True)
     pr = _results(block_info_fullname, stitch_path, paths, overwrite, data_order_axes,
                   blend_weight_degree, single_dist_map, loc_ids, dist_bboxes, block_size,

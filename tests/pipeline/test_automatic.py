@@ -43,6 +43,7 @@ from petakit5d.io import read_tiff, read_zarr, write_zarr
 from petakit5d.jobs import files as jfiles
 from petakit5d.jobs import single
 from petakit5d.pipeline import automatic as A
+from petakit5d.pipeline import datasets
 from petakit5d.stitch import distance as sd
 from petakit5d.testing import oracle, slurm_fake, synth
 from petakit5d.testing.cases import Case, InPath, Tree
@@ -588,6 +589,72 @@ def test_a_refused_file_ends_with_any_limit_of_tries(
     cluster(dp(tmp_path / "data"), tmp_path / "logs", max_trial_num=np.inf)
     assert asked == [1], "the refused file was submitted again"
     assert "The processing ends: 1 result not made" in capsys.readouterr().out
+
+
+@POSIX
+def test_the_command_line_ends_with_1_without_all_results(tmp_path, fake_slurm, pauses, capsys):
+    """(parity row TL1) the fake jobs make no results; the function itself doesn't raise"""
+    from petakit5d.cli.main import main
+
+    small_tiles(tmp_path / "data", 1)
+    (tmp_path / "logs").mkdir()
+    kw = {**LOCAL, "parse_cluster": True, "job_log_dir": str(tmp_path / "logs"), "max_trial_num": 1}
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    with pytest.warns(single.SingleJobWarning, match="The processing ends: 1 result not made"):
+        assert main(["automatic_processing", dp(tmp_path / "data"), *argv]) == 1
+
+
+def test_a_volume_skipped_until_its_last_tile_comes_is_no_missing_result(
+    tmp_path, monkeypatch, capsys
+):
+    """(parity row TL1) the pipeline's stitching skips the second time point while it has fewer
+    tiles than the first ('primaryFirst'), and makes it later in the run: pk5d ends with 0"""
+    from petakit5d.cli.main import main
+
+    data, csv = tiles_at(tmp_path, 0.108, 0.3)
+    acq = _Acquisition(monkeypatch)
+    lines = Path(csv).read_text().splitlines()
+    first = sorted(Path(data).glob("*.tif"))
+    for p in first:
+        _age(p, 5)
+        later = p.with_name(p.name.replace("Iter_0000_", "Iter_0001_"))
+        if p != first[-1]:
+            shutil.copy(p, later)
+            _age(later, 5)
+
+    def come():
+        if acq.t >= 3 and not later.exists():
+            shutil.copy(first[-1], later)
+            os.utime(later, (time.time(),) * 2)
+
+    acq._come = come
+    more = [x.replace("Iter_0000_", "Iter_0001_") for x in lines[1:]]
+    Path(csv).write_text("\n".join([*lines, *more]) + "\n")
+    kw = {**LOCAL, "streaming": True, "dz": 0.3, "stitch": True, "image_list_fullpaths": [csv],
+          "axis_order": "-x,y,z", "xcorr_mode": "primaryFirst"}  # fmt: skip
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", single.SingleJobWarning)
+        assert main(["automatic_processing", data, *argv]) == 0
+    assert "skip it!" in capsys.readouterr().out
+    assert [os.path.isdir(stitched(data, it)) for it in range(2)] == [True, True]
+
+
+@pytest.mark.parametrize("lists", [["none.csv"], []], ids=["mistyped", "none"])
+def test_a_stitching_switched_off_is_a_missing_result(tmp_path, capsys, lists):
+    """(parity row TL1) for want of the image list; the tiles are processed, and pk5d ends with 1"""
+    from petakit5d.cli.main import main
+
+    data, _ = tiles_at(tmp_path, 0.108, 0.3)
+    kw = {**LOCAL, "dz": 0.3, "stitch": True, "image_list_fullpaths": [data + x for x in lists]}
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    with pytest.warns(UserWarning, match="set stitch option as False|does not match that of"):
+        assert main(["automatic_processing", data, *argv]) == 1
+    assert "The processing ends: nothing was stitched" in capsys.readouterr().out
+    assert len(list(Path(data, "DSR").glob("*.tif"))) == 2
+    kw["stitch"] = False
+    argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+    assert main(["automatic_processing", data, *argv]) == 0
 
 
 @POSIX
@@ -1169,6 +1236,207 @@ def test_a_streaming_run_names_a_tile_whose_direction_became_known_too_late(tmp_
         acq.run(dp(data), parse_setting_file=True, dz=0.3)
     said = [str(x.message) for x in w if os.path.basename(fns[0]) in str(x.message)]
     assert len(said) == 2 and "flip_zstack" in said[0] and "overwrite" in said[1], said
+
+
+class _SettingWritten:
+    """tiles of a run on ``_Acquisition``'s clock, 5 minutes old; the setting files of the tiles
+    ``which`` are empty until ``ready`` minutes from the start (None: for ever; ``again``: written
+    again at every pause), and no result ``dsr`` of theirs is made before"""
+
+    def __init__(self, monkeypatch, data, which, ready, again=False):
+        self.acq = _Acquisition(monkeypatch)
+        texts = {p: p.read_text() for p in [settings_of(data)[k] for k in which]}
+        for p in texts:
+            p.write_text("")
+        old = time.time() - 300
+        for p in Path(data).glob("*.tif"):
+            os.utime(p, (old, old))
+        self.dsr = [dsr_of(str(p).replace("_Settings.txt", ".tif")) for p in texts]
+        pause = self.acq._pause
+
+        def paused(seconds):
+            if ready is None or self.acq.t < ready:
+                assert not any(map(os.path.exists, self.dsr))
+            pause(seconds)
+            if ready is not None and self.acq.t >= ready:
+                for p, text in texts.items():
+                    p.write_text(text)
+            elif again:
+                for p in texts:
+                    p.write_text("x" * len(self.acq.pauses))
+                    os.utime(p, (time.time(),) * 2)
+
+        monkeypatch.setattr(jfiles, "_pause", paused)
+
+
+SCANNED = {"dz": 0.3, "stitch": True, "axis_order": "-x,y,z", "parse_setting_file": True}
+
+
+@pytest.mark.parametrize("which", [(1,), (0, 1)], ids=["one", "both"])
+@pytest.mark.parametrize("flipped", [0, 1], ids=["forward", "back"])
+@pytest.mark.parametrize("limits", [{}, {"max_modify_time": 1, "max_wait_loop_num": 1}],
+                         ids=["defaults", "short"])  # fmt: skip
+def test_a_tile_waits_while_its_setting_file_is_written(
+    tmp_path, monkeypatch, limits, flipped, which
+):
+    """(streaming, parity row PL8) no result of it is made before, the run doesn't end (with the
+    short limits it would after the first look), and its direction is its file's, the opposite
+    of the other tile's; the volume waits for it. The run ended with MATLAB:badsubscript"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=(1,) if flipped else (0,))
+    kw = {**SCANNED, "image_list_fullpaths": [csv]}
+    run(data, **kw)
+    tiles = sorted(Path(data, "DSR").glob("*.tif"))
+    want = [read_tiff(str(p)) for p in tiles] + [read_zarr(stitched(data))]
+    shutil.rmtree(Path(data, "DSR"))
+    shutil.rmtree(Path(data, "matlab_stitch"))
+    w = _SettingWritten(monkeypatch, data, which, ready=1.5)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        w.acq.run(data, **kw, **limits)
+    for p, x in zip(tiles, want[:2], strict=True):
+        same(read_tiff(str(p)), x)
+    same(read_zarr(stitched(data)), want[2])
+    said = [str(x.message) for x in record]
+    assert not [x for x in said if "etting file" in x], said
+
+
+@pytest.mark.parametrize("ready", [1.5, None], ids=["written", "never"])
+def test_a_setting_file_that_stays_unreadable_ends_the_run_after_two_minutes(
+    tmp_path, monkeypatch, ready
+):
+    """with MATLAB's error, as before; the other tile is processed by then"""
+    from petakit5d.pipeline import MatlabError
+
+    data, _ = tiles_at(tmp_path, 0.108, 0.3, flipped=(0,))
+    w = _SettingWritten(monkeypatch, data, (1,), ready=ready)
+    kw = {"dz": 0.3, "parse_setting_file": True}
+    if ready is None:
+        with pytest.raises(MatlabError, match="Index exceeds") as e:
+            w.acq.run(data, **kw)
+        assert e.value.identifier == "MATLAB:badsubscript" and 1.5 <= w.acq.t <= 2.5
+        assert settings_of(data)[1].name in str(e.value)
+    else:
+        w.acq.run(data, **kw)
+    assert os.path.isfile(w.dsr[0]) == (ready is not None)
+    assert os.path.isfile(dsr_of(str(settings_of(data)[0]).replace("_Settings.txt", ".tif")))
+
+
+def test_a_setting_file_that_keeps_changing_is_named_once(tmp_path, monkeypatch):
+    """(parity rows PL2 and PL8) after 20 minutes, 10 times those it must stay the same, as an image
+    is; the run goes on waiting, and processes the tiles once the files can be read"""
+    data, _ = tiles_at(tmp_path, 0.108, 0.3)
+    w = _SettingWritten(monkeypatch, data, (0, 1), ready=30, again=True)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        w.acq.run(data, dz=0.3, parse_setting_file=True)
+    held = [str(x.message) for x in record
+            if getattr(x.message, "identifier", "") == "petakit5d:jobs:fileHeldBack"]  # fmt: skip
+    assert len(held) == 1 and all(p.name in held[0] for p in settings_of(data)), held
+    assert (
+        re.search("for 2[0-2] minutes", held[0]) and "until its setting file can be read" in held[0]
+    )
+    assert w.acq.t >= 30 and all(map(os.path.isfile, w.dsr))
+
+
+@pytest.mark.parametrize("ready", [0, 1], ids=["at once", "after a wait"])
+def test_a_setting_file_no_image_waits_for_is_not_named(tmp_path, monkeypatch, ready):
+    """it was read, and changes for more than 20 minutes afterwards, in a way that can't be parsed:
+    the warning said that it was held back and that the run did not end before"""
+    data, _ = tiles_at(tmp_path, 0.108, 0.3)
+    w = _SettingWritten(monkeypatch, data, (1,) if ready else (), ready=ready)
+    for p in Path(data).glob("*.tif"):
+        os.utime(p, (time.time() - 90,) * 2)  # (the run goes on until they are 40 minutes old)
+    setting, pause = settings_of(data)[1], jfiles._pause
+
+    def paused(seconds):
+        pause(seconds)
+        if w.acq.t >= ready + 1:
+            setting.write_text("x" * len(w.acq.pauses))
+            os.utime(setting, (time.time(),) * 2)
+
+    monkeypatch.setattr(jfiles, "_pause", paused)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        w.acq.run(data, dz=0.3, parse_setting_file=True, max_modify_time=40, max_wait_loop_num=1)
+    assert w.acq.t >= 30 and len(list(Path(data, "DSR").glob("*.tif"))) == 2
+    assert [x for x in record if "held back" in str(x.message)] == []
+
+
+def test_a_tile_without_a_setting_file_waits_for_its_neighbours(tmp_path, monkeypatch):
+    """(streaming, parity row PL8) while that is still being written: the tile was deskewed as
+    flip_zstack says, the wrong way, and the volume was wrong"""
+    data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=(0, 1))
+    kw = {**SCANNED, "image_list_fullpaths": [csv]}
+    run(data, **kw)
+    tiles = sorted(Path(data, "DSR").glob("*.tif"))
+    want = [read_tiff(str(p)) for p in tiles] + [read_zarr(stitched(data))]
+    shutil.rmtree(Path(data, "DSR"))
+    shutil.rmtree(Path(data, "matlab_stitch"))
+    w = _SettingWritten(monkeypatch, data, (1,), ready=1)
+    settings_of(data)[0].unlink()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        w.acq.run(data, **kw)
+    for p, x in zip(tiles, want[:2], strict=True):
+        same(read_tiff(str(p)), x)
+    same(read_zarr(stitched(data)), want[2])
+    said = [str(x.message) for x in record if "etting file" in str(x.message)]
+    assert len(said) == 1 and tiles[0].name in said[0], said
+    assert ": flipped, as the other tiles" in said[0]
+
+
+def test_no_wait_for_a_setting_file_without_streaming(tmp_path, monkeypatch):
+    """the pipeline, the deskew and the decon: MATLAB's error at once"""
+    from petakit5d.decon import decon_dataset
+    from petakit5d.deskew_rotate import deskew_rotate_dataset
+    from petakit5d.pipeline import MatlabError
+
+    data, _ = tiles_at(tmp_path, 0.108, 0.3)
+    w = _SettingWritten(monkeypatch, data, (1,), ready=None)
+    kw = {"parse_setting_file": True, "channel_patterns": ("CamA_ch0",), "parse_cluster": False}
+    for call in (
+        lambda: run(data, dz=0.3, parse_setting_file=True),
+        lambda: deskew_rotate_dataset(data, dz=0.3, **kw),
+        lambda: decon_dataset(data, dz=0.3, psf_fullpaths=[str(settings_of(data)[0])], **kw),
+    ):
+        with pytest.raises(MatlabError, match="Index exceeds") as e:
+            call()
+        assert e.value.identifier == "MATLAB:badsubscript"
+    assert w.acq.pauses == []
+
+
+@pytest.mark.parametrize("what", ["written", "never", "tile to come"])
+def test_the_pipelines_own_stitching_waits_for_a_setting_file_too(tmp_path, monkeypatch, what):
+    """within the pipeline's process, whose call for the volume says nothing of its streaming; not
+    where the pipeline has still to deskew the tile"""
+    from petakit5d.pipeline import MatlabError
+    from petakit5d.stitch.dataset import caller_names_results
+
+    data, csv = tiles_at(tmp_path, 0.108, 0.3, flipped=(0,))
+    run(data, dz=0.3, parse_setting_file=True)
+    kw = {"parse_setting_file": True}
+    want = stitch_directly(data, csv, **kw)
+    shutil.rmtree(Path(data, "direct"))
+    w = _SettingWritten(monkeypatch, data, (1,), ready=None if what == "never" else 0.1)
+    if what == "tile to come":
+        os.remove(w.dsr[0])
+    w.dsr = []  # (made before)
+    with pytest.raises(MatlabError, match="Index exceeds"):
+        stitch_directly(data, csv, **kw)
+    assert w.acq.pauses == []
+    with caller_names_results():
+        if what == "written":
+            same(stitch_directly(data, csv, **kw), want)
+            assert w.acq.t >= 0.1
+        elif what == "never":
+            with pytest.raises(MatlabError, match="Index exceeds"):
+                stitch_directly(data, csv, **kw)
+            assert 1.6 <= w.acq.t <= 2.2
+        else:
+            # (the pipeline's calls have one try)
+            with pytest.raises(FileNotFoundError):
+                stitch_directly(data, csv, max_trial_num=1, **kw)
+            assert w.acq.pauses == []
 
 
 def test_a_volume_without_setting_files_goes_as_a_series_scanned_backwards(tmp_path):
@@ -2288,10 +2556,17 @@ def test_a_raw_file_that_is_not_there(tmp_path, fake_slurm, monkeypatch, capsys,
     monkeypatch.setattr(A._State, "_file", file)
     monkeypatch.setattr(A, "_wait_for_files", wait)
     monkeypatch.setattr(jfiles, "_clock", lambda: sum(waits))
-    if clust:
-        cluster(dp(data), tmp_path / "logs")
-    else:
-        run(dp(data))
+    n = datasets.failed_calls()
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always", single.SingleJobWarning)
+        if clust:
+            cluster(dp(data), tmp_path / "logs")
+        else:
+            run(dp(data))
+    # (a run without all of its results: pk5d ends with 1, parity row TL1)
+    said = [str(w.message) for w in record if "not made" in str(w.message)]
+    assert datasets.failed_calls() - n == len(said) == (what == "removed")
+    assert all(f"1 result not made: {Path(fns[1]).stem}" in x for x in said)
     lines = [x for x in capsys.readouterr().err.splitlines() if "is given up" in x]
     assert os.path.exists(dsr_of(fns[0]))
     if what == "removed":

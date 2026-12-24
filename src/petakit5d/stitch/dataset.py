@@ -108,6 +108,7 @@ from __future__ import annotations
 
 import contextlib
 import contextvars
+import itertools
 import math
 import os
 import re
@@ -1188,6 +1189,9 @@ class _Loop:
         shape = self.dims
         self.row_exist = np.ones(shape, dtype=bool)
         self.done = np.zeros(shape, dtype=bool)
+        # the volumes skipped though they have tiles (they count as done): named at the end of the
+        # run if their results are not there then
+        self.skipped: list[tuple[int, ...]] = []
         self.trials = np.zeros(shape, dtype=np.float64)
         self.max_trial = float(max_trial_num)
         self.active = np.zeros(shape, dtype=bool)
@@ -1381,6 +1385,8 @@ class _Loop:
             # if the primary channel is missing, the other channels of the time point are
             # skipped in 'primary' mode
             if ncam == 0 and c == 0 and xcorr_mode == "primary":
+                others = itertools.product(range(self.dims[1]), range(self.dims[3]))
+                self.skipped += [(n, cam_, st, c_, z) for cam_, c_ in others]
                 self.row_exist[n, :, st, :, z] = False
                 self.done[n, :, st, :, z] = True
             return
@@ -1395,6 +1401,7 @@ class _Loop:
                    "channel, skip it!")  # fmt: skip
             for fn in cur["Filename"]:
                 _print(f"    {{'{fn}'}}")
+            self.skipped.append(tuple(int(v) for v in sub))
             self.done[sub] = True
             return
 
@@ -1418,6 +1425,7 @@ class _Loop:
             tile_fullpaths = [f"{s['paths'][0]}/{x}" for x in fnames]
 
         flipped: np.ndarray | None = None
+        waiting: list[str] = []  # (the tiles whose setting files are still being written)
         if s["parse_setting_file"]:
             from petakit5d.pipeline.settings import scan_flips
 
@@ -1425,7 +1433,12 @@ class _Loop:
                 # (here in the pipeline's process, whose deskew has named them)
                 self.flips_said.update(tile_fullpaths)
             flipped = scan_flips(
-                tile_fullpaths, s["flip_zstack"], self.flips_said, dataset=self._directions
+                tile_fullpaths,
+                s["flip_zstack"],
+                self.flips_said,
+                dataset=self._directions,
+                looks=self._setting_looks(),
+                waiting=waiting,
             )
 
         # streaming: the tiles must be there; processed tiles must be there
@@ -1471,6 +1484,11 @@ class _Loop:
                 return
         else:
             processed_dir_str = ""
+        if waiting:
+            # (the volume waits as with a raw tile that is still being written; after the look for
+            # the processed tiles: the pipeline, in this process, has to make one that is missing)
+            self.too_young = True
+            return
 
         specify_cam = _mtrue(info.specify_cam)
         prefix = info.prefix
@@ -1761,13 +1779,15 @@ class _Loop:
 
     def _report_not_made(self, ends: str) -> None:
         """at the end of the run: the results not made (volumes not done: given up, or at the
-        end of streaming waiting for tiles or for their primary), and in cluster mode where the
-        errors of failed jobs are (they don't reach the caller)"""
+        end of streaming waiting for tiles or for their primary; skipped, since the primary has
+        another number of tiles or none), and in cluster mode where the errors of failed jobs are
+        (they don't reach the caller)"""
         from petakit5d.core.paths import fileparts
 
         results = []
-        for sub in map(tuple, np.argwhere(~self.done)):
-            own = self._own_names(sub) if self.row_exist[sub] else None
+        left = [t for t in map(tuple, np.argwhere(~self.done)) if self.row_exist[t]]
+        for sub in dict.fromkeys(left + self.skipped):
+            own = self._own_names(sub)  # (None without tiles)
             if own is not None:
                 results.append(own[1])
         # (a job's result can appear after its volume's last round)
@@ -1884,9 +1904,15 @@ class _Loop:
             tab, paths = self.info.tab, self.s["paths"]
             did = tab["did"] if self.s["multi_loc"] else [1] * tab.height
             self._scanned = scan_directions(
-                [f"{paths[int(d) - 1]}/{x}" for d, x in zip(did, tab["Filename"], strict=True)]
+                [f"{paths[int(d) - 1]}/{x}" for d, x in zip(did, tab["Filename"], strict=True)],
+                looks=self._setting_looks(),
             )
         return self._scanned
+
+    def _setting_looks(self) -> Any:
+        """the run's looks where a setting file can still be written: while streaming, and within
+        the pipeline's process, whose call for these tiles says nothing of its streaming"""
+        return self.looks if self.s["streaming"] or _caller_names.get() else None
 
     def _rows(self, sub):
         """the image list's rows (tiles) of a volume"""

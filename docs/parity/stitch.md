@@ -514,9 +514,9 @@ gzip in chunks of several planes, because the stitching was measured slower with
 **The files.** The block information file `stitchInfo/<name>_block_info_task_size_<n>.mat` has the copies'
 names in `tileFns`, as MATLAB's, and one more variable, `tileSources`, with the raw tiles, their boxes and
 function. `imdist/<name>/parameters.mat` has it too, and `xcorr/<name>/tile_sources.txt` the same text:
-distance maps and registration results of raw tiles that were changed since are made again, and so are
-maps whose file doesn't say what they were made of (copies, an earlier version). A finished
-registration is kept when only the function or its images were changed, as it is with copies.
+distance maps and registration results of raw tiles that were changed since are made again, and so are a
+volume's maps where one of the two stitchings used processed copies and the other raw tiles (the file
+doesn't say what copies were made of), or where that file is gone. A finished registration is kept when only the function or its images were changed, as it is with copies.
 
 **The size of the blending tasks.** In cluster mode a blending task that also processes the tiles has 10
 batches of 512 x 512 x 512 instead of MATLAB's 20 (at most 5,000 jobs, as before), so that the processing

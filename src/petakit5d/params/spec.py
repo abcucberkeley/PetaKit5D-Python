@@ -91,7 +91,8 @@ class MatlabValidationError(MatlabArgumentError, ValueError):
 class ConversionRefusedError(MatlabArgumentError):
     """A value the port refuses where MATLAB's arguments block would convert it in a way that
     only hides mistakes (numbers, a cell or a function handle taken as text, characters as
-    logical values; ``params.declarations``); ``identifier`` is the port's
+    logical values; ``params.declarations``), or text for a flag without a check, which counts as
+    true whatever it says (``ParamSpec.bare_flag``); ``identifier`` is the port's
     ``petakit5d:params:conversionRefused``."""
 
 
@@ -840,7 +841,11 @@ class ParamSpec(_Record):
     code), or None; condition: the validator read whole where it has terms beyond class
     predicates (``params.conditions.read``: its check replaces the alternatives'), or None;
     declaration: an arguments-block declaration read whole (``params.declarations.read``: the
-    MATLAB-name layer and the command line convert and check values by it), or None.
+    MATLAB-name layer and the command line convert and check values by it), or None; bare_flag:
+    a flag (its default is true or false, or its annotation ``bool | None``) without any check,
+    neither MATLAB's nor the port's, and whose annotation names no ``str``: it takes every value
+    but text, of which each but '' would count as true, 'false' too, and its command-line string
+    is read with str2num (parity row PM2).
     """
 
     __slots__ = _SPEC_FIELDS = (
@@ -859,6 +864,7 @@ class ParamSpec(_Record):
         "accepts",
         "condition",
         "declaration",
+        "bare_flag",
     )
     _fields = _SPEC_FIELDS
     _defaults = {
@@ -867,6 +873,7 @@ class ParamSpec(_Record):
         "accepts": None,
         "condition": None,
         "declaration": None,
+        "bare_flag": False,
     }
     matlab: str
     py: str
@@ -883,6 +890,7 @@ class ParamSpec(_Record):
     accepts: str | None
     condition: Any
     declaration: Any
+    bare_flag: bool
 
     __hash__ = None  # type: ignore[assignment]
 
@@ -917,7 +925,7 @@ class ParamSpec(_Record):
         if self.condition is not None:
             return self.condition.outcome(value)
         if self.alternatives is None:
-            return True, None
+            return not (self.bare_flag and _is_text(value)), None
         return _takes(self.alternatives, value)
 
     def cell_hint(self) -> str | None:
@@ -962,6 +970,13 @@ class ParamSpec(_Record):
         taken, ident = self.outcome(value)
         if taken:
             return
+        if self.bare_flag:
+            raise ConversionRefusedError(
+                f"The value of '{self.matlab}' must be true or false (logical), not the text "
+                f"'{_v.to_python(value)}': every text would count as true, 'false' too "
+                "(docs/parity/io.md).",
+                "petakit5d:params:conversionRefused",
+            )
         if ident is not None:
             which = (
                 f"The port's check ({self.accepts})"
@@ -982,6 +997,13 @@ class ParamSpec(_Record):
             f"The value of '{self.matlab}' is invalid. It must {must}.",
             "MATLAB:InputParser:ArgumentFailedValidation",
         )
+
+
+def _is_text(value: Any) -> bool:
+    """text, but for the empty one (which counts as false)"""
+    if not (_pred("ischar", value) or _pred("isstring", value)):
+        return False
+    return _numel(value) > 0 and str(_v.to_python(value)) != ""
 
 
 def _is_no_value(value: Any) -> bool:
@@ -1196,6 +1218,12 @@ class FunctionSpec:
                     accepts=d.accepts,
                     condition=cond,
                     declaration=decl,
+                    bare_flag=(
+                        isinstance(default, bool) or str(sp.annotation) in ("bool", "bool | None")
+                    )
+                    and not d.validator
+                    and d.accepts is None
+                    and not re.search(r"\bstr\b", str(sp.annotation)),
                 )
             )
         return out
@@ -1548,6 +1576,11 @@ def convert_string(p: ParamSpec, s: str) -> Any:
     from petakit5d.params.literal import matlab_eval, str2num
 
     mode = p.mcc
+    if p.bare_flag:
+        # as a flag with @islogical, but text that is no value stays text, which its check
+        # refuses: as [] it would count as false
+        x, ok, _ = str2num(s)
+        return x if ok else s
     if mode == "str2num":
         return str2num(s)[0]
     if mode.startswith("eval:"):

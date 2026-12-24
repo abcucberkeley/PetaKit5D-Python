@@ -139,8 +139,8 @@ MAX_SCATTERED = 1e-3  # the share of scattered zeros above which nothing is fill
 MAX_DEFECTS = 1e-2
 DEFECT_PLANES = 16
 # x is one batch where that has at most this many times the voxels of the largest usual batch (both
-# as the FFTs take them): with half spectra (26 bytes a voxel, against 38 with full ones) it needs
-# about what a usual batch needs without them (1.5 x 26 / 38 = 1.03)
+# as the FFTs take them): with half spectra (26 bytes a voxel, against 30 to 38 with full ones) it
+# needs up to about what a usual batch needs without them (1.5 x 26 / 38 = 1.03)
 ONE_X_BATCH = 1.5
 # Host memory a filled batch's block task needs, for what its job asks: GB of the process, and bytes
 # per voxel of the batch's FFTs (peaks measured with uint16 and single data, OMW and simplified: at

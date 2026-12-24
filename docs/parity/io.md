@@ -76,6 +76,38 @@ command line warn once a call (`petakit5d:params:unknownOption`) with the names 
 nearest option. It stays a warning. The start of a name that fits one option only (`'PixelSiz'`) is
 taken for it, as in MATLAB. The snake_case functions refuse unknown names, as before.
 
+## Text for a flag without a check (PM2; proposed)
+
+A flag that MATLAB checks with `@islogical` refuses text, and the compiled master's parser files read
+its string with `str2num`, so that `false` is false (all 58 of these parser files in the stored
+extract). 35 flags of 19 functions had no check in the port, and each text counted as true there,
+`'false'` too, in `pk5d-master` as in the MATLAB-name layer and the Python functions (with `pk5d`
+only text that is no JSON, such as `False`):
+
+- Python-only options of functions that MATLAB's master has, which knows no such names:
+  `FFCorrection` of `XR_unmix_channels_zarr`, `unmix_channels_block` and
+  `unmix_channels_gaussian_block`; `parseCluster` and `masterCompute` of
+  `XR_bioformats_to_tiff_or_zarr_wrapper`; `matlab_quirks` of `XR_decon_data_wrapper`,
+  `XR_RLdeconFrame3D` and `RLdecon_for_zarr_block`; `localWorkerNumTiles` of
+  `XR_stitching_frame_zarr_dev_v1`.
+- Options of functions that MATLAB's master doesn't have (no parser file; it answers "The parser for
+  function ... does not exist!"): seven flags each of `XR_runDetection3D` and
+  `XR_runDetection3D_frame_parallel` (third-party code, whose own checks the port doesn't keep), the
+  latter's `parseCluster`, `DisplayAll` of `plotIntensityCohorts`, three of
+  `processFFCorrectionFrame`, `zarrFile` of `constructXmlFile`, and `matlab_quirks` of
+  `RLdecon_large_in_memory`, `RLdecon_large_in_place`, `deskewData`, `rotateTracks3D` and
+  `XR_runDetTrack3d`; and `skewed` of `omw_backprojector_generation` (true, false or `[]`), a
+  required argument.
+
+So no string has another meaning in MATLAB's compiled master. The port now reads the string of such a
+flag as that of any other flag (`true`, `false`, `1`, `0`), and refuses other text
+(`petakit5d:params:conversionRefused`), as it does text for the flags of the `arguments` blocks (A1).
+Numbers, `[]` and empty text (`''`, `""`) count as before. MATLAB itself takes text as true where its function has no
+check (`processFFCorrectionFrame`, `constructXmlFile`, `DisplayAll`).
+
+Tests: `test_text_for_a_flag_without_a_check_is_no_true` and
+`test_the_three_ways_in_treat_the_text_alike` in `tests/params/test_spec.py`.
+
 ## The channels of Bio-Formats files (`io.bioformats`, BF1)
 
 Bug fix, 2026-12-23 (standing permission of 2026-12-21 for reviewed fixes). MATLAB's converters deal a file's planes to
