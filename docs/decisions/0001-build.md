@@ -85,7 +85,8 @@ standalone CPython build (for example one installed by `uv python install`) work
 
 **CI** (`.github/workflows/python.yml`, for pushes to `main` and `dev` and pull requests):
 Ubuntu 24.04, macOS 15 (Apple silicon) and Windows Server 2025, Python 3.12 (Linux: the lock
-file) and 3.14 (newest packages); build with `pip install -v`, print `build_info()`, run the
+file) and 3.14 (newest packages), on Linux also 3.11 (newest packages);
+build with `pip install -v`, print `build_info()`, run the
 tests; ruff.
 
 ## Consequences

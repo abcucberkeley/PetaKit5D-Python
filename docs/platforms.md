@@ -23,9 +23,9 @@ how much, and how the port keeps the results the same. The build flags are in
   Parallel_Imaris_Writer has them since 1.4.0, 2026-12-10), so PetaKit5D-Python does not install
   there from wheels. CI
   tests 3.12, with the pinned environment on Linux (`requirements/linux-x86_64-py312.txt`), and
-  3.14 with the newest packages. cpp-tiff and cpp-zarr 1.9.0 have wheels for 3.9 to 3.15 and for
-  the free-threaded 3.14t and 3.15t (Linux and macOS); the port is not tested on free-threaded
-  Python.
+  3.14 with the newest packages, and on Linux also 3.11 with the newest packages that have it.
+  cpp-tiff and cpp-zarr 1.9.0 have wheels for 3.9 to 3.15 and for the free-threaded 3.14t and
+  3.15t (Linux and macOS); the port is not tested on free-threaded Python.
 - **Not supported:** macOS on Intel processors, Linux on ARM, Windows on ARM and 32-bit systems:
   there are no cpp-tiff and cpp-zarr wheels for them.
 - **The GPU paths** (CuPy, CUDA) are tested on Linux only (`docs/decisions/0003-gpu.md`); without

@@ -40,8 +40,9 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux, Apple silicon, Windows; the oldest tested Python with the pinned
-        # environment (Linux), and the newest supported one with the newest packages
+        # Linux, Apple silicon, Windows; Python 3.12 (Linux: with the pinned environment) and the
+        # newest supported one, with the newest packages; on Linux also the oldest supported one,
+        # with the newest packages that have it
         os: [ubuntu-24.04, macos-15, windows-2025]
         python: ['3.12', '3.14']
         # Windows: the source build's own choice of toolchain (docs/platforms.md, "Windows:
@@ -51,6 +52,7 @@ jobs:
         # MinGW-w64 (GCC 15, on PATH)
         toolchain: ['']
         include:
+          - {os: ubuntu-24.04, python: '3.11', toolchain: ''}
           - {os: windows-2025, python: '3.12', toolchain: mingw}
           - {os: windows-2025, python: '3.14', toolchain: mingw}
 
@@ -251,7 +253,7 @@ jobs:
       # AGENTS.md against the repository: what it names exists, and its release line is the version
       - run: python tools/check_agents_md.py
       # every extra resolves on every supported Python and system (metadata only, under a minute):
-      # the test jobs install some of the extras, on two Pythons. On PyPI as of the date in the
+      # the test jobs install some of the extras, on three Pythons. On PyPI as of the date in the
       # tool, so that no new upload there fails it; exit status 3: no answer from the network or PyPI
       - run: python -m pip install uv==0.14.0
       - run: python tools/check_extras.py
