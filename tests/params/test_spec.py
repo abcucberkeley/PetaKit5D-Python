@@ -154,6 +154,78 @@ def test_the_decon_wrapper_warns_of_an_unknown_name():
         spec.bind_matlab(["/data/", "deconItr", 5])
 
 
+def _unchecked_flags():
+    from petakit5d.params import REGISTRY
+
+    # (skewed of the OMW back projector is a required argument: true, false or [])
+    every = [(s, p) for s in REGISTRY.specs() for p in s.params
+             if isinstance(p.default, bool) or p.py == "skewed"]  # fmt: skip
+    return [
+        (s, p)
+        for s, p in every
+        if not (p.validator or p.accepts or p.declaration or p.py == "task_psf")
+    ]
+
+
+def test_text_for_a_flag_without_a_check_is_no_true():
+    """(parity row PM2) 'false' counted as true in every registered flag that has no check: the
+    command line reads the word, the calls refuse text"""
+    from petakit5d.params import ConversionRefusedError
+    from petakit5d.params.spec import convert_string, normalize
+    from petakit5d.params.values import MArray, MString, to_python
+
+    flags = _unchecked_flags()
+    names = {f"{s.matlab_name}.{p.matlab}" for s, p in flags}
+    assert {"XR_unmix_channels_zarr.FFCorrection", "XR_runDetection3D.Overwrite",
+            "XR_bioformats_to_tiff_or_zarr_wrapper.masterCompute",
+            "omw_backprojector_generation.skewed"} <= names  # fmt: skip
+    for s, p in flags:
+        for text, want in (("false", False), ("true", True), ("0", 0), ("1", 1)):
+            assert to_python(normalize(p.take(convert_string(p, text), s.matlab_name))) == want
+        # (no value of MATLAB's: not false, as [] would be)
+        for text in ("False", "TRUE", "no"):
+            with pytest.raises(ConversionRefusedError, match=f"'{p.matlab}' must be true or false"):
+                p.take(convert_string(p, text), s.matlab_name)
+        with pytest.raises(ConversionRefusedError) as e:
+            p.take("false", s.matlab_name)
+        assert e.value.identifier == "petakit5d:params:conversionRefused"
+        for value in (True, False, 0.0, 1.0, ""):
+            assert p.take(value, s.matlab_name) == value
+        # (MATLAB's own forms of empty text, '' and "", and of text)
+        for value in (MArray.char(""), MArray("char", (1, 0), []), MString("")):
+            assert to_python(p.take(value, s.matlab_name)) == ""
+        with pytest.raises(ConversionRefusedError, match="not the text 'false'"):
+            p.take(MArray.char("false"), s.matlab_name)
+
+
+def test_the_three_ways_in_treat_the_text_alike(monkeypatch):
+    """(parity row PM2) the MATLAB-name layer, pk5d-master, and Python with pk5d"""
+    from petakit5d.cli.main import EXIT_USAGE, main
+    from petakit5d.params import REGISTRY, ConversionRefusedError
+    from petakit5d.tools.unmix import unmix_channels_zarr
+
+    spec = REGISTRY.find("XR_unmix_channels_zarr")
+    files, factors = "{'/a.zarr','/b.zarr'}", "[1,0.5]"
+    got = spec.bind_strings([files, factors, "FFCorrection", "false"])
+    assert got["ff_correction"] is False
+    for text in ("false", "true"):
+        with pytest.raises(ConversionRefusedError):
+            spec.bind_matlab([["/a.zarr", "/b.zarr"], [1, 0.5], "FFCorrection", text])
+        with pytest.raises(ConversionRefusedError):
+            unmix_channels_zarr(["/a.zarr", "/b.zarr"], [1, 0.5], ff_correction=text)
+    # (JSON's word is lower case: this is the text "False")
+    argv = ["unmix_channels_zarr", '["/a.zarr", "/b.zarr"]', "[1, 0.5]", "--ff-correction"]
+    assert main([*argv, "False"]) == EXIT_USAGE
+
+
+def test_a_flag_that_takes_text_too_says_so():
+    from petakit5d.params import REGISTRY
+
+    p = REGISTRY.find("RLdecon").param("task_psf")
+    assert not p.bare_flag and p.mcc == "none"
+    assert [p.take(v, "RLdecon") for v in (True, "omw")] == [True, "omw"]
+
+
 def test_a_default_that_decides_itself_can_be_given(sample_crop):
     """None and [] are the port's default where MATLAB has a value: its check doesn't see them"""
     import numpy as np

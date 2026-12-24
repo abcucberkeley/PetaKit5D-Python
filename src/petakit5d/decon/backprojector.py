@@ -918,7 +918,7 @@ def _bp_to_matlab(r: BackProjector):
 def omw_backprojector(
     psf,
     alpha,
-    skewed,
+    skewed: bool | None,
     *,
     otf_cum_thresh=0.9,
     otf_area_thresh=100,

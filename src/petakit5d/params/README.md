@@ -139,6 +139,11 @@ Rules:
   take, as before: its values are the port's forms (a range's open end None).
   Defaults are not checked when they are None (MATLAB's `[]`: inputParser validates no
   default, as in `ip.addOptional('info', [], @isstruct)`); they are compared with MATLAB's.
+- **Flags without a check**: a parameter without a validator (or `accepts=`) whose default is True
+  or False, or whose annotation is `bool | None`, refuses text but `''` (`ConversionRefusedError`), since each would count as true, `'false'`
+  too, and the command line reads its strings with `str2num`, as the MATLAB parser files do for
+  `@islogical` (docs/parity/io.md, PM2). Where text is a value too, the function's
+  annotation says so (`bool | str`).
 - **Positional text**: in the MATLAB-name layer an optional argument without a validator
   never takes text where the function has name-value parameters (inputParser reads it as a
   name); a function without them, as MATLAB's functions without an inputParser
