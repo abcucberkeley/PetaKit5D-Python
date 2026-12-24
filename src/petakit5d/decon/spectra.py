@@ -7,6 +7,9 @@ spectrum of real data does: half the FFT work and at most sizes 13 to 32% less G
 arithmetic up to its rounding, so the results differ in their last bits: of a real timepoint's two
 channels (uint16) 2.0 and 4.5 voxels in a million, by one count (OMW, 2 iterations). The brighter
 the data and the more iterations, the more (parity row DC4's table).
+They are halved along y, as the mex's; for OMW along x (``layout='native'``) where the FFTs' length
+along y is odd and the one along x even, since cuFFT's real FFTs are slower and need more memory at
+an odd length of the halved axis (``layout_by_size``: automatic, no option).
 
 ``'full'``: MATLAB's gpuArray loop on full complex spectra, MATLAB's default on the GPU (its bits).
 
@@ -24,6 +27,9 @@ output): those run on full spectra.
 
 from __future__ import annotations
 
+import contextlib
+import contextvars
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -35,8 +41,12 @@ __all__ = [
     "GPU_SPECTRA_PARAM",
     "HALF_BY_DEFAULT",
     "MODES",
+    "by_size",
     "check_gpu_spectra",
+    "default_layout",
     "half_on_gpu",
+    "halved",
+    "layout_by_size",
     "named",
     "resolve",
     "takes",
@@ -66,6 +76,12 @@ BLOCK_GPU_SPECTRA_PARAM = Param(
     "The spectra of the deconvolution's FFTs on a GPU: 'half', or 'full' or None (MATLAB's loop) "
     "for every method; the in-place large-file decon names what it runs (parity row DC4).",
     python_only=True,
+)
+
+
+# whether the GPU decon called now chooses its layout by the size (``by_size``)
+_BY_SIZE: contextvars.ContextVar[bool] = contextvars.ContextVar(
+    "petakit5d_half_spectra_by_size", default=False
 )
 
 
@@ -128,3 +144,36 @@ def half_on_gpu(v: Any, method: str, data: Any, debug: bool, background: Any) ->
     if min(data.shape[-2:], default=0) < 2:
         return False
     return use_gpu_kernels(None, method, data, bool(debug), background)[1]
+
+
+def layout_by_size(method: str, shape: Sequence[int]) -> str:
+    """THE RULE: the layout of a file's half spectra (``kernels.decon_gpu``'s) for FFTs of ``shape``
+    ((z, y, x) or (y, x), padded): 'native' (halved along x) for OMW where y is odd and x even,
+    else 'matlab' (halved along y, the mex's bits)"""
+    ny, nx = (int(v) for v in tuple(shape)[-2:])
+    return "native" if method == "omw" and ny % 2 == 1 and nx % 2 == 0 else "matlab"
+
+
+def halved(method: str, shape: Sequence[int]) -> int:
+    """the length of the axis that a file's half spectra are halved along, for FFTs of ``shape``;
+    where it is odd, cuFFT's work area is 16 bytes per voxel instead of 4"""
+    return int(shape[-1 if layout_by_size(method, shape) == "native" else -2])
+
+
+@contextlib.contextmanager
+def by_size(on: bool = True) -> Iterator[None]:
+    """around a file's or batch's decon (``rl_file``): half spectra on the GPU take
+    ``layout_by_size``'s layout. The functions between, ``decon_lucy_omw`` among them, have no
+    argument for it; called directly they keep the mex's layout, also in a caller's function that
+    runs meanwhile (``on`` False around it)."""
+    token = _BY_SIZE.set(on)
+    try:
+        yield
+    finally:
+        _BY_SIZE.reset(token)
+
+
+def default_layout() -> str:
+    """the layout of a GPU decon called without one: 'auto' (by the size) inside ``by_size``,
+    else 'matlab'"""
+    return "auto" if _BY_SIZE.get() else "matlab"

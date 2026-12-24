@@ -797,6 +797,22 @@ def test_gpu_job_does_not_read_a_finished_next_file_of_the_current_folder(tmp_pa
     assert (tmp_path / "data" / "matlab_decon" / names[0]).is_file()
 
 
+def test_gpu_has_room_at_odd_lengths(monkeypatch):
+    """half spectra need 12 bytes per voxel more at an odd length of the halved axis: OMW's where y
+    and x are odd, RL's where y is (parity row DC4)"""
+    for method, size, k in (
+        ("omw", (10, 9, 10), 26),
+        ("omw", (10, 10, 9), 26),
+        ("omw", (10, 9, 9), 38),
+        ("simplified", (10, 9, 10), 46),
+        ("simplified", (10, 10, 9), 34),
+    ):
+        need = 2 * k * size[0] * size[1] * size[2]
+        for free, room in ((need, True), (need - 1, False)):
+            monkeypatch.setattr(FR, "gpu_free_bytes", lambda free=free: free)
+            assert FR.gpu_has_room(size, method, "none", "half") is room, (method, size)
+
+
 def test_gpu_has_room_is_twice_the_decon(monkeypatch):
     monkeypatch.setattr(FR, "gpu_free_bytes", lambda: 2 * 42 * 1000)
     assert FR.gpu_has_room((10, 10, 10), "simplified")

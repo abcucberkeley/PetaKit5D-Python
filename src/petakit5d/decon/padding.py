@@ -10,7 +10,8 @@ the post-processing. The all-zero check, the background, the mask of nonzero vox
 (``deconOffset``, ``EdgeErosion``) and the box of the result are the data's own, as without
 padding. FFTs of sizes with large prime factors take less time when padded and, on MATLAB's GPU
 loop 0.80-1.28 times the memory (cuFFT's plan work areas decide), a few percent more on the
-half-spectrum path: a block batch close to the GPU's memory can fail (parity row DC2).
+half-spectrum path, up to about 1.65 times where the padded y and x are both odd: a block batch
+close to the GPU's memory can fail (parity row DC2).
 The iterations' circular convolution joins the data's ends through the mirrored voxels instead of
 directly, which changes the result near the ends of each axis that is padded (farther in with RL
 and many iterations). Axes without a prime factor above 13, calls without iterations and a PSF
@@ -68,9 +69,9 @@ FFT_PADDING_PARAM = Param(
     None,
     "The FFT domain of the deconvolution: 'mirror' pads each axis whose size has a prime factor "
     "above 13 to the next 7-smooth size with the data's mirror image (faster on an A100 and the "
-    "CPU, about even on a Titan V; the GPU memory check up to 1.30 times (median 1.01), so a "
-    "block batch near the GPU's "
-    "limit can fail; the result changes near the "
+    "CPU, about even on a Titan V; the GPU memory check up to 1.30 times (median 1.01), with "
+    "gpuSpectra 'half' up to about 1.65 times where the padded y and x are both odd, so a "
+    "block batch near the GPU's limit can fail; the result changes near the "
     "data's ends, more with many iterations: parity row DC2); 'none': MATLAB's, the data's own "
     "size; None: the method's default, 'mirror' for OMW and 'none' for RL.",
     python_only=True,

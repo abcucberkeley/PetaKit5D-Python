@@ -152,12 +152,15 @@ def gpu_need(
     kind = {"uint16": "uint16", "double": "float64"}.get(dtype, "float32")
     need = 0
     # (the fill keeps a mask too)
-    rule = {"use_mex": half, "mask": mask or reach is not None}
+    rule: dict[str, Any] = {"use_mex": half, "mask": mask or reach is not None}
     for full in {
         edges.fft_shape(v, method, fft_padding, reach, e) for v, e in edges._batches(boxes, size)
     }:
+        rule["layout"] = spectra.layout_by_size(method, full)
         m = rl_gpu.memory_need(method, full, kind, **rule)
-        if not _fast(full):  # (cuFFT's work area is up to twice as large)
+        # (cuFFT's work area is up to twice as large; at an odd length of half spectra's halved axis
+        # the need has it as it is, at any size)
+        if not _fast(full) and not (half and spectra.halved(method, full) % 2):
             m = rl_gpu.memory_need(method, full, kind, plan_bytes=2 * m.plan, **rule)
         need = max(need, m.total)
     return need + rl_gpu._SLACK

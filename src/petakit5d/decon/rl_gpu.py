@@ -15,7 +15,10 @@ True raises ``NoUsableGPUError`` (identifier ``decon:noUsableGPU``) then.
 - ``use_mex=True``: the half spectra of decon_lucy_rfft_gpu_mex (``kernels.decon_gpu.LucyRFFTGPU``):
   OMW's iterations in the mex, RL's ``rlstep`` in the mex with the acceleration in MATLAB's GPU
   code; for uint16 or single data, a scalar background and no debug output, else MATLAB's error.
-  ``layout='native'`` (Python only) runs the mex's steps on half spectra of the (z, y, x) arrays.
+  ``layout='native'`` (Python only) runs the mex's steps on half spectra of the (z, y, x) arrays,
+  halved along x instead of y. ``layout='auto'`` (what the decon functions of files ask for with
+  OMW: ``spectra.by_size``) takes 'native' where the FFT domain's y is odd and its x even, else
+  'matlab': cuFFT's real FFTs are slower and need more memory at an odd length of the halved axis.
 
 **Bits.** MATLAB's gpuArray arithmetic as R04's probes measured it (A100, B200, Titan V): every
 operation rounded once (no fused multiply-adds, also in complex products), single with double
@@ -811,13 +814,15 @@ def memory_need(
     use_mex: bool = False,
     mask: bool = False,
     plan_bytes: int | None = None,
+    layout: str = "matlab",
 ) -> MemoryNeed:
     """The GPU memory of a decon call (``method`` 'omw' or 'simplified') of data of ``shape`` and
     ``dtype`` at its peak, from R04's buffers (measured against the peaks, see the R04 report):
-    the loop on full spectra (default) or the half spectra (``use_mex``); ``mask`` for deconOffset
-    or EdgeErosion (one byte per voxel). ``plan_bytes``: the FFT plan's work area when known (else
-    one spectrum: cuFFT's work area of C2C plans at FFT-friendly sizes; sizes with large prime
-    factors take up to twice that)."""
+    the loop on full spectra (default) or the half spectra (``use_mex``) in ``layout`` ('matlab':
+    halved along y; 'native': along x); ``mask`` for deconOffset or EdgeErosion (one byte per
+    voxel). ``plan_bytes``: the FFT plan's work area when known (else one spectrum: cuFFT's work
+    area of C2C plans at FFT-friendly sizes; sizes with large prime factors take up to twice that.
+    Half spectra with an odd length of the halved axis: four, 16 bytes per voxel, as measured)."""
     if method not in ("simplified", "omw"):
         raise ValueError(f"unknown method {method!r}")
     g = _geom(shape)
@@ -825,8 +830,9 @@ def memory_need(
     dt = np.dtype(dtype)
     im = 2 if dt == np.uint16 else (8 if dt == np.float64 else 4)
     if use_mex:
-        nh = math.prod((*g.mshape[:-1], g.mshape[-1] // 2 + 1)) * 8
-        work = nh if plan_bytes is None else int(plan_bytes)
+        real = g.shape if layout == "native" else g.mshape  # (halved along its last axis)
+        nh = math.prod((*real[:-1], real[-1] // 2 + 1)) * 8
+        work = nh * (4 if real[-1] % 2 else 1) if plan_bytes is None else int(plan_bytes)
         otfs = nh * (2 if method == "omw" else 1)
         # OMW: the data, J, a real scratch and a half spectrum; RL: I, J_2, J_3, J_4, Y and
         # rlstep's result and half spectrum
@@ -891,16 +897,24 @@ def _padded_need_note(
     mask: bool,
     need: MemoryNeed,
     reach: Any = None,
+    layout: str = "matlab",
 ) -> None:
     """add to a padded call's out-of-memory error its need in all and the data's own (in GiB, as
     the check: arithmetic only, no GPU call, no plan made): the data's own with its FFT plan's real
     work area where the plan cache held that plan at the check (``work``), else as a range from no
-    work area to one spectrum; and the two remedies"""
+    work area to one spectrum (four half spectra at an odd length of the halved axis; ``layout``: of
+    a call of the data's own size); and the two remedies"""
 
     def gib(plan_bytes: int | None) -> float:
         return (
             memory_need(
-                method, g0.shape, dtype, use_mex=use, mask=mask, plan_bytes=plan_bytes
+                method,
+                g0.shape,
+                dtype,
+                use_mex=use,
+                mask=mask,
+                plan_bytes=plan_bytes,
+                layout=layout,
             ).total
             / 2**30
         )
@@ -908,9 +922,11 @@ def _padded_need_note(
     if work is not None:
         own = f"needs {gib(work):.3g} GiB"
     else:
+        halved = g0.shape[-1] if layout == "native" else g0.mshape[-1]
+        most = "four half spectra" if use and halved % 2 else "one spectrum"
         own = (
             f"needs between {gib(0):.3g} and {gib(None):.3g} GiB (its FFT plan's work area, "
-            "between none and one spectrum, is not known here)"
+            f"between none and {most}, is not known here)"
         )
     if reach is not None:
         from petakit5d.decon.edges import words
@@ -1446,6 +1462,7 @@ def _post(
 def _decon(method: str, i, psfs, numit, kw: dict) -> Any:
     from petakit5d.decon import rl
     from petakit5d.decon.padding import check_fft_padding
+    from petakit5d.decon.spectra import default_layout
 
     kw["fft_padding"] = check_fft_padding(kw.get("fft_padding"))
     use_gpu = kw["use_gpu"]
@@ -1454,9 +1471,11 @@ def _decon(method: str, i, psfs, numit, kw: dict) -> Any:
     if use_gpu is False or rl._gpu_device(use_gpu) is None:
         reg["use_gpu"] = False
         return cpu(i, *psfs, numit, **reg)
-    layout = kw.get("layout", "matlab")
-    if layout not in ("matlab", "native"):
-        raise ValueError(f"layout must be 'matlab' or 'native', not {layout!r}")
+    layout = kw.get("layout")
+    if layout is None:
+        layout = default_layout()
+    if layout not in ("matlab", "native", "auto"):
+        raise ValueError(f"layout must be 'matlab', 'native' or 'auto', not {layout!r}")
     shape_in = np.shape(i)
     # (a tile read into GPU memory, petakit5d.gpu.io.DeviceTile, is used as it is)
     data = i if rl._is_tile(i) else rl._data(i)
@@ -1478,6 +1497,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     cp = _cp()
     from petakit5d.decon import rl
     from petakit5d.decon.rl import DeconError
+    from petakit5d.decon.spectra import layout_by_size
     from petakit5d.gpu import fft
 
     # the FFT domain: the data's size (g0), or padded to 7-smooth sizes (decon.padding), x at both
@@ -1504,6 +1524,10 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     else:
         rl.say_padded(g0.shape, fshape, reach)
     keep = bool(kw.get("keep_plans", True))
+    # (layout0: what a call of the data's own size runs in, for the error of a padded call)
+    layout0 = layout
+    if layout == "auto":
+        layout0, layout = (layout_by_size(method, s.shape) for s in (g0, g))
     native = use and layout == "native"
     offset, erosion = _scalar(kw["decon_offset"]), _scalar(kw["edge_erosion"])
     need_mask = offset != 0 or erosion > 0 or reach is not None
@@ -1533,7 +1557,13 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
 
     plan_bytes = own_plan() if keep else None
     need = memory_need(
-        method, g.shape, data.dtype, use_mex=use, mask=need_mask, plan_bytes=plan_bytes
+        method,
+        g.shape,
+        data.dtype,
+        use_mex=use,
+        mask=need_mask,
+        plan_bytes=plan_bytes,
+        layout=layout,
     )
     # (a tile read into GPU memory is held already. Padded, the padded copy is new and in the
     # need, and the tile is retired right after the pad, before the iterations; the pad's moment
@@ -1545,7 +1575,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     # and is given up when the call doesn't fit beside it)
     own = plan_bytes or 0
     # (the data's own plan, for the error of a padded call: looked up before the plans go)
-    work = None if pads is None else _kept_plan_bytes(g0, use, layout)
+    work = None if pads is None else _kept_plan_bytes(g0, use, layout0)
     try:
         try:
             _check_memory(need, _cached_otf_bytes(method) + own + held)
@@ -1557,7 +1587,9 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
             _check_memory(need, _cached_otf_bytes(method) + own + held)
     except MemoryError as e:
         if pads is not None:
-            _padded_need_note(e, method, g0, g, data.dtype, use, work, need_mask, need, reach)
+            _padded_need_note(
+                e, method, g0, g, data.dtype, use, work, need_mask, need, reach, layout0
+            )
         raise
     # (another call's OTFs make room before the first allocation: the check counted on it)
     _kept_otfs(method, ps, g, use, layout)
@@ -1727,12 +1759,13 @@ def decon_lucy(
     edge_reach: Any = None,
     edge_zeros: str | None = None,
     edge_ends: Any = None,
-    layout: str = "matlab",
+    layout: str | None = None,
     keep_plans: bool = True,
 ):
     """decon_lucy_function on the GPU (``petakit5d.decon.rl.decon_lucy``'s keywords; see the
-    module): an ``RLResult``. ``layout`` (the half spectra's, with ``use_mex``) and ``keep_plans``
-    (keep the FFT plan and its work area between calls) are Python-only."""
+    module): an ``RLResult``. ``layout`` (the half spectra's, with ``use_mex``; None: 'matlab',
+    the mex's bits) and ``keep_plans`` (keep the FFT plan and its work area between calls) are
+    Python-only."""
     kw = dict(locals())
     del kw["i"], kw["psf"], kw["numit"]
     return _decon("simplified", i, (psf,), numit, kw)
@@ -1762,11 +1795,12 @@ def decon_lucy_omw(
     edge_reach: Any = None,
     edge_zeros: str | None = None,
     edge_ends: Any = None,
-    layout: str = "matlab",
+    layout: str | None = None,
     keep_plans: bool = True,
 ):
     """decon_lucy_omw_function on the GPU (``petakit5d.decon.rl.decon_lucy_omw``'s keywords; see
-    the module): an ``OMWResult``."""
+    the module): an ``OMWResult``. ``layout`` None: the mex's bits, inside ``spectra.by_size``
+    'auto'."""
     kw = dict(locals())
     del kw["i"], kw["psf_f"], kw["psf_b"], kw["numit"]
     return _decon("omw", i, (psf_f, psf_b), numit, kw)
