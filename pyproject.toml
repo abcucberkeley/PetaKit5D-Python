@@ -207,6 +207,8 @@ markers = [
     "oracle: compares with MATLAB references (the store, or the repo manifests)",
 ]
 xfail_strict = true
+# (the folders of passed tests go at once: a full run kept 22 GB of them, and now uses 2.4 GB at most)
+tmp_path_retention_policy = "failed"
 
 [tool.ruff]
 line-length = 100
