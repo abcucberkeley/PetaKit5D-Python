@@ -64,6 +64,13 @@ pk5d imaris_conversion_dataset /mnt/projects/embryo_2024/DSR/ \
   sorted by full path (in a dataset of several folders, by folder path first), are the time
   points. The time between time points comes from the
   `<n>msecAbs` part of the names.
+- **Missing files:** channels with different numbers of files are refused. If each channel lacks
+  another file, the numbers are equal and the time points between the two combine images of different
+  times: the call warns (`petakit5d:imaris:unlikeFiles`) where the iteration, stack, tile and time
+  numbers in the names tell, and converts. 1.0.0rc4 and older converted without a message. Move files
+  without a counterpart in the other channel out of the folder, or add the missing ones, and convert
+  again with `overwrite=True` (it removes the result folder first; without it the wrong file is
+  kept). Numbers without leading zeros can also sort differently in two channels.
 - **The result:** `<folder>/<result_dir_name>/<name>.ims` (`imaris` by default), named after the
   first file, with `parameters.json`, `parameters.mat` and `timepoints.txt`, as MATLAB writes
   them. A list of folders is a list of datasets; a list inside the list is one dataset in

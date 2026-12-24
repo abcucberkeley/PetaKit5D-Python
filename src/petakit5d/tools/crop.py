@@ -67,6 +67,7 @@ from petakit5d.params import Param, register
 __all__ = [
     "BLOCK_MEMORY_FACTOR",
     "CropError",
+    "CropWarning",
     "block_memory",
     "crop_block",
     "crop_dataset",
@@ -90,6 +91,14 @@ _BADSUBSCRIPT = "MATLAB:badsubscript"
 
 class CropError(RuntimeError):
     """An error MATLAB raises here; ``identifier`` is its error id (empty for ``error(msg)``)."""
+
+    def __init__(self, message: str, identifier: str = ""):
+        super().__init__(message)
+        self.identifier = identifier
+
+
+class CropWarning(UserWarning):
+    """A warning of the port's; ``identifier`` is its id (``petakit5d:crop:<name>``)."""
 
     def __init__(self, message: str, identifier: str = ""):
         super().__init__(message)
@@ -809,6 +818,40 @@ def _list_files(data_path: str, zarr_file: bool) -> list[str]:
     return [e.name for e in matlab_dir(f"{data_path}/*.{'zarr' if zarr_file else 'tif'}")]
 
 
+def _warn_unlike(folder: str, patterns: Sequence[str], lists: Sequence[Sequence[str]]) -> None:
+    """say in which channels a moving box may not be at the same place at one time point: a file's
+    time point is its number in its channel"""
+    import warnings
+
+    from petakit5d.core.callers import caller_level
+    from petakit5d.pipeline.filenames import _time_point, unlike_time_point
+
+    there = [(p, files) for p, files in zip(patterns, lists, strict=True) if files]
+    for pattern, files in there[1:]:
+        first, a = there[0]
+        i = unlike_time_point(a, files)
+        if i is not None:
+            text = f"file {i + 1} is {a[i]} in {first} and {files[i]} in {pattern}"
+        elif len(a) != len(files) and any(
+            _time_point(p) is None or _time_point(p) != _time_point(q)
+            for p, q in zip(a, files, strict=False)
+        ):
+            text = f"{first} has {len(a)} files and {pattern} {len(files)}"
+        else:
+            continue
+        w = CropWarning(
+            f"{folder}: the moving box may not be at the same place in the channels {first} and "
+            f"{pattern} at one time point: {text}. A file's time point is its number in its "
+            "channel, in the order of the names, and the box reaches last_start_coords at the last "
+            "file of the channel with the most files. After a file that one channel lacks, that "
+            "channel's box is a step behind. Give the channels the same time points (move files "
+            "without a counterpart out of the folder, or add the missing ones) and names that "
+            "sort alike, and crop again into another result_dir_name: existing results are kept.",
+            "petakit5d:crop:unlikeFiles",
+        )
+        warnings.warn(w, stacklevel=caller_level())
+
+
 @register(
     "XR_crop_dataset",
     Param("dataPaths", "@(x) ischar(x) || iscell(x)", "Dataset folders (one or several)."),
@@ -975,6 +1018,7 @@ def crop_dataset(
                 tps.append(sum(n * int(v) for n, v in zip(count, r, strict=True)))
             ch_tps += tps
             max_tps.append(max(tps) if tps else 0)
+            lists = [[n for n, k in zip(names, c, strict=True) if k] for c in ch]
             last = _ints(last_start_coords if last_start_coords is not None else [])
             if len(last) != 3:
                 raise CropError(
@@ -985,6 +1029,7 @@ def crop_dataset(
                 raise CropError(
                     "The moving bounding box moves out of the image for the last time point!"
                 )
+            _warn_unlike(data_path, channel_patterns, lists)
     n_files = len(fnames)
 
     frame_fullpaths, crop_fullpaths, tasks = [], [], []

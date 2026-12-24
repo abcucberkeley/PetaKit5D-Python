@@ -916,6 +916,28 @@ def test_master_compute_is_passed_to_the_framework(tmp_path, fake_piw, spy):
         assert c["outputs"] == [f"{mp(path)}imaris/{first_name()}.ims"]
 
 
+def test_time_points_of_other_times_warn(tmp_path, fake_piw, spy):
+    """I11: each channel lacks another time point, so that their numbers of files are equal"""
+    path = dataset(tmp_path, series("tif", nt=5))
+    kept = [first_name("CamA", 2), first_name("CamB", 3)]
+    os.rename(f"{path}{first_name('CamA', 3)}.tif", tmp_path / "a.tif")
+    os.rename(f"{path}{first_name('CamB', 2)}.tif", tmp_path / "b.tif")
+    with pytest.warns(imaris.ImarisWarning, match="may not belong together: time point 3 is") as w:
+        conv_matlab(path, *AB, *LOCAL)
+    (one,) = [x for x in w if issubclass(x.category, imaris.ImarisWarning)]
+    assert one.message.identifier == "petakit5d:imaris:unlikeFiles"
+    assert all(n in str(one.message) for n in kept)
+    assert "overwrite=True" in str(one.message)  # (the call's own result is kept without it)
+    assert one.filename == __file__
+    assert spy[0]["outputs"] == [f"{mp(path)}imaris/{first_name()}.ims"]  # (converted as before)
+
+
+def test_whole_channels_do_not_warn(tmp_path, fake_piw, spy, recwarn):
+    path = dataset(tmp_path, series("tif", nt=3, stamps=(0, 1000, 2000)))
+    conv_matlab(path, *AB, *LOCAL)
+    assert not [w for w in recwarn if "belong together" in str(w.message)]
+
+
 def test_two_datasets_and_one_without_files(tmp_path, fake_piw, spy):
     a = dataset(tmp_path, series("tif", cams=("CamC",), tag="a"), "a")
     b = dataset(tmp_path, series("tif", tag="b"), "b")

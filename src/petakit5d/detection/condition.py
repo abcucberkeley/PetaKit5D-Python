@@ -26,7 +26,9 @@ What the loaders do (measured, oracle tree 45b2bb1):
 - **frames**: the ``.tif`` and ``.tiff`` files (any case) of each channel folder that do not start
   with ``.``, ordered by name (ASCII; not by the stack or time tokens); every channel keeps as
   many as channel 1 has (MATLAB's logical index: more are cut, fewer are its
-  ``MATLAB:badsubscript``); an empty folder is ``MATLAB:cellRefFromNonCell``.
+  ``MATLAB:badsubscript``); an empty folder is ``MATLAB:cellRefFromNonCell``. Frames that are cut,
+  and frames paired although their names are of different time points (one channel lacks a file),
+  give a ``ConditionWarning`` (MATLAB says nothing; ``docs/parity/detection.md`` W32).
 - **date**: every run of six digits of the movie's folder path, in order, joined
   (``c_111111/Ex2_222222`` gives ``'111111222222'``, ``20150407`` gives ``'201504'``); None
   (MATLAB's ``[]``) without one. The text depends on where the data sits; compare it masked.
@@ -60,12 +62,14 @@ from __future__ import annotations
 import math
 import os
 import re
+import warnings
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field, fields
 from typing import Any, ClassVar
 
 import numpy as np
 
+from petakit5d.core.callers import caller_level
 from petakit5d.core.paths import join_path, slash_path
 from petakit5d.params import Param, register
 
@@ -73,6 +77,7 @@ __all__ = [
     "FLUOROPHORES",
     "Condition",
     "ConditionError",
+    "ConditionWarning",
     "Movie",
     "Movie2D",
     "find_movies",
@@ -101,6 +106,14 @@ _INTERACTIVE = "MATLAB:services:MissingRequiredCapability"
 
 class ConditionError(ValueError):
     """An error MATLAB raises here; ``identifier`` is its error id (empty for ``error(msg)``)."""
+
+    def __init__(self, message: str, identifier: str = ""):
+        super().__init__(message)
+        self.identifier = identifier
+
+
+class ConditionWarning(UserWarning):
+    """Channels whose frames may not belong together (the port's; ``identifier`` its id)."""
 
     def __init__(self, message: str, identifier: str = ""):
         super().__init__(message)
@@ -339,6 +352,36 @@ def _frames(channel: str) -> list[str]:
     return [channel + n for n in names]
 
 
+def _warn_unlike(movie: str, names: Sequence[str], lists: Sequence[Sequence[str]]) -> None:
+    """say which channels' frames are left out, or paired with another time point's"""
+    from petakit5d.pipeline.filenames import unlike_time_point
+
+    for name, frames in zip(names[1:], lists[1:], strict=True):
+        n, more = len(lists[0]), len(frames) - len(lists[0])
+        i = unlike_time_point(lists[0], frames)
+        if i is not None:
+            a, b = (os.path.basename(f[i]) for f in (lists[0], frames))
+            text = (
+                f"{movie}: the frames of channels {names[0]} and {name} may not belong together: "
+                f"frame {i + 1} is {a} in {names[0]} and {b} in {name}. The frames are paired in "
+                "the order of their names: a file that one channel lacks shifts the pairs after "
+                "it, and numbers without leading zeros can sort differently. Give the channels "
+                "the same time points (move files without a counterpart out of the folder, or add "
+                "the missing ones) and names that sort alike."
+            )
+            w = ConditionWarning(text, "petakit5d:detection:unlikeFrames")
+            warnings.warn(w, stacklevel=caller_level())
+        elif more > 0:
+            text = (
+                f"{movie}: channel {name} has {n + more} frames and {names[0]} {n}: the last "
+                f"{more} of {name} are left out. The frames are paired in the order of their "
+                f"names: if {names[0]} lacks an earlier frame, the pairs after it are of "
+                "different times."
+            )
+            w = ConditionWarning(text, "petakit5d:detection:framesLeftOut")
+            warnings.warn(w, stacklevel=caller_level())
+
+
 def _check_inputs(ch_names: Any, markers: Any) -> tuple[list[str], list[str]]:
     if not isinstance(ch_names, list | tuple) or len(ch_names) == 0:
         raise ConditionError(
@@ -401,13 +444,14 @@ def _load_movies(
                 "Brace indexing is not supported for variables of this type.",
                 "MATLAB:cellRefFromNonCell",
             )
-        for k, fr in enumerate(lists[1:], start=1):
+        for fr in lists[1:]:
             if len(fr) < n:
                 raise ConditionError(
                     "The logical indices contain a true value outside of the array bounds.",
                     "MATLAB:badsubscript",
                 )
-            lists[k] = fr[:n]
+        _warn_unlike(movie, chs, lists)
+        lists = [fr[:n] for fr in lists]
         digits = _SIX.findall(movie)
         out.append((movie, channels, lists, "".join(digits) if digits else None))
     return out

@@ -87,6 +87,17 @@ the stitched volume at these tiles (index x, y, z; shifts in voxels):
 between two tiles gives the same warning as a false match; then the match is right and there may be
 nothing to correct. The numbers alone can't tell the two apart.
 
+## The warning about other tiles than the primary's
+
+With `xcorr_mode='primaryFirst'` or `'primary'` the other channels, and with `'primaryFirst'` the
+later time points, take the tiles' shifts and places from the primary volume, by the tiles' order,
+also without `xcorr_shift`. If the primary lacks one tile and such a volume another, the numbers of
+tiles are equal, and tiles can get another tile's shift or place. The stitching warns
+(`petakit5d:stitch:otherTiles`; parity row ST10) and names the first tile that differs; the result is
+as without the warning, and 1.0.0rc4 and older gave none. Give both volumes the same tiles, or
+register each volume by itself (`xcorr_mode='all'`), and stitch into another result folder: existing
+results are kept.
+
 ## Processed tiles without copies
 
 A flat-field correction, a dark subtraction or a crop of the tiles (`process_fun_path`,

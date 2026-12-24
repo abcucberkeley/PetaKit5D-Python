@@ -191,11 +191,13 @@ MATLAB processed partly may hold arrays of both layouts; the port reads each by 
 metadata. Resuming a half-finished MATLAB run in Python works where a documented input carries
 it (a stitch information file), not in general.
 
-**Tools whose results differ from MATLAB's on purpose** (bugs of MATLAB's wrappers that gave wrong
-data without a word; [parity/index.md](parity/index.md)): the Bio-Formats conversion takes the number
-of channels from each file (BF1), unmixing in blocks applies every option and the filter's border
-(UM1), resampled large files are named `.zarr` (RS1), the PSF wrapper's analysis gets the pixel size
-(PS1), and the detection wrapper deskews by each movie's angle (W30).
+**Tools whose results differ from MATLAB's on purpose** (bugs of MATLAB's wrappers that gave wrong data
+without a word; [parity/index.md](parity/index.md)): the Bio-Formats conversion takes the number of
+channels from each file (BF1), unmixing in blocks applies every option and the filter's border (UM1),
+unmixing pairs the channels' files by the time point in their names (UM2: check older results if the
+names count the time points by `stack` or a channel lacks a file; [parity/tools.md](parity/tools.md) says
+which unmixing again repairs), resampled large files are named `.zarr` (RS1), the PSF wrapper's analysis
+gets the pixel size (PS1), and the detection wrapper deskews by each movie's angle (W30).
 
 **What the tools' dataset functions add** ([parity/tools.md](parity/tools.md), TL1 to TL6): without
 `zarr_file` they take the format that is there, a call without a file to work on is an error, and

@@ -537,3 +537,36 @@ numbers), don't, and are not noticed.
 
 Tests: `tests/stitch/test_tile_source.py` (parts against `process_zarr_tile`'s copy) and
 `tests/stitch/test_no_copies.py` (volumes, restarts, removed tiles, cluster mode, memory).
+
+## A secondary with other tiles than its primary (ST10; a warning)
+
+A warning, 2026-12-24 (standing permission of 2026-12-21 for reviewed fixes).
+
+**What MATLAB does.** With `'primaryFirst'` and `'primary'` a secondary volume (another channel or time
+point) takes its tiles' shifts, and the places of the tiles in the blocks, from the primary's stitch
+information, by the tiles' order. Only the numbers of tiles are compared. If the primary lacks one tile
+and the secondary another, the tiles between them get another tile's shift, and where a gap in the grid
+moves, another tile's place. At most there is the general warning that the overlap matrix differs.
+
+**What the port does.** The same volume, tasks and files. The dataset function compares the tile
+indices (x, y, z and the folder, by the folders' order) of the two volumes in the list's order, with
+`xcorr_shift` and without it (the tiles take the primary's places in the blocks then too: in a strip of
+4 tiles one landed a tile's step off), and warns once a volume
+(`petakit5d:stitch:otherTiles`), in the process that calls it. The warning names the first tile that
+differs; the same tiles in another order are warned of too. It is not given
+
+- with `xcorr_mode='all'`, where every volume is registered by itself;
+- with a stitch information file of your own (`stitch_info_fullpath`): the image list doesn't hold its tiles;
+- where the volumes have no tile index in common (each numbers its tiles by itself), or one of them has
+  an index twice.
+
+A volume that is warned of can still be right: where only tiles at the ends of a strip lack and no
+shifts are measured, for example.
+
+**What to do.** Give both volumes the same tiles, or register every volume by itself
+(`xcorr_mode='all'`), and stitch into another result folder: existing results are kept.
+
+Tests: `test_a_secondary_with_other_tiles_than_its_primary_warns`,
+`test_a_later_time_point_with_other_tiles_warns_once`,
+`test_a_secondary_with_its_primarys_tiles_does_not_warn` and
+`test_the_result_of_a_secondary_with_other_tiles_is_as_before` in `tests/stitch/test_dataset.py`.

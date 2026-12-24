@@ -1367,3 +1367,158 @@ def test_regex_cache_is_per_flag():
     assert matlab_regex("a") is matlab_regex("a")
     assert matlab_regex("a", True).flags & re.IGNORECASE
     assert not matlab_regex("a").flags & re.IGNORECASE
+
+
+# ---------------------------------------------------------------------------------------------
+# two channels' files paired by their order
+# ---------------------------------------------------------------------------------------------
+
+
+def _channel(cam: str, times, form: str) -> list[str]:
+    """a channel's files at ``times`` (0-based), in name order; msec differ between channels"""
+    late = 7 if cam == "B" else 0
+    return sorted(form.format(cam=cam, t=t, ms=2000 * t + late) for t in times)
+
+
+TIME_POINT_FORMS = [
+    "/d/stack0009/Scan_Iter_{t:04d}_0000_Cam{cam}_ch0_CAM1_stack0000_488nm_{ms:07d}msec_"
+    "{ms:010d}msecAbs_000x_000y_000z_0000t.tif",
+    "/d/Scan_Iter_0000_0000_Cam{cam}_ch0_CAM1_stack{t:04d}_488nm_{ms:07d}msec_"
+    "{ms:010d}msecAbs_-01x_000y_000z_0000t.tif",
+    "C:\\d\\Scan_Iter_0000_Cam{cam}_ch0_CAM1_stack0000_488nm_{ms:07d}msec_"
+    "{ms:010d}msecAbs_000x_000y_000z_{t:04d}t.zarr",
+    "Ex1_Cam{cam}_ch0_stack{t:04d}_560nm_{ms:07d}msec_{ms:010d}msecAbs.tif",
+]
+
+
+@pytest.mark.parametrize("form", TIME_POINT_FORMS)
+def test_unlike_time_point_of_every_pair_of_missing_files(form):
+    n = 6
+    whole = range(n)
+    for i in whole:
+        a = _channel("A", [t for t in whole if t != i], form)
+        for j in whole:
+            b = _channel("B", [t for t in whole if t != j], form)
+            assert fnm.unlike_time_point(a, b) == (None if i == j else min(i, j)), (i, j)
+        # (the other channel is whole: only its last file is over where the first one's last lacks)
+        b = _channel("B", whole, form)
+        assert fnm.unlike_time_point(a, b) == (None if i == n - 1 else i), i
+    assert fnm.unlike_time_point(_channel("A", whole, form), _channel("B", whole, form)) is None
+
+
+def test_unlike_time_point_is_silent_where_names_do_not_tell():
+    form = TIME_POINT_FORMS[1]
+    even, odd = _channel("A", [0, 2, 4], form), _channel("B", [1, 3, 5], form)
+    assert fnm.unlike_time_point(even, odd) is None  # (one count through both channels)
+    assert fnm.unlike_time_point(["a_1.tif", "a_2.tif"], ["b_2.tif", "b_3.tif"]) is None
+    assert fnm.unlike_time_point(even, ["b_1.tif", "b_2.tif", "b_3.tif"]) is None
+    # two files with the same numbers (two folders of a dataset): which is which is not known
+    twice = ["/a" + even[0], "/b" + even[0], even[1]]
+    assert fnm.unlike_time_point(twice, _channel("B", [0, 2, 4], form)) is None
+    assert fnm.unlike_time_point(_channel("B", [0, 2, 4], form), twice) is None
+    assert fnm.unlike_time_point([], []) is None
+
+
+def test_unlike_time_point_of_tiles():
+    form = (
+        "Scan_Iter_0000_Cam{}_ch0_CAM1_stack0000_488nm_0msec_0msecAbs_{:03d}x_000y_-01z_0000t.tif"
+    )
+    a = [form.format("A", x) for x in (0, 1, 3)]
+    assert fnm.unlike_time_point(a, [form.format("B", x) for x in (0, 1, 3)]) is None
+    assert fnm.unlike_time_point(a, [form.format("B", x) for x in (0, 2, 3)]) == 1
+
+
+# ---------------------------------------------------------------------------------------------
+# the channels' files grouped by their time points (parity row UM2)
+# ---------------------------------------------------------------------------------------------
+
+
+def _both_groups(*channels):
+    """the new rule's rows, whether they are MATLAB's, and the pairs of unlike numbers"""
+    names = [f for files in channels for f in files]
+    chs = [c for c, files in enumerate(channels) for _ in files]
+    order = sorted(range(len(names)), key=names.__getitem__)
+    names, chs = [names[i] for i in order], [chs[i] for i in order]
+    pats = ["CamA", "CamB", "CamC"][: len(channels)]
+    new, unlike = fnm.group_channels_by_time_point(names, pats, chs)
+    old = group_image_filenames_by_channels(names, pats, chs)
+    rows = [[names[i] if i >= 0 else None for i in r] for r in new]
+    return rows, new.tolist() == old.tolist(), [[names[i] for i in p] for p in unlike]
+
+
+@pytest.mark.parametrize("form", TIME_POINT_FORMS)
+def test_groups_by_time_point(form):
+    a, b = _channel("A", range(12), form), _channel("B", range(12), form)
+    assert _both_groups(a, b)[::2] == ([list(r) for r in zip(a, b, strict=True)], [])
+    rows, _, unlike = _both_groups([a[0], a[2], a[3]], b[:3])
+    assert [r for r in rows if None not in r] == [[a[0], b[0]], [a[2], b[2]]]
+    assert sorted(r[0] or r[1] for r in rows if None in r) == sorted([a[3], b[1]])
+    assert unlike == []
+    # MATLAB's pairs are right: the same rows in the same order
+    same = [f.replace("CamA", "CamB") for f in a]
+    assert _both_groups(a, same) == ([list(r) for r in zip(a, same, strict=True)], True, [])
+
+
+def test_groups_are_matlabs_where_names_do_not_tell():
+    form = TIME_POINT_FORMS[1]
+    a, b = _channel("A", range(4), form), _channel("B", range(4), form)
+    c = [f.replace("CamA", "CamC") for f in a]
+    prefixed = [[f"/d/{p}_{f[3:]}" for p in ("x", "y") for f in ch[:2]] for ch in (a, b)]
+    for channels, warned in (
+        ((["CamA_1.tif", "CamA_3.tif"], ["CamB_1.tif", "CamB_2.tif"]), False),  # no such numbers
+        (([*a, "/d/CamA_mean.tif"], b), True),  # a file without them
+        (prefixed, False),  # the same numbers twice in a channel: these pairs are right
+        ((a[:2], b[2:]), False),  # none in common
+        ((a[:2], b[2:], c), False),  # two channels without one in common
+        ((a[:2], b[1:3], [c[0], c[2]]), True),  # every two share one, but not all three
+    ):
+        rows, matlabs, unlike = _both_groups(*channels)
+        assert matlabs, channels
+        assert bool(unlike) == warned, channels
+        assert all(any(set(p) <= set(r) for r in rows) for p in unlike)
+    # one msecAbs in all names tells nothing
+    flat = form.replace("{ms:010d}", "0000000000")
+    a, b = _channel("A", [0, 2, 3], flat), _channel("B", range(4), flat)
+    assert [a[1], b[2]] in _both_groups(a, b)[0]
+
+
+@pytest.mark.parametrize("late", [0, 1, 7, 150])
+def test_channels_that_count_apart_are_known_by_the_nearest_msecabs(late):
+    """files taken together with other numbers: MATLAB's rows, and no warning (they are expected
+    to differ)"""
+    form = (
+        "Scan_Iter_0000_Cam{}_ch0_CAM1_stack{:04d}_488nm_0000000msec_{:010d}msecAbs_"
+        "000x_000y_000z_0000t.tif"
+    )
+    a = [form.format("A", 2 * t, 2000 * t) for t in range(9)]
+    for number in (lambda t: t, lambda t: 2 * t + 2):
+        b = [form.format("B", number(t), 2000 * t + late) for t in range(9)]
+        assert _both_groups(a, b)[1:] == (True, []), late
+    # in step, with a file missing in each: by the numbers
+    b = [form.format("B", 2 * t, 2000 * t + late) for t in range(9) if t != 5]
+    rows, _, _ = _both_groups([f for t, f in enumerate(a) if t != 2], b)
+    assert [r for r in rows if None not in r] == [
+        [a[t], form.format("B", 2 * t, 2000 * t + late)] for t in range(9) if t not in (2, 5)
+    ]
+
+
+def test_the_time_point_of_stitched_z_layers():
+    layer = "Scan_Iter_0000_Cam{}_ch0_CAM1_stack{:04d}_488nm_0msec_{:010d}msecAbs_{:03d}z.zarr"
+    a, b = (
+        [layer.format(c, t, 2003 * t + ms, z) for t in range(3) for z in range(3)]
+        for c, ms in (("A", 0), ("B", 7))
+    )
+    assert _both_groups(a, b)[0] == [list(r) for r in zip(a, b, strict=True)]
+    assert fnm.unlike_time_point(a, [b[0], *b[2:]]) == 1
+    tile = "CamA_-01x_002y_{}z_0000t.tif"
+    assert fnm.unlike_time_point([tile.format(1)], [tile.format(1)]) is None
+    assert fnm._time_point(tile.format("-03")) != fnm._time_point(tile.format("003"))
+    # no z layer: a spacing, a step, a word
+    for name in ("Ex1_z0p5_CamA", "Ex1_0p5z_CamA", "Ex1_dz_CamA", "Ex1_5dz_CamA", "Ex1_3zoom_a"):
+        assert fnm._time_point(name + ".tif") is None, name
+
+
+def test_grouping_by_time_point_keeps_matlabs_error():
+    a = _channel("A", range(2), TIME_POINT_FORMS[0])
+    with pytest.raises(MatlabError, match="does not match the number of channel patterns"):
+        fnm.group_channels_by_time_point(a, ["CamA", "CamB"], [0, 0])

@@ -504,6 +504,12 @@ matlab_quirks=True)` (`'matlab_quirks', true` in the MATLAB-name layer) gives MA
 | W30 | `run_detection_tracking` and `deskew_data` without `skew_angle`, on movies loaded with another `angle` than 31.5 | both default `'SkewAngle'` to 31.5 and don't look at `data.angle`, which the loader's `zAniso` and `rotateTracks3D` take: the frames are sheared by one angle and the tracks rotated by the other | None: each movie's `angle`. One that is given is taken for all movies, with one warning if a movie has another (`petakit5d:detection:otherSkewAngle`). `run_detection_tracking(..., matlab_quirks=True)` without it: 31.5 | `tests/detection/test_wrapper.py`: movies of 32.45 and 45 degrees in one condition, each frame bit for bit `deskew_volume` with its movie's angle; the oracle cases (31.5, and 45 given) as before |
 | W31 | `run_detection_frame_parallel` without `detection_method`, `rotate_tracks` without `crop` | `'update_1'` and `true`; `XR_runDetTrack3d` and the demos always give `'lowSNR'` and `false` | `'lowSNR'` and `False`. MATLAB's defaults are not ported: every call without the option raised `NotImplementedError`; given, they still do | the same tests without the options |
 
+### Frames of different time points paired (W32; a warning, 2026-12-24 (standing permission of 2026-12-21 for reviewed fixes))
+
+| Row | Where | MATLAB | The port | Evidence |
+|---|---|---|---|---|
+| W32 | `load_condition_data`, `load_condition_data_2d`: channels with different files | pairs the channels' frames in the order of their names and cuts a channel to channel 1's number of frames, without a message: where channel 1 lacks a frame, all later ones are paired with the other channels' frame before | the same condition, with a warning that names the first such pair (`petakit5d:detection:unlikeFrames`), where the iteration, stack, tile and time numbers of the names tell, or else the number of frames cut (`petakit5d:detection:framesLeftOut`) | `tests/detection/test_condition.py`; the oracle case with more frames in channel 2 as before |
+
 ### The offsets' correction after an error or a kill, and its lock (W21; proposed by Y05, 2026-12-01; approved 2026-12-02)
 
 | Row | Where | MATLAB | The port | Evidence |

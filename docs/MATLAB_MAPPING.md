@@ -3336,7 +3336,7 @@ The FSC of two images (``XR_two_image_FSC_analysis``; tiff files or ``(z, y, x)`
 
 ### `XR_unmix_channels_data_wrapper` -> `petakit5d.tools.unmix.unmix_channels_dataset`
 
-Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wrapper``): the files are grouped by channel (``channel_patterns``, in each folder, or over the folders when each holds one channel), groups without every channel are left out (a warning), and each group is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with ``large_file``, with the same options and the same voxels) through the job framework, its result in ``<data path>/<result_dir_name>/``.
+Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wrapper``): the files of a time point are grouped (the channels by ``channel_patterns``, in each folder, or over the folders when each holds one channel; the time points by the numbers in the names where they tell, else by MATLAB's rule: parity row UM2), groups without every channel are left out (a warning), and each group is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with ``large_file``, with the same options and the same voxels) through the job framework, its result in ``<data path>/<result_dir_name>/``.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|

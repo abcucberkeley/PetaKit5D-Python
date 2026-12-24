@@ -487,6 +487,135 @@ def test_volumes_with_another_tile_count_are_skipped_in_primary_first(tmp_path, 
     assert "different from the number of tiles in the primary channel" in capsys.readouterr().out
 
 
+def _strips(folder, lacks, tidx=None, **kw):
+    """a strip of 5 tiles in two channels, each without the tiles it lacks; the image list"""
+    starts = [(0, 0, 8 * k) for k in range(5)]
+    gt = random_volume((4, 12, 48))
+    for cam, lack in zip("AB", lacks, strict=True):
+        keep = [k for k in range(5) if k not in lack]
+        csv = write_tiles(
+            folder, gt, [starts[k] for k in keep], (4, 12, 16),
+            stage=[[8 * k * PX, 0, 0] for k in keep],
+            tidx=[[k, 0, 0] if tidx is None else tidx(cam, k) for k in keep], cam=cam, **kw,
+        )  # fmt: skip
+    return csv
+
+
+def _other_tiles(rec):
+    return [w for w in rec
+            if getattr(w.message, "identifier", "") == "petakit5d:stitch:otherTiles"]  # fmt: skip
+
+
+@pytest.mark.parametrize("xcorr_shift", [True, False])
+@pytest.mark.parametrize("xcorr_mode", ["primaryFirst", "primary"])
+def test_a_secondary_with_other_tiles_than_its_primary_warns(tmp_path, frames, recwarn, xcorr_mode,
+                                                             xcorr_shift):  # fmt: skip
+    """(parity row ST10) as many tiles as the primary, but others: one warning a volume that names
+    the first differing tile; the frame gets what it got"""
+    csv = _strips(tmp_path, ([1], [3]))
+    frames.action = _primary_info(tmp_path)
+    stitch(tmp_path, csv, xcorr_shift=xcorr_shift, xcorr_mode=xcorr_mode,
+           channel_patterns=("CamA_ch0", "CamB_ch0"))  # fmt: skip
+    (w,) = _other_tiles(recwarn)
+    text = str(w.message)
+    names = [stitch_tile_name((k, 0, 0), cam=c) for c, k in (("B", 1), ("A", 2))]
+    assert text.startswith(f"{name_of(0, 'B')}: ")
+    assert f"tile 2 of 4 is {names[0]}.tif here and {names[1]}.tif in the primary" in text
+    assert w.filename == __file__
+    assert [Path(c["result_path"]).stem for c in frames.calls] == [name_of(0, "A"), name_of(0, "B")]
+    assert [t[0] for t in np.asarray(frames.calls[1]["tile_idx"])] == [0, 1, 2, 4]
+
+
+def test_a_later_time_point_with_other_tiles_warns_once(tmp_path, frames, pauses, recwarn):
+    """(parity row ST10) with 'primaryFirst' the time points are secondaries too; tries again
+    don't say it again"""
+    _strips(tmp_path, ([1], [1]), iter=0)
+    csv = _strips(tmp_path, ([1], [2]), iter=1)
+    info = _primary_info(tmp_path)
+    frames.action = lambda kw: info(kw) if kw["is_primary_ch"] or len(frames.calls) > 6 else None
+    stitch(tmp_path, csv, xcorr_shift=True, channel_patterns=("CamA_ch0", "CamB_ch0"),
+           unit_wait_time=0)  # fmt: skip
+    assert len(frames.calls) > 4
+    assert [str(w.message).split(":")[0] for w in _other_tiles(recwarn)] == [name_of(1, "B")]
+
+
+@pytest.mark.parametrize(
+    ("lacks", "tidx", "kw"),
+    [
+        (([1], [1]), None, {}),
+        (([1], [3]), None, {"xcorr_mode": "all"}),
+        (([1], [3]), None, {"xcorr_mode": "all", "xcorr_shift": False}),
+        # another number of tiles: skipped with MATLAB's message
+        (([1], []), None, {}),
+        # the channels number their tiles apart
+        (([], []), lambda cam, k: [k + (10 if cam == "B" else 0), 0, 0], {}),
+    ],
+)
+def test_a_secondary_with_its_primarys_tiles_does_not_warn(tmp_path, frames, recwarn, lacks, tidx,
+                                                           kw):  # fmt: skip
+    csv = _strips(tmp_path, lacks, tidx)
+    frames.action = _primary_info(tmp_path)
+    stitch(tmp_path, csv, channel_patterns=("CamA_ch0", "CamB_ch0"),
+           **{"xcorr_shift": True, **kw})  # fmt: skip
+    assert frames.calls
+    assert _other_tiles(recwarn) == []
+
+
+def test_the_tiles_of_channels_in_two_folders_are_compared(recwarn):
+    """each channel in a folder of its own (the folder's number is part of the tile indices);
+    those with one index for all tiles are not"""
+    tab = {k: np.arange(3.0) for k in ("x", "y", "z")}
+    a = {**tab, "did": np.ones(3), "Filename": ["a"] * 3}
+    b = {**tab, "did": np.full(3, 2.0), "Filename": ["b"] * 3}
+    one = {**a, "x": np.zeros(3), "y": np.zeros(3), "z": np.zeros(3)}
+    for x, y in ((a, b), (a, one), (one, a), (a, a)):
+        SD._warn_of_other_tiles("v", x, y)
+    assert _other_tiles(recwarn) == []
+    SD._warn_of_other_tiles("v", a, {**b, "x": np.array([0.0, 1.0, 3.0])})
+    (w,) = _other_tiles(recwarn)
+    assert "tile 3 of 3 is a here and b in the primary" in str(w.message)
+    # the same tiles in another order
+    x = [np.array(v) for v in ([0.0, 2.0, 1.0], [0.0, 1.0, 2.0])]
+    SD._warn_of_other_tiles("w", *({**one, "x": v} for v in x))
+    text = str(_other_tiles(recwarn)[1].message)
+    assert "or are in another order: tile 2 of 3 is a here" in text
+
+
+def test_the_result_of_a_secondary_with_other_tiles_is_as_before(tmp_path, monkeypatch):
+    """(parity row ST10) only the warning is new: the voxels and the task are those of a run
+    that doesn't compare the tiles"""
+    out = []
+    for name in ("compared", "not"):
+        data = tmp_path / name
+        data.mkdir()
+        csv = _strips(data, ([1], [3]))
+        shift = {"xcorr_mode": "primaryFirst", "xcorr_shift": True}
+        _write_strip_shifts(data, [0, 2, 3, 4], [0, 0, 2, 0])
+        if name == "not":
+            monkeypatch.setattr(SD, "_warn_of_other_tiles", lambda *a: None)
+        with warnings.catch_warnings(record=True) as rec:
+            warnings.simplefilter("always")
+            stitch(data, csv, **shift, blend_method="none",
+                   channel_patterns=("CamA_ch0", "CamB_ch0"))  # fmt: skip
+        assert len(_other_tiles(rec)) == (name == "compared")
+        out.append([result(data, name_of(0, c)) for c in "AB"])
+        # the same files, whose names hold no digest of a changed task
+        out[-1].append(sorted(str(p.relative_to(data)) for p in (data / "matlab_stitch").iterdir()))
+    for a, b in zip(*out, strict=True):
+        np.testing.assert_array_equal(a, b)
+
+
+def _write_strip_shifts(data, tiles, shift):
+    """a registration result of _strips' CamA: shifts in voxels along x"""
+    d = np.zeros((len(tiles), 3))
+    d[:, 0] = np.asarray(shift) * PX
+    xyz = np.zeros_like(d)
+    xyz[:, 0] = np.asarray(tiles) * 8 * PX
+    out = Path(data, "matlab_stitch", "xcorr")
+    out.mkdir(parents=True)
+    V.write_xcorr_result(str(out / f"{NAME}.mat"), xyz + d, d)
+
+
 def test_local_workers_give_the_same_result(tmp_path):
     """(localWorkersGiveTheSameResult, without the registration: S04) the frame's tasks on 2
     local workers give the result and MIP of one task at a time"""
