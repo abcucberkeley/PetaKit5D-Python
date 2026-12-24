@@ -1287,7 +1287,7 @@ def test_an_image_waits_while_its_setting_file_is_written(tmp_path, text, recwar
     assert r.ftp_inds.tolist() == [0] and r.gfnames == [names[1:]]
     assert len(r.fd_inds) == len(r.partialvols) == len(r.data_sizes) == 1
     # (its direction is known from an earlier look: it doesn't wait)
-    r = look(known={str(tmp_path / names[0]): 0.3})
+    r = look(known={f"{tmp_path}/{names[0]}": 0.3})  # (by the name that the look gives it)
     assert r.fnames == names and r.flip_zstack.tolist() == [False, True]
     assert not r.left_out.any()
     # both images: none is there yet
