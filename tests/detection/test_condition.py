@@ -11,6 +11,7 @@ made on Linux. The cases compare path texts with ``/`` for every separator (``po
 """
 
 import os
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -390,6 +391,70 @@ def test_date_of_a_loaded_movie(tmp_path):
     digits = "".join(cond._SIX.findall(str(root) + os.sep))
     assert m.date == digits and "123456" in digits
     assert m.to_matlab()["date"] == digits
+
+
+def _load_with_warnings(load, movie):
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        (m,) = load(str(movie), CH, MK)
+    return m, [x for x in w if issubclass(x.category, cond.ConditionWarning)]
+
+
+@pytest.mark.parametrize("load", [cond.load_condition_data, cond.load_condition_data_2d])
+def test_frames_of_other_time_points_warn(tmp_path, load):
+    """W32: a file that one channel lacks shifts the pairs of all later frames; MATLAB's pairs
+    are kept, with a warning"""
+    names = std_names(5)
+    late = [n.replace("CamA", "CamB").replace("0msec_", "7msec_") for n in names]
+    for k, (a, b, frame_no) in enumerate(
+        [
+            (names[:2] + names[3:], late, 3),  # channel 1 lacks one: channel 2 is cut
+            (names[:2] + names[3:], late[:4], 3),  # each lacks another one: equal numbers
+            (names[1:], late[:4], 1),
+        ]
+    ):
+        movie = tmp_path / f"m{k}" / "Ex1_z0p5"
+        write_movie(movie, CH, [a, b])
+        m, w = _load_with_warnings(load, movie)
+        assert [os.path.basename(f) for f in m.frame_paths[0]] == a
+        assert [os.path.basename(f) for f in m.frame_paths[1]] == b[: len(a)]
+        (one,) = w
+        assert one.message.identifier == "petakit5d:detection:unlikeFrames"
+        i = frame_no - 1
+        assert f"frame {frame_no} is {a[i]} in ch1 and {b[i]} in ch2" in str(one.message)
+        assert one.filename == __file__
+
+
+def test_frames_left_out_warn(tmp_path):
+    movie = tmp_path / "Ex1_z0p5"
+    write_movie(movie, CH, [std_names(3), std_names(5)])
+    m, (w,) = _load_with_warnings(cond.load_condition_data, movie)
+    assert [len(f) for f in m.frame_paths] == [3, 3]
+    assert w.message.identifier == "petakit5d:detection:framesLeftOut"
+    assert "ch2 has 5 frames and ch1 3: the last 2 of ch2 are left out" in str(w.message)
+    assert w.filename == __file__
+
+
+def test_each_channel_is_compared_with_the_first(tmp_path):
+    names = std_names(5)
+    movie = tmp_path / "Ex1_z0p5"
+    write_movie(movie, [*CH, "ch3"], [names[:4], names, names[:2] + names[3:]])
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        cond.load_condition_data(str(movie), [*CH, "ch3"], [*MK, "dapi"])
+    w = [x.message for x in w if issubclass(x.category, cond.ConditionWarning)]
+    assert [x.identifier.rsplit(":", 1)[1] for x in w] == ["framesLeftOut", "unlikeFrames"]
+    assert "channels ch1 and ch3" in str(w[1]) and "frame 3 is" in str(w[1])
+
+
+def test_whole_channels_do_not_warn(tmp_path):
+    late = [n.replace("CamA", "CamB").replace("0msec_", "7msec_") for n in std_names(4)]
+    plain = [[f"a_{k}.tif" for k in (1, 2, 3)], [f"b_{k}.tif" for k in (2, 3, 4)]]
+    for k, names in enumerate(([std_names(4), late], plain)):
+        movie = tmp_path / f"m{k}" / "Ex1_z0p5"
+        write_movie(movie, CH, names)
+        _, w = _load_with_warnings(cond.load_condition_data_2d, movie)
+        assert w == []
 
 
 @pytest.mark.parametrize(

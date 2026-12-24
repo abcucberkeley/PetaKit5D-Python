@@ -51,6 +51,7 @@ import warnings
 from collections.abc import Sequence
 from typing import Any
 
+from petakit5d.core.callers import caller_level
 from petakit5d.core.paths import join_path, slash_path
 from petakit5d.params import Param, register
 
@@ -553,16 +554,25 @@ def convert_dataset_to_ims(
             print(f"Could not record the failure: {e2}", flush=True)
 
 
-def _caller_level() -> int:
-    """the stacklevel of a warning that names the first caller outside the petakit5d package
-    (the user's line, also through the MATLAB-name layer and the command line)"""
-    package = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
-    frame = sys._getframe(1)
-    level = 1
-    while frame is not None and os.path.abspath(frame.f_code.co_filename).startswith(package):
-        frame = frame.f_back
-        level += 1
-    return level
+def _warn_unlike(patterns: Sequence[str], found: Sequence[Sequence[str]]) -> None:
+    """say where a time point would hold images of different ones: PIW compares the channels'
+    numbers of files only (up to 1.5.0; its next version compares their names too)"""
+    from petakit5d.pipeline.filenames import unlike_time_point
+
+    for pattern, files in zip(patterns[1:], found[1:], strict=False):
+        i = unlike_time_point(found[0], files)
+        if i is not None:
+            text = (
+                f"The files of the channel patterns {patterns[0]} and {pattern} may not belong "
+                f"together: time point {i + 1} is {found[0][i]} and {files[i]}. The files are "
+                "paired in the order of their paths: a file that one channel lacks shifts the "
+                "pairs after it, and numbers without leading zeros can sort differently. Give the "
+                "channels the same time points (move files without a counterpart out of the "
+                "folder, or add the missing ones) and names that sort alike, then convert again "
+                "with overwrite=True: without it the result of this call is kept."
+            )
+            w = ImarisWarning(text, "petakit5d:imaris:unlikeFiles")
+            warnings.warn(w, stacklevel=caller_level())
 
 
 def _error_file(tmp_fullpath: str) -> str:
@@ -1195,7 +1205,7 @@ def _check_space(
                     f"{text}: it may not fit. If the storage runs full, the conversion fails and "
                     "leaves no file."
                 ),
-                stacklevel=_caller_level(),
+                stacklevel=caller_level(),
             )
 
 
@@ -1452,7 +1462,7 @@ def imaris_conversion_dataset(
                     f"Folder {first if len(folders) == 1 else folders} does not contain any file "
                     "that contains the given channel patterns!"
                 ),
-                stacklevel=_caller_level(),
+                stacklevel=caller_level(),
             )
             continue
         files = _dataset_files(folders, zarr_file, patterns)
@@ -1478,11 +1488,12 @@ def imaris_conversion_dataset(
         if piw is None:
             piw = _piw()
         try:
-            piw.find_input_files([_expand_home(f) for f in folders], patterns, reader)
+            found = piw.find_input_files([_expand_home(f) for f in folders], patterns, reader)
         except (OSError, ValueError, RuntimeError) as e:
             raise _err(
                 "petakit5d:imaris:inputFiles", f"{e} (folders {folders}, patterns {patterns})"
             ) from e
+        _warn_unlike(patterns, found)
         made = _expand_home(f"{first}{ims_name}/")
         # (the second of two datasets with one result would pass for converted)
         result = os.path.realpath(f"{made}{fileparts(names[0])[1]}.ims")

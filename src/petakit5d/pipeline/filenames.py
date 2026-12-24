@@ -8,6 +8,7 @@
 ``matches_channel_pattern``              the channel pattern test (channel_regexp_pattern)
 ``matlab_regex``                         a MATLAB regular expression as a compiled ``re``
 ``parse_filename_fields``                the tile name grammar of XR_parseSettingFiles_wrapper
+``unlike_time_point``                    two channels' files paired by their order (not MATLAB's)
 =======================================  ===================================================
 
 Indices in results are 0-based (``fd_inds[i]`` indexes ``data_paths``); where MATLAB uses 0 for
@@ -67,6 +68,7 @@ __all__ = [
     "parse_filename_fields",
     "parse_image_filenames",
     "results_there",
+    "unlike_time_point",
 ]
 
 
@@ -446,6 +448,49 @@ def parse_filename_fields(fsnames: Sequence[str]) -> list[dict[str, str] | None]
         m = rx.search(s)
         out.append(None if m is None else {k: m.group(k) or "" for k in rx.groupindex})
     return out
+
+
+# the numbers that two channels' files of one time point share: iteration, stack, tile, time (the
+# channels' msec differ)
+_TIME_POINT = tuple(
+    re.compile(p, re.IGNORECASE)
+    for p in (
+        r"Iter_(\d+(?:_\d+)*)_",
+        r"stack(\d+)",
+        r"_(-?\d+)x_(-?\d+)y_(-?\d+)z",
+        r"_(\d+)t(?![a-z0-9])",
+    )
+)
+
+
+def _time_point(path: str) -> tuple[tuple[int, ...] | None, ...] | None:
+    name = re.split(r"[/\\]", path)[-1]
+    found = [rx.search(name) for rx in _TIME_POINT]
+    if not any(found):
+        return None
+    return tuple(
+        None if m is None else tuple(int(v) for g in m.groups() for v in g.split("_"))
+        for m in found
+    )
+
+
+def unlike_time_point(first: Sequence[str], other: Sequence[str]) -> int | None:
+    """The first index at which two channels' files, paired by their order, are of different time
+    points by the iteration, stack, tile and time numbers of their names; None where the names
+    don't say so.
+
+    It takes channels that share numbers: where none of one channel's are in the other, each camera
+    counts its own images. Names without such numbers, and channels in which two files have the
+    same ones, are not compared. Names cannot prove it: cameras that count their own images and
+    happen to share some numbers look the same.
+    """
+    a = [_time_point(f) for f in first]
+    b = [_time_point(f) for f in other]
+    if None in a or None in b or len(set(a)) < len(a) or len(set(b)) < len(b):
+        return None
+    if set(a).isdisjoint(b):
+        return None
+    return next((i for i, (p, q) in enumerate(zip(a, b, strict=False)) if p != q), None)
 
 
 # ---------------------------------------------------------------------------------------------

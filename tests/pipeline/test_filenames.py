@@ -1367,3 +1367,62 @@ def test_regex_cache_is_per_flag():
     assert matlab_regex("a") is matlab_regex("a")
     assert matlab_regex("a", True).flags & re.IGNORECASE
     assert not matlab_regex("a").flags & re.IGNORECASE
+
+
+# ---------------------------------------------------------------------------------------------
+# two channels' files paired by their order
+# ---------------------------------------------------------------------------------------------
+
+
+def _channel(cam: str, times, form: str) -> list[str]:
+    """a channel's files at ``times`` (0-based), in name order; msec differ between channels"""
+    late = 7 if cam == "B" else 0
+    return sorted(form.format(cam=cam, t=t, ms=2000 * t + late) for t in times)
+
+
+TIME_POINT_FORMS = [
+    "/d/stack0009/Scan_Iter_{t:04d}_0000_Cam{cam}_ch0_CAM1_stack0000_488nm_{ms:07d}msec_"
+    "{ms:010d}msecAbs_000x_000y_000z_0000t.tif",
+    "/d/Scan_Iter_0000_0000_Cam{cam}_ch0_CAM1_stack{t:04d}_488nm_{ms:07d}msec_"
+    "{ms:010d}msecAbs_-01x_000y_000z_0000t.tif",
+    "C:\\d\\Scan_Iter_0000_Cam{cam}_ch0_CAM1_stack0000_488nm_{ms:07d}msec_"
+    "{ms:010d}msecAbs_000x_000y_000z_{t:04d}t.zarr",
+    "Ex1_Cam{cam}_ch0_stack{t:04d}_560nm_{ms:07d}msec_{ms:010d}msecAbs.tif",
+]
+
+
+@pytest.mark.parametrize("form", TIME_POINT_FORMS)
+def test_unlike_time_point_of_every_pair_of_missing_files(form):
+    n = 6
+    whole = range(n)
+    for i in whole:
+        a = _channel("A", [t for t in whole if t != i], form)
+        for j in whole:
+            b = _channel("B", [t for t in whole if t != j], form)
+            assert fnm.unlike_time_point(a, b) == (None if i == j else min(i, j)), (i, j)
+        # (the other channel is whole: only its last file is over where the first one's last lacks)
+        b = _channel("B", whole, form)
+        assert fnm.unlike_time_point(a, b) == (None if i == n - 1 else i), i
+    assert fnm.unlike_time_point(_channel("A", whole, form), _channel("B", whole, form)) is None
+
+
+def test_unlike_time_point_is_silent_where_names_do_not_tell():
+    form = TIME_POINT_FORMS[1]
+    even, odd = _channel("A", [0, 2, 4], form), _channel("B", [1, 3, 5], form)
+    assert fnm.unlike_time_point(even, odd) is None  # (one count through both channels)
+    assert fnm.unlike_time_point(["a_1.tif", "a_2.tif"], ["b_2.tif", "b_3.tif"]) is None
+    assert fnm.unlike_time_point(even, ["b_1.tif", "b_2.tif", "b_3.tif"]) is None
+    # two files with the same numbers (two folders of a dataset): which is which is not known
+    twice = ["/a" + even[0], "/b" + even[0], even[1]]
+    assert fnm.unlike_time_point(twice, _channel("B", [0, 2, 4], form)) is None
+    assert fnm.unlike_time_point(_channel("B", [0, 2, 4], form), twice) is None
+    assert fnm.unlike_time_point([], []) is None
+
+
+def test_unlike_time_point_of_tiles():
+    form = (
+        "Scan_Iter_0000_Cam{}_ch0_CAM1_stack0000_488nm_0msec_0msecAbs_{:03d}x_000y_-01z_0000t.tif"
+    )
+    a = [form.format("A", x) for x in (0, 1, 3)]
+    assert fnm.unlike_time_point(a, [form.format("B", x) for x in (0, 1, 3)]) is None
+    assert fnm.unlike_time_point(a, [form.format("B", x) for x in (0, 2, 3)]) == 1

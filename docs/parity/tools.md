@@ -415,6 +415,12 @@ dataset given twice is converted once.
 and its size check fails on them; the writer no longer takes them since 1.5.0. The port leaves them out
 of its lists.
 
+**I11**. A channel's files are its time points in the order of their names, and MATLAB, the port and
+the writer up to 1.5.0 compare only the channels' numbers of files: where CamA lacks one time point and
+CamB another, the time points between them combine images of different times. The port warns
+(`petakit5d:imaris:unlikeFiles`) where the iteration, stack, tile and time numbers of the names tell
+(`filenames.unlike_time_point`). The file is as before.
+
 **Zarr v3 arrays in MATLAB's layout** (shape `[ny nx nz]` with a `transpose` codec reversing the
 axes, at the top or inside the sharding codec: MATLAB writes them only with `'zarr_format', 3` or
 `convertZarrToV3`, cpp-zarr with `write_zarr(order='F', zarr_format=3)`) are converted as MATLAB's
