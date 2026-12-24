@@ -406,15 +406,23 @@ def warn_no_gpu(
     *,
     repeat: bool = True,
 ) -> None:
-    """before the first GPU job of a call: a warning if its config file (``gpu_config``'s) or the
-    call's own ``options`` (``asks_for_gpu``) ask Slurm for no GPU. Only a warning: a site can add
-    one by itself. ``repeat`` False (the framework, which a call may run once per folder and
+    """before the first GPU job of a call: a warning if its config file (``gpu_config``'s) or, where
+    they are known, the ``options`` its jobs get (``asks_for_gpu``; the file's values are in them,
+    but for those that the call's own replace) ask Slurm for no GPU. Only a warning: a site can
+    add one by itself. ``repeat`` False (the framework, which a call may run once per folder and
     pattern): not if this process has said the same."""
     if any(os.environ.get(v) for v in _GPU_VARIABLES):
         return
-    if asks_for_gpu(gpu_config_file) or asks_for_gpu(options):
+    in_file = asks_for_gpu(gpu_config_file)
+    if in_file if options is None else asks_for_gpu(options):
         return
-    if gpu_config_file:
+    if in_file:
+        text = (
+            "The GPU jobs don't ask Slurm for a GPU: the call's own slurm_constraint or "
+            f"slurm_alternatives go before the values of {gpu_config_file} that ask for one; add "
+            "--gres=gpu:1 to its SlurmParam."
+        )
+    elif gpu_config_file:
         text = (
             f"The GPU jobs don't ask Slurm for a GPU: {gpu_config_file} has no such option; add "
             "--gres=gpu:1 to its SlurmParam."

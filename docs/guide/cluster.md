@@ -64,8 +64,9 @@ right; only the work doubles).
 
 The cluster configuration is the JSON file MATLAB PetaKit5D uses (a `.mat` file also works). Its
 keys are the framework's parameters in MATLAB's names, matched without regard to case, and
-override the caller's. Two keys are new: **`PythonLaunchStr`**, what a job runs to start
-Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the optional
+override the caller's (but for a call's own `slurm_constraint` and `slurm_alternatives`, which go
+before those of the environment's file, below). Two keys are new: **`PythonLaunchStr`**, what a job
+runs to start Python, in place of MATLAB's `MatlabLaunchStr` and the compiled master, and the optional
 **`coordinatorCompute`** (below).
 
 ```json
@@ -166,8 +167,9 @@ export PETAKIT5D_CONFIG_FILE=/mnt/projects/configs/cluster_cpu.json
 export PETAKIT5D_GPU_CONFIG_FILE=/mnt/projects/configs/cluster_gpu.json
 ```
 
-A file given in the call goes first (and `slurm_param`, in calls that take it). A name of a file that
-isn't there is an error.
+A file given in the call goes first (and `slurm_param`, in calls that take it; a call's own
+`slurm_constraint` or `slurm_alternatives` goes before the values of the environment's file). A name
+of a file that isn't there is an error.
 
 Without a configuration file the jobs go to Slurm's default partition without a memory request; one
 warning per process says so (not where `SBATCH_MEM_PER_CPU` or the like is set). A call that ends
