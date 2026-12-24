@@ -530,15 +530,16 @@ an A100 at 256 x 525 x 1024, uint16 without a mask: 38.0 halved along y, 26.0 al
 iterations (uint16, data and result as a call has them, sizes up to 767 x 1029 x 1050 voxels), time halved
 along x over time halved along y:
 
-| Lengths | A100 | B200 |
-|---|---|---|
-| y odd, x even (7 sizes) | 0.77-0.85 | 0.66-0.87 |
-| y and x even | 0.97-1.05 | no difference shown (one size) |
-| y even, x odd (one size) | 1.25 | about 1.8, few and noisy calls |
+| Lengths | A100 | B200 | Titan V |
+|---|---|---|---|
+| y odd, x even (7 sizes; Titan V 5) | 0.77-0.85 | 0.66-0.87 | 0.77-0.89 |
+| y and x even | 0.97-1.05 | no difference shown (one size) | 0.95-0.96 (one size) |
+| y even, x odd (one size) | 1.25 | about 1.8, few and noisy calls | not measured |
 
 (Medians. The same way run twice differed by at most 2% on the A100, once by 9%. On the B200, which other
 jobs shared, it differed by up to 11% at the odd y and by 18 and 23% with y and x even; of the fastest calls
-the odd y took 0.72-0.87 there.)
+the odd y took 0.72-0.87 there. The Titan V, with 12 GB, ran sizes up to 160 x 1029 x 1024; the same way
+run twice differed by less than 1% there.)
 
 So the other sizes stay as they are: with y even there is nothing to gain, and with y and x both odd either
 axis has the slow FFTs and the larger work area. `'simplified'`, `'full'`, the CPU, and direct calls of
