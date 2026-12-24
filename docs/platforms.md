@@ -286,7 +286,7 @@ with the UCRT where it finds it, and MSVC otherwise:
   working with either separator; Linux and macOS are unchanged (`\` is an ordinary character in
   their file names and is left alone). MATLAB on Windows gives `\` from `fullfile`, `dir` and
   `pwd`, and Parallel_Imaris_Writer's file finder joined a folder and a name with `\` before
-  1.3.0 (1.3.0 and later, 1.4.0 the `imaris` extra's floor among them, give `/`, except in a
+  1.3.0 (1.3.0 and later, 1.5.0 the `imaris` extra's floor among them, give `/`, except in a
   folder that starts with `\\?\` or `\\.\`); the port writes `/` there.
   - **Where it applies.** A path parameter (by its MATLAB name: names ending in `Path`,
     `Paths`, `Dir`, `DirName`, `DirStr`, `Fullpath`, `Fullname`, `Filename`, `File`, `Fn`,
@@ -569,9 +569,9 @@ in ulps of the largest |value| of the output; FFT outputs in single precision in
     1.8.2 runs them on a new thread in a child, as cpp-zarr does, so they work. Since cpp-tiff
     and cpp-zarr 1.9.0 (2026-12-09) a process that also loaded Parallel_Imaris_Writer 1.3.1 mapped
     its libgomp as a second runtime on Linux (`libgomp-e985bcbb.so.1.0.0` against the 1.9.0
-    wheels' `libgomp-6a29c32d.so.1.0.0`), which the package's guard doesn't release; 1.4.0, the
-    `imaris` extra's floor since 2026-12-10, bundles the 1.9.0 wheels' file, so the process has one
-    runtime again.
+    wheels' `libgomp-6a29c32d.so.1.0.0`), which the package's guard doesn't release; 1.4.0 and
+    1.5.0, the `imaris` extra's floor since 2026-12-23, bundle the 1.9.0 wheels' file, so the
+    process has one runtime again.
   - **A libgomp without `omp_pause_resource_all`** (GCC 8 or older as the runtime): the build
     warns, the modules still share the runtime, and each forked child warns once
     (`petakit5d:core:forkUnguarded`); its kernels of more than one thread can hang.

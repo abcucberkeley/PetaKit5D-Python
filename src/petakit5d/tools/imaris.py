@@ -3,7 +3,7 @@ Parallel_Imaris_Writer's Python API.
 
 Each dataset (a folder, or several folders of one dataset) becomes one ``.ims`` file in
 ``<data path>/<result_dir_name>/``, named after the first file of MATLAB's listing: one task of
-the job framework per dataset, which calls ``parallel_imaris_writer.convert_to_ims`` (PIW 1.4.0
+the job framework per dataset, which calls ``parallel_imaris_writer.convert_to_ims`` (PIW 1.5.0
 or newer, the ``imaris`` extra) where MATLAB runs the converter's command line. The command line
 is not used: it reads every input as ``(y, x, z)``, which is wrong for the port's ``(z, y, x)``
 zarr arrays.
@@ -20,7 +20,7 @@ written into each result folder; the file is written under a temporary name with
 uuid (``<name>_<uuid>.ims``) and published as ``<name>.ims``; ``timepoints.txt`` lists the
 folders and the files of each channel, as the command line writes it.
 
-Differences, by design (``docs/parity/tools.md``): the file is PIW 1.4.0's, not the bundled
+Differences, by design (``docs/parity/tools.md``): the file is PIW 1.5.0's, not the bundled
 1.1.0 converter's (the image's true size, the channels named after their patterns, the time
 points from the file names, PIW's Creator and Version); a box works with TIFF input as with zarr
 (MATLAB refuses it because the bundled converter cropped TIFF wrong); ``converter_path`` must be
@@ -37,9 +37,6 @@ dataset if the volumes' tasks can't run for a reason that is not the data's.
 
 Before anything is made, the free space of the result folders is compared with what the call
 writes (``_check_space``).
-
-TIFF files of different heights or widths with a box take those steps too, one volume after
-another in the dataset's task: ``convert_to_ims`` scrambles them (``PIW_BOX_FIXED``).
 """
 
 from __future__ import annotations
@@ -50,12 +47,10 @@ import os
 import re
 import secrets
 import sys
-import threading
 import warnings
 from collections.abc import Sequence
 from typing import Any
 
-from petakit5d.core.forks import renew_in_child
 from petakit5d.core.paths import join_path, slash_path
 from petakit5d.params import Param, register
 
@@ -74,19 +69,10 @@ __all__ = [
 # calls, 1.3.0 the paths with '/' on Windows and HDF5 2.3.0, 1.3.1 an error where a failed read of a
 # zarr chunk file gave the chunk read before it, 1.4.0 every slice of an ImageJ stack saved as one
 # TIFF directory (1.3.1 and earlier converted its first slice only) and the libgomp of cpp-tiff and
-# cpp-zarr 1.9 (one OpenMP runtime in the process)
-MIN_PIW_VERSION = (1, 4, 0)
-# the first release whose convert_to_ims crops TIFF files of different heights or widths right
-# (None: none yet). 1.2.0 to 1.4.0 scramble, with a box, every file whose height or width differs
-# from the first file's, without an error, and their own verify passes; their cluster steps are
-# right. When a release has the fix: set this to it (as (1, 5, 0)); once MIN_PIW_VERSION and the
-# extra's floor in pyproject.toml reach it, remove this, _box_fault, _refuse_box_fault and
-# _convert_by_steps
-PIW_BOX_FIXED: tuple[int, ...] | None = None
-# one cluster_task or convert_to_ims at a time in a process: in PIW 1.4.0, cluster_task calls of two
-# plans in two threads can write one plan's volume into the other's file, without an error
-_PIW_LOCK = threading.Lock()
-renew_in_child(globals(), _PIW_LOCK=threading.Lock)
+# cpp-zarr 1.9 (one OpenMP runtime in the process), 1.5.0 right voxels for a box of TIFF files of
+# different heights or widths and for the volume tasks of two datasets in two threads (1.4.0 mixed
+# both up without an error), and an end for every single and uint32 volume
+MIN_PIW_VERSION = (1, 5, 0)
 _INSTALL = 'pip install "petakit5d[imaris]"'
 _SIZE_MISMATCH = "XR_imaris_conversion_data_wrapper:sizeMismatch"
 # the classes PIW converts (MATLAB's names)
@@ -209,7 +195,7 @@ def _need(found: str = "") -> str:
 
 
 def _piw():
-    """the module ``parallel_imaris_writer``, 1.4.0 or newer, or an ImportError that says how to
+    """the module ``parallel_imaris_writer``, 1.5.0 or newer, or an ImportError that says how to
     install it (tests replace this function with a stand-in)"""
     try:
         import parallel_imaris_writer as piw
@@ -271,16 +257,23 @@ def _sizes3(v: Any, what: str) -> tuple[int, int, int]:
 def _voxel_size(v: Any) -> tuple[float, float, float]:
     import math
 
+    import numpy as np
+
     from petakit5d.core.text import through_text
 
     vals = _floats(v, "pixel_sizes")
-    if len(vals) != 3 or any(not math.isfinite(x) or x <= 0 for x in vals):
+    good = len(vals) == 3 and all(math.isfinite(x) and x > 0 for x in vals)
+    if good:
+        # MATLAB passes them to the converter as text, '%.20f,' each; the file holds 32-bit floats
+        vals = tuple(float(through_text(x, "%.20f")) for x in vals)
+        good = all(0 < x <= float(np.finfo(np.float32).max) for x in vals)
+    if not good:
         raise _err(
             "petakit5d:imaris:badValue",
-            f"pixel_sizes must be three positive finite numbers, got {v!r}",
+            "pixel_sizes must be three positive finite numbers (with 20 decimals and as 32-bit "
+            f"floats), got {v!r}",
         )
-    # MATLAB passes them to the converter as text, '%.20f,' each
-    return tuple(float(through_text(x, "%.20f")) for x in vals)  # type: ignore[return-value]
+    return vals  # type: ignore[return-value]
 
 
 def _box(v: Any) -> tuple | None:
@@ -323,10 +316,13 @@ def _box_problem(box: tuple) -> str:
 
 
 def _list(folder: str, zarr_file: bool) -> list[str]:
-    """MATLAB's ``dir([folder, '*zarr'])`` or ``dir([folder, '*tif'])``: names in its order"""
+    """MATLAB's ``dir([folder, '*zarr'])`` or ``dir([folder, '*tif'])``: names in its order,
+    without those that begin with ``._`` (macOS's side files on network shares, which are no
+    images: PIW leaves them out too)"""
     from petakit5d.core.paths import matlab_dir
 
-    return [e.name for e in matlab_dir(f"{_expand_home(folder)}{'*zarr' if zarr_file else '*tif'}")]
+    found = matlab_dir(f"{_expand_home(folder)}{'*zarr' if zarr_file else '*tif'}")
+    return [e.name for e in found if not e.name.startswith("._")]
 
 
 def _with_pattern(names: Sequence[str], patterns: Sequence[str]) -> list[str]:
@@ -357,15 +353,6 @@ def _size_yxz(path: str) -> list[int]:
         z, y, x = s[:3]
         return [y, x, z]
     return [*s, 1] if len(s) == 2 else [s[0], 1, 1]
-
-
-def _tiff_size_yxz(path: str) -> list[int]:
-    """``_size_yxz`` of a TIFF file, whatever its name ends in: PIW takes .TIF and .TIFF too,
-    which MATLAB's list of the files leaves out"""
-    from petakit5d.io.imagesize import _tiff_size
-
-    z, y, x = _tiff_size(_expand_home(path))[:3]
-    return [int(y), int(x), int(z)]
 
 
 def check_image_sizes(files: Sequence[str], box: tuple | None) -> list[list[int]]:
@@ -402,34 +389,6 @@ def check_image_sizes(files: Sequence[str], box: tuple | None) -> list[list[int]
             _SIZE_MISMATCH,
         )
     return sz
-
-
-def _box_fault(piw, zarr_file: bool, box: Sequence[Any] | None, sizes: Sequence[list[int]]) -> bool:
-    """whether this PIW's convert_to_ims would scramble files of these sizes [ny nx nz]
-    (``PIW_BOX_FIXED``)"""
-    if zarr_file or box is None or all(s[:2] == sizes[0][:2] for s in sizes):
-        return False
-    return PIW_BOX_FIXED is None or _version(piw.__version__) < PIW_BOX_FIXED
-
-
-def _refuse_box_fault(files: Sequence[str], sizes: Sequence[list[int]]) -> None:
-    """refuse a dataset with the fault of ``_box_fault`` that PIW's cluster steps don't take"""
-    from petakit5d.core.text import mat2str
-    from petakit5d.io.imagesize import _tiff_class, _tiff_header
-
-    c = _tiff_class(_tiff_header(_expand_home(files[0])))
-    if c in _VOLUME_TASK_TYPES and not _WINDOWS:
-        return
-    k = next(i for i, s in enumerate(sizes) if s[:2] != sizes[0][:2])
-    raise _err(
-        "petakit5d:imaris:boxOfDifferentSizes",
-        f"The TIFF files to convert differ in height or width ({files[0]}: {mat2str(sizes[0])}, "
-        f"{files[k]}: {mat2str(sizes[k])}). The installed Parallel_Imaris_Writer crops such files "
-        "wrong, and the way around it takes only uint8 and uint16 data on Linux and macOS (these "
-        f"are {c}{', on Windows' if _WINDOWS else ''}). Crop the files to the box first "
-        "(XR_crop_dataset, crop_dataset) and convert the cropped files without it, or convert "
-        "zarr arrays.",
-    )
 
 
 _LAYOUT = "petakit5d:imaris:unsupportedLayout"
@@ -638,43 +597,12 @@ def _convert(
         process_block_size=process_block_size,
     )
     files = _input_files(piw, options)
-    flat = [] if zarr_file else [f for ch in files for f in ch]
-    sizes = [_tiff_size_yxz(f) for f in flat]
-    if _box_fault(piw, zarr_file, input_bbox, sizes):
-        _refuse_box_fault(flat, sizes)
-        _convert_by_steps(tmp_fullpath, out_fullpath, options)
-        return
-    with _PIW_LOCK:
-        piw.convert_to_ims(tmp_fullpath, **options, num_threads=resolve_threads())
-    # (the writer checks the sizes at its start and reads the files one after another with the first
-    # one's: a TIFF file replaced meanwhile by one of another size is scrambled without an error)
-    for f, s in zip(flat, sizes, strict=True):
-        if os.path.exists(f) and _tiff_size_yxz(f) != s:
-            raise RuntimeError(f"{f} was replaced by a file of another size during the conversion")
+    piw.convert_to_ims(tmp_fullpath, **options, num_threads=resolve_threads())
     # (written once the file is complete, so that a failed try leaves no lines)
     write_timepoints(
         os.path.dirname(out_fullpath), options["folders"], options["channel_patterns"], files
     )
     publish_result(tmp_fullpath, out_fullpath)
-
-
-def _convert_by_steps(tmp_fullpath: str, out_fullpath: str, options: dict[str, Any]) -> None:
-    """the dataset through PIW's cluster steps in this process, one volume after another, and
-    published: the file of ``convert_to_ims``"""
-    # (names of its own: another try or call with the same uuid finds nothing of this one)
-    tmp = f"{tmp_fullpath[: -len('.ims')]}_{secrets.token_hex(4)}.ims"
-    d = _VolumeDataset(tmp, out_fullpath, options)
-    try:
-        d.plan()
-        for i, done in enumerate(d.done):
-            convert_volume_to_ims(d.workdir, i, done)
-            if not os.path.exists(done):
-                break
-        d.finish()
-    finally:
-        d.clean("")
-    if d.error:
-        raise RuntimeError(d.error)
 
 
 def _piw_options(
@@ -756,8 +684,7 @@ def convert_volume_to_ims(
             pass
     try:
         piw = _piw()
-        with _PIW_LOCK:
-            r = piw.cluster_task(workdir, _STAGE, int(index), num_threads=resolve_threads())
+        r = piw.cluster_task(workdir, _STAGE, int(index), num_threads=resolve_threads())
         # (the framework counts the task as done once this exists: its last step)
         tmp = f"{done_fullpath}_{os.getpid()}"
         with open(tmp, "w", encoding="utf-8", newline="\n") as fh:
@@ -895,6 +822,13 @@ class _VolumeDataset:
             i = bad[0]
             why = self.refused.get(self.done[i], "its task left no result (see the job logs)")
             why = self._task_error(i) or why
+            changed = " was changed after"
+            if changed in why:
+                # (without PIW's advice on its plan's folder: this one's goes with the call)
+                why = (
+                    f"{why.partition(changed)[0]}{changed} the conversion began. Convert the "
+                    "dataset again once nothing writes to its files"
+                )
             self.not_data = self.only_node_errors(bad)
             self.error = (
                 f"{len(bad)} of {len(self.done)} volumes were not converted, the first "
@@ -1202,8 +1136,7 @@ def _compressed_share(files: Sequence[str], zarr_file: bool, box: tuple | None) 
         for f in dict.fromkeys(some):
             a = _sample(f, zarr_file, box)
             out = f"{folder}/sample.ims"
-            with _PIW_LOCK:
-                _piw().write_ims(out, a)
+            _piw().write_ims(out, a)
             with h5py.File(out, "r") as h:
                 data = h["DataSet/ResolutionLevel 0/TimePoint 0/Channel 0/Data"]
                 stored += data.id.get_storage_size()
@@ -1259,8 +1192,8 @@ def _check_space(
         if free < SPACE_WARN * need:
             warnings.warn(
                 ImarisWarning(
-                    f"{text}: it may not fit. A file written to a full disk can be damaged "
-                    "without an error: check it (docs/guide/imaris.md, 'Free space')."
+                    f"{text}: it may not fit. If the storage runs full, the conversion fails and "
+                    "leaves no file."
                 ),
                 stacklevel=_caller_level(),
             )
@@ -1508,6 +1441,7 @@ def imaris_conversion_dataset(
     plans = []
     memory = 0.0
     space = []
+    results: dict[str, tuple[list[str], list[str]]] = {}
     piw = None
     for folders in datasets:
         first = folders[0]
@@ -1545,14 +1479,25 @@ def imaris_conversion_dataset(
             piw = _piw()
         try:
             piw.find_input_files([_expand_home(f) for f in folders], patterns, reader)
-        except (OSError, ValueError) as e:
+        except (OSError, ValueError, RuntimeError) as e:
             raise _err(
                 "petakit5d:imaris:inputFiles", f"{e} (folders {folders}, patterns {patterns})"
             ) from e
-        if not task_per_volume and _box_fault(piw, zarr_file, box, sizes):
-            _refuse_box_fault(files, sizes)
-        plans.append((folders, names[0], axes, len(files)))
         made = _expand_home(f"{first}{ims_name}/")
+        # (the second of two datasets with one result would pass for converted)
+        result = os.path.realpath(f"{made}{fileparts(names[0])[1]}.ims")
+        same = [os.path.normcase(os.path.realpath(_expand_home(f))) for f in folders]
+        other, its_folders = results.setdefault(os.path.normcase(result), (same, folders))
+        if other != same:
+            raise _err(
+                "petakit5d:imaris:sameResult",
+                f"The datasets {its_folders} and {folders} would both be written to "
+                f"{slash_path(result)}. Use a result_dir_name (resultDirName) that keeps them "
+                "apart, or one call for each with its own.",
+            )
+        if its_folders is not folders:
+            continue  # (the same dataset again)
+        plans.append((folders, names[0], axes, len(files)))
         old = os.path.isdir(made)
         if ow or not os.path.exists(f"{made}{fileparts(names[0])[1]}.ims"):
             raw = sum(_raw_bytes(s, cls, box) for s in sizes or [_size_yxz(files[0])])

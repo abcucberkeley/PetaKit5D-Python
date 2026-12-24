@@ -260,11 +260,11 @@ given in the call is never changed: `large_file=True` is as before.
 
 ## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 
-The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.4.0 or newer since
-2026-12-10, 1.3.1 from 2026-12-07, after 1.3.0 earlier that day and 1.2.0 before), where MATLAB's
+The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.5.0 or newer since
+2026-12-23, 1.4.0 from 2026-12-10, 1.3.1 from 2026-12-07, after 1.3.0 earlier that day and 1.2.0 before), where MATLAB's
 `XR_imaris_conversion_data_wrapper` runs the converter it bundles, 1.1.0, as a command. The
 references are MATLAB's wrapper run with 1.4.0's command line as its `converterPath` (1.2.0's, then
-1.3.0's, until 2026-12-07, then 1.3.1's until 2026-12-10; MATLAB checks the converter's version,
+1.3.0's, until 2026-12-07, then 1.3.1's until 2026-12-10; the port's files are 1.5.0's, below; MATLAB checks the converter's version,
 which is in the cases' code and so in their keys, and the older references stay in the store), so
 that the port's files can be compared with MATLAB's; MATLAB as shipped is recorded beside them.
 
@@ -330,6 +330,24 @@ An `.ims` file made from such a stack
 with 1.3.1 or earlier holds one slice: convert it again.
 MATLAB's bundled 1.1.0 was not checked on such stacks.
 
+**1.5.0 against 1.4.0.** 1.5.0 writes the file with code of its own (on Linux and macOS), so the
+chunks lie in another order; it bundles 1.4.0's readers and libgomp. The references above were not
+made again: the port's files with 1.5.0 equal those of 1.4.0's command line by content, in every
+case. 21 datasets converted through the port with each (2026-12-23; uint8, uint16, uint32 and single
+from TIFF and both Zarr layouts, four resolution levels, a box, `process_block_size`, one task per
+volume) give the same groups, attributes, histograms, thumbnail and compressed chunks, byte for
+byte, but `Version`, and the same `timepoints.txt`; the files are up to 0.4 MB larger. By its release
+notes other content differs only for: the display range of single data (it keeps its fraction: the
+range of values from 0 to 1 was `0.000 0.000`), the histograms of the smaller levels of single and
+uint32 data (1.4.0's changed from run to run), and what 1.4.0 wrote wrong (I7; uint32 values of
+4294967168 or more in the smaller levels; compressed chunks as long as their data, which Imaris and
+h5py misread). Checked here with both releases: the crops of I7; volume tasks of two datasets in two
+threads, which 1.4.0 swapped (360 of 720 volumes wrong; none with 1.5.0), so that the port's lock is
+gone; single data with an infinity, with 1.0 but for a few values just below, or around 1e30, which
+1.4.0 did not finish; a TIFF file replaced during the conversion by one of another size, number of
+planes or type, and an input written again between the volume tasks, which 1.4.0 converted without a
+word and which fail the conversion now.
+
 **I1: 1.2.0's file, not 1.1.0's.** Measured against MATLAB as shipped (reference-only cases
 `shipped.*`):
 
@@ -376,18 +394,26 @@ gives the same warning, skips the dataset and converts the others. A MATLAB bug.
 and `timepoints.txt` lists `Folder Names: <a>/,<b>/,/`. The port gives the folders as they are;
 the case `conv.two_folders` masks the `,/` and is otherwise equal.
 
-**I7**. With a box, the files of a dataset may differ in size. For TIFF files that
-differ in height or width, `convert_to_ims` of 1.2.0 to 1.4.0 reads the files that differ from the
-first one wrong and reports success, and so did the port until 1.0.0rc3. The port now converts such
-a dataset through the writer's cluster steps (`cluster_plan`, one `cluster_task` after another,
-`cluster_finish`), all within the dataset's task; the names, `timepoints.txt` and the publication
-are the same. The voxels are the inputs' in the box, and the file (attributes, histograms, display
-range, thumbnail, compressed chunks) equals `convert_to_ims`' of the same files cropped to the box
-before (`test_a_box_of_tiff_files_of_different_sizes_gives_the_cropped_files_result`). single data,
-whose histograms the steps do not reproduce exactly, uint32 data and Windows, which they do not
-take, are refused (`petakit5d:imaris:boxOfDifferentSizes`). Zarr input, files that differ in planes
-only, and `task_per_volume` were right before. The way around ends with the writer's release that
-has the fix (`PIW_BOX_FIXED` in `tools/imaris.py`).
+**I7**. With a box, the files of a dataset may differ in size. For TIFF files that differ in height
+or width, `convert_to_ims` of 1.2.0 to 1.4.0 read the files that differ from the first one wrong and
+reported success, and so did the port until 1.0.0rc3; 1.0.0rc4 converted such datasets through the
+writer's cluster steps, and refused single and uint32 data and Windows. 1.5.0 reads them right, so
+the port calls `convert_to_ims` again, for every type and system. Six files of six sizes at once,
+and four 2D images: 5 of 6 and 2 of 4 volumes wrong with 1.4.0, none with 1.5.0, in each of the four
+types. The voxels are the inputs' in the box, and the file (attributes, histograms, display range,
+thumbnail, compressed chunks) equals that of the same files cropped to the box before
+(`test_a_box_of_tiff_files_of_different_sizes`).
+
+**I9**. Two different datasets of a call can name the same `.ims`: with `resultDirName` `../ims` and
+first files of the same name. MATLAB's framework finds the first one's file and takes the second for
+done, without a message; so did the port, and with one task per volume it raised for the second after
+it had converted the first. The call is refused before anything is made
+(`petakit5d:imaris:sameResult`), as the writer's own `convert_dataset` does since 1.5.0. The same
+dataset given twice is converted once.
+
+**I10**. macOS writes a file `._<name>` beside each file on a network share. MATLAB's `dir` lists them,
+and its size check fails on them; the writer no longer takes them since 1.5.0. The port leaves them out
+of its lists.
 
 **Zarr v3 arrays in MATLAB's layout** (shape `[ny nx nz]` with a `transpose` codec reversing the
 axes, at the top or inside the sharding codec: MATLAB writes them only with `'zarr_format', 3` or
@@ -405,7 +431,7 @@ the port 6.24 s, the command line 6.44 s (medians), start-up 0.15 s: met. On the
 rounds (132 to 434 s against 127 to 184 s); not decided there.
 
 **Not compared:** the speed on macOS and Windows (CI runs the conversions there with the wheels from
-PyPI since 2026-12-02, 1.4.0's since 2026-12-10, for their results).
+PyPI since 2026-12-02, 1.5.0's since 2026-12-23, for their results).
 
 **I8. One task per volume** (`task_per_volume`, Python only; no MATLAB counterpart). By default on a
 cluster for uint8 and uint16 data, with at most 12 jobs of 8 CPUs at once where MATLAB's wrapper has

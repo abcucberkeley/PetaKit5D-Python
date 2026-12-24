@@ -74,8 +74,9 @@ one of the modules, the others get the same runtime.
   1.9.0 wheels links and carries `petakit5d/_ext/libgomp-6a29c32d.so.1.0.0` (the tests below
   pass). A 1.9.0 of one library beside an earlier release of the other maps both files, two
   runtimes: so both floors moved together. cpp-tiff 1.9.1 (2026-12-10, in the lock file since
-  then) bundles the same file, and so does Parallel_Imaris_Writer 1.4.0 (2026-12-10, the `imaris`
-  extra's floor since then; 1.3.1 still bundled the old file: below, "Drift").
+  then) bundles the same file, and so do Parallel_Imaris_Writer 1.4.0 (2026-12-10) and 1.5.0
+  (2026-12-23, the `imaris` extra's floor since then); 1.3.1 still bundled the old file: below,
+  "Drift".
 - **Tests:** `tests/test_openmp_runtime.py`. It maps the runtimes in a fresh process, with our
   modules first and with the I/O packages first, each calling a region of 2 threads. It fails
   when two runtimes are mapped, and skips where the wheels aren't installed.
@@ -99,7 +100,7 @@ one of the modules, the others get the same runtime.
   or a process that converts to Imaris has two runtimes (and the fork guard of 0012 doesn't cover
   the second). From cpp-tiff and cpp-zarr 1.9.0 (2026-12-09) to Parallel_Imaris_Writer 1.4.0
   (2026-12-10) that was the case: 1.3.1 bundled `libgomp-e985bcbb.so.1.0.0`, the 1.9.0 wheels
-  `libgomp-6a29c32d.so.1.0.0`. 1.4.0, the extra's floor since then, bundles
+  `libgomp-6a29c32d.so.1.0.0`. 1.4.0 and 1.5.0, the extra's floor since 2026-12-23, bundle
   `libgomp-6a29c32d.so.1.0.0`, the same SHA-256, and a process that converts maps one runtime
   (`tests/tools/test_imaris.py`). The CI's unpinned Linux job takes the newest of all three, so
   its one-runtime test turns red when one of them moves.

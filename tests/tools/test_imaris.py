@@ -22,11 +22,13 @@ from __future__ import annotations
 import json
 import os
 import re
+import shutil
 import signal
 import subprocess
 import sys
 import threading
 import time
+import warnings
 from pathlib import Path
 
 import numpy as np
@@ -141,7 +143,7 @@ def first_name(cam="CamA", t=0, stamps=None):
 class FakePIW:
     """records find_input_files and convert_to_ims; the conversion writes a small file"""
 
-    __version__ = "1.4.0"
+    __version__ = "1.5.0"
 
     def __init__(self):
         self.calls = []
@@ -155,7 +157,7 @@ class FakePIW:
                 f"{f}/{n}"
                 for f in folders
                 for n in os.listdir(f)
-                if n.lower().endswith(exts) and p in n
+                if n.lower().endswith(exts) and p in n and not n.startswith("._")
             )
             if not ch:
                 raise FileNotFoundError(
@@ -223,7 +225,8 @@ def mp(path) -> str:
 # the release whose command line made the references: MATLAB stops unless the converter on its
 # PATH is that release (asked of the Python beside the console script), and the version is in
 # the code, so in the cases' keys (1.2.0's, 1.3.0's and 1.3.1's references stay in the store under
-# their keys)
+# their keys). The extra's floor is newer, 1.5.0, whose files have the content of 1.4.0's in every
+# case
 PIW_VERSION = "1.4.0"
 # MATLAB's system() puts MATLAB's libraries first in LD_LIBRARY_PATH; the console script's Python
 # (with NumPy) needs the system's libstdc++, so the converter runs through a launcher without it
@@ -611,8 +614,8 @@ def test_zarr_input(tmp_path, layout):
 def test_an_imagej_stack_of_one_directory_is_converted_whole(tmp_path):
     # an ImageJ stack saved as one uncompressed TIFF directory followed by its slices (ImageJ for
     # stacks of 4 GiB or more; tifffile's truncate): the size check counts its slices
-    # (getImageSize), and PIW 1.4.0 converts them all, where 1.3.1 and earlier converted the first
-    # slice only, with no error
+    # (getImageSize), and PIW (1.4.0 on) converts them all, where 1.3.1 and earlier converted the
+    # first slice only, with no error
     tifffile = pytest.importorskip("tifffile")
     path = tmp_path / "ij"
     path.mkdir()
@@ -754,8 +757,9 @@ def test_a_second_writer_keeps_the_published_result(tmp_path):
 )
 def test_one_openmp_runtime_after_a_conversion(tmp_path):
     # PIW's wheel must carry the same libgomp as cpp-tiff's and cpp-zarr's, so that the process
-    # maps one OpenMP runtime (Linux: PIW 1.4.0, cpp-tiff 1.9.0 and 1.9.1 and cpp-zarr 1.9.0 bundle
-    # libgomp-6a29c32d.so.1.0.0, one file; PIW 1.3.1 bundled 1.8's libgomp-e985bcbb.so.1.0.0)
+    # maps one OpenMP runtime (Linux: PIW 1.4.0 and 1.5.0, cpp-tiff 1.9.0 and 1.9.1 and cpp-zarr
+    # 1.9.0 bundle libgomp-6a29c32d.so.1.0.0, one file; PIW 1.3.1 bundled 1.8's
+    # libgomp-e985bcbb.so.1.0.0)
     path = dataset(tmp_path, series("tif", nt=1, tag="gomp"))
     code = (
         "import sys, os\n"
@@ -1004,6 +1008,11 @@ def test_the_ports_errors_come_before_any_output(tmp_path, fake_piw, spy):
     one = series("tif", nt=1, cams=("CamA",), shape=(4, 6, 5), tag="one")
     port_error(tmp_path, "badBbox", one, "inputBbox", [1, 1, 1, 7, 3, 3])
     port_error(tmp_path, "badValue", s, "pixelSizes", [0.1, -0.1, 0.2])
+    # (0 as MATLAB's text, and infinite as the file's 32-bit float: PIW refuses both)
+    port_error(tmp_path, "badValue", s, "pixelSizes", [0.1, 1e-50, 0.2])
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)  # (no cast to 32 bits that overflows)
+        port_error(tmp_path, "badValue", s, "pixelSizes", [0.1, 0.1, 1e39])
     port_error(tmp_path, "badValue", s, "blockSize", [8, 0, 8])
     port_error(tmp_path, "badValue", s, process_block_size=(2, 2.5, 2))
     unequal = series(
@@ -1026,6 +1035,140 @@ def test_a_pattern_without_files_is_refused(tmp_path, fake_piw):
         conv_matlab(path, "channelPatterns", ["CamA", "CamB", "CamC"], *LOCAL)
     assert e.value.identifier == "petakit5d:imaris:inputFiles"
     assert not (Path(path) / "imaris").exists()
+
+
+@needs_piw
+@pytest.mark.skipif(os.name == "nt", reason="makes a symbolic link")
+def test_a_folder_given_twice_is_refused(tmp_path):
+    # (through a link PIW took every image twice until 1.4.0)
+    path = dataset(tmp_path, series("tif", nt=1, tag="ft"))
+    (tmp_path / "link").symlink_to(path)
+    for other in (path, f"{tmp_path}/link/"):
+        with pytest.raises(imaris.ImarisError, match="twice") as e:
+            convert([[path, other]])
+        assert e.value.identifier == "petakit5d:imaris:inputFiles"
+    assert not (Path(path) / "imaris").exists()
+
+
+@pytest.mark.parametrize("fmt", ["tif", "zarr"])
+def test_side_files_of_macos_are_no_inputs(tmp_path, fake_piw, spy, fmt):
+    # macOS writes '._<name>' beside a file on a network share; it sorts before every name
+    path = dataset(tmp_path, series(fmt, tag="sf"))
+    (Path(path) / f"._{first_name()}.{fmt}").write_bytes(b"\0\5\26\7side file")
+    conv_matlab(path, *AB, "zarrFile", fmt == "zarr", *LOCAL)
+    assert spy[0]["inputs"] == [f"{mp(path)}/{first_name()}.{fmt}"]
+    assert spy[0]["outputs"] == [f"{mp(path)}imaris/{first_name()}.ims"]
+    # a folder with nothing else has no files
+    only = tmp_path / "only"
+    only.mkdir()
+    (only / f"._{first_name()}.{fmt}").write_bytes(b"side file")
+    with pytest.warns(imaris.ImarisWarning, match="does not contain any file"):
+        conv_matlab(str(only) + "/", *AB, "zarrFile", fmt == "zarr", *LOCAL)
+    assert len(spy) == 1
+
+
+@needs_piw
+@pytest.mark.parametrize("fmt", ["tif", "zarr"])
+def test_a_dataset_with_side_files_of_macos_converts(tmp_path, fmt):
+    path = dataset(tmp_path, series(fmt, tag="sg"))
+    (Path(path) / f"._{first_name('CamB')}.{fmt}").write_bytes(b"side file")
+    out = convert(path, fmt)
+    for t in range(2):
+        for c in range(2):
+            want = volume(SHAPE, "uint16", "sg", t, c)
+            np.testing.assert_array_equal(read_volume(out, t, c), want)
+
+
+@pytest.mark.parametrize("there", [False, True])
+def test_two_datasets_with_one_result_are_refused(tmp_path, fake_piw, spy, there):
+    # both would be <parent>/ims/<name>.ims: the second would pass for converted
+    a, b = [dataset(tmp_path, series("tif", nt=1, tag=q), q) for q in "ab"]
+    if there:
+        (tmp_path / "ims").mkdir()
+        (tmp_path / "ims" / f"{first_name()}.ims").write_bytes(b"an earlier result")
+    with pytest.raises(imaris.ImarisError) as e:
+        conv_matlab([a, b], *AB, "resultDirName", "../ims", *LOCAL)
+    assert e.value.identifier == "petakit5d:imaris:sameResult"
+    assert mp(a) in str(e.value) and mp(b) in str(e.value)
+    result = os.path.realpath(tmp_path / "ims" / f"{first_name()}.ims")
+    assert f"written to {mp(result)}. " in str(e.value)
+    assert spy == [] and (tmp_path / "ims").exists() is there
+    # one folder of results is fine as long as the names differ
+    for f in Path(b).glob("*.tif"):
+        f.rename(f.with_name("b_" + f.name))
+    conv_matlab([a, b], *AB, "resultDirName", "../ims", *LOCAL)
+    assert len(spy[0]["outputs"]) == 2
+
+
+@pytest.mark.parametrize(
+    "folding",
+    [
+        pytest.param("system", marks=pytest.mark.skipif(os.name != "nt", reason="Windows' names")),
+        "replaced",
+    ],
+)
+def test_two_results_that_differ_in_case_only_are_one_file_on_windows(
+    tmp_path, fake_piw, spy, monkeypatch, folding
+):
+    a, b = [dataset(tmp_path, series("tif", nt=1, tag="case"), q) for q in "ab"]
+    for path, start in ((a, "Cell_"), (b, "cell_")):
+        for f in Path(path).glob("*.tif"):
+            f.rename(f.with_name(start + f.name))
+    args = (*AB, "resultDirName", "../ims", *LOCAL)
+    if sys.platform == "linux":  # (two files)
+        conv_matlab([a, b], *args)
+        assert len(spy.pop()["outputs"]) == 2
+        shutil.rmtree(tmp_path / "ims")
+    if folding == "replaced":  # (Linux's and macOS's normcase changes nothing)
+        monkeypatch.setattr(os.path, "normcase", lambda p: os.fspath(p).lower())
+    with pytest.raises(imaris.ImarisError) as e:
+        conv_matlab([a, b], *args)
+    assert e.value.identifier == "petakit5d:imaris:sameResult"
+    assert "/ims/cell_" in str(e.value)  # (the name as it is)
+    assert spy == [] and not (tmp_path / "ims").exists()
+    if folding == "system":  # (one folder in two cases is one dataset)
+        conv_matlab([a, a.upper()], *args)
+        assert len(spy[0]["outputs"]) == 1
+
+
+@needs_piw
+@pytest.mark.parametrize(
+    "by_volume",
+    [False, pytest.param(True, marks=pytest.mark.skipif(os.name == "nt", reason="not on Windows"))],
+)
+def test_a_dataset_given_twice_is_converted_once(tmp_path, by_volume):
+    # (two plans in one working folder: PIW's second finish raises since 1.5.0)
+    path = dataset(tmp_path, series("tif", tag="dd"))
+    given = [path, path, path[:-1]]
+    imaris.imaris_conversion_dataset(
+        given,
+        channel_patterns=CAMS,
+        block_size=(16, 16, 16),
+        parse_cluster=False,
+        cpus_per_task=2,
+        task_per_volume=by_volume,
+    )
+    ims = Path(path) / "imaris"
+    out = ims / f"{first_name()}.ims"
+    assert sorted(p.name for p in ims.iterdir()) == [out.name, *LEFT, "timepoints.txt"]
+    assert (ims / "timepoints.txt").read_text().count("Folder Names") == 1
+    np.testing.assert_array_equal(read_volume(out, 1, 1), volume(SHAPE, "uint16", "dd", 1, 1))
+
+
+@needs_piw
+@pytest.mark.parametrize("what", ["infinity", "mask", "large"])
+def test_single_data_with_unusual_values_convert(tmp_path, what):
+    # (PIW 1.4.0 and earlier never ended with them)
+    a = np.ones((20, 100, 90), np.float32)
+    if what == "infinity":
+        a[3, 4, 5] = np.inf
+    elif what == "mask":
+        a.ravel()[::4001] = np.nextafter(np.float32(1), np.float32(0))
+    else:
+        a = np.float32(1e30) * CounterRNG(0, "b01/large").normal(a.shape).astype(np.float32)
+    path = dataset(tmp_path, lambda f: write(Path(f) / f"{first_name()}.tif", a, "tif"))
+    out = convert(path, channel_patterns=("CamA",))
+    np.testing.assert_array_equal(read_volume(out), a)
 
 
 def test_a_failed_conversion_raises_once_and_leaves_no_markers(tmp_path, fake_piw, monkeypatch):
@@ -1339,11 +1482,11 @@ def test_an_older_piw_is_refused(monkeypatch):
 
     old = types.ModuleType("parallel_imaris_writer")
     monkeypatch.setitem(sys.modules, "parallel_imaris_writer", old)
-    for found in ("1.1.0", "1.2.0", "1.3.0", "1.3.1"):
+    for found in ("1.1.0", "1.2.0", "1.3.0", "1.3.1", "1.4.0"):
         old.__version__ = found
-        with pytest.raises(ImportError, match=rf"1\.4\.0 or newer \(found {re.escape(found)}\)"):
+        with pytest.raises(ImportError, match=rf"1\.5\.0 or newer \(found {re.escape(found)}\)"):
             imaris._piw()
-    old.__version__ = "1.4.0"
+    old.__version__ = "1.5.0"
     assert imaris._piw() is old
     assert imaris._version("1.2.0rc1") == (1, 2, 0) and imaris._version("2.0") == (2, 0)
 
@@ -1606,8 +1749,7 @@ def fake_steps(monkeypatch):
 
 
 # ---------------------------------------------------------------------------------------------
-# TIFF files of different heights or widths with a box (PIW 1.2.0 to 1.4.0's convert_to_ims
-# scrambles them: PIW_BOX_FIXED), and PIW from several threads
+# files of different sizes with a box, files that change meanwhile, and PIW from several threads
 # ---------------------------------------------------------------------------------------------
 
 BOX = (3, 1, 2, 13, 31, 22)
@@ -1641,39 +1783,38 @@ def assert_volumes(out, shape, which="time", cls="uint16", box=BOX, tag="sz"):
 
 
 @needs_piw
-@not_windows
-@pytest.mark.parametrize("which", ["time", "channel", "file"])
-@pytest.mark.parametrize("other", list(OTHER))
-@pytest.mark.parametrize("cls", ["uint8", "uint16"])
-def test_a_box_of_tiff_files_of_different_sizes(tmp_path, other, which, cls):
-    path = dataset(tmp_path, sizes_series(OTHER[other], which, cls))
-    out = convert(path, input_bbox=BOX)
-    assert_volumes(out, OTHER[other], which, cls)
-    assert sorted(p.name for p in out.parent.iterdir()) == [out.name, *LEFT, "timepoints.txt"]
-
-
-@needs_piw
-@not_windows
-@pytest.mark.parametrize("shape", [(50, 32), (36, 32), (40, 48)])
 @pytest.mark.parametrize("cls", ["uint8", "uint16", "uint32", "single"])
-def test_a_box_of_2d_tiff_files_of_different_sizes(tmp_path, cls, shape):
-    # (convert_to_ims of 1.4.0: another height is wrong, another width right)
-    images = [volume((1, *s), cls, "2d", t) for t, s in enumerate([SHAPE[1:], shape])]
-
-    def make(folder):
-        for t, a in enumerate(images):
-            write(Path(folder) / f"{first_name('CamA', t)}.tif", a[0], "tif")
-
-    path = dataset(tmp_path, make)
-    kw = {"channel_patterns": ("CamA",), "input_bbox": (0, 1, 2, 1, 31, 22)}
-    if cls in ("uint32", "single"):
-        with pytest.raises(imaris.ImarisError) as e:
-            convert(path, **kw)
-        assert e.value.identifier == "petakit5d:imaris:boxOfDifferentSizes"
-        return
-    out = convert(path, **kw)
-    for t, a in enumerate(images):
-        np.testing.assert_array_equal(read_volume(out, t), a[:, 1:31, 2:22], f"t {t}")
+def test_a_box_of_tiff_files_of_different_sizes(tmp_path, cls):
+    # PIW 1.2.0 to 1.4.0 scrambled every file whose height or width was not the first one's (of a
+    # 2D file: height), without an error. Three time points x two channels, each file of its own
+    # size, and four 2D files; the .ims (attributes, histograms, thumbnail, chunks) is the one of
+    # the files cropped to the box first
+    shapes = [SHAPE, *OTHER.values(), (31, 77, 65), (13, 31, 22)]
+    images = [(1, *s) for s in ((40, 32), (50, 32), (36, 32), (40, 48))]
+    names = [(cam, t) for t in range(3) for cam in CAMS]
+    for name, sizes, files, box, process in (
+        ("3d", shapes, names, BOX, None),
+        ("reversed", shapes[::-1], names, BOX, (8, 16, 16)),
+        ("2d", images, [("CamA", t) for t in range(4)], (0, 1, 2, 1, 31, 22), None),
+    ):
+        whole, cropped = [dataset(tmp_path, lambda f: None, f"{name}_{q}") for q in "wc"]
+        cut = tuple(slice(box[q], box[q + 3]) for q in range(3))
+        vols = [
+            volume(s, cls, "ds", t, CAMS.index(cam))
+            for s, (cam, t) in zip(sizes, files, strict=True)
+        ]
+        for (cam, t), v in zip(files, vols, strict=True):
+            for path, a in ((whole, v), (cropped, v[cut])):
+                f = f"{path}{first_name(cam, t)}.tif"
+                write(f, a[0] if name == "2d" else a, "tif")
+                os.utime(f, (1.7e9 + t, 1.7e9 + t))  # (the start time is the first file's)
+        kw = {"channel_patterns": tuple(dict.fromkeys(c for c, _ in files))}
+        kw["process_block_size"] = process
+        out = convert(whole, input_bbox=box, **kw)
+        for (cam, t), v in zip(files, vols, strict=True):
+            got = read_volume(out, t, CAMS.index(cam))
+            np.testing.assert_array_equal(got, v[cut], f"{name}, {cam}, t {t}")
+        assert ims_bytes(out) == ims_bytes(convert(cropped, **kw)), name
 
 
 @needs_piw
@@ -1698,44 +1839,73 @@ def test_files_named_in_upper_case_convert_with_a_box(tmp_path, shape, first):
 def test_a_tiff_file_replaced_by_another_size_during_the_conversion_fails(
     tmp_path, monkeypatch, box
 ):
+    # (PIW 1.4.0 and earlier read it with the size it had, and scrambled it)
     piw = imaris._piw()
-    path = dataset(tmp_path, series("tif", tag="rp"))
-    real = piw.convert_to_ims
+    shape = (48, 400, 400)
+    noise = np.random.default_rng(0).integers(0, 60000, shape, dtype=np.uint16)
 
-    def convert_then_replace(*a, **kw):
-        real(*a, **kw)
-        # (as if before the writer came to this file: what it then reads has the other size)
-        write(
-            Path(path) / f"{first_name('CamB', 1)}.tif", volume((20, 50, 48), "uint16", "o"), "tif"
-        )
+    def make(folder):
+        for t in range(3):
+            for cam in CAMS:
+                write(Path(folder) / f"{first_name(cam, t)}.tif", noise, "tif")
 
-    monkeypatch.setattr(piw, "convert_to_ims", convert_then_replace)
-    with pytest.raises(imaris.ImarisError, match="another size during the conversion") as e:
-        convert(path, input_bbox=box)
+    path = dataset(tmp_path, make)
+    other = tmp_path / "other.tif"
+    write(other, np.zeros((48, 420, 440), np.uint16), "tif")
+    real, at = piw.convert_to_ims, []
+
+    def replace_last(fraction, _bytes):
+        if not at:
+            os.replace(other, f"{path}{first_name('CamB', 2)}.tif")
+        at.append(fraction)
+
+    def convert_and_replace(*a, **kw):
+        real(*a, **{**kw, "num_threads": 1}, progress=replace_last)
+
+    monkeypatch.setattr(piw, "convert_to_ims", convert_and_replace)
+    with pytest.raises(imaris.ImarisError, match="could not read") as e:
+        convert(path, input_bbox=box and (0, 0, 0, 48, 390, 380))
+    # (one thread needs longer for five volumes of noise than for the first report)
+    assert at[0] < 5 / 6, at
     assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert first_name("CamB", 2) in str(e.value)
     assert sorted(p.name for p in (Path(path) / "imaris").iterdir()) == LEFT
 
 
 @needs_piw
 @not_windows
-@pytest.mark.parametrize("process", [None, (8, 16, 16)])
-def test_a_box_of_tiff_files_of_different_sizes_gives_the_cropped_files_result(tmp_path, process):
-    # the whole file (attributes, histograms, display range, thumbnail, chunks) and
-    # timepoints.txt are those of convert_to_ims from files cropped to the box before
-    path = dataset(tmp_path, sizes_series(OTHER["wider"]), "a")
-    cropped = dataset(tmp_path, lambda folder: None, "b")
-    for t in range(2):
-        for c, cam in enumerate(CAMS):
-            a = volume(OTHER["wider"] if t else SHAPE, "uint16", "sz", t, c)
-            name = f"{first_name(cam, t)}.tif"
-            write(cropped + name, a[3:13, 1:31, 2:22], "tif")
-            st = os.stat(path + name)
-            os.utime(cropped + name, ns=(st.st_atime_ns, st.st_mtime_ns))
-    out = convert(path, input_bbox=BOX, process_block_size=process)
-    want = convert(cropped, process_block_size=process)
-    assert ims_bytes(out) == ims_bytes(want)
-    lines = [(p.parent / "timepoints.txt").read_text() for p in (out, want)]
-    assert lines[0].replace(mp(path), mp(cropped)) == lines[1]
+@pytest.mark.parametrize("done", [False, True])
+def test_a_file_written_again_between_the_volume_tasks_fails_the_conversion(
+    tmp_path, monkeypatch, done
+):
+    # as by a run that still writes its results: PIW 1.4.0 and earlier mixed old and new images
+    path = dataset(tmp_path, series("tif", tag="wa"))
+    piw = imaris._piw()
+    task, calls = piw.cluster_task, []
+
+    def write_again(workdir, stage, index, **kw):
+        if done and index == 3:
+            task(workdir, stage, index, **kw)  # (its images are in the file already)
+        if index == 3:
+            f = f"{path}{first_name('CamB', 1)}.tif"
+            write(f, volume(SHAPE, "uint16", "new", 1, 1), "tif")
+            os.utime(f, (time.time() + 5,) * 2)  # (PIW compares whole seconds)
+        calls.append(index)
+        return task(workdir, stage, index, **kw)
+
+    monkeypatch.setattr(piw, "cluster_task", write_again)
+    with pytest.raises(imaris.ImarisError, match="was changed after") as e:
+        convert_volumes(path)
+    assert e.value.identifier == "petakit5d:imaris:notConverted"
+    assert first_name("CamB", 1) in str(e.value)
+    assert "was changed after the conversion began. Convert the dataset again" in str(e.value)
+    assert "workdir" not in str(e.value) and "touch" not in str(e.value)  # (PIW's own advice)
+    assert calls == [0, 1, 2, 3]
+    assert sorted(p.name for p in (Path(path) / "volumes").iterdir()) == LEFT
+    # the call again converts the new images
+    monkeypatch.undo()
+    out = convert_volumes(path)
+    np.testing.assert_array_equal(read_volume(out, 1, 1), volume(SHAPE, "uint16", "new", 1, 1))
 
 
 @needs_piw
@@ -1750,82 +1920,6 @@ def test_a_box_of_zarr_arrays_of_different_sizes(tmp_path, layout):
 def test_volume_tasks_of_tiff_files_of_different_sizes_with_a_box(tmp_path):
     path = dataset(tmp_path, sizes_series(OTHER["wider"]))
     assert_volumes(convert_volumes(path, input_bbox=BOX), OTHER["wider"])
-
-
-@needs_piw
-@pytest.mark.parametrize("cls", ["uint8", "uint16", "uint32", "single"])
-def test_a_box_of_tiff_files_that_differ_in_planes_only(tmp_path, cls):
-    # (convert_to_ims is right: no way around, every type and system)
-    shape = (24, *SHAPE[1:])
-    path = dataset(tmp_path, sizes_series(shape, cls=cls))
-    assert_volumes(convert(path, input_bbox=BOX), shape, cls=cls)
-
-
-@not_windows
-@pytest.mark.parametrize("fmt", ["tif", "zarr"])
-def test_which_conversions_take_the_cluster_steps(tmp_path, fake_steps, monkeypatch, fmt):
-    def steps(name, shape, **kw):
-        path = dataset(tmp_path, sizes_series(shape, fmt=fmt), f"{name}")
-        fake_steps.calls.clear()
-        convert(path, fmt, **kw)
-        plans = [c for c in fake_steps.calls if "workdir" in c]
-        ones = [c for c in fake_steps.calls if "file_name" in c and "workdir" not in c]
-        assert len(plans) + len(ones) == 1
-        return bool(plans)
-
-    assert steps("wider", OTHER["wider"], input_bbox=BOX) is (fmt == "tif")
-    assert steps("one_size", SHAPE, input_bbox=BOX) is False
-    assert steps("planes", (24, *SHAPE[1:]), input_bbox=BOX) is False
-    # a release with the fix: convert_to_ims again
-    monkeypatch.setattr(imaris, "PIW_BOX_FIXED", (1, 4, 1))
-    assert steps("before", OTHER["wider"], input_bbox=BOX) is (fmt == "tif")
-    monkeypatch.setattr(fake_steps, "__version__", "1.4.1", raising=False)
-    assert steps("fixed", OTHER["wider"], input_bbox=BOX) is False
-
-
-@not_windows
-def test_the_plan_of_different_sizes_gets_what_the_conversion_gets(tmp_path, fake_steps):
-    path = dataset(tmp_path, sizes_series(OTHER["wider"]))
-    args = [*AB, "pixelSizes", [0.1, 0.2, 10.5], "blockSize", [8, 4, 128]]
-    args += ["inputBbox", [2, 3, 4, 31, 22, 13], "uuid", "u3", *LOCAL]
-    conv_matlab(path, *args)
-    plan, *tasks = fake_steps.calls
-    assert plan["input_bbox"] == (3, 1, 2, 13, 31, 22)
-    assert (plan["voxel_size"], plan["block_size"]) == ((10.5, 0.1, 0.2), (128, 8, 4))
-    # (the working folder and the temporary file are this try's own)
-    stem = re.escape(f"{mp(path)}imaris/{first_name()}_u3_") + "[0-9a-f]{8}"
-    assert re.fullmatch(stem + r"\.volumes", plan["workdir"])
-    assert plan["file_name"] == plan["workdir"][: -len(".volumes")] + ".ims"
-    assert [(t["stage"], t["index"]) for t in tasks] == [("convert", i) for i in range(4)]
-
-
-@not_windows
-def test_a_failure_on_the_way_around_raises_once_and_leaves_nothing(tmp_path, fake_steps):
-    fake_steps.fail = {1: 5}
-    path = dataset(tmp_path, sizes_series(OTHER["wider"]))
-    with pytest.raises(imaris.ImarisError, match="volume 1 is truncated") as e:
-        convert(path, input_bbox=BOX)
-    assert e.value.identifier == "petakit5d:imaris:notConverted"
-    assert first_name("CamB") in str(e.value)
-    assert [c["index"] for c in fake_steps.calls if "index" in c] == [0, 1]
-    assert fake_steps.finished == []
-    assert sorted(p.name for p in (Path(path) / "imaris").iterdir()) == LEFT
-
-
-@pytest.mark.parametrize("cls", ["single", "uint32", "uint16"])
-def test_different_sizes_the_steps_do_not_take_are_refused(
-    tmp_path, fake_steps, spy, monkeypatch, cls
-):
-    # (uint16: on Windows, where PIW's cluster steps don't run)
-    monkeypatch.setattr(imaris, "_WINDOWS", cls == "uint16")
-    good = dataset(tmp_path, series("tif", nt=1, tag="gd"), "good")
-    path = dataset(tmp_path, sizes_series(OTHER["wider"], cls=cls), "bad")
-    with pytest.raises(imaris.ImarisError, match="crop_dataset") as e:
-        conv_matlab([good, path], *AB, "inputBbox", [2, 3, 4, 31, 22, 13], *LOCAL)
-    assert e.value.identifier == "petakit5d:imaris:boxOfDifferentSizes"
-    assert "[40 32 20]" in str(e.value) and "[40 48 20]" in str(e.value)
-    assert not (Path(good) / "imaris").exists() and not (Path(path) / "imaris").exists()
-    assert spy == [] and fake_steps.calls == []
 
 
 def test_the_memory_of_volume_tasks_is_the_largest_files(tmp_path, fake_steps, monkeypatch):
@@ -1847,30 +1941,6 @@ def test_the_memory_of_volume_tasks_is_the_largest_files(tmp_path, fake_steps, m
     assert asked[0] > asked[1]
 
 
-class OneAtATime(FakeSteps):
-    """the stand-in; counts the threads inside cluster_task and convert_to_ims at once"""
-
-    def __init__(self):
-        super().__init__()
-        self.inside = self.most = 0
-
-    def _in(self):
-        import time
-
-        self.inside += 1
-        self.most = max(self.most, self.inside)
-        time.sleep(0.05)
-        self.inside -= 1
-
-    def cluster_task(self, *a, **kw):
-        self._in()
-        return super().cluster_task(*a, **kw)
-
-    def convert_to_ims(self, *a, **kw):
-        self._in()
-        super().convert_to_ims(*a, **kw)
-
-
 def in_threads(*calls):
     from concurrent.futures import ThreadPoolExecutor
 
@@ -1878,28 +1948,10 @@ def in_threads(*calls):
         return [f.result() for f in [ex.submit(c) for c in calls]]
 
 
-def test_threads_use_piw_one_at_a_time(tmp_path, monkeypatch):
-    # (the tasks themselves: the wrapper's framework is not what is tested)
-    fake = OneAtATime()
-    monkeypatch.setattr(imaris, "_piw", lambda: fake)
-    path = dataset(tmp_path, series("tif", nt=1, tag="th"))
-    out = Path(path) / "imaris" / f"{first_name()}.ims"
-    out.parent.mkdir()
-    in_threads(
-        *[
-            lambda k=k: imaris.convert_volume_to_ims(f"w{k}", k, str(tmp_path / f"{k}.done"))
-            for k in range(4)
-        ],
-        lambda: imaris.convert_dataset_to_ims(**task_args(path, out)),
-    )
-    assert fake.most == 1 and out.is_file()
-    assert sorted(p.name for p in tmp_path.glob("*.done")) == [f"{k}.done" for k in range(4)]
-
-
 @needs_piw
 @not_windows
 def test_two_threads_convert_two_datasets(tmp_path):
-    # without the lock, PIW 1.4.0 can put a volume of one plan into the other's file
+    # (PIW 1.4.0 put volumes of one plan into the other's file)
     for k in range(5):
         paths = [dataset(tmp_path, series("tif", nt=3, tag=f"p{q}{k}"), f"{q}{k}") for q in "ab"]
         outs = in_threads(*[lambda p=p: convert_volumes(p) for p in paths])

@@ -320,7 +320,7 @@ runtime is Microsoft's own code and carries none.
 | `figures` | matplotlib | PSF-based (matplotlib's own) |
 | `n5` | numcodecs | MIT |
 | `formats` | nd2; on Python 3.12 and newer czifile, imagecodecs | BSD-3-Clause |
-| `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`; 1.4.0: HDF5 2.3.0, zlib 1.4, the readers of cpp-tiff 1.9.0 and cpp-zarr 1.9.0, whose zlib-ng 2.0.7 it lists) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause (2.3.0; 1.14.6 had HDF5's BSD-3-Clause-style terms); the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
+| `imaris` | parallel-imaris-writer (its wheels bundle ImarisWriter, HDF5, LZ4, zlib, private copies of the cpp-tiff and cpp-zarr readers with their compression libraries, pybind11's module code and libgomp; listed in its `THIRD_PARTY_NOTICES.md`; 1.4.0 and 1.5.0: HDF5 2.3.0, zlib 1.4, the readers of cpp-tiff 1.9.0 and cpp-zarr 1.9.0, whose zlib-ng 2.0.7 it lists) | Apache-2.0 (ImarisWriter Apache-2.0; HDF5 BSD-3-Clause (2.3.0; 1.14.6 had HDF5's BSD-3-Clause-style terms); the readers and their libraries BSD, MIT, Zlib and libtiff licenses; libgomp GPL-3.0 with the GCC Runtime Library Exception) |
 | `basic` | basicpy (with `--no-deps`), torch, torch-dct, hyperactive, pooch, pydantic, dask, tqdm | MIT; BSD-3-Clause; MIT; MIT; BSD-3-Clause; MIT; BSD-3-Clause; MPL-2.0 and MIT |
 | `test`, `dev` | pytest, pytest-timeout, ruff | MIT |
 
@@ -551,6 +551,19 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    rc2's too, and a new install takes CuPy 14.3.0 for it ([0003](decisions/0003-gpu.md)).
    **For 1.0.0rc4**: rc3's libraries, floors, lock files and `gpu` extra. The `formats` extra asks
    for czifile and imagecodecs from Python 3.12 on, so that it installs on 3.11 as well.
+   **Parallel_Imaris_Writer 1.5.0** was published on 2026-12-23 (25 wheels, no sdist, the Pythons and
+   systems of 1.4.0's), after rc4, and the extra's floor (`>=1.5.0,<2`), the imaris lock file (hashes
+   PyPI's), the version the conversion requires at run time and the date of `tools/check_extras.py`
+   moved to it the same day. It converts a box of TIFF files of different sizes right, keeps the
+   volume tasks of two threads apart and ends with every single and uint32 volume, so the port's way
+   around the first (rc4's), its lock and its known limits are gone (`docs/guide/imaris.md`; parity I7).
+   Its files have 1.4.0's content but for what the notes' Fixes name, with the chunks in another order
+   (parity `tools.md`, "1.5.0 against 1.4.0"); it writes large images faster. It refuses inputs
+   whose size or type changes during a conversion, or that are written again between the volume
+   tasks, a folder given twice through a link, and voxel sizes that are 0 or infinite as 32-bit
+   floats; the port gives those errors, the last one before anything is made. It bundles the same
+   readers and libraries as 1.4.0 and the same `libgomp-6a29c32d.so.1.0.0` (one SHA-256), and the
+   OpenMP runtime tests pass with it.
 2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`). The install advice
    in `README.md`, `docs/guide/install.md` and `AGENTS.md` names it, `"petakit5d>=1.0.0rcN"`: raise
    it for a candidate, drop the specifier at 1.0.0 (`tests/release/test_version_advice.py` fails
