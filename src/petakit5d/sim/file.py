@@ -16,6 +16,10 @@
 4. ``<results>/<name>_recon.tif`` (single, or uint16 with ``save_16bit``) with negative values
    set to 0, and ``<results>/MIPs/<name>_MIP_z.tif``, the z MIP.
 
+A named ``erode_maskfile`` that is not there is waited for, and then an error, where MATLAB erodes
+the file by its own edges without a word (parity row R11). A file with ``save_maskfile`` makes its
+own mask, and waits for none.
+
 MATLAB quirks kept: an existing ``erode_maskfile`` turns the erosion off altogether (the file is
 never read); the MIP is that of the result before negative values are set to 0; the chunks of
 x (or y) are all widened by one voxel when any of them is odd; with ``use_gpu`` and not ``ds``
@@ -156,6 +160,25 @@ def _recon_to_matlab(v):
     from petakit5d.core.arrays import to_matlab
 
     return None if v is None else to_matlab(np.asarray(v))
+
+
+def _wait_for_mask(mask: str, frame: str) -> None:
+    """waits up to ``files.LATE_FILE_TIME`` for the mask that a call names, then raises, as the
+    deconvolution does (``decon.erosion.wait_for_mask``; parity row R11)"""
+    from petakit5d.jobs import files
+    from petakit5d.sim.recon import SimError
+
+    if files.batch_file_exist([mask])[0]:
+        return
+    print(f"The eroded mask {mask} is not there, wait for it...", flush=True)
+    files.wait_for_files([[mask]], files.LATE_FILE_TIME)
+    if not files.batch_file_exist([mask])[0]:
+        raise SimError(
+            f"The eroded mask {mask} is not there (waited {files.LATE_FILE_TIME:.0f} s for it), so "
+            f"{frame} is not reconstructed: it would be eroded by its own edges instead. Give the "
+            "mask's path, or no erode_maskfile.",
+            "petakit5d:sim:maskGone",
+        )
 
 
 @register(
@@ -365,6 +388,10 @@ def sim_recon_file(
         if existed and not overwrite:
             print("Reconstruction results already exist, skip it!", flush=True)
             continue
+        if erode_maskfile and edge_erosion > 0 and not save_maskfile:
+            # (not there at the start of the call; with save_maskfile the file makes its own)
+            _wait_for_mask(erode_maskfile, frame)
+            edge_erosion = 0
         im_raw = _read_volume(frame, ext)
         if flip_zstack:
             im_raw = np.ascontiguousarray(im_raw[::-1])

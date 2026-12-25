@@ -992,8 +992,8 @@ def test_a_file_held_back_for_long_is_named_once(tmp_path, monkeypatch, what, mi
     def change():
         ctime[0] += 1
         if what == "size":
-            with open(fn, "ab") as f:
-                f.write(b"x")
+            # (larger and smaller: one that only grows is being written, see below)
+            fn.write_bytes(b"x" * (100 + ctime[0] % 2))
         # (a time that stays is one of before the run: its copy sets it back)
         when = held.now[0] if what == "time" else held.start - 86400
         os.utime(fn, (when, when))
@@ -1009,6 +1009,31 @@ def test_a_file_held_back_for_long_is_named_once(tmp_path, monkeypatch, what, mi
     # left alone, it is taken as before
     got = held.until(4 * after + minutes + 1)
     assert got[-1] == names and len(held.said) == 1
+
+
+@pytest.mark.parametrize("zarr", [False, True], ids=["tiff", "zarr"])
+def test_a_file_that_still_grows_is_not_named(tmp_path, monkeypatch, zarr):
+    """(parity row PL2) a large stack that is written for 40 minutes was named after 10 as if
+    something were wrong; once it doesn't grow and something still changes it, it is"""
+    name = tile("A", 0) + (".zarr" if zarr else ".tif")
+    fn, n = tmp_path / name, [0]
+    fn.mkdir() if zarr else None
+    held = _Held(tmp_path, monkeypatch, zarr=zarr)
+
+    def grow():
+        n[0] += 1
+        if zarr:
+            (fn / f"{n[0]}.0.0").write_bytes(b"x")
+        else:
+            with open(fn, "ab") as f:
+                f.write(b"x")
+        os.utime(fn, (held.now[0],) * 2)
+
+    held.until(40, grow)
+    assert held.said == []
+    got = held.until(80, lambda: os.utime(fn, (held.now[0],) * 2))
+    assert len(held.said) == 1 and name in held.said[0][1] and not any(got)
+    assert 49.5 <= held.said[0][0] <= 51
 
 
 def test_files_that_are_written_or_only_young_are_not_named(tmp_path, monkeypatch):

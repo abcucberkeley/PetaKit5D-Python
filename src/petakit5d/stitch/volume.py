@@ -782,42 +782,103 @@ def _tile_sources(
 _REGISTERED = "tile_sources.txt"
 
 
+def _registered_as_copied(
+    made: Sequence[Any], raw: Sequence[str], copies: Sequence[str], when: int
+) -> bool:
+    """whether the ``copies`` that are stitched are of the raw tiles as they were registered
+    (``made``, at the time ``when``, ns). A copy stays as it was made. One made since the
+    registration is of the registered tile if that is as it was, or was changed only after the
+    copy was made (a copy made of a changed tile had the registration removed by the stitching that
+    made it); an older one if the tile wasn't touched since. In doubt it is not."""
+    from petakit5d.jobs.files import change_time_ns
+    from petakit5d.stitch import tile_source as TS
+
+    for s, path, copy in zip(made, raw, copies, strict=True):
+        if isinstance(s, str):  # (no raw tile was read for it)
+            continue
+        try:
+            now = TS._tile_stamps(path)
+            # (its folder's time can be later: anything put in it changes that)
+            copied = min(t[1] for t in TS._tile_stamps(copy))
+            same = [t[1:] for t in now] == [t[1:] for t in s.stamps[:2]]
+            # (the raw tiles themselves are stitched where nothing is processed)
+            if os.path.normpath(copy) == os.path.normpath(path):
+                fits = same
+            elif copied >= when:
+                # (both times: a modification time can be ahead of the clock of the storage)
+                fits = same or any(copied < min(t[1], change_time_ns(t[0])) for t in now)
+            else:
+                # (its change time: a tile put in its place can have an older modification time)
+                fits = same and all(change_time_ns(t[0]) < copied for t in now)
+        except (OSError, StopIteration):
+            return False
+        if not fits:
+            return False
+    return True
+
+
 def _keep_registration(
-    xcorr_dir: str, xcorr_final: str, sources: list[Any] | None, copies: Sequence[str]
+    xcorr_dir: str,
+    xcorr_final: str,
+    sources: list[Any] | None,
+    raw: Sequence[str],
+    copies: Sequence[str],
 ) -> None:
     """Before the tiles are registered: results in ``xcorr/`` that an earlier stitching made of raw
-    tiles that were changed since (``_REGISTERED``) are removed. (A processed copy stays as it was
-    when it was registered, a raw tile may not.) A registration that is not finished also goes when
-    the processing was changed, so that its pairs are of one kind; a finished one is kept then, as
-    with copies. Without that record (copies, MATLAB, an earlier version) everything is kept."""
+    tiles (``_REGISTERED``) other than those stitched now are removed: tiles that were changed
+    since, or, where processed copies are stitched (``sources`` None), copies of the tiles before
+    or after a change (``_registered_as_copied``); what is registered of copies then has an empty
+    record, so that it isn't taken for raw tiles later. A registration that is not finished also
+    goes when the processing was changed, so that its pairs are of one kind; a finished one is kept
+    then, as with copies. Without that record (copies, MATLAB, an earlier version) everything is
+    kept."""
     from petakit5d.jobs.publish import remove_at_once
     from petakit5d.stitch import tile_source as TS
 
     try:
         with open(f"{xcorr_dir}/{_REGISTERED}", encoding="utf-8") as f:
             text = f.read()
+            when = os.fstat(f.fileno()).st_mtime_ns
         made = TS.sources_from_text(copies, text)
     except (OSError, ValueError, KeyError, TypeError):
         return
 
     def tile(s: Any) -> tuple:
+        if isinstance(s, str):  # (its copy)
+            return ()
         return (s.size, s.start, s.flip, [t[1:] for t in s.stamps[:2]])
 
-    if os.path.exists(xcorr_final):
-        same = sources is None or [tile(s) for s in made] == [tile(s) for s in sources]
-    elif sources is None:
-        same = not TS.changed(made)
+    if sources is None:
+        same = _registered_as_copied(made, raw, copies, when)
+        same = same and (os.path.exists(xcorr_final) or not TS.changed(made))
+    elif os.path.exists(xcorr_final):
+        same = [tile(s) for s in made] == [tile(s) for s in sources]
     else:
         same = text == TS.sources_to_text(sources)
     if not same:
         _print(
-            f"The registration results in {xcorr_dir} were made of tiles (or a processing) that "
-            f"were changed since: they are removed, and the tiles are registered again."
+            f"The registration results in {xcorr_dir} were made of tiles (or a processing) other "
+            f"than those stitched now: they are removed, and the tiles are registered again."
         )
         # (the finished one first: without the folder's record it would be kept)
         if os.path.exists(xcorr_final):
             os.remove(xcorr_final)
         remove_at_once(xcorr_dir)
+        if sources is None:
+            # (the new ones are of the copies, which the next stitching of raw tiles must see)
+            _record_registered(xcorr_dir, copies)
+
+
+def _record_registered(xcorr_dir: str, tiles: Sequence[Any]) -> None:
+    """writes what a volume's registration is made of (``_REGISTERED``): empty for copies"""
+    from petakit5d.stitch import tile_source as TS
+
+    _mkdir_shared(xcorr_dir)
+    path = f"{xcorr_dir}/{_REGISTERED}"
+    tmp = f"{path}_{secrets.token_hex(4)}"
+    with open(tmp, "w", encoding="utf-8", newline="\n") as f:
+        f.write(TS.sources_to_text(tiles))
+    os.replace(tmp, path)
 
 
 def _register_raw(xcorr_dir: str, sources: list[Any], register: Callable[[], Any]) -> Any:
@@ -826,15 +887,7 @@ def _register_raw(xcorr_dir: str, sources: list[Any], register: Callable[[], Any
     from petakit5d.jobs.publish import remove_at_once
     from petakit5d.stitch import tile_source as TS
 
-    def record() -> None:
-        _mkdir_shared(xcorr_dir)
-        path = f"{xcorr_dir}/{_REGISTERED}"
-        tmp = f"{path}_{secrets.token_hex(4)}"
-        with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-            f.write(TS.sources_to_text(sources))
-        os.replace(tmp, path)
-
-    record()
+    _record_registered(xcorr_dir, sources)
     shifts = failed = None
     try:
         shifts = register()
@@ -845,7 +898,7 @@ def _register_raw(xcorr_dir: str, sources: list[Any], register: Callable[[], Any
         remove_at_once(xcorr_dir)
         # (a job that still runs can leave a result there: the record is for the next stitching,
         # which then removes it)
-        record()
+        _record_registered(xcorr_dir, sources)
         raise StitchVolumeError(
             f"{what} while the tiles were registered: they have to stay as they are until the "
             f"stitching is done. The registration is not kept; stitch this volume again.",
@@ -1696,7 +1749,7 @@ def stitch_volume(
     if xcorr_shift and is_primary_ch:
         xcorr_dir = f"{result_root}/xcorr/{nv_fsname}/"
         xcorr_final = f"{result_root}/xcorr/{nv_fsname}.mat"
-        _keep_registration(xcorr_dir, xcorr_final, sources, zarr_fullpaths)
+        _keep_registration(xcorr_dir, xcorr_final, sources, input_fullpaths, zarr_fullpaths)
         if not os.path.exists(xcorr_final):
             from petakit5d.stitch.assignment import shift_assignment
 

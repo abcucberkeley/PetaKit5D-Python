@@ -1943,6 +1943,123 @@ class _Acquisition:
         run(paths, streaming=True, **kw)
 
 
+class _LateList:
+    """a streaming run whose tiles are there (5 minutes old), and whose image list comes ``at``
+    minutes after its start (None: never), written in two parts, ``slow`` minutes apart"""
+
+    def __init__(self, tmp_path, monkeypatch, at, slow=0.0):
+        self.data, self.csv = tiles_at(tmp_path, 0.108, 0.3)
+        for p in Path(self.data).glob("*.tif"):
+            _age(p, 5)
+        self.acq = _Acquisition(monkeypatch)
+        self.text, self.at, self.slow = Path(self.csv).read_text(), at, slow
+        os.remove(self.csv)
+        self.acq._come = self._come
+        self.kw = {"dz": 0.3, "stitch": True, "axis_order": "-x,y,z",
+                   "image_list_fullpaths": [self.csv]}  # fmt: skip
+
+    def _come(self):
+        if self.at is None or self.acq.t < self.at:
+            return
+        have = Path(self.csv).read_text() if os.path.exists(self.csv) else ""
+        lines = self.text.splitlines(keepends=True)
+        want = "".join(lines[:-1]) if self.acq.t < self.at + self.slow else self.text
+        if have != want:
+            Path(self.csv).write_text(want)
+            os.utime(self.csv, (time.time(),) * 2)
+
+    def run(self, **kw):
+        self.acq.run(self.data, **{**self.kw, **kw})
+
+
+@pytest.mark.parametrize("slow", [0, 0.9], ids=["at once", "in parts"])
+def test_streaming_waits_for_the_image_list(tmp_path, monkeypatch, capsys, slow):
+    """(parity row PL10) it comes 3 minutes after the start, when the tiles are deskewed: the run
+    ended with FileNotFoundError; a list that is still written is not read"""
+    late = _LateList(tmp_path, monkeypatch, 3, slow)
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        late.run()
+    same(read_zarr(stitched(late.data)), stitch_directly(late.data, late.csv))
+    assert not [x for x in record if "image list" in str(x.message)]
+    assert capsys.readouterr().out.count(f"The image list {late.csv} is not there yet") == 1
+
+
+def test_streaming_reads_a_list_that_keeps_changing(tmp_path, monkeypatch, capsys):
+    """(parity row PL10) something writes the list again before each look, as a program that syncs
+    it does: the run waited for it for ever"""
+    late = _LateList(tmp_path, monkeypatch, 3)
+    come = late._come
+
+    def written_again():
+        come()
+        if late.acq.t >= 3:
+            os.utime(late.csv, (time.time(),) * 2)
+
+    late.acq._come = written_again
+    with warnings.catch_warnings(record=True) as record:
+        warnings.simplefilter("always")
+        late.run()
+    same(read_zarr(stitched(late.data)), stitch_directly(late.data, late.csv))
+    said = f"The image list {late.csv} came at least 10 minutes ago and may still be changing"
+    assert capsys.readouterr().out.count(said) == 1
+    # (not also the raw files' warning, which says that the run waits on)
+    assert not [x for x in record if "held back" in str(x.message)]
+    assert late.acq.t < 3 + 10 + 12  # (the list's 10 minutes, and max_modify_time)
+
+
+def test_streaming_ends_without_the_image_list(tmp_path, monkeypatch, capsys):
+    """(parity row PL10) it never comes: the run ends when one without stitching ends, names the
+    list, and pk5d ends with 1"""
+    from petakit5d.cli.main import main
+
+    ends = []
+    for stitch in (False, True):
+        with monkeypatch.context() as m:
+            late = _LateList(tmp_path / str(stitch), m, None)
+            kw = {**LOCAL, **late.kw, "streaming": True, "stitch": stitch}
+            argv = [f"--{k.replace('_', '-')}={json.dumps(v)}" for k, v in kw.items()]
+            with warnings.catch_warnings(record=True) as record:
+                warnings.simplefilter("always")
+                assert main(["automatic_processing", late.data, *argv]) == int(stitch)
+            ends.append(late.acq.t)
+        assert len(list(Path(late.data, "DSR").glob("*.tif"))) == 2
+    assert ends[0] == ends[1]
+    named = [str(x.message) for x in record if os.path.basename(late.csv) in str(x.message)]
+    assert len(named) == 1 and "image list" in named[0], named
+    assert "result not made" in capsys.readouterr().out
+
+
+@POSIX
+@pytest.mark.parametrize("at", [3, None], ids=["comes", "never"])
+def test_streaming_in_cluster_mode_waits_for_the_image_list(
+    tmp_path, monkeypatch, fake_slurm, submitted, at
+):
+    """(parity row PL10) no stitching job goes out before the list is there"""
+    late = _LateList(tmp_path, monkeypatch, None)
+    late.run()  # (the tiles are deskewed)
+    late.at, late.acq.t, late.acq.looks = at, 0.0, 0
+    for p in Path(late.data).glob("*.tif"):
+        _age(p, 5)
+    when = []
+    real = single.submit_single_job
+    monkeypatch.setattr(
+        single, "submit_single_job", lambda *a, **k: when.append(late.acq.t) or real(*a, **k)
+    )
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    late.run(parse_cluster=True, job_log_dir=str(logs), max_trial_num=1)
+    assert len(submitted) == (at is not None) and all(t >= 3 for t in when)
+
+
+def test_a_list_missing_without_streaming_is_as_before(tmp_path):
+    data, csv = tiles_at(tmp_path, 0.108, 0.3)
+    os.remove(csv)
+    with pytest.warns(UserWarning, match="set stitch option as False"):
+        run(data, dz=0.3, stitch=True, axis_order="-x,y,z", image_list_fullpaths=[csv])
+    assert len(list(Path(data, "DSR").glob("*.tif"))) == 2 and not os.path.exists(stitched(data))
+
+
 def test_streaming_ends_when_no_new_file_comes(tmp_path, monkeypatch):
     """(parity row PL1) the newest file is 2 minutes old at the start and no other comes: with
     the default settings the run ends after 10 minutes, a pause of 30 s before each look

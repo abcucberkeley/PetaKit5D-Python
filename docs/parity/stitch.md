@@ -516,7 +516,15 @@ names in `tileFns`, as MATLAB's, and one more variable, `tileSources`, with the 
 function. `imdist/<name>/parameters.mat` has it too, and `xcorr/<name>/tile_sources.txt` the same text:
 distance maps and registration results of raw tiles that were changed since are made again, and so are a
 volume's maps where one of the two stitchings used processed copies and the other raw tiles (the file
-doesn't say what copies were made of), or where that file is gone. A finished registration is kept when only the function or its images were changed, as it is with copies.
+doesn't say what copies were made of), or where that file is gone. A finished registration is
+kept when only the function or its images were changed, as it is with copies.
+
+Where copies are stitched after a registration of raw tiles, that registration is kept only if the copies
+are of the tiles that were registered, by the files' times: copies made since then of tiles that are as
+they were or that changed only after the copy, and older copies of tiles not touched since. Otherwise the
+tiles are registered again. Up to 1.0.0rc4 a finished one was kept without a look, so copies of a changed
+tile were stitched with the shifts of the tile before. A registration made of copies in the place of such a
+one is not taken for the raw tiles either: they are registered again when they are stitched next.
 
 **The size of the blending tasks.** In cluster mode a blending task that also processes the tiles has 10
 batches of 512 x 512 x 512 instead of MATLAB's 20 (at most 5,000 jobs, as before), so that the processing
