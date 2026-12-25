@@ -34,7 +34,8 @@ import pytest
 from petakit5d import fft as P
 from petakit5d.core.paths import slash_path
 from petakit5d.decon import dataset as D
-from petakit5d.decon import rl
+from petakit5d.decon import edges, rl
+from petakit5d.decon import file as DF
 from petakit5d.decon.dataset import DeconDatasetError
 from petakit5d.jobs import config, single
 from petakit5d.jobs import files as jfiles
@@ -1015,6 +1016,57 @@ def test_a_finished_first_result_outlives_a_failed_try_for_its_mask(
     why = "the file is not there any more" if what == "raw_goes" else no_mask(2)
     lost_mask(said.err, d, why)
     assert f"The deconvolution ends: 1 result not made: {d.fsns[1]}" in said.out
+
+
+@POSIX
+def test_a_failed_mask_of_a_kept_result_is_told(tmp_path, fake_slurm, pauses, monkeypatch, capsys):
+    """(parity row DC9) no other file waits for the mask, whose jobs fail: "All output files (1 / 1)
+    are finished!" was printed, and pk5d ended with 0"""
+    from petakit5d.pipeline import datasets
+
+    d = DS(tmp_path, n_t=1)
+    run_wrapper(d, decon_iter=2)
+    before = files_of(d.out(d.fsns[0]))
+    capsys.readouterr()
+    watch_rounds(monkeypatch)
+    failed = datasets.failed_calls()
+    cluster(d, edge_erosion=2, max_trial_num=2)
+    assert fake_slurm.call_count("sbatch") == 2 and files_of(d.out(d.fsns[0])) == before
+    said = capsys.readouterr().out
+    assert "All output files" not in said
+    assert "All deconvolved files (1 / 1) are there, but not every mask" in said
+    assert f"The deconvolution ends: 1 result not made: {d.fsns[0]}_eroded" in said
+    assert datasets.failed_calls() == failed + 1
+
+
+@pytest.mark.parametrize(
+    "mode",
+    ["local", pytest.param("filled", id="edge_fill"), pytest.param("cluster", marks=POSIX)],
+)
+def test_a_finished_file_in_blocks_lacks_no_mask(tmp_path, monkeypatch, capsys, request, mode):
+    """(parity row DC9) a file that is too large for one piece is deconvolved in blocks, which makes
+    no mask: the same call again ended with "1 result not made" and pk5d with 1"""
+    from petakit5d.pipeline import datasets
+
+    d = DS(tmp_path, n_t=1)
+    kw = {"decon_iter": 2, "edge_erosion": 2, "large_method": "inmemory"}
+    if mode == "filled":
+        # (only with the filled edges' pads is it too large)
+        kw["edge_fill"] = "mean"
+        monkeypatch.setattr(edges, "one_piece_memory", lambda *a, **k: 1e6)
+    else:
+        monkeypatch.setattr(DF, "_mem_required", lambda size: 1e6)
+    if mode == "cluster":
+        request.getfixturevalue("fake_slurm")
+        request.getfixturevalue("jobs_run_here")
+    watch_rounds(monkeypatch)
+    failed = datasets.failed_calls()
+    for _ in range(2):
+        (cluster if mode == "cluster" else run_wrapper)(d, **kw)
+        assert os.path.exists(d.out(d.fsns[0]))
+        assert not os.path.exists(d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr")
+        assert "All output files (1 / 1) are finished!" in capsys.readouterr().out
+    assert datasets.failed_calls() == failed
 
 
 @POSIX

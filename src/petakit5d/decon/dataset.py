@@ -1396,6 +1396,29 @@ class _Loop:
         mask = s["mask_paths"][fd] or ""
         return not os.path.isdir(mask) and not (self.cluster and _in_listing(mask))
 
+    def _in_blocks(self, s: dict[str, Any], f: int) -> bool:
+        """whether ``decon_file`` deconvolves a file in blocks by its size (its own rule), which
+        makes no mask (parity row DC7)"""
+        from petakit5d.decon import edges
+        from petakit5d.decon import file as DF
+        from petakit5d.decon.large import border_size
+        from petakit5d.io import get_image_size
+
+        frame = s["paths"][s["fd_inds"][f]] + s["fnames"][f]
+        fill = edges.resolve(s["edge_fill"])
+
+        def border():
+            return border_size(self._psf_shape(s, frame), s["edge_erosion"])
+
+        try:
+            size = tuple(int(v) for v in get_image_size(frame))
+            if fill == "none":
+                return DF._mem_required(size) > DF.CPU_MAX_MEM
+            need = DF._filled_mem_required(fill, border, s["method"], s["fft_padding"])
+            return need(size, frame) > DF.CPU_MAX_MEM
+        except Exception:  # noqa: BLE001 (the file has gone, or can't be read)
+            return False
+
     def run(self, s: dict[str, Any]) -> None:
         from petakit5d.jobs import single
 
@@ -1413,6 +1436,8 @@ class _Loop:
 
         n_done = 0
         t0 = time.perf_counter()
+        # (the files whose mask is to be made: not one that is there now and goes meanwhile)
+        no_mask_yet = {f for f in range(self.n) if self._lacks_mask(s, f)}
         in_place = s["in_place"]
         nice = 0
         controller = None
@@ -1649,16 +1674,31 @@ class _Loop:
                     f"({n_done / self.n * 100:0.2f}%) are finished!",
                     flush=True,
                 )
-        if all(self.done):
+        # (the masks to be made for results that were there; where other files waited for one, the
+        # warning that gave them up named it. A file that goes in blocks never has one, so that
+        # a finished run would fail each time it is repeated)
+        masks = [
+            s["mask_paths"][s["fd_inds"][f]]
+            for f in sorted(self.kept_said & no_mask_yet)
+            if self._lacks_mask(s, f)
+            and s["fd_inds"][f] not in self.mask_given_up
+            and not self._in_blocks(s, f)
+        ]
+        if all(self.done) and not masks:
             print(f"All output files ({self.n} / {self.n}) are finished!\n", flush=True)
         else:
             from petakit5d.jobs.single import report_not_made
 
+            if all(self.done):
+                print(
+                    f"All deconvolved files ({self.n} / {self.n}) are there, but not every mask.",
+                    flush=True,
+                )
             left = [i for i in range(self.n) if not self.done[i]]
             results = [
                 f"{s['decon_paths'][s['fd_inds'][i]]}/{fileparts(s['fnames'][i])[1]}{out_ext}"
                 for i in left
-            ]
+            ] + masks
             report_not_made(
                 "The deconvolution ends", results, s["job_error_fname"], jobs=self.cluster
             )

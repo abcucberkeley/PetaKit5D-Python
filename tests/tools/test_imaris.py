@@ -2497,6 +2497,14 @@ def test_the_jobs_of_volumes_nobody_asked_for_are_few_and_small(
     assert s["config_file"] == "" and s["slurm_param"]
 
 
+@pytest.mark.parametrize("value", [None, [], "5"])
+def test_a_wrong_number_of_jobs_in_the_config_file_is_named(tmp_path, value):
+    """(it was Python's "'<' not supported")"""
+    settings = job_settings(tmp_path, {"maxJobNum": value})
+    with pytest.raises(TypeError, match="The value of 'maxJobNum' .* is invalid: expected"):
+        imaris._volume_jobs(settings, 400, 1)
+
+
 def test_one_job_at_a_time_is_no_reason_to_split(tmp_path):
     assert imaris._volume_jobs(job_settings(tmp_path, {"maxJobNum": 1}), 400, 1) is None
 

@@ -9,7 +9,8 @@
 
 A function is named by its Python name (``crop_dataset``, ``petakit5d.tools.crop_dataset``)
 or its MATLAB name (``XR_crop_dataset``). Values are JSON (``[512, 512, 512]``, ``true``,
-``null``, ``"text"``); text that is not JSON is taken as a string, so paths need no quotes.
+``null``, ``"text"``); text that is not JSON is taken as a string, so paths need no quotes, and
+infinity can be written ``Inf`` or ``inf`` where a number is taken (``--num-stream Inf``).
 Values are the Python API's: boxes ``(z0, y0, x0, z1, y1, x1)`` 0-based and end-exclusive,
 sizes and per-axis vectors ``(z, y, x)`` (docs/conventions.md). Options are the snake_case
 parameter names, with ``-`` or ``_``: ``--batch-size [256,512,512]``, ``--pad=true``; an
@@ -24,6 +25,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 import sys
 from collections.abc import Sequence
 from typing import Any, TextIO
@@ -82,6 +84,44 @@ def parse_value(text: str) -> Any:
         return text
 
 
+_INFINITY = r"[+-]?[Ii]nf"
+
+
+def _with_infinity(text: str) -> Any:
+    """a number or list in which infinity is written as Inf or inf (JSON has only Infinity); else
+    None"""
+    if re.fullmatch(_INFINITY, text):
+        return float(text)
+    if text.lstrip().startswith("["):
+        # (outside of strings)
+        parts = re.split(r'("(?:[^"\\]|\\.)*")', text)
+        parts[::2] = [
+            re.sub(rf"(?<![\w.+-]){_INFINITY}(?![\w.])", lambda m: _json_infinity(m[0]), p)
+            for p in parts[::2]
+        ]
+        try:
+            return json.loads("".join(parts))
+        except ValueError:
+            pass
+    return None
+
+
+def _json_infinity(text: str) -> str:
+    return "-Infinity" if text.startswith("-") else "Infinity"
+
+
+def _value(text: str, param: Any) -> Any:
+    """``parse_value`` of a parameter's text, with infinity also as Inf or inf where the parameter
+    takes that number and not the text"""
+    value = parse_value(text)
+    if param is None or param.bare_flag or not isinstance(value, str) or value != text:
+        return value
+    number = _with_infinity(text)
+    if number is None or param.takes_python(text) or not param.takes_python(number):
+        return value
+    return number
+
+
 def _option_name(spec: Any, raw: str) -> str:
     name = raw.replace("-", "_")
     py = {p.py for p in spec.params}
@@ -102,6 +142,8 @@ def parse_call(spec: Any, argv: Sequence[str]) -> tuple[list[Any], dict[str, Any
     args: list[Any] = []
     kwargs: dict[str, Any] = {}
     i, argv, options = 0, list(argv), True
+    by_py = {p.py: p for p in spec.params}
+    positional = [p for p in spec.params if p.kind != "parameter"]
     while i < len(argv):
         a = argv[i]
         if options and a == "--":
@@ -112,14 +154,14 @@ def parse_call(spec: Any, argv: Sequence[str]) -> tuple[list[Any], dict[str, Any
             if name in kwargs:
                 raise UsageError(f"--{raw} is given twice")
             if eq:
-                kwargs[name] = parse_value(val)
+                kwargs[name] = _value(val, by_py[name])
             elif i + 1 < len(argv) and not argv[i + 1].startswith("--"):
                 i += 1
-                kwargs[name] = parse_value(argv[i])
+                kwargs[name] = _value(argv[i], by_py[name])
             else:
                 kwargs[name] = True
         else:
-            args.append(parse_value(a))
+            args.append(_value(a, positional[len(args)] if len(args) < len(positional) else None))
         i += 1
     return args, kwargs
 

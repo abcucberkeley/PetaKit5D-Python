@@ -143,6 +143,34 @@ def test_parse_value():
     assert cli.parse_value('"123"') == "123"
 
 
+@pytest.mark.parametrize("text", ["Inf", "inf", "+Inf", "-Inf", "-inf"])
+def test_infinity_as_users_write_it(text):
+    """a number where a parameter takes numbers and no text; a text option stays text"""
+    inf = float("-inf" if text[0] == "-" else "inf")
+    code, _, err = run("toy_dataset", "Inf", "[0,0,0,1,1,1]", f"--batch-size={text}",
+                       f"--result-dir-name={text}", f"--channel-patterns=[\"{text}\"]")  # fmt: skip
+    assert code == 0, err
+    got = TOY.CALLS[-1][1]
+    assert got["batch_size"] == inf and got["result_dir_name"] == text
+    assert got["data_paths"] == "Inf" and tuple(got["channel_patterns"]) == (text,)
+    code, _, err = run("toy_positional_task", "Inf", text, text)
+    assert code == 0, err
+    assert TOY.CALLS[-1][1] == {"input_fullpath": "Inf", "threshold": inf, "frame": inf}
+
+
+def test_infinity_in_a_list():
+    code, _, err = run("toy_dataset", "a", "[0, 0, 0, Inf, inf, -Inf]", "--result-dir-name=[Inf]")
+    assert code == 0, err
+    got = TOY.CALLS[-1][1]
+    assert got["input_bbox"] == (0, 0, 0, float("inf"), float("inf"), float("-inf"))
+    assert got["result_dir_name"] == "[Inf]"
+
+
+def test_infinity_where_it_is_not_taken_is_the_usage_error_of_the_text():
+    code, _, err = run("toy_dataset", "a", "[0,0,0,1,1,1]", "--save-zarr=Inf")
+    assert code == 2 and "saveZarr" in err
+
+
 def test_real_registry_doc():
     """The package registry: a Phase 1 function by its Python and MATLAB names."""
     out = cli.doc_text("XR_crop_dataset")

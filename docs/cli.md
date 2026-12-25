@@ -23,7 +23,8 @@ pk5d mcc-shim <path> [--command CMD]   write a run_mccMaster.sh that runs pk5d-m
 
 A function is named by its Python name (`crop_dataset` or `petakit5d.tools.crop.crop_dataset`)
 or by its MATLAB name (`XR_crop_dataset`). Values are JSON; text that isn't JSON is taken as
-a string, so paths need no quotes (`'"123"'` is the string 123). Options are the snake_case
+a string, so paths need no quotes (`'"123"'` is the string 123). Infinity can be written `Inf` or
+`inf`, besides JSON's `Infinity`, where a parameter takes a number (`--num-stream=Inf`). Options are the snake_case
 parameter names with `-` or `_`; an option without a value is `true`; `--` ends the options.
 
 ```

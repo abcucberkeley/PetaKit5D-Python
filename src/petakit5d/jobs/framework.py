@@ -668,7 +668,19 @@ def run_local(call: Call) -> list[bool]:
     if not all(done):
         recheck()
     if all(done):
-        print(f"Time {time.monotonic() - ts:0.2f} s: All output files ({n} / {n}) are finished!\n")
+        # (a task whose input is not there counts as done, MATLAB's rule, but it made nothing; with
+        # the final output there, nothing is missing)
+        made_all = bool(final_out) and batch_file_exist([final_out])[0]
+        late = [] if made_all else [i for i in sorted(call.no_input) if not out_exist[i]]
+        n_not = batch_file_exist([outputs[i] for i in late], None, True).count(False)
+        took = f"Time {time.monotonic() - ts:0.2f} s:"
+        if n_not:
+            print(
+                f"{took} {n - n_not} / {n} output files are finished; the others are not made, "
+                "since the inputs of their tasks are not there.\n"
+            )
+        else:
+            print(f"{took} All output files ({n} / {n}) are finished!\n")
     return done
 
 

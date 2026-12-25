@@ -74,6 +74,9 @@ NEXT_FILES: contextvars.ContextVar[Any] = contextvars.ContextVar(
     "petakit5d_decon_next_files", default=None
 )
 
+# (GB) a file that needs more in one piece is deconvolved in blocks (cpuMaxMem's default)
+CPU_MAX_MEM = 500
+
 # MATLAB's GPU capacity errors (memory of an array, of an operation, of an FFT plan; the gpuArray
 # size limit), which XR_RLdeconFrame3D catches to deconvolve the file on the CPU instead
 GPU_CAPACITY_IDS = (
@@ -448,7 +451,7 @@ def decon_file(
     skewed=None,
     fix_iter=False,
     err_thresh=None,
-    cpu_max_mem=500,
+    cpu_max_mem=CPU_MAX_MEM,
     batch_size=(1024, 1024, 1024),
     block_size=(256, 256, 256),
     large_file=False,
