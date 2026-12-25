@@ -1294,6 +1294,17 @@ def test_run_tasks_prints_matlab_progress(tmp_path, capsys):
     assert "All output files (2 / 2) already exist(s)!" in capsys.readouterr().out
 
 
+def test_tasks_without_their_input_are_not_told_as_finished_outputs(tmp_path, capsys):
+    # (they count as done, MATLAB's rule, and the text said that all outputs were finished)
+    in_fns, out_fns, log_fn = make_tasks(tmp_path, 3)
+    os.remove(in_fns[1])
+    tasks = task_list(in_fns, out_fns, log_fn, "copy")
+    assert run_tasks(in_fns, out_fns, tasks, **LOCAL) == [True] * 3
+    out = capsys.readouterr().out
+    assert "All output files" not in out
+    assert "2 / 3 output files are finished; the others are not made" in out
+
+
 def test_task_metrics_hooks(tmp_path, monkeypatch):
     # the seam of the task metrics (J10): task_start(call, indices, mode), task_stop(rec, outcome)
     import types

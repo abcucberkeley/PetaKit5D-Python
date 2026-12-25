@@ -95,7 +95,10 @@ In the port:
   from ending: stop the tool, or start the run again (the files there at the start aren't affected);
 - a file held back for 10 times `min_modify_time` (at least 10 minutes) that still keeps changing is
   named once, with what changes: its size, its time or its change time
-  (`petakit5d:jobs:fileHeldBack`; those of one look in one warning). When files are taken stays the same;
+  (`petakit5d:jobs:fileHeldBack`; those of one look in one warning). A file that grows (a zarr folder:
+  that gets more entries) is still being written, as a large stack is for longer than that: the
+  minutes count from the last look that saw it larger than ever. A file that has its full size from the start
+  can't be seen to grow. When files are taken stays the same;
 - a file just begun, whose header can't be read yet, is left for later; it ended the run before;
 - a zarr folder's time is that of the last change of its own entries (the chunk files directly
   in it, or their first folders), also in MATLAB: it says nothing about deeper folders, and
@@ -280,8 +283,8 @@ waits, as one that is itself still being written (PL2): no direction is guessed 
 of it, the run doesn't end, and the next look reads the file again. A tile without a setting file of
 the same time point and channel waits with it, since it goes as that one; the other tiles don't wait.
 The stitching waits with the whole volume. A setting file that keeps changing and still can't be
-read after 20 minutes is named once, as such an image is (`petakit5d:jobs:fileHeldBack`), and the run
-goes on waiting. Up to 1.0.0rc4 a file that can't be parsed ended the run with `MATLAB:badsubscript`,
+read after 20 minutes is named once, as such an image is (`petakit5d:jobs:fileHeldBack`), also one
+that grows, and the run goes on waiting. Up to 1.0.0rc4 a file that can't be parsed ended the run with `MATLAB:badsubscript`,
 as it does MATLAB's. One that is older still gives that error (while streaming, with the file's
 name), and so does any without streaming, at once; only where a setting file becomes unreadable
 between the deskew and the stitching in the pipeline's own process can that take up to two minutes
@@ -318,3 +321,29 @@ still gets an empty one, at which the stitching stops.)
 
 Tests: `test_volumes_that_are_not_saved_are_not_stitched`,
 `test_volumes_that_an_earlier_run_saved_are_stitched`.
+
+## An image list that comes after the tiles (PL10; bug fix)
+
+**What MATLAB does.** With `streaming` the image lists aren't looked for at the start. The first tile's
+stitching reads its list, and if that isn't there yet the run ends with an error.
+
+**What the port does.** The stitching of a data path waits for its list, as the run waits for tiles; the
+deskew goes on. A list that comes during the run is read once it has stayed the same for
+`min_modify_time` minutes, so that no half-written one is read; one that is there at the start is
+taken as it is. A list that something keeps changing is read as it is once it has been there for 10
+times that long (at least 10 minutes), so that the run ends; later lines are read as below.
+
+Waiting for a list doesn't keep the run going: without it the run ends when one without stitching
+would (PL1). It then names the list (`petakit5d:pipeline:imageListMissing`), counts the volumes as
+not made, and `pk5d` ends with exit status 1. What was processed is kept for the next call.
+
+Unchanged: a run without `streaming` (a missing list switches the stitching off, with a warning), lists that
+the pipeline makes itself (`generate_image_list`), and fewer lists than data paths (an error).
+
+Not covered: a list that gets more lines after it was read (tiles are added while the acquisition runs) is
+read again by each later stitching of the data path, as before, without a wait.
+
+Tests, in `tests/pipeline/test_automatic.py`: `test_streaming_waits_for_the_image_list`,
+`test_streaming_ends_without_the_image_list`, `test_streaming_reads_a_list_that_keeps_changing`,
+`test_streaming_in_cluster_mode_waits_for_the_image_list`,
+`test_a_list_missing_without_streaming_is_as_before`.

@@ -913,6 +913,11 @@ class _State:
         self.active = [[False, False] for _ in range(n)]
         self.job_ids = [[-1, -1] for _ in range(n)]
         self.wait_loop = 0
+        # (streaming) the data paths by their image lists: taken, not there, and there but young
+        self.lists_taken: set[int] = set()
+        self.no_list: set[int] = set()
+        self.young_list: set[int] = set()
+        self.list_came: dict[int, float] = {}  # (when each was seen first, _minutes)
         # the most jobs in the queue at once (maxJobNum), and whether steps wait for a place
         self.max_jobs = math.inf
         self.held = False
@@ -952,11 +957,49 @@ class _State:
                 single.end(mark)
 
     def settled(self) -> bool:
+        # (a stitching without its image list: the run ends as if nothing were left to do)
         return all(
-            self.done[f][k] or (self.trials[f][k] >= self.max_trial and not self.active[f][k])
+            self.done[f][k]
+            or (self.trials[f][k] >= self.max_trial and not self.active[f][k])
+            or (k == 1 and self.fd_inds[f] in self.no_list)
             for f in range(len(self.fnames))
             for k in (0, 1)
         )
+
+    def _look_for_lists(self, first: bool = False) -> None:
+        """(streaming) the data paths whose image list is not there (``no_list``), or still being
+        written (``young_list``): their stitching waits for it, as the deskew for tiles (parity row
+        PL10). A list that is there at the start is taken as it is, one that came later once it has
+        stayed the same for min_modify_time minutes, as a raw file, or, if something keeps changing
+        it, as it is once it has been there for as long as such a raw file is held back without a
+        word: the run has to end."""
+        from petakit5d.jobs import files
+
+        if not (self.streaming and self.stitch) or self.m["generateImageList"]:
+            return
+        minutes = float(_number(self.m["minModifyTime"]))
+        longest = max(files.HELD_TIMES * minutes, files.HELD_MINUTES)
+        for d, fn in enumerate(self.lists[: self.nd]):
+            if not fn or d in self.lists_taken:
+                continue
+            there = _batch_exist(fn)
+            self.young_list.discard(d)
+            if there:
+                self.no_list.discard(d)
+                # (this first: finished_files would warn that the run waits on)
+                held = _minutes() - self.list_came.setdefault(d, _minutes()) >= longest
+                if held:
+                    print(f"The image list {fn} came at least {longest:g} minutes ago and may "
+                          "still be changing: it is read as it is now.", flush=True)  # fmt: skip
+                if first or held or files.finished_files([fn], minutes, self.looks)[0]:
+                    self.lists_taken.add(d)
+                else:
+                    self.young_list.add(d)
+            else:
+                if d not in self.no_list:
+                    print(f"The image list {fn} is not there yet: its tiles are stitched once it "
+                          "is.", flush=True)  # fmt: skip
+                self.no_list.add(d)
 
     def _files_may_come(self, d: int, max_modify: float) -> bool:
         """(streaming) whether data path d may still get files: it has none yet, or the last
@@ -982,6 +1025,7 @@ class _State:
         marker_time = 0.0
         max_modify = float(_number(m["maxModifyTime"]))
         max_wait_loops = float(_number(m["maxWaitLoopNum"]))
+        self._look_for_lists(first=True)
         while not self.settled() or (
             self.streaming
             and (
@@ -1032,6 +1076,7 @@ class _State:
             else:
                 break
             self._new_files()
+            self._look_for_lists()
         self._report_not_made()
 
     def _report_not_made(self) -> None:
@@ -1062,6 +1107,14 @@ class _State:
                 "The processing ends: nothing was stitched, for want of the image lists", flush=True
             )
             datasets.count_failed()
+        # (the volumes that were not stitched are among the results not made)
+        for d in sorted(self.no_list & {self.fd_inds[f] for f, m in enumerate(missing) if m[1]}):
+            _warn(
+                f"The image list {self.lists[d]} did not come before the streaming run ended: "
+                f"nothing was stitched in {self.paths[d]}. Run it again when the list is there; "
+                "what was processed is kept.",
+                "petakit5d:pipeline:imageListMissing",
+            )
 
     def _stitch_pattern(self, f: int) -> str:
         """the stitched result of a file's volume (a pattern for dir): the file's name up to its
@@ -1123,10 +1176,12 @@ class _State:
                 and not (self.trials[f][k] >= self.max_trial and not self.active[f][k])
                 for k in (0, 1)
             ]
+            fd = self.fd_inds[f]
+            # (nothing is stitched before the image list is there)
+            coming[1] = coming[1] and fd not in self.no_list
             if not any(coming):
                 continue
             fsname = fileparts(self.fnames[f])[1]
-            fd = self.fd_inds[f]
             if coming[0] and not self.dsr_combined and self.ds_paths:
                 out.append(f"{self.ds_paths[fd]}{fsname}{self.ext}")
             if coming[0] and self.rotate and self.dsr_paths:
@@ -1296,6 +1351,8 @@ class _State:
                     flush=True,
                 )
                 self.trials[f][1] = self.max_trial
+            return
+        if fd in self.no_list or fd in self.young_list:
             return
         # (locally, the dataset's stitching was tried and gave no result)
         if not self.parse_cluster and self.trials[f][1] >= self.max_trial:

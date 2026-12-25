@@ -546,6 +546,136 @@ def test_the_registration_of_other_tiles_is_made_again(tmp_path, monkeypatch, fi
         assert again == _files(root)
 
 
+@pytest.mark.parametrize("change", ["nothing", "before the copies", "after the copies"])
+def test_a_registration_of_raw_tiles_is_kept_for_their_own_copies_only(
+    tmp_path, monkeypatch, change
+):
+    """(parity row ST9) raw tiles were registered, and copies are stitched then: a registration that
+    was finished was kept without a look at the tiles"""
+    root = str(tmp_path / "a").replace("\\", "/")
+    os.makedirs(root)
+    fun = _function(root)
+    tiles = _write(_zarr(_grid()), root)
+    _stitch(root, *tiles, process_fun_path=fun, save_processed_tiles=False, **XCORR, **SMALL)
+    assert os.path.exists(f"{root}/matlab_stitch/xcorr/{NAME}/{V._REGISTERED}")
+    before = _files(root)[f"xcorr/{NAME}.mat"]
+
+    def copies() -> int:
+        shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+        with monkeypatch.context() as m:
+            seen = _registered(m)
+            _stitch(root, *tiles, process_fun_path=fun, save_processed_tiles=True, **XCORR, **SMALL)
+        return len(seen)
+
+    if change == "after the copies":
+        assert copies() == 0
+    if change != "nothing":
+        _other_voxels(tiles[0][1])
+    pairs = copies()
+    got = _files(root)
+    if change == "before the copies":
+        assert pairs > 0
+        shutil.rmtree(f"{root}/matlab_stitch/xcorr")
+        assert copies() == pairs and _files(root) == got
+    else:
+        assert pairs == 0 and got[f"xcorr/{NAME}.mat"] == before
+
+
+def test_a_registration_of_newer_raw_tiles_is_not_for_older_copies(tmp_path, monkeypatch):
+    """(parity row ST9) the copies of an earlier run, then another tile that was registered raw: the
+    copies are stitched with their own shifts"""
+    root = str(tmp_path / "a").replace("\\", "/")
+    os.makedirs(root)
+    fun = _function(root)
+    tiles = _write(_zarr(_grid()), root)
+    kw = {"process_fun_path": fun, **XCORR, **SMALL}
+    _stitch(root, *tiles, save_processed_tiles=True, **kw)
+    want = _files(root)
+    shutil.rmtree(f"{root}/matlab_stitch")
+    _other_voxels(tiles[0][1])
+    _stitch(root, *tiles, save_processed_tiles=False, **kw)
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    seen = _registered(monkeypatch)
+    _stitch(root, *tiles, save_processed_tiles=True, **kw)
+    assert seen and _files(root) == want
+
+
+def test_a_registration_of_older_copies_is_not_for_the_raw_tiles_again(tmp_path, monkeypatch):
+    """(parity row ST9) older copies are stitched between two stitchings of the changed raw tiles:
+    the second one took the copies' shifts, without a word"""
+    root = str(tmp_path / "a").replace("\\", "/")
+    os.makedirs(root)
+    tiles = _write(_zarr(_grid()), root)
+    kw = {"process_fun_path": _function(root), **XCORR, **SMALL}
+    _stitch(root, *tiles, save_processed_tiles=True, **kw)
+    shutil.rmtree(f"{root}/matlab_stitch")
+    _other_voxels(tiles[0][1])
+    _stitch(root, *tiles, save_processed_tiles=False, **kw)
+    want = _files(root)
+    for save in (True, False):
+        shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+        with monkeypatch.context() as m:
+            seen = _registered(m)
+            _stitch(root, *tiles, save_processed_tiles=save, **kw)
+        assert seen and (_files(root) == want) != save
+    # (nothing changed: it is kept)
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    seen = _registered(monkeypatch)
+    _stitch(root, *tiles, save_processed_tiles=False, **kw)
+    assert not seen and _files(root) == want
+
+
+@pytest.mark.parametrize("what", ["a time ahead", "a file beside the chunks", "one clock tick"])
+def test_times_that_mislead_keep_no_registration(tmp_path, monkeypatch, what):
+    """(parity row ST9) a changed tile whose time is ahead of the storage's clock looked as if it
+    was changed after its copy was made, and older copies as new ones once something was put in
+    their folders, or if the tile was changed within one tick of the storage's times"""
+    root = str(tmp_path / "a").replace("\\", "/")
+    os.makedirs(root)
+    tiles = _write(_zarr(_grid()), root)
+    kw = {"process_fun_path": _function(root), **XCORR, **SMALL}
+    if what == "a time ahead":
+        _stitch(root, *tiles, save_processed_tiles=False, **kw)
+        _other_voxels(tiles[0][1])
+        for p in (tiles[0][1], f"{tiles[0][1]}/.zarray"):
+            os.utime(p, (time.time() + 600,) * 2)
+    else:
+        _stitch(root, *tiles, save_processed_tiles=True, **kw)
+        shutil.rmtree(f"{root}/matlab_stitch")
+        _other_voxels(tiles[0][1])
+        if what == "one clock tick":
+            from petakit5d.jobs import files as jfiles
+
+            tick = max(jfiles.change_time_ns(p) for p in (tiles[0][1], f"{tiles[0][1]}/.zarray"))
+            for name in os.listdir(f"{root}/zarr_processed"):
+                for p in (f"{root}/zarr_processed/{name}", f"{root}/zarr_processed/{name}/.zarray"):
+                    os.utime(p, ns=(tick, tick))
+        _stitch(root, *tiles, save_processed_tiles=False, **kw)
+        if what == "a file beside the chunks":
+            for name in os.listdir(f"{root}/zarr_processed"):
+                Path(root, "zarr_processed", name, ".DS_Store").write_text("x")
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    seen = _registered(monkeypatch)
+    _stitch(root, *tiles, save_processed_tiles=True, **kw)
+    assert seen
+
+
+def test_a_registration_is_kept_for_the_same_tiles_stitched_as_they_are(tmp_path, monkeypatch):
+    # (without a function no copies are made; the tiles' change time is newer than their time, as
+    # that of tiles that were copied with their times)
+    root = str(tmp_path / "a").replace("\\", "/")
+    os.makedirs(root)
+    tiles = _write(_zarr(_grid()), root)
+    _stitch(root, *tiles, process_fun_path=_function(root), **XCORR, **SMALL)
+    before = _files(root)[f"xcorr/{NAME}.mat"]
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    for tile in tiles[0]:
+        os.utime(tile, ns=(1, os.stat(tile).st_mtime_ns))
+    seen = _registered(monkeypatch)
+    _stitch(root, *tiles, **XCORR, **SMALL)
+    assert not seen and _files(root)[f"xcorr/{NAME}.mat"] == before
+
+
 def test_a_registration_without_a_record_is_kept(tmp_path, monkeypatch):
     # (with copies, of MATLAB or of an earlier version)
     root = str(tmp_path / "a").replace("\\", "/")

@@ -675,6 +675,24 @@ def test_the_jobs_at_once(tmp_path, fake_rsync, spy, given, most):
     assert spy[0]["max_job_num"] == most
 
 
+@pytest.mark.parametrize("value", ["null", "[]"])
+def test_a_wrong_number_of_jobs_in_the_config_file_is_named(tmp_path, fake_rsync, value):
+    make_files(tmp_path / "src", ["a.txt"])
+    cfg = tmp_path / "cfg.json"
+    cfg.write_text(f'{{"maxJobNum": {value}}}')
+    with pytest.raises(TypeError, match="The value of 'maxJobNum' .* is invalid: expected"):
+        rsync.parallel_rsync(str(tmp_path / "src"), str(tmp_path / "d"), config_file=str(cfg))
+
+
+@pytest.mark.parametrize("text", ["Inf", "inf", "Infinity"])
+def test_all_jobs_at_once_from_the_command_line(tmp_path, fake_rsync, spy, text):
+    from petakit5d.cli.main import main
+
+    make_files(tmp_path / "src", ["a.txt"])
+    argv = ["parallel_rsync", str(tmp_path / "src"), str(tmp_path / "d"), f"--num-stream={text}"]
+    assert main(argv) == 0 and spy[0]["max_job_num"] == math.inf
+
+
 def test_the_jobs_at_once_with_matlab_s_names(tmp_path, fake_rsync, spy):
     make_files(tmp_path / "src", ["a.txt"])
     src, dest = str(tmp_path / "src"), str(tmp_path / "d")

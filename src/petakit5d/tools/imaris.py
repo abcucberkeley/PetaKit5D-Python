@@ -1021,8 +1021,11 @@ def _volume_jobs(settings: dict[str, Any], volumes: int, datasets: int) -> dict[
     taskRunner off) get their volumes in batches. None if no two volumes can be converted at once.
 
     settings: the call's with the config file's values, which run_tasks must not read again."""
+    from petakit5d.jobs import framework
     from petakit5d.jobs.cluster import job_shape
 
+    # (run_tasks' error for a value of the wrong kind names the key: before it is counted with here)
+    framework._check_types(settings)
     s = dict(settings, config_file="")
     if settings["config_file"] and not s["slurm_param"]:
         s["slurm_param"] = " "  # (without any options run_tasks takes the environment's file)

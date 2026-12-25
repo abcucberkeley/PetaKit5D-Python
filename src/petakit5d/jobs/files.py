@@ -61,7 +61,8 @@ LATE_FILE_TIME = 120.0
 # hours, and two failed looks that far apart don't say that the file was away between them
 LOOK_GAP = 60.0
 # a file that a streaming run holds back, since something keeps changing it, is named once after
-# this many times the minutes it must stay the same, and at least this many minutes
+# this many times the minutes it must stay the same, and at least this many minutes, in which it
+# didn't grow
 HELD_TIMES = 10
 HELD_MINUTES = 10.0
 
@@ -213,8 +214,9 @@ class Looks:
         # by path, then time and size: since when, and the change time if that time can't be right
         self._since: dict[str, dict[tuple[float, float], tuple[float, int | None]]] = {}
         # by path, of the files not taken: the first look that saw it, its last state, how often it
-        # had changed since the look before, and what changed last
-        self._held: dict[str, tuple[float, tuple, int, list[str]]] = {}
+        # had changed since the look before, what changed last, and the last look that saw it larger
+        # than ever before (at the start the first one), with that size
+        self._held: dict[str, tuple[float, tuple, int, list[str], float, float]] = {}
         self._held_said: set[str] = set()
 
     def begin(self) -> None:
@@ -252,11 +254,15 @@ class Looks:
         minutes: float,
         now: float,
         until: str | None = None,
+        growing_too: bool = False,
     ) -> None:
         """At the end of a look: a warning that names each file that has been held back for
         HELD_TIMES x ``minutes`` (at least HELD_MINUTES), as it keeps changing: once per file and
-        run, those of a look together. It changes nothing: the file is taken once it has stayed the
-        same for ``minutes`` (or as the text ``until`` says)"""
+        run, those of a look together. The time counts from the last look that saw the file larger
+        than ever before (``_amount``): one that still grows is being written, as a large stack is
+        for longer than that (``growing_too``: it counts from the first look, for files that are
+        written at once). It changes nothing: the file is taken once it has stayed the same for
+        ``minutes`` (or as the text ``until`` says)"""
         long: dict[tuple[str, ...], list[tuple[str, float]]] = {}  # (by what keeps changing)
         for p, (mtime, size) in zip(paths, stats, strict=True):
             if p in self._held_said:
@@ -266,15 +272,20 @@ class Looks:
                 self._held.pop(p, None)
                 continue
             state = (mtime, size, changed)
-            first, before, n, what = self._held.get(p, (now, state, 0, []))
+            if p in self._held:
+                first, before, n, what, grew, most = self._held[p]
+            else:
+                first, before, n, what, grew, most = now, state, 0, [], now, _amount(p, size)
             if state != before:
                 n += 1
                 pairs = (("its size", size, before[1]), ("its time", mtime, before[0]))
                 what = [name for name, a, b in pairs if a != b] or ["its change time"]
-            self._held[p] = first, state, n, what
+                if not growing_too and (amount := _amount(p, size)) > most:
+                    n, grew, most = 0, now, amount
+            self._held[p] = first, state, n, what, grew, most
             held = (now - first) / 60
             # (two changes at least: one can be the end of a write between two looks far apart)
-            if n < 2 or held < max(HELD_TIMES * minutes, HELD_MINUTES):
+            if n < 2 or (now - grew) / 60 < max(HELD_TIMES * minutes, HELD_MINUTES):
                 continue
             if (now - since) / 60 >= minutes:
                 continue
@@ -282,6 +293,17 @@ class Looks:
             long.setdefault(tuple(what), []).append((p, held))
         for changing, files in long.items():
             _warn_held([p for p, _ in files], min(h for _, h in files), minutes, changing, until)
+
+
+def _amount(path: str, size: float) -> float:
+    """how much of a file or zarr folder is there, to see it grow: its size, or a folder's number of
+    entries (``_time_and_size`` gives no size of a folder)"""
+    if size > 0:
+        return size
+    try:
+        return float(len(os.listdir(path)))
+    except OSError:  # (an empty file, or gone)
+        return 0.0
 
 
 def _warn_held(

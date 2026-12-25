@@ -172,7 +172,10 @@ def _warn_changing(states: dict[str, tuple[float, float]], looks: Looks) -> None
         "an image waits until its setting file can be read (one that can't be read and has "
         f"stayed the same for {minutes:g} minutes is an error)"
     )
-    looks.warn_held(list(states), list(states.values()), minutes, time.time(), until)
+    # (a setting file is written at once: one that grows for minutes is named too)
+    looks.warn_held(
+        list(states), list(states.values()), minutes, time.time(), until, growing_too=True
+    )
 
 
 STEP_TOLERANCE = 0.01  # the stage steps this near (relative) are the same

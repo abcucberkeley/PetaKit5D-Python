@@ -861,7 +861,11 @@ then finds the result and does nothing, and the other files wait for the mask fo
 **What the port does.** It keeps the result. The file's job (`decon_file` with `save_maskfile`) makes
 only the mask, by the same function and so the same as a full job's, and the other files wait for
 it. The run also waits for that job when no other file needs the mask. With the raw file gone,
-nothing is made; files that need the mask are given up as DC7 says.
+nothing is made; files that need the mask are given up as DC7 says. If the mask's jobs fail in all their
+tries, the end of the run names the mask as not made, also where no other file waited for it, and `pk5d`
+ends with exit status 1 (up to 1.0.0rc4 such a run said that all output files were finished). A first file
+that is deconvolved in blocks because of its size never has a mask: that is no failure, so a finished run
+that is repeated ends as before.
 
 The first result stays as an earlier call made it. With the same settings that is what MATLAB makes
 again. With other settings it is kept like every other result of the folder: a result made without

@@ -307,7 +307,7 @@ def sim_recon_automatic_processing(
         refuse_not_passed,
         warn_not_used,
     )
-    from petakit5d.sim.file import deskew_phases_file, sim_recon_file
+    from petakit5d.sim.file import _wait_for_mask, deskew_phases_file, sim_recon_file
 
     refuse_not_passed(
         sim_recon_automatic_processing, locals(), _NOT_PASSED,
@@ -418,6 +418,11 @@ def sim_recon_automatic_processing(
             again = again or young
         return [f for f in full if f not in submitted]
 
+    def stage(mask: str, inputs, *args, **kw) -> list[bool]:
+        if mask:
+            _wait_for_mask(mask, inputs[0])
+        return _run(inputs, *args, **kw)
+
     def submit(label: str, inputs, outputs, tasks, *, gpu: bool, folder: str, pattern: str):
         print(
             sprintf(
@@ -430,8 +435,11 @@ def sim_recon_automatic_processing(
             end="",
             flush=True,
         )
+        # (a mask that isn't there: one wait for the stage's files, before any job is sent)
+        own = save_maskfile or not _f10(edge_erosion) > 0
         fut = pool.submit(
-            _run, inputs, outputs, tasks, use_gpu=gpu, cpus_per_task=cpus_per_task,
+            stage, "" if label == "Deskew" or own else erode_maskfile,
+            inputs, outputs, tasks, use_gpu=gpu, cpus_per_task=cpus_per_task,
             task_batch_num=recon_batch_num if gpu else 1, master_compute=master_compute,
             parse_cluster=parse_cluster, job_log_dir=job_log_dir,
             config_file=recon_config if gpu else config_file, said=said,

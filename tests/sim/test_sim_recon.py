@@ -16,6 +16,7 @@ from __future__ import annotations
 
 import os
 import re
+import shutil
 import time
 import warnings
 from pathlib import Path
@@ -27,7 +28,7 @@ import pytest
 from petakit5d import matlab
 from petakit5d.core.arrays import to_matlab
 from petakit5d.sim import synthetic
-from petakit5d.sim.recon import SimError
+from petakit5d.sim.recon import SimError, SimWarning
 from petakit5d.testing import oracle
 from petakit5d.testing.cases import Case, Data, In, InPath, Tree, Value, mcell
 from petakit5d.testing.compare import tol, tree
@@ -1182,3 +1183,108 @@ def test_a_failed_replace_keeps_the_failed_chunks_file(tmp_path, monkeypatch):
         sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False, overwrite=True)
     monkeypatch.undo()
     assert not read_tiff(result).any() and os.path.exists(failed_chunks_file(result))
+
+
+# ---------------------------------------------------------------------------------------------
+# a named mask that is not there (R11)
+# ---------------------------------------------------------------------------------------------
+
+
+@pytest.fixture
+def clock(monkeypatch):
+    """the waits for a file on a clock that only their pauses move (s), and what to do at a time"""
+    from petakit5d.jobs import files as jfiles
+
+    c = SimpleNamespace(now=0.0, at={})
+
+    def pause(t):
+        c.now += t
+        for when in [w for w in c.at if w <= c.now]:
+            c.at.pop(when)()
+
+    monkeypatch.setattr(jfiles, "_pause", pause)
+    monkeypatch.setattr(jfiles, "_clock", lambda: c.now)
+    return c
+
+
+def test_a_named_mask_that_is_gone_is_an_error(tmp_path, clock):
+    """(parity row R11) as the deconvolution does: the file was eroded by its own edges instead,
+    without a word"""
+    from petakit5d.sim.file import sim_recon_file
+
+    frame_tree()(tmp_path)
+    d = f"{tmp_path}/"
+    kw = {"use_gpu": False, "erode_maskfile": d + "mask_eroded.tif"}
+    with pytest.raises(SimError, match="mask_eroded.tif") as err:
+        sim_recon_file(d + "data.tif", d + "psf.tif", edge_erosion=2, **kw)
+    assert err.value.identifier == "petakit5d:sim:maskGone" and "data.tif" in str(err.value)
+    assert clock.now >= 120 and not os.path.exists(d + "sim_recon/data_recon.tif")
+    # without erosion the mask changes nothing: no wait, as before; nor for a file that is done
+    clock.now = 0.0
+    sim_recon_file(d + "data.tif", d + "psf.tif", edge_erosion=0, **kw)
+    assert os.path.exists(d + "sim_recon/data_recon.tif")
+    sim_recon_file(d + "data.tif", d + "psf.tif", edge_erosion=2, **kw)
+    assert clock.now == 0
+
+
+def test_a_named_mask_that_comes_late_is_waited_for(tmp_path, clock):
+    from petakit5d.io import read_tiff
+    from petakit5d.sim.file import sim_recon_file
+
+    got = {}
+    for name, erosion in (("late", 2), ("there", 2), ("none", 0)):
+        folder = tmp_path / name
+        folder.mkdir()
+        frame_tree()(folder)
+        mask = folder / "mask_eroded.tif"
+        make = lambda m=mask: write_tif(m, np.ones((4, 4, 2), np.uint8, order="F"))  # noqa: E731
+        if name == "late":
+            clock.at[clock.now + 30] = make
+        elif name == "there":
+            make()
+        sim_recon_file(f"{folder}/data.tif", f"{folder}/psf.tif", use_gpu=False,
+                       edge_erosion=erosion, erode_maskfile=str(mask))  # fmt: skip
+        got[name] = read_tiff(f"{folder}/sim_recon/data_recon.tif")
+    # (a mask that is there turns the file's own erosion off, as in MATLAB)
+    np.testing.assert_array_equal(got["late"], got["none"])
+    np.testing.assert_array_equal(got["there"], got["none"])
+
+
+def test_a_file_that_makes_its_own_mask_waits_for_none(tmp_path, clock):
+    """(parity row R11) with save_maskfile, as the deconvolution: also a named mask that is the one
+    the file is about to make"""
+    from petakit5d.io import read_tiff
+    from petakit5d.sim.file import sim_recon_file
+
+    frame_tree()(tmp_path)
+    d, got = f"{tmp_path}/", []
+    for mask in ("", d + "sim_recon/Masks/data_eroded.tif", d + "gone_eroded.tif"):
+        sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False, edge_erosion=2,
+                       save_maskfile=True, erode_maskfile=mask)  # fmt: skip
+        got.append(
+            [read_tiff(d + f"sim_recon/{n}.tif") for n in ("data_recon", "Masks/data_eroded")]
+        )
+        shutil.rmtree(d + "sim_recon")
+    assert clock.now == 0
+    for some in got[1:]:
+        for a, b in zip(some, got[0], strict=True):
+            np.testing.assert_array_equal(a, b)
+
+
+def test_the_automatic_run_waits_once_for_a_mask(tmp_path, clock, monkeypatch, capsys):
+    """(parity row R11) not each file in its own job, which holds a GPU, again at each try"""
+    from petakit5d.jobs import framework
+    from petakit5d.sim import automatic
+
+    monkeypatch.setattr(automatic, "_PAUSE", 0.05)
+    monkeypatch.setattr(framework, "run_tasks", lambda *a, **k: pytest.fail("a job was sent"))
+    frame_tree()(tmp_path)
+    for name in ("a", "b", "c"):
+        shutil.copy(tmp_path / "data.tif", tmp_path / f"{name}_CamA.tif")
+    with pytest.warns(SimWarning, match="Recon on 3 file.*mask_eroded.tif is not there"):
+        automatic.sim_recon_automatic_processing(
+            str(tmp_path), psfs=[str(tmp_path / "psf.tif")], channel_patterns=["CamA"],
+            deskew=False, parse_cluster=False, use_gpu=False, edge_erosion=2,
+            erode_maskfile=str(tmp_path / "mask_eroded.tif"),
+        )  # fmt: skip
+    assert 120 <= clock.now < 240 and "Failed Recon on 3 file(s)" in capsys.readouterr().out

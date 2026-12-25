@@ -928,6 +928,13 @@ class ParamSpec(_Record):
             return not (self.bare_flag and _is_text(value)), None
         return _takes(self.alternatives, value)
 
+    def takes_python(self, value: Any) -> bool:
+        """Whether a snake_case call's value (``bind_python``) is one for this parameter: its check
+        takes it; without a check, text is none for a parameter whose default is a number."""
+        if self.condition is None and self.alternatives is None and _is_text(value):
+            return not isinstance(self.default, (int, float))
+        return self.outcome(_as_matlab_sees(self, value))[0]
+
     def cell_hint(self) -> str | None:
         """'cell' when a sequence for this parameter is a MATLAB cell, not a numeric array."""
         alts = _taking(self.alternatives or [])
