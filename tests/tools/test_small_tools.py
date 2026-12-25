@@ -676,7 +676,11 @@ def test_the_jobs_at_once(tmp_path, fake_rsync, spy, given, most):
 
 
 @pytest.mark.parametrize("value", ["null", "[]"])
-def test_a_wrong_number_of_jobs_in_the_config_file_is_named(tmp_path, fake_rsync, value):
+def test_a_wrong_number_of_jobs_in_the_config_file_is_named(
+    tmp_path, fake_rsync, monkeypatch, value
+):
+    # (without Slurm one rsync copies the folder, and the file isn't read)
+    monkeypatch.setattr(Slurm, "available", lambda self: True)
     make_files(tmp_path / "src", ["a.txt"])
     cfg = tmp_path / "cfg.json"
     cfg.write_text(f'{{"maxJobNum": {value}}}')

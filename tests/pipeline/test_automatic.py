@@ -1971,6 +1971,11 @@ class _LateList:
     def run(self, **kw):
         self.acq.run(self.data, **{**self.kw, **kw})
 
+    @property
+    def said(self):
+        """the list as the run's messages name it: with '/' on Windows too"""
+        return f"The image list {slash_path(self.csv)}"
+
 
 @pytest.mark.parametrize("slow", [0, 0.9], ids=["at once", "in parts"])
 def test_streaming_waits_for_the_image_list(tmp_path, monkeypatch, capsys, slow):
@@ -1982,7 +1987,7 @@ def test_streaming_waits_for_the_image_list(tmp_path, monkeypatch, capsys, slow)
         late.run()
     same(read_zarr(stitched(late.data)), stitch_directly(late.data, late.csv))
     assert not [x for x in record if "image list" in str(x.message)]
-    assert capsys.readouterr().out.count(f"The image list {late.csv} is not there yet") == 1
+    assert capsys.readouterr().out.count(f"{late.said} is not there yet") == 1
 
 
 def test_streaming_reads_a_list_that_keeps_changing(tmp_path, monkeypatch, capsys):
@@ -2001,7 +2006,7 @@ def test_streaming_reads_a_list_that_keeps_changing(tmp_path, monkeypatch, capsy
         warnings.simplefilter("always")
         late.run()
     same(read_zarr(stitched(late.data)), stitch_directly(late.data, late.csv))
-    said = f"The image list {late.csv} came at least 10 minutes ago and may still be changing"
+    said = f"{late.said} came at least 10 minutes ago and may still be changing"
     assert capsys.readouterr().out.count(said) == 1
     # (not also the raw files' warning, which says that the run waits on)
     assert not [x for x in record if "held back" in str(x.message)]
