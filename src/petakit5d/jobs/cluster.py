@@ -52,6 +52,8 @@ What differs from MATLAB, on purpose:
   pending job too. MATLAB gives such tasks up, or waits for ever for a job that can't start. In
   slot mode with runExtraTasks the master leaves batch 1 to its job, as in MATLAB: if that job
   can't start, the call waits until it is cancelled as often as the batch has tries.
+- With ``stop_without_output`` (off by default) the call ends once its first jobs, as many as run
+  at once, have all ended without one output (``_first_jobs_failed``).
 - The last waiting batch is left out of the submissions only when the master takes it (MATLAB
   left out batch 1 with runExtraTasks too, which then never ran again).
 """
@@ -100,6 +102,8 @@ from petakit5d.jobs.slurm import (
     CommandResult,
     Slurm,
     check_slurm_cluster,
+    job_key,
+    parse_key_values,
     split_options,
 )
 from petakit5d.jobs.tasks import Call, describe, new_call_folder, write_call
@@ -153,6 +157,13 @@ SUBMIT_UNKNOWN_ERRORS = (
 )
 # the job script's clock (MATLAB's date_cmd_str): "Start time: " first and "End time: " last
 DATE_CMD = 'date "+%Y-%m-%d %H:%M:%S.%6N"'
+# (stop_without_output) the states of a job that ran to its own end: not one that was pre-empted,
+# requeued or cancelled, never started, or lost its node
+RAN_TO_ITS_END = frozenset(("COMPLETED", "FAILED", "OUT_OF_MEMORY", "TIMEOUT"))
+# those of them that a larger next try can still help
+ENDED_BY_A_LIMIT = frozenset(("OUT_OF_MEMORY", "TIMEOUT"))
+# s for which a job that runs on beside the ended first ones holds the submissions back
+BESIDE_LIMIT = 600.0
 # exit status of a master stopped by a signal (after it cancelled its jobs)
 SIGNAL_EXIT_BASE = 128
 
@@ -405,6 +416,14 @@ class _ClusterLoop:
         # the batches held back since Slurm refuses their jobs, which the master may take
         self.held: set[int] = set()
         self.pending = PendingWatch()
+        # (stop_without_output) the first jobs, as many as run at once: (batch, job id); the tasks
+        # the master made; whether a job made an output (None: the setting is off); since when the
+        # first ones have all ended without one, and since when no job is submitted for that
+        self.first_jobs: list[tuple[int, int]] = []
+        self.by_master: set[int] = set()
+        self.job_worked: bool | None = False if self.s.get("stop_without_output") else None
+        self.first_ended: float | None = None
+        self.no_more_since: float | None = None
 
     # -- set-up ----------------------------------------------------------------------------
 
@@ -443,6 +462,8 @@ class _ClusterLoop:
             print(f"All output files ({n} / {n}) already exist(s)!\n")
             return [True] * n
         self.done = list(self.out_exist)
+        self.there_before = list(self.out_exist)
+        self.began = time.time()
         self.in_exist = framework.input_exist(call, self.out_exist)
 
         self.master_compute = bool(s.get("master_compute", True))
@@ -559,6 +580,10 @@ class _ClusterLoop:
                 self._query()
             if self.loop_counter > 0 and query:
                 self._look_at_outputs([i for i in range(n) if not self.done[i]])
+                if self.job_worked is False and self._first_jobs_failed():
+                    # (what is still in the queue is cancelled, and not waited for)
+                    self.job_seen = [-math.inf] * n
+                    break
             self._round()
             self._go_on()
             if self.refused and not self.master_compute:
@@ -591,6 +616,82 @@ class _ClusterLoop:
                 )
                 break
             self.loop_counter += 1
+
+    def _first_jobs_failed(self) -> bool:
+        """(stop_without_output, after each query) whether the first jobs of the call, as many as
+        run at once, have all ended by themselves without one output of a job. Once they are gone
+        no job is submitted until that is decided: their outputs may show late, and a job that
+        runs beside them may make one (not for longer than BESIDE_LIMIT: it isn't like them, or it
+        hangs). A job that Slurm ended or never started doesn't count, nor one whose end Slurm
+        doesn't tell, nor one ended by its memory or time limit where the batch's next try has more
+        CPUs: another one takes its place."""
+        since, self.no_more_since = self.no_more_since, None
+        if any(
+            self.out_exist[i] and not self.there_before[i] and i not in self.by_master
+            for i in range(self.n)
+        ):
+            self.job_worked = True
+            return False
+        if not self.first_jobs or not self.answered or self.unknown:
+            self.no_more_since = since
+            return False
+        for b, job in self.first_jobs:
+            f = self._batch(b)[-1]
+            if self.job_ids[f] == job and self.cur[f] != GONE:
+                return False
+        if len(self.first_jobs) < min(self.max_job, self.nb):
+            had = {b for b, _ in self.first_jobs}
+            if any(b not in had and not self._batch_done(b) for b in range(1, self.nb + 1)):
+                return False
+        # (the output of the last job that ran may show late, too)
+        runs = any(self.cur[i] == RUNNING for i in range(self.n) if not self.done[i])
+        if self.first_ended is None:
+            self.first_ended = self.timestamp
+        if runs and self.timestamp - self.first_ended > BESIDE_LIMIT:
+            return False
+        self.no_more_since = self.timestamp if since is None or runs else since
+        if self.timestamp - self.no_more_since < self._grace():
+            return False
+        ended = self._job_ends([job_key(j, b % ARRAY_ID_MODULUS) for b, j in self.first_jobs])
+        kept = [
+            x
+            for x, st in zip(self.first_jobs, ended, strict=True)
+            if st in RAN_TO_ITS_END and not (st in ENDED_BY_A_LIMIT and self._next_is_larger(x[0]))
+        ]
+        if len(kept) < len(self.first_jobs):
+            self.first_jobs, self.first_ended, self.no_more_since = kept, None, None
+            return False
+        n_left = self.done.count(False)
+        print(
+            f"The first jobs ({len(kept)}) have all ended without an output: no more are "
+            f"submitted, and {n_left} of {self.n} tasks are given back as not done "
+            f"(stop_without_output). The job logs are in {self.log_dir}."
+        )
+        return True
+
+    def _next_is_larger(self, b: int) -> bool:
+        """whether batch b's next try has more CPUs (and with them memory), or runs fewer tasks at
+        once, than its last one"""
+        t = self.trials[self._batch(b)[-1]]
+        if not 0 < t < self.max_trial:
+            return False
+        return (
+            self._job_cpus(t) > self._job_cpus(t - 1)
+            or self._job_slots(t)[0] < self._job_slots(t - 1)[0]
+        )
+
+    def _job_ends(self, keys: Sequence[str]) -> list[str]:
+        """Slurm's state of each job that has left the queue ('': not known), from the accounting,
+        or, where there is none or it isn't up to date, from the controller, which still knows it"""
+        rows = self.slurm.accounting(keys, ("JobID", "State"), since=self.began) or []
+        states = {r["JobID"]: (r["State"].split() or [""])[0] for r in rows}
+        for key in keys:
+            if states.get(key, "") in ("", "PENDING", "RUNNING", "COMPLETING"):
+                text = self.slurm.show_job(key)
+                if text is None and not rows:
+                    break  # (no answer from either: not asked for each job)
+                states[key] = parse_key_values(text or "").get("JobState", "")
+        return [states.get(key, "") for key in keys]
 
     def _pause(self, seconds: float) -> None:
         """MATLAB's pause of a round; it ends early once the outputs of all tasks not done
@@ -977,7 +1078,7 @@ class _ClusterLoop:
         f = fs[-1]
         trial = self.trials[f]
         place = None
-        if b in self.refused:
+        if b in self.refused or self.no_more_since is not None:
             return
         if self.refusals:
             now = _clock()
@@ -1127,6 +1228,8 @@ class _ClusterLoop:
             self.job_ids[x] = job_id
             self.cur[x] = state
             self.trials[x] += 1
+        if self.job_worked is False and len(self.first_jobs) < min(self.max_job, self.nb):
+            self.first_jobs.append((b, job_id))
         self.places.submitted(job_id, b % ARRAY_ID_MODULUS, trial, b)
 
     def _find_unknown(self) -> None:
@@ -1251,6 +1354,9 @@ class _ClusterLoop:
 
     def _master_did(self, fs: range, indices: list[int]) -> None:
         self.master_ran = True
+        if self.job_worked is False:
+            # (one that it failed at may be a job's later)
+            self.by_master.update(x for x in indices if os.path.exists(self.call.outputs[x]))
         for x in fs:
             self.trials[x] += 1
             self.job_seen[x] = -math.inf
@@ -1271,10 +1377,7 @@ class _ClusterLoop:
         keys = sorted({f"{j}_{a}" for j, a in pairs if j > 0})
         self.places.forget(keys)
         if all(self.done):
-            print(
-                f"Time {_clock() - self.t_start:0.2f} s: All output files ({n} / {n}) are "
-                "finished!\n"
-            )
+            framework.print_finished(self.call, self.out_exist, _clock() - self.t_start)
             try:
                 shutil.rmtree(self.folder)
             except OSError as err:

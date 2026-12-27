@@ -95,6 +95,7 @@ def test_a_lost_submission_does_not_take_the_batchs_previous_job(monkeypatch):
     loop.cur = [cluster.GONE]
     loop.trials = [1]
     loop.t_start, loop.job_seen = 0.0, [0.0]
+    loop.job_worked = None  # (stop_without_output is off)
     loop._batch = lambda b: range(b - 1, b)
     loop.places = SimpleNamespace(submitted=lambda *a: None)
     loop._lookup = lambda: [("mk_b1", 1000, cluster.PENDING), ("other", 5, cluster.RUNNING)]

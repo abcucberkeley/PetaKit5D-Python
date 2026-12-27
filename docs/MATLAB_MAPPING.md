@@ -557,6 +557,7 @@ Runs tasks until their outputs exist; returns one done flag per task.
 | `gpuHeadroom` | `gpu_headroom` | par |  | `[]` | `None` | `@isnumeric` | with SlurmAlternatives: CPUs and GB per idle GPU that CPU jobs leave free |
 | `nice` | `nice` | par |  | `0` | `0` | `@isnumeric` | lower the jobs' priority by this (sbatch --nice) |
 | `coordinatorCompute` | `coordinator_compute` | par |  | `true` | `True` | `@islogical` | masterCompute of the CPU calls that the framework's own jobs make, the jobs that submit jobs and wait for them (theirs is not read); set it in the config file (Python only) |
+| `stopWithoutOutput` | `stop_without_output` | par |  | `false` | `False` | `@islogical` | cluster jobs: once the first jobs (as many as run at once) have all ended without one output, submit no more and give the tasks back as not done (Python only) |
 
 ### `getImageSize` -> `petakit5d.io.get_image_size` (planned)
 

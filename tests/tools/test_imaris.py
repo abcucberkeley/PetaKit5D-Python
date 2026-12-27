@@ -2544,6 +2544,7 @@ def test_volumes_are_tasks_by_default_on_a_cluster(tmp_path, fake_steps, on_a_cl
     (c,) = on_a_cluster
     assert len(c["tasks"]) == 6 and (c["cpus_per_task"], c["max_job_num"]) == (8, 6)
     assert c["parse_cluster"] is True and c["mem_allocate"] > 0
+    assert c["stop_without_output"] is True
     assert way_taken(path) is True and len(fake_steps.finished) == 1
     assert "one task per volume (6 volumes, 1 dataset), at most 6 jobs" in capsys.readouterr().out
     # the same call again keeps the result, and says nothing about a way
@@ -2975,6 +2976,115 @@ def test_a_script_of_one_large_job_becomes_few_jobs_and_the_same_file(
     assert ims_bytes(got) == ims_bytes(convert(path, "zarr", result_dir_name="one"))
     assert sorted(p.name for p in got.parent.iterdir()) == [got.name, *LEFT, "timepoints.txt"]
     assert not list(logs.glob("*.unseen"))
+
+
+@needs_piw
+@pytest.mark.skipif(sys.platform != "linux", reason="task runners are for Linux")
+def test_volume_jobs_that_can_not_work_are_not_submitted_three_times_each(
+    tmp_path, fake_slurm, monkeypatch, capsys
+):
+    # (every job ends at once, say its environment can't be activated: 48 submissions before)
+    from petakit5d.jobs import cluster
+
+    for name in slurm_fake.SLURM_JOB_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(imaris, "VOLUME_JOBS", 3)
+    monkeypatch.setattr(cluster, "GRACE_AFTER_JOB", 3.0)
+    path = dataset(tmp_path, series("zarr", nt=8, layout="native", tag="cw"))
+    logs, ok = tmp_path / "logs", tmp_path / "ok"
+    logs.mkdir()
+    for cmd, text in (("sacct", "exit 1"), ("scontrol", 'echo "JobState=FAILED"')):
+        (fake_slurm.folder / cmd).write_text(f"#!/bin/sh\n{text}\n")
+        (fake_slurm.folder / cmd).chmod(0o755)
+    save = imaris._save_parameters
+
+    def fell_back(p, values, way):
+        # (the one task per dataset finds nodes that work)
+        ok.touch() if way == {"taskPerVolume": False} else None
+        save(p, values, way)
+
+    monkeypatch.setattr(imaris, "_save_parameters", fell_back)
+    source = str(Path(imaris.__file__).parents[2])
+    launch = f"[ -e {ok} ] && PYTHONPATH={source} OMP_NUM_THREADS=1 {sys.executable}"
+    config = tmp_path / "config.json"
+    config.write_text(json.dumps({"PythonLaunchStr": launch, "queryInterval": 0.5}))
+    jobs = LocalJobs(fake_slurm, tmp_path, 3)
+    jobs.start()
+    try:
+        imaris.imaris_conversion_dataset(
+            path,
+            channel_patterns=CAMS,
+            zarr_file=True,
+            master_compute=False,
+            job_log_dir=str(logs),
+            config_file=str(config),
+        )
+    finally:
+        jobs.end()
+    out = capsys.readouterr().out
+    assert "have all ended without an output" in out and "converted as one task" in out
+    # (3 at once; a place that a job left before the others had ended was filled again)
+    assert 4 <= len(jobs.lines) <= 7, len(jobs.lines)
+    assert way_taken(path) is False
+    assert (Path(path) / "imaris" / f"{first_name()}.ims").is_file()
+
+
+@needs_piw
+@pytest.mark.skipif(sys.platform != "linux", reason="task runners are for Linux")
+def test_volumes_that_can_not_be_read_for_a_moment_have_their_other_tries(
+    tmp_path, fake_slurm, monkeypatch, capsys
+):
+    # (storage that fails while the first jobs run: each volume's task leaves an error of the data)
+    from petakit5d.jobs import cluster
+
+    for name in slurm_fake.SLURM_JOB_VARIABLES:
+        monkeypatch.delenv(name, raising=False)
+    monkeypatch.setattr(cluster, "GRACE_AFTER_JOB", 3.0)
+    path = dataset(tmp_path, series("zarr", nt=2, layout="native", tag="cw"))
+    logs = tmp_path / "logs"
+    logs.mkdir()
+    for cmd, text in (("sacct", "exit 1"), ("scontrol", 'echo "JobState=COMPLETED"')):
+        (fake_slurm.folder / cmd).write_text(f"#!/bin/sh\n{text}\n")
+        (fake_slurm.folder / cmd).chmod(0o755)
+    volumes = sorted(Path(path).glob("*.zarr"))
+    plan = imaris._VolumeDataset.plan
+
+    def planned(self):
+        plan(self)
+        for v in volumes:
+            v.chmod(0)
+
+    monkeypatch.setattr(imaris._VolumeDataset, "plan", planned)
+
+    class Jobs(LocalJobs):
+        def step(self):
+            super().step()
+            if len(self.lines) >= len(volumes) and not self.pending and not self.running:
+                for v in volumes:
+                    v.chmod(0o755)
+
+    source = str(Path(imaris.__file__).parents[2])
+    config = tmp_path / "config.json"
+    launch = f"PYTHONPATH={source} OMP_NUM_THREADS=1 {sys.executable}"
+    config.write_text(json.dumps({"PythonLaunchStr": launch, "queryInterval": 0.5}))
+    jobs = Jobs(fake_slurm, tmp_path, len(volumes))
+    jobs.start()
+    try:
+        imaris.imaris_conversion_dataset(
+            path,
+            channel_patterns=CAMS,
+            zarr_file=True,
+            master_compute=False,
+            job_log_dir=str(logs),
+            config_file=str(config),
+        )
+    finally:
+        jobs.end()
+        for v in volumes:
+            v.chmod(0o755)
+        print(capsys.readouterr().out[-6000:])
+    assert way_taken(path) is True and len(jobs.lines) > len(volumes)
+    assert (Path(path) / "imaris" / f"{first_name()}.ims").is_file()
 
 
 def free_bytes(monkeypatch, n):

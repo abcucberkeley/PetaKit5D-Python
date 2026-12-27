@@ -924,7 +924,8 @@ def _convert_by_volume(
             ]
         if tasks:
             call = {**call, **_tries(len(tasks), call, call["mem_allocate"])}
-            stop = {**call, "final_out_fullpath": unseen}
+            # (one task per dataset can take over: no more jobs once the first ones made nothing)
+            stop = {**call, "final_out_fullpath": unseen, "stop_without_output": True}
             try:
                 framework.run_tasks(inputs, outputs, tasks, **(stop if unseen else call))
                 if unseen and os.path.exists(unseen):
@@ -940,6 +941,11 @@ def _convert_by_volume(
                                 d.error or f"{node} does not see the working folder {d.workdir}"
                             )
                             d.not_data = True
+                elif unseen and _data_failed(todo):
+                    # (the jobs work. Storage that fails for a moment gives such errors too: the
+                    # tasks have their other tries, as without the stop)
+                    tries = max(1, call["max_trial_num"] - 1)
+                    framework.run_tasks(inputs, outputs, tasks, **{**call, "max_trial_num": tries})
                 if unseen:
                     _try_left(todo, inputs, outputs, tasks, call)
             except OSError as e:
@@ -965,6 +971,19 @@ def _convert_by_volume(
             d.clean(tmp_dir)
         if unseen and os.path.lexists(unseen):
             remove_path(unseen)
+
+
+def _data_failed(todo: Sequence[_VolumeDataset]) -> bool:
+    """whether half of a dataset's volumes or more are not converted, one of them with an error that
+    is the data's (or its storage's), as after a call that ended with its first jobs"""
+    from petakit5d.jobs.files import batch_file_exist
+
+    for d in todo:
+        there = batch_file_exist(d.done)
+        bad = [i for i, ok in enumerate(there) if not ok]
+        if bad and not d.error and 2 * len(bad) >= len(there) and not d.only_node_errors(bad):
+            return True
+    return False
 
 
 def _try_left(

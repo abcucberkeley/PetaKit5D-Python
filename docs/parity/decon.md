@@ -900,7 +900,12 @@ settings the mask is kept, as jobs may be reading it. So is one that another pro
 call has just made: the masks are looked at before the last call's settings are read, and these are
 recorded after the mask is removed. A first file with a result keeps its mask and is not made
 again: the missing files are eroded with that mask, and DC6's warning says so (if the mask is
-removed, the next call makes it with its own settings, DC9). A call without
+removed, the next call makes it with its own settings, DC9). `parameters.json` then records the
+settings that this mask was made with (`olderMasks`, after MATLAB's fields; only for a kept mask of
+other settings), since the file's other fields are this call's from then on. So a call that is stopped
+and started again names the older mask at each start while files are missing
+(`petakit5d:decon:olderMask`), and makes it again if the first file's result was removed meanwhile. A
+call without
 `erode_by_ftp`, or of large files, removes an older mask too (it would pass for one of that call
 later) and makes none.
 
@@ -911,14 +916,14 @@ jobs of the stopped run that still run can make their mask later (cancel them fi
 a call started while another one with the same settings runs, after the raw file was changed (or its
 change time moved): it removes the mask that the other one's jobs use, so that a job that starts
 then waits for the new one, or fails and is tried again (DC12);
-a raw zarr folder counts as written when files were added to it or removed from it; and the record is
-of the last call only: if a call with other settings kept the first file's result (DC6 warns) and that
-result is removed afterwards, its older mask passes for one of that call. If that call was stopped,
-the next one with its settings erodes the missing files with the older mask too, and DC6 doesn't
-warn again.
+a raw zarr folder counts as written when files were added to it or removed from it; and an older mask
+that a version before 2026-12-26 kept is not recorded, so it passes for one of that version's last call,
+nor is one whose channel the last call was not for (each channel with a call of its own): it is used
+again without a word.
+The record is in `parameters.json` and not in the mask, whose folder stays as MATLAB writes it.
 
 Tests, in `tests/decon/test_dataset.py`: the restart in cluster and in local mode, which masks are
-kept, and two processes that start together.
+kept, two processes that start together, and an older mask after a call that was stopped once.
 
 ## The memory of the in-place decon's CPU jobs (DC10)
 

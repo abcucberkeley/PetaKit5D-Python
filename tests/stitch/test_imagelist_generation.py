@@ -8,6 +8,7 @@ folders, slice lists and acquisition databases.
 
 from __future__ import annotations
 
+import os
 import sqlite3
 import warnings
 from pathlib import Path
@@ -865,6 +866,21 @@ def test_tileListOfASingleTile(tmp_path):
     tab = read_list(d + "ImageList_from_tile_list.csv")
     assert list(tab["Filename"]) == ["tile_a.tif"]
     np.testing.assert_array_equal(_stages(tab), [[0, 0, 0]])
+
+
+def test_tile_positions_leave_out_a_killed_calls_temporary_tiff(tmp_path):
+    """(parity row PL11) the steps before the stitching leave it out, so that no processed tile of
+    it is there"""
+    temporary = GRID_2X2[0][:-4] + "_0f8fad5b-d9cb-469f-a165-70867728950e.tif"
+    tiles([temporary, *GRID_2X2])(tmp_path)
+    os.utime(tmp_path / temporary, (1.7e9, 1.7e9))
+    d = str(tmp_path) + "/"
+    with pytest.warns(UserWarning, match="left out"):
+        ig.generate_image_list_from_tile_positions(
+            [d], channel_patterns=["CamB_ch0"], overlap_size=(0, 8, 8)
+        )
+    tab = read_list(d + "ImageList_from_tile_positions.csv")
+    assert sorted(tab["Filename"]) == sorted(GRID_2X2)
 
 
 def test_tilePositionsOfASingleTile(tmp_path):

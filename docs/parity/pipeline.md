@@ -97,7 +97,9 @@ In the port:
   named once, with what changes: its size, its time or its change time
   (`petakit5d:jobs:fileHeldBack`; those of one look in one warning). A file that grows (a zarr folder:
   that gets more entries) is still being written, as a large stack is for longer than that: the
-  minutes count from the last look that saw it larger than ever. A file that has its full size from the start
+  minutes count from the last look that saw it larger than ever. One that never stops growing, as
+  something appends to it, is named once it has been held back for 10 times as long (100 times
+  `min_modify_time`, at least 100 minutes). A file that has its full size from the start
   can't be seen to grow. When files are taken stays the same;
 - a file just begun, whose header can't be read yet, is left for later; it ended the run before;
 - a zarr folder's time is that of the last change of its own entries (the chunk files directly
@@ -347,3 +349,33 @@ Tests, in `tests/pipeline/test_automatic.py`: `test_streaming_waits_for_the_imag
 `test_streaming_ends_without_the_image_list`, `test_streaming_reads_a_list_that_keeps_changing`,
 `test_streaming_in_cluster_mode_waits_for_the_image_list`,
 `test_a_list_missing_without_streaming_is_as_before`.
+
+## A killed call's temporary tiff (PL11; bug fix)
+
+Tiff results are written as `<name>_<uuid>.tif` and then renamed to `<name>.tif`. A call that is killed
+between the two leaves the temporary file beside the results.
+
+**What MATLAB does.** The next step on that folder lists it as one more file and processes it: a
+second copy of a volume, or one cut short.
+
+**What the port does.** The listings of the pipeline's functions (`parse_dataset_filenames`) and of the
+tools (`parse_image_filenames`) leave such a file out, with one warning that names it
+(`petakit5d:pipeline:temporaryFilesLeftOut`; once in a streaming run). It is not deleted. The rule is
+strict, so that no real file is left out. All of these must hold:
+- the name ends with `_`, a version-4 UUID in lower case (36 characters with its dashes) and `.tif`;
+- `<name>.tif` is in the same folder;
+- that file was not written before the other one, as after a call that made the result again.
+
+So a killed call's file is still listed, as in MATLAB, until its result is made; so is one on Windows,
+where the UUID is cut to 4 characters that any name can end with, and a temporary zarr array. A user's
+own `<name>_<uuid>.tif` is left out only beside a `<name>.tif` that is as new or newer; rename it then.
+
+The image list made from the tiles' names (`generate_image_list_from_tile_positions`) leaves it out
+too: the stitching would wait for a processed tile that no step makes any more.
+
+Not covered: functions with a listing of their own (the other `stitch` lists, `crop_dataset`,
+`fft_spectrum`, FSC, PSF analysis, partial volumes, N5, tiff-to-zarr from one folder, SIM) and the
+Imaris conversion, whose writer lists the files itself.
+
+Tests: `tests/pipeline/test_filenames.py` (`test_a_killed_calls_temporary_tiff_is_left_out`,
+`test_no_other_file_is_left_out`, `test_a_streaming_run_names_a_temporary_tiff_once`).

@@ -65,6 +65,9 @@ LOOK_GAP = 60.0
 # didn't grow
 HELD_TIMES = 10
 HELD_MINUTES = 10.0
+# a file that still grows is being written, as a large stack is for longer than that; one that
+# grows for ever (something appends to it) is named after this many times as long
+GROWING_TIMES = 10
 
 
 def overdue(since: dict[Any, tuple[float, float]], key: Any) -> bool:
@@ -215,9 +218,11 @@ class Looks:
         self._since: dict[str, dict[tuple[float, float], tuple[float, int | None]]] = {}
         # by path, of the files not taken: the first look that saw it, its last state, how often it
         # had changed since the look before, what changed last, and the last look that saw it larger
-        # than ever before (at the start the first one), with that size
-        self._held: dict[str, tuple[float, tuple, int, list[str], float, float]] = {}
+        # than ever before (at the start the first one), with that size, and how often it had grown
+        self._held: dict[str, tuple[float, tuple, int, list[str], float, float, int]] = {}
         self._held_said: set[str] = set()
+        # the killed calls' temporary files named (pipeline.filenames.without_temporaries)
+        self.temporaries: set[str] = set()
 
     def begin(self) -> None:
         self._before, self._start = self._start, time.time()
@@ -260,8 +265,9 @@ class Looks:
         HELD_TIMES x ``minutes`` (at least HELD_MINUTES), as it keeps changing: once per file and
         run, those of a look together. The time counts from the last look that saw the file larger
         than ever before (``_amount``): one that still grows is being written, as a large stack is
-        for longer than that (``growing_too``: it counts from the first look, for files that are
-        written at once). It changes nothing: the file is taken once it has stayed the same for
+        for longer than that, and is named after GROWING_TIMES x that time from the first look
+        (``growing_too``: it counts from the first look, for files that are written at once). It
+        changes nothing: the file is taken once it has stayed the same for
         ``minutes`` (or as the text ``until`` says)"""
         long: dict[tuple[str, ...], list[tuple[str, float]]] = {}  # (by what keeps changing)
         for p, (mtime, size) in zip(paths, stats, strict=True):
@@ -273,19 +279,23 @@ class Looks:
                 continue
             state = (mtime, size, changed)
             if p in self._held:
-                first, before, n, what, grew, most = self._held[p]
+                first, before, n, what, grew, most, grown = self._held[p]
             else:
                 first, before, n, what, grew, most = now, state, 0, [], now, _amount(p, size)
+                grown = 0
             if state != before:
                 n += 1
                 pairs = (("its size", size, before[1]), ("its time", mtime, before[0]))
                 what = [name for name, a, b in pairs if a != b] or ["its change time"]
                 if not growing_too and (amount := _amount(p, size)) > most:
-                    n, grew, most = 0, now, amount
-            self._held[p] = first, state, n, what, grew, most
+                    n, grew, most, grown = 0, now, amount, grown + 1
+            self._held[p] = first, state, n, what, grew, most, grown
             held = (now - first) / 60
+            long_held = max(HELD_TIMES * minutes, HELD_MINUTES)
             # (two changes at least: one can be the end of a write between two looks far apart)
-            if n < 2 or (now - grew) / 60 < max(HELD_TIMES * minutes, HELD_MINUTES):
+            if (n < 2 or (now - grew) / 60 < long_held) and (
+                grown < 2 or held < GROWING_TIMES * long_held
+            ):
                 continue
             if (now - since) / 60 >= minutes:
                 continue

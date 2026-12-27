@@ -382,6 +382,46 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
 
 ## The release checklist
 
+### The order of the work
+
+The steps below are grouped by subject and keep their numbers, which other texts name. The work goes
+in this order:
+
+1. **On `dev`:** every change goes to `dev`, by itself or through a pull request; `main` gets nothing
+   but releases. There: the libraries, their floors and lock files (step 1), the licenses (step 6), and
+   the first runs of the suites, the GPU tests and the speed check (step 3), until nothing is left to fix.
+2. **The release commit, on `dev`:** the date of the extras' check (step 3), and then the version, the install
+   advice and `AGENTS.md`'s line (step 2) in one last commit. The release notes are written and
+   reviewed ("Release notes", below).
+3. **The release commit is checked:** pushed to `dev`, its CI is green, and the suites and GPU tests of
+   step 3 pass on it. A trial of the wheels, if wanted, is a merge of it into `wheels-trial`, which has
+   commits of its own, so that no push there is forced (step 4). Whatever needs a fix starts again
+   at 1: the last commit is then the release commit, with the same version, as nothing was tagged.
+4. **`dev` reaches `main`,** on a maintainer's go for this release: `main` is fast-forwarded to the release
+   commit, without a merge commit and without a new commit, so that `main`'s commit is the one that
+   was checked, and pushed:
+
+   ```sh
+   git fetch origin
+   # (the push only if main has no commit that the release commit lacks)
+   git merge-base --is-ancestor origin/main <release commit> && git push origin <release commit>:refs/heads/main
+   ```
+
+   Never with force. If `main` has a commit that `dev` lacks, it is merged into `dev` first, and the
+   release commit is made anew after it. `dev` may go on meanwhile: the commit is named, not the branch.
+5. **The tag:** once the CI of `main`'s push is green, `vX.Y.Z` (or `vX.Y.ZrcN`) on that commit of `main`.
+   It starts the wheel workflow (step 4), whose artifacts are the wheels that are published (step 5
+   checks its source distribution).
+6. **TestPyPI,** and the published wheels on GPUs (step 8).
+7. **The GitHub release** of the tag (step 11).
+8. **PyPI,** and the check of an install from there (step 8).
+9. **`dev` goes on** with the next version's `.dev0` (step 2's file), as its first commit after the release.
+
+A tag that was pushed and a version that was uploaded are never moved or replaced: a fault found
+from 5 on is fixed on `dev` and released as the next candidate or version.
+
+### The steps
+
 1. **The libraries (user):** cpp-tiff 1.8.0 and cpp-zarr 1.8.0 were published on 2026-12-01, from
    the pinned image, and the floors moved to them (dependencies, build requirements and the lock
    file): their Linux wheels still bundle `libgomp-e985bcbb.so.1.0.0`, the same file, the OpenMP
@@ -564,7 +604,8 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    floats; the port gives those errors, the last one before anything is made. It bundles the same
    readers and libraries as 1.4.0 and the same `libgomp-6a29c32d.so.1.0.0` (one SHA-256), and the
    OpenMP runtime tests pass with it.
-2. **The version:** `src/petakit5d/_version.py` to `1.0.0rcN` (then `1.0.0`). The install advice
+2. **The version** (in the release commit, after step 3's first runs): `src/petakit5d/_version.py` to
+   `1.0.0rcN` (then `1.0.0`). The install advice
    in `README.md`, `docs/guide/install.md` and `AGENTS.md` names it, `"petakit5d>=1.0.0rcN"`: raise
    it for a candidate, drop the specifier at 1.0.0 (`tests/release/test_version_advice.py` fails
    until then). `AGENTS.md`'s "Checked against release" line names it too, once the file was reread
@@ -583,8 +624,9 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
      resolves every extra on every supported Python and system. CI checks them on PyPI as of the
      date `AS_OF` in the tool, so only this run sees later uploads. When it passes, then raise the
      date to the time of the run, before the release commit.
-4. **The wheels:** the wheel workflow's run for the release tag (or a `wheels-trial` run of the
-   release commit) is green: every wheel of the matrix passes its test command
+4. **The wheels:** the wheel workflow's run for the release tag is green (a `wheels-trial` run of the
+   release commit before it shows most faults, but its wheels are not published): every wheel of the
+   matrix passes its test command
    and the checks; one Linux wheel installed into a fresh environment on another machine passes
    the full CPU suite; the wheels that are published are that run's artifacts.
    - **The Windows toolchain:** MinGW-w64's (the user, 2026-11-21:
@@ -605,8 +647,7 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    maintainer's machine with the project's API tokens (never a CI secret): to TestPyPI first, and
    to PyPI after the GitHub release (step 11), after the libraries and PIW
    (Parallel_Imaris_Writer) (the user's decision of 2026-12-01). The history's authors and their
-   e-mail addresses stay as they are, and so does `[project] authors`. The tag on the release
-   commit.
+   e-mail addresses stay as they are, and so does `[project] authors`.
    - **The published wheels on GPUs:** after the upload to TestPyPI and before the GitHub release,
      on a node of each GPU kind of step 3, in a fresh environment, `petakit5d` from TestPyPI
      alone and everything else from PyPI (TestPyPI is never an index for dependencies: a package
@@ -629,15 +670,16 @@ PetaKit5D-GUI and PyPetaKit5D. PetaKit5D's README gets no pointer to this reposi
    ([migration.md](migration.md)); the compiled MATLAB package is retired after the first release.
 10. **The MATLAB PetaKit5D repository (user):** no pointer in its README for now; whether PetaKit5D
     still takes the 1.8.0 vendoring of cpp-tiff and cpp-zarr and its Windows demos.
-11. **The GitHub release:** after TestPyPI (step 8), the release of the tag with its notes
-    (below): a pre-release for a candidate, marked Latest for a release. Then the upload to PyPI.
+11. **The GitHub release:** after TestPyPI and before PyPI (step 8), the release of the tag with its
+    notes (below): a pre-release for a candidate, marked Latest for a release.
 
 ## Release notes
 
 Every release on GitHub is written in the lab's style for its repositories (the user,
 2026-11-30):
 
-- **The tag:** a lightweight tag `vX.Y.Z` on the release commit of `main`, once its CI is green.
+- **The tag:** a lightweight tag `vX.Y.Z` on the release commit, once it is `main`'s and `main`'s CI is
+  green ("The order of the work").
   The release's title is the tag, and the release is marked Latest.
 - **Release candidates** (`vX.Y.ZrcN`, the version scheme above) get the same tag, title and
   notes, as a GitHub pre-release, never marked Latest.

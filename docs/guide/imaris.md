@@ -225,9 +225,11 @@ on a cluster, `taskPerVolume` in the result folder's `parameters.json` say which
 - **If it doesn't work:** if the volume tasks can't run or finish for a reason that isn't the data's
   (Slurm refuses the jobs for good, the nodes don't see the result folder, jobs end without a
   message in all their tries, the writer is missing on a node, the job log folder takes no files),
+  or if the first jobs (as many as run at once) have all ended without one converted volume,
   the call prints it and converts the dataset as one task, from its first volume. If most volumes of
   the dataset are converted, it first tries the others once more. An error of the data, such as a
-  truncated chunk, raises as below.
+  truncated chunk, raises as below, once each volume has had all its tries (storage that fails for a
+  moment gives such an error too).
 - **Without a cluster** (`parse_cluster=False`), `task_per_volume=True` converts with
   `local_worker_num` local processes at once (1: one after another in this process), each with its
   share of the CPUs.

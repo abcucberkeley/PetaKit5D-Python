@@ -64,6 +64,7 @@ default and meaning of each):
 | SlurmAlternatives, gpuHeadroom | slurm_alternatives, gpu_headroom | `None`, `None` |
 | nice | nice | 0 |
 | coordinatorCompute (new) | coordinator_compute | `True` |
+| stopWithoutOutput (new) | stop_without_output | `False` |
 
 `mcc_mode`, `matlab_launch_str`, `mcr_cache_root`, `mcr_param` and `mcc_master_str` (and the
 same keys in config files) are accepted and ignored. Types are checked as MATLAB's
@@ -202,10 +203,23 @@ call folder in `tmp_dir` or the job log folder, and then goes round by round, in
   without task runners): from the last one backwards, those that `max_job_num` holds back or whose
   job the last query found pending, each taken by its claims, so that no job runs it too. MATLAB's
   runs one batch per round, so one per 3 s however short its tasks are;
+- with `stop_without_output` (the port's, off by default; the Imaris conversion's volume tasks set
+  it), the call ends early when its jobs can't work: once the first jobs, as many as run at once
+  (`max_job_num`, or a job per batch), have all ended without one output of a job, nothing more is
+  submitted. 45 s after the last running job ended (30 s with master compute), if still no output is
+  there, the jobs in the queue are cancelled, a line says so and the tasks count as not done. Only
+  jobs that ran to their own end count (`COMPLETED`, `FAILED`, `TIMEOUT`, `OUT_OF_MEMORY`, by
+  `sacct`, else `scontrol show job`): one that was pre-empted, requeued or cancelled, lost its node
+  or never started is replaced by the next one submitted, and so is one ended by its memory or time
+  limit whose next try has more CPUs, and with them memory. Another job that still runs may make an
+  output: it is waited for, for up to 10 minutes after the first jobs ended, and then the submissions
+  go on beside it. If Slurm tells neither, or once a job has
+  made an output, every task has its `max_trial_num` tries as without the setting;
 - a pause of `query_interval` minus the round's time (doubled when all jobs pend and the
   master doesn't compute); progress; the final output.
 
-After the loop: a last look at the outputs; those that a last try's job left missing are looked for
+After the loop (its last line counts the tasks whose input is not there apart, as in local mode): a
+last look at the outputs; those that a last try's job left missing are looked for
 by folder listing until 45 s (30 s with master compute) after the job was found gone from the
 queue, the grace of the other tries (J5; MATLAB gives them up at once); then `scancel` of all the call's jobs (also after an
 exception and on SIGTERM, which MATLAB leaves to orphans), and the call folder removed when all

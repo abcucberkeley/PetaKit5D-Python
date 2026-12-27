@@ -628,7 +628,7 @@ def run_end(call: Any, done: Sequence[bool]) -> None:
 
 def _matlab_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     # the settings by MATLAB name, as MATLAB's run_start has ip.Results (coordinatorCompute is
-    # not one: run_tasks put it into masterCompute)
+    # not one: run_tasks put it into masterCompute; nor is stopWithoutOutput, the port's)
     try:
         from petakit5d.jobs.framework import RUN_TASKS_PARAMS
     except ImportError:
@@ -636,7 +636,7 @@ def _matlab_settings(settings: Mapping[str, Any]) -> dict[str, Any]:
     return {
         p.matlab: settings.get(p.python, p.default)
         for p in RUN_TASKS_PARAMS
-        if p.python != "coordinator_compute"
+        if p.python not in ("coordinator_compute", "stop_without_output")
     }
 
 
