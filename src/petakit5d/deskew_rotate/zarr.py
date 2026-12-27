@@ -1202,7 +1202,7 @@ def deskew_rotate_zarr(
     from petakit5d.jobs.refusals import SlurmSubmitError
     from petakit5d.jobs.resume import Resumable
     from petakit5d.jobs.slurm import check_slurm_cluster, job_logs_text
-    from petakit5d.jobs.tasks import Task
+    from petakit5d.jobs.tasks import Task, in_job_process
     from petakit5d.tools.mip import mip_zarr, mip_zarr_batch_size
 
     del overwrite, crop, dsr_combined, save_zarr
@@ -1444,6 +1444,10 @@ def deskew_rotate_zarr(
                 "config_file": gpu_config_file if gpu_job else config_file,
                 "final_out_fullpath": dsr_fullpath,
             }
+            if in_job_process():
+                # (a volume of one task: the job does it here. The marker of a job of this volume
+                # that was killed or failed isn't waited for)
+                settings["unit_wait_time"] = 0
             if gpu_job and parse_cluster:
                 settings = _gpu_blocks_in_jobs(settings)
             done = []

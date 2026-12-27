@@ -1885,7 +1885,7 @@ Deconvolve the datasets' files (XR_decon_data_wrapper): see the module. Sizes in
 
 ### `XR_deskew_rotate_data_wrapper` -> `petakit5d.deskew_rotate.dataset.deskew_rotate_dataset`
 
-Deskew and/or rotate the files of the datasets ``data_paths`` that match a channel pattern (``XR_deskew_rotate_data_wrapper``), one task per file through the job framework; see the module's description. ``gpu_job``: the blocks of large files on a GPU (``deskew_rotate_zarr``; other files run on the CPU). ``save_zero_chunks``: the zarr results in the DSR folder with their all-zero chunks, which are left out by default. Raises if files are still not done after the retries.
+Deskew and/or rotate the files of the datasets ``data_paths`` that match a channel pattern (``XR_deskew_rotate_data_wrapper``), one task per file through the job framework; see the module's description. ``gpu_job``: the blocks of large files on a GPU (``deskew_rotate_zarr``; other files run on the CPU). ``save_zero_chunks``: the zarr results in the DSR folder with their all-zero chunks, which are left out by default. ``cpus_per_task`` and ``task_size``: 1 CPU and MATLAB's batches per task; where neither is given, a cluster call of a few large volumes (at most 16 tasks of 4 batches) runs such tasks on 4 CPUs (the same results). Raises if files are still not done after the retries.
 
 | MATLAB | Python | Arg | Conversion | MATLAB default | Python default | Validator | Meaning |
 |---|---|---|---|---|---|---|---|
@@ -1931,7 +1931,7 @@ Deskew and/or rotate the files of the datasets ``data_paths`` that match a chann
 | `parseParfor` | `parse_parfor` | par |  | `false` | `False` | `@islogical` | Local process pool of large files' blocks. |
 | `masterCompute` | `master_compute` | par |  | `true` | `True` | `@islogical` | This process computes tasks too. |
 | `jobLogDir` | `job_log_dir` | par |  | `'../job_logs'` | `'../job_logs'` | `@ischar` | Folder of the job logs. |
-| `cpusPerTask` | `cpus_per_task` | par |  | `1` | `1` | `@isnumeric` | CPUs of a task's job. |
+| `cpusPerTask` | `cpus_per_task` | par |  | `1` | `None` | `@isnumeric` | CPUs of a task's job ([]: 1; 4 for a few large volumes). (default differs from MATLAB: 1, or 4 for a cluster call of a few large volumes (parity row DR2)) |
 | `uuid` | `uuid` | par |  | `''` | `''` | `@ischar` | Id of the call (empty: a new one). |
 | `debug` | `debug` | par |  | `false` | `False` | `@islogical` | Not used. |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; batch jobs: at least one). |

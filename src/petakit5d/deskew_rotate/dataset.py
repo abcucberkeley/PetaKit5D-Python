@@ -22,8 +22,9 @@ go into the DSR folder (the DS folder for deskew only).
 The jobs ask for the memory of the largest file (all its partial files, after the input box)
 from ``estimate_deskew_rotate_memory``, which sets their CPUs; the job of a large file asks for
 what it holds (the process and the merge of the MIP slabs, and a block's estimate if it
-computes blocks itself) and goes after its block jobs (``coordinator_nice``). Each round of
-tries doubles the CPUs and the memory, three rounds of two tries, as MATLAB does.
+computes blocks itself) and goes after its block jobs (``coordinator_nice``). A few large volumes
+have 4 CPUs each (``_few_volumes``; parity row DR2). Each round of tries doubles the CPUs (not those
+4) and the memory, three rounds of two tries, as MATLAB does.
 
 Values reach the tasks as MATLAB's task strings pass them: ``constOffset`` with 10 decimals,
 the skew angle of large files and their CPUs with ``%d`` (7 significant digits), vectors with
@@ -46,6 +47,7 @@ from __future__ import annotations
 
 import math
 import os
+import re
 from collections.abc import Sequence
 from typing import Any
 
@@ -108,6 +110,88 @@ def _too_large(fn: str, mem: float, cluster: bool, config_file: str, as_large: b
         stacklevel=3,
     )
     return False
+
+
+# A call of few large volumes: tasks of FEW_BATCHES batches on FEW_CPUS CPUs, where all its volumes
+# are at most FEW_TASKS such tasks (measured: about 4.7 s a batch on 1 CPU, 1.7 s on 4, 1.3 s on 8)
+FEW_TASKS = 16
+FEW_CPUS = 4
+FEW_BATCHES = 4
+_BLOCK_FLAG = re.compile(r"blocks_(\d+)_(\d+)\.mat")
+
+
+def _few_volumes(
+    files: Sequence[str],
+    results: Sequence[str],
+    config_file: str,
+    input_bbox: Sequence[int] | None,
+    resample_factor: Any,
+    batch_size: Sequence[int],
+) -> bool:
+    """Whether a cluster call of large ``files`` has so little to make (the ``results`` that aren't
+    there) that its volumes don't fill the CPUs: at most FEW_TASKS tasks of FEW_BATCHES batches, all
+    volumes with a job at once (``maxJobNum``), in jobs that compute blocks themselves and can have
+    FEW_CPUS CPUs. Jobs that run several tasks at once (whole nodes, GNU parallel) or whose CPUs the
+    config file sets (``cpusPerTask``, a larger ``minCPUNum``) stay as they are, and so does a call
+    with a file that can't be read, which only that file's job says."""
+    from petakit5d.deskew_rotate.geometry import _round
+    from petakit5d.deskew_rotate.zarr import _resample_matlab, _rs_xyz
+    from petakit5d.io import get_image_size
+    from petakit5d.jobs.config import cluster_config_value, is_empty, job_limit
+    from petakit5d.jobs.coordinator import coordinator_computes
+    from petakit5d.jobs.files import batch_file_exist
+
+    if (
+        not coordinator_computes(config_file)
+        or bool(cluster_config_value(config_file, "wholeNodeJob", False))
+        or bool(cluster_config_value(config_file, "GNUparallel", False))
+        or not is_empty(cluster_config_value(config_file, "cpusPerTask"))
+        or float(cluster_config_value(config_file, "maxCPUNum", 24)) < FEW_CPUS
+        or float(cluster_config_value(config_file, "minCPUNum", 1)) > FEW_CPUS
+    ):
+        return False
+    there = batch_file_exist(list(results))
+    pending = [f for f, t in zip(files, there, strict=True) if not t]
+    if not 0 < len(pending) <= min(FEW_TASKS, job_limit(config_file)):
+        return False
+    # (the batches of large_file_geometry: rows of the result; MIP masks only make it smaller)
+    ry = _rs_xyz(_resample_matlab(resample_factor))[1]
+    tasks = 0
+    for f in pending:
+        try:
+            rows = get_image_size(f)[1] if input_bbox is None else _box_size(input_bbox)[1]
+        except Exception:  # noqa: BLE001 (its job names the error; the other volumes are made)
+            return False
+        batches = math.ceil(_round(rows / ry) / _ints(batch_size)[1])
+        tasks += math.ceil(batches / FEW_BATCHES)
+    return tasks <= FEW_TASKS
+
+
+def _begun_volumes(folder: str, uuid: str) -> dict[str, list[tuple[int, int]]]:
+    """The first and last batch of the finished tasks that earlier calls of this ``uuid`` left in a
+    result folder (their flags), by the volume's name"""
+    root = f"{folder}/zarr_flag"
+    named = re.compile(rf"(.+)_{re.escape(uuid)}_[0-9a-f]{{8}}")
+    begun: dict[str, list[tuple[int, int]]] = {}
+    for d in os.listdir(root) if os.path.isdir(root) else ():
+        if volume := named.fullmatch(d):
+            try:
+                flags = [_BLOCK_FLAG.fullmatch(f) for f in os.listdir(f"{root}/{d}")]
+            except OSError:  # (the volume is done by now)
+                continue
+            begun.setdefault(volume[1], []).extend((int(m[1]), int(m[2])) for m in flags if m)
+    return begun
+
+
+def _begun_task_size(flags: Sequence[tuple[int, int]], few: bool) -> int | None:
+    """The batches per task of a volume: FEW_BATCHES in a call of ``few`` volumes, else None
+    (MATLAB's rule). A volume with ``flags`` of finished tasks keeps the size of these: a flag is
+    named after its task's batches, so only tasks of the same batches go on from it. (The last
+    task can have fewer: 3 are one of FEW_BATCHES, as MATLAB's have 2; 1 or 2 are the same task in
+    both.)"""
+    if any((a - 1) % FEW_BATCHES == 0 and 2 < b - a + 1 <= FEW_BATCHES for a, b in flags):
+        return FEW_BATCHES
+    return FEW_BATCHES if few and not flags else None
 
 
 def _logical(x: Any) -> bool:
@@ -330,7 +414,13 @@ def controller_resources(
     Param("parseParfor", "@islogical", "Local process pool of large files' blocks."),
     Param("masterCompute", "@islogical", "This process computes tasks too."),
     Param("jobLogDir", "@ischar", "Folder of the job logs."),
-    Param("cpusPerTask", "@isnumeric", "CPUs of a task's job."),
+    Param(
+        "cpusPerTask",
+        "@isnumeric",
+        "CPUs of a task's job ([]: 1; 4 for a few large volumes).",
+        matlab_default="1",
+        differs="1, or 4 for a cluster call of a few large volumes (parity row DR2)",
+    ),
     Param("uuid", "@ischar", "Id of the call (empty: a new one)."),
     Param("debug", "@islogical", "Not used."),
     Param(
@@ -402,7 +492,7 @@ def deskew_rotate_dataset(
     parse_parfor: bool = False,
     master_compute: bool = True,
     job_log_dir: str = "../job_logs",
-    cpus_per_task: float = 1,
+    cpus_per_task: float | None = None,
     uuid: str = "",
     debug: bool = False,
     mcc_mode: bool = False,
@@ -415,9 +505,14 @@ def deskew_rotate_dataset(
     pattern (``XR_deskew_rotate_data_wrapper``), one task per file through the job framework;
     see the module's description. ``gpu_job``: the blocks of large files on a GPU
     (``deskew_rotate_zarr``; other files run on the CPU). ``save_zero_chunks``: the zarr results in
-    the DSR folder with their all-zero chunks, which are left out by default. Raises if files are
-    still not done after the retries."""
+    the DSR folder with their all-zero chunks, which are left out by default. ``cpus_per_task`` and
+    ``task_size``: 1 CPU and MATLAB's batches per task; where neither is given, a cluster call of a
+    few large volumes (at most 16 tasks of 4 batches) runs such tasks on 4 CPUs (the same results).
+    Raises if files are still not done after the retries."""
     values = {k: v for k, v in locals().items() if k in _ARGS}
+    own_shape = _empty(cpus_per_task) and _empty(task_size)
+    if _empty(cpus_per_task):
+        values["cpus_per_task"] = cpus_per_task = 1
     from petakit5d.core.ids import get_uuid
     from petakit5d.deskew_rotate.file import deskew_rotate_file
     from petakit5d.deskew_rotate.memory import estimate_deskew_rotate_memory
@@ -444,6 +539,7 @@ def deskew_rotate_dataset(
     save_16bit, save_mip = _logical(save_16bit), _logical(save_mip)
     gpu_job = _logical(gpu_job)
     zero_kw = {"save_zero_chunks": True} if _logical(save_zero_chunks) else {}
+    resumes = bool(uuid)  # (an id of the caller's: an earlier call can have had it)
     if not uuid:
         uuid = get_uuid()
     if parse_cluster:
@@ -587,6 +683,31 @@ def deskew_rotate_dataset(
         from petakit5d.jobs.config import warn_no_gpu
 
         warn_no_gpu(gpu_config_file)
+    few = False
+    if large_file and parse_cluster and not gpu_job and own_shape:
+        few = _few_volumes(
+            [f"{paths[int(fd)]}{x}" for x, fd in zip(names.fnames, names.fd_inds, strict=True)],
+            [
+                f"{dsr_paths[int(fd)]}{os.path.splitext(x)[0]}{ext}"
+                for x, fd in zip(names.fnames, names.fd_inds, strict=True)
+            ],
+            config_file,
+            box,
+            resample_factor,
+            batch_size,
+        )
+    few_tasks = few
+    if few:
+        from petakit5d.core.threads import available_cpus
+        from petakit5d.jobs.config import cluster_config_value
+
+        cpus_per_task = FEW_CPUS
+        # (a caller with fewer CPUs that computes volumes too leaves a part of each to a job)
+        master = cluster_config_value(config_file, "masterCompute", master_compute)
+        few_tasks = not _logical(master) or available_cpus() >= FEW_CPUS
+    begun: list[dict[str, list[tuple[int, int]]]] = [{} for _ in dsr_paths]
+    if large_file and not gpu_job and resumes and _empty(task_size):
+        begun = [_begun_volumes(p, uuid) for p in dsr_paths]
     inputs: list[str] = []
     outputs: list[str] = []
     tasks: list[Any] = []
@@ -603,6 +724,9 @@ def deskew_rotate_dataset(
             outputs.append(f"{dsr_paths[fd]}{fsname}{ext}")
         if large_file:
             masks = tuple(os.fspath(p) for p in mask_fullpaths) or ("",)
+            batches = None if _empty(task_size) else _first(task_size)
+            if batches is None and not gpu_job:
+                batches = _begun_task_size(begun[fd].get(fsname, ()), few_tasks)
             tasks.append(
                 Task.of(
                     deskew_rotate_zarr,
@@ -623,7 +747,7 @@ def deskew_rotate_dataset(
                     batch_size=list(_ints(batch_size)),
                     block_size=list(block),
                     input_bbox=None if box is None else list(box),
-                    task_size=None if _empty(task_size) else _first(task_size),
+                    task_size=batches,
                     resample_factor=rs_task,
                     interp_method=interp_method,
                     mask_fullpaths=masks,
@@ -738,7 +862,8 @@ def deskew_rotate_dataset(
                     inputs,
                     outputs,
                     tasks,
-                    cpus_per_task=cpus * 2**i,
+                    # (few volumes: their first tries have the CPUs of the others' last round)
+                    cpus_per_task=cpus if few else cpus * 2**i,
                     mem_allocate=mem_allocate * 2**i,
                     max_trial_num=2,
                     master_compute=_logical(master_compute),

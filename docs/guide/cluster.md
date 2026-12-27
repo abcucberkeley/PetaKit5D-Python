@@ -194,6 +194,13 @@ compiled master took 3 to 4 s), a job's process runs several tasks, and on Linux
 waiting tasks of other batches with the same resources (task runners; `task_runner=False` turns
 them off). Details: [jobs.md](../jobs.md).
 
+**A few large volumes:** the deskew and rotation of large files (`large_file=True`, on the CPU) runs on
+jobs of 4 CPUs where all the volumes still to be made have few batches (at most 16 volumes of up to 4
+batches of `batch_size` rows, or one of 64), and else on jobs of 1 CPU, since more volumes fill the CPUs
+themselves. `cpus_per_task` or `task_size` in the call goes first (parity row DR2), and `cpusPerTask` in the
+configuration file. A script that makes many calls at once, one for each volume, should pass
+`cpus_per_task=1`: each call sees only its own volume.
+
 A process that shows nearly all its CPU time as system time may be stalled in the kernel's memory
 compaction: see [platforms.md](../platforms.md), "Known problems". Jobs avoid it; Python that you
 start yourself on a node doesn't.

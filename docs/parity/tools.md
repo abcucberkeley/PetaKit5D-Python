@@ -331,6 +331,50 @@ gives zarr results only, and takes no tiff file, separate deskew and rotation, r
 objective or z-stage scan, flat field, background or mask, other axis order or partial file. An option
 given in the call is never changed: `large_file=True` is as before.
 
+## The jobs of a few large volumes (`deskew_rotate.dataset`, DR2)
+
+MATLAB makes tasks of at least 2 batches and gives a job 1 CPU. A volume of 4 batches is then 2 tasks:
+its own job computes one, and the other waits for a job of its own, or for the first to end if that job
+stays in the queue. With hundreds of volumes the other volumes use the CPUs meanwhile. With a few,
+nothing does.
+
+So where the volumes still to be made are at most 16 tasks of 4 batches (16 volumes of up to 4 batches,
+or one of 64), a cluster call makes such tasks, and gives the volumes' jobs and those of their blocks
+4 CPUs. The tasks hold at most 64 CPUs, in no more jobs than before. A batch took about 4.7 s on 1 CPU,
+1.7 s on 4 and 1.3 s on 8.
+
+Volumes of 76 x 4070 x 2304 voxels (4 batches), result 1232 x 4070 x 2207, `uint16`, on a shared cluster,
+median of 3 rounds; the files are the same, byte for byte:
+
+| volumes | the call before, s | now, s | CPU s held, before and now |
+|---|---|---|---|
+| 8, jobs start at once | 15.7 | 11.0 | 200, 290 |
+| 16, jobs start at once | 17.1 | 10.9 | 400, 570 |
+| 2, block jobs stay in the queue; from the start of the first job | 22 | 8 | 44, 60 |
+
+- **Given values are obeyed:** with `cpus_per_task` or `task_size` in the call nothing is chosen
+  (`cpus_per_task=1` is MATLAB's way), nor with `cpusPerTask` or a `minCPUNum` above 4 in the config
+  file. `parameters.json` names 1 CPU where none is given.
+- **MATLAB's jobs as before** for more tasks than that, or more volumes than `maxJobNum` (other volumes
+  then wait for jobs already), for GPU blocks, and with `wholeNodeJob`, `GNUparallel`, `"coordinatorCompute": false`
+  or a `maxCPUNum` below 4, and where a file can't be read (its own job then says so). Results that are
+  there don't count as volumes.
+- **Little memory a CPU** (`memPerCPU`) can give the jobs more CPUs than 4 anyway. The tasks are of 4
+  batches there too, which is slower for volumes of many batches than MATLAB's 2: pass `task_size=2`.
+- **Tries after a failure** have at most the CPUs and memory that they had before (8 CPUs, or what the
+  memory needs), and a job that does its volume's only task itself doesn't wait for the marker of a try
+  that was killed.
+- **A stopped call** that is started again with its `uuid` goes on with the finished tasks: a volume that
+  has some keeps their size, however many volumes the new call has (a flag is named after its task's
+  batches). Where jobs of the first call still run, both can make the same batches, with the same voxels.
+- **A call knows its own volumes only.** A script that makes many calls at once, one for each volume, gets
+  4 CPUs for each, about 1.4 times the CPU time held: where the CPUs are the limit, pass `cpus_per_task=1`.
+- **A caller with fewer than 4 CPUs** that computes volumes itself (`master_compute`) keeps MATLAB's task
+  size, so that a job takes a part of its volume (then twice the tasks, of 4 CPUs each).
+- **Without jobs** nothing changes: the batches of a volume run one after another on all CPUs, of which
+  they keep about 4 of 8 and 7 of 24 busy. `parse_parfor=True` runs them side by side in local processes
+  (0.9 times the time on 8 CPUs, 0.8 on 24, 0.7 on 48).
+
 ## Imaris conversion (`tools.imaris`, approved 2026-12-02)
 
 The port calls Parallel_Imaris_Writer's Python API (the `imaris` extra: 1.5.0 or newer since
