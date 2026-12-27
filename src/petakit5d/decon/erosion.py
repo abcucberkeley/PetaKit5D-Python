@@ -17,7 +17,7 @@ and integer values give the same masks as the double).
 
 Masks are ``(z, y, x)`` volumes or ``(y, x)`` images; a volume with one z slice is MATLAB's 2D
 mask (its size has no third dimension). Numeric masks count their positive values. The input is
-never changed.
+never changed, but for ``erode_own_mask``'s: the decon's own mask, whose memory takes the result.
 
 ``wait_for_mask`` and ``read_mask`` are for a mask that another file's task saved (the first time
 point's), which can be gone when a file needs it (parity row DC12).

@@ -102,13 +102,22 @@ def wide_neighborhoods():
     for t in range(60):
         nhoods = []
         for _ in range(t % 4):
-            n = rng.random((rng.integers(1, 6), rng.integers(1, 180))) > 0.97
+            n = rng.random((rng.integers(1, 6), rng.integers(1, 400))) > 0.97
             n[rng.integers(n.shape[0]), rng.integers(n.shape[1])] = True
             nhoods.append(n)
         pu, pl = ([int(v) for v in rng.integers(0, m, 2)] for m in (90, 140))
         shape = tuple(int(v) for v in rng.integers(1, (9, 20, 150)))
         mask = rng.random(shape) < (0.5, 0.95, 0.999)[t % 3]
         yield mask, nhoods, pu, pl, int(rng.integers(0, 12)), bool(t % 2)
+    # few voxels far from the center, narrow paddings and masks with few holes: there a voxel read
+    # from beyond the words around a row shows in the result (many voxels erode all there is)
+    for t in range(40):
+        n = np.zeros((int(rng.integers(1, 4)), int(rng.integers(260, 400))), bool)
+        n[(n.shape[0] - 1) // 2, (n.shape[1] - 1) // 2] = True
+        n[rng.integers(n.shape[0]), (0, -1)[t % 2]] = True
+        pu, pl = ([int(v) for v in rng.integers(0, 9, 2)] for _ in range(2))
+        shape = tuple(int(v) for v in rng.integers((1, 4, 20), (5, 20, 250)))
+        yield rng.random(shape) < 0.97, [n], pu, pl, 0, False
 
 
 @pytest.mark.parametrize("axis", [0, 1, 2], ids=["z", "y", "x"])

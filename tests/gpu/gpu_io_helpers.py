@@ -10,6 +10,8 @@ from __future__ import annotations
 
 import json
 import os
+import threading
+import time
 import types
 import warnings
 
@@ -257,6 +259,70 @@ def gpu_setup(monkeypatch, usable):
     monkeypatch.setenv("CPPTIFF_GPU_STRICT", "1")
     monkeypatch.setenv("CPPZARR_GPU_STRICT", "1")
     return cp
+
+
+# a kernel that keeps its stream busy for a number of clock cycles
+SPIN = r"""
+extern "C" __global__ void gr1_spin(long long cycles) {
+    long long t0 = clock64();
+    while (clock64() - t0 < cycles) {
+    }
+}
+"""
+
+
+def late_kernels(monkeypatch, cp, cls, method, seconds=0.5) -> list[bool]:
+    """A file's batches with the worst timing for the read-ahead of a zarr array in MATLAB's
+    layout: ``cls.method``'s kernels, which read a batch's tile, start ``seconds`` late on the
+    GPU, and a read-ahead takes the memory of its second array (the transposed tile) only once
+    that tile is retired and freed. Returns a list that gets, for each read-ahead, whether that
+    memory was the tile's while the kernels were still to run."""
+    import cppzarr
+
+    spin = cp.RawKernel(SPIN, "gr1_spin")
+    cycles = np.int64(cp.cuda.Device().attributes["ClockRate"] * 1000 * seconds)
+    # (compiled first)
+    spin((1,), (1,), (np.int64(1),))
+    gzarr._swap_module(cp)
+    cp.cuda.Device().synchronize()
+    main, ahead = cp.cuda.get_current_stream(), gio.stream(cp, "cppzarr", "ahead")
+    kernels, retire, read, swap = (
+        getattr(cls, method),
+        gio.retire,
+        cppzarr.read_zarr,
+        gzarr.swap_planes,
+    )
+    retired, last, taken = threading.Semaphore(0), [0], []
+
+    def late(self, *a, **kw):
+        spin((1,), (1,), (cycles,))
+        return kernels(self, *a, **kw)
+
+    def retire_(a):
+        retire(a)
+        if a is not None:
+            last[0] = int(a.data.ptr)
+            retired.release()
+
+    def read_(*a, **kw):
+        out = read(*a, **kw)
+        if kw.get("stream") is ahead:
+            assert retired.acquire(timeout=60)
+            time.sleep(0.05)  # (the tile is freed right after it is retired)
+        return out
+
+    def swap_(cp_, src, stream=None, *more):
+        waiting = not main.done
+        out = swap(cp_, src, stream, *more)
+        if stream is ahead:
+            taken.append(waiting and int(out.data.ptr) == last[0])
+        return out
+
+    monkeypatch.setattr(cls, method, late)
+    monkeypatch.setattr(gio, "retire", retire_)
+    monkeypatch.setattr(cppzarr, "read_zarr", read_)
+    monkeypatch.setattr(gzarr, "swap_planes", swap_)
+    return taken
 
 
 def decon_file(fns, out, root, **kw):

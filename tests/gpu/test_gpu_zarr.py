@@ -1103,7 +1103,7 @@ def test_gpu_read_ahead_waits_for_a_retired_tiles_kernels(gpu, tmp_path, monkeyp
     tiles = [gzarr.read_box(fns[0], (0, 0, 0, *shape), ahead=True).take()]
     at = tiles[0].data.ptr
     seen = cp.empty(shape, np.uint16)
-    spin = cp.RawKernel(_SPIN, "gr1_spin")
+    spin = cp.RawKernel(H.SPIN, "gr1_spin")
     hz = cp.cuda.Device().attributes["ClockRate"] * 1000
     spin((1,), (1,), (np.int64(1),))
     gzarr._swap_module(cp)  # (compiled first)
@@ -1243,15 +1243,6 @@ def test_decon_file_of_matlab_layout_zarr_off_and_required(gpu, tmp_path, monkey
     assert H.compare_trees(str(tmp_path / "off"), str(tmp_path / "read"), zarr_bytes=True) >= n
 
 
-_SPIN = r"""
-extern "C" __global__ void gr1_spin(long long cycles) {
-    long long t0 = clock64();
-    while (clock64() - t0 < cycles) {
-    }
-}
-"""
-
-
 @pytest.mark.gpu
 @pytest.mark.parametrize("ahead", [True, False])
 def test_read_ahead_of_matlab_layout_is_whole_when_handed_over(gpu, tmp_path, monkeypatch, ahead):
@@ -1261,7 +1252,7 @@ def test_read_ahead_of_matlab_layout_is_whole_when_handed_over(gpu, tmp_path, mo
     ordering to the decon's stream (an event) and returns at once"""
     cp = gpu
     fn = H.write_matlab_zarr(tmp_path / "m.zarr", _data("uint16", (37, 70, 53)), (16, 32, 32))
-    spin = cp.RawKernel(_SPIN, "gr1_spin")
+    spin = cp.RawKernel(H.SPIN, "gr1_spin")
     hz = cp.cuda.Device().attributes["ClockRate"] * 1000
     real = gzarr.swap_planes
     seen = {}

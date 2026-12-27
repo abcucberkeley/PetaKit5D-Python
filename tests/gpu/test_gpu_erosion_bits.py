@@ -98,6 +98,69 @@ def test_the_decon_multiplies_by_the_plain_mask(gpu, use_mex, shape):
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("shape", [(20, 40, 70), (45, 67)])
+def test_double_data_without_iterations_take_the_plain_mask(gpu, shape):
+    """(the result stays double there: the mask goes to the host)"""
+    im, psf, back = C.decon_arguments(shape)
+    kw = {"background": 100.0, "save_16bit": False, "use_gpu": True}
+    for e, offset in ((0, 7), (3, 7), (6, 0)):
+        mask = C.plain_erosion(im != 0, e) if e else im != 0
+        got = rl_gpu.decon_lucy_omw(
+            im.astype(np.float64), psf, back, 0, edge_erosion=e, decon_offset=offset, **kw
+        ).decon
+        # (the background-subtracted data, not cut at 0)
+        want = (im.astype(np.float64) - 100 + offset) * mask
+        assert np.count_nonzero(want) and np.array_equal(got, want), (e, offset)
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("use_mex", [False, True])
+def test_subnormal_voxels_are_data_as_on_the_cpu(gpu, use_mex):
+    """a single voxel of 1e-40 gets the offset and is not a hole of the mask (until 1.0.0rc4 the
+    GPU's mask was CuPy's ``!=``, which takes subnormal values as 0)"""
+    from petakit5d.decon import rl
+
+    _, psf, back = C.decon_arguments((6, 40, 50))
+    im = np.full((6, 40, 50), 500, np.float32)
+    im[3, 20, 25] = 1e-40
+    im[2, 10, 12] = 0
+    kw = {"background": 100.0, "save_16bit": False, "fft_padding": "none"}
+    for e, at in ((0, 7), (2, None)):
+        kw.update(decon_offset=7, edge_erosion=e)
+        got = rl_gpu.decon_lucy_omw(im, psf, back, 2, use_gpu=True, use_mex=use_mex, **kw).decon
+        cpu = rl.decon_lucy_omw(im, psf, back, 2, use_gpu=False, **kw).decon
+        mask = C.plain_erosion(im != 0, e) if e else im != 0
+        assert mask[3, 20, 25] and np.array_equal(got != 0, mask)
+        assert np.array_equal(cpu != 0, mask)
+        assert at is None or got[3, 20, 25] == cpu[3, 20, 25] == at
+
+
+@pytest.mark.gpu
+@pytest.mark.parametrize("save_16bit", [False, True])
+@pytest.mark.parametrize("layout", ["matlab", "native"])
+def test_the_mask_before_its_erosion_is_not_kept(gpu, layout, save_16bit):
+    """OMW on half spectra of a tile in GPU memory: damped, with a single result, the call holds
+    as much after the iterations as during them, so a second mask there would exceed the need"""
+    from petakit5d.gpu import fft, memory
+    from petakit5d.gpu import io as gio
+
+    im, psf, back = C.decon_arguments((128, 160, 160))
+    kw = {"use_mex": True, "layout": layout}
+    rl_gpu.clear_otf_cache()
+    fft.clear_plan_cache()
+    memory.release_cached()
+    tile = gio.DeviceTile(gpu.asarray(im), "x", False)
+    with memory.track_peak() as p:
+        rl_gpu.decon_lucy_omw(
+            tile, psf, back, 3, background=100.0, use_gpu=True, fft_padding="none",
+            edge_erosion=5, damp_factor=2, save_16bit=save_16bit, **kw,
+        )  # fmt: skip
+    need = rl_gpu.memory_need("omw", im.shape, im.dtype, mask=True, **kw)
+    peak = p.peak_above_start + im.nbytes  # (the need counts the tile)
+    assert peak <= need.total + (1 << 12), (peak, need)
+
+
+@pytest.mark.gpu
 @pytest.mark.parametrize("method", ["simplified", "omw"])
 @pytest.mark.parametrize("use_mex", [False, True])
 @pytest.mark.parametrize("shape", [(128, 160, 64), (125, 160, 70)])
@@ -117,4 +180,4 @@ def test_the_peak_with_a_mask_is_at_most_the_need(gpu, method, use_mex, shape):
         with memory.track_peak() as p:
             fn(im, *psfs, 3, **more, **kw)
         need = rl_gpu.memory_need(method, padded, im.dtype, use_mex=use_mex, mask=True)
-        assert p.peak_above_start <= need.total + (1 << 20), (more, p.peak_above_start, need)
+        assert p.peak_above_start <= need.total + (1 << 12), (more, p.peak_above_start, need)

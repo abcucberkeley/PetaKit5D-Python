@@ -119,11 +119,32 @@ single copy, and there is little to gain.
   streams of the port's: the **read stream** of a file's start, which waits for the decon's queued
   work (an event) and which the decon's stream then waits for (an event); the **read-ahead
   stream**, which runs beside the decon and waits on the GPU for the kernels of the last retired
-  tile (`retire`, a fence per library) before it reuses that memory from its part of CuPy's pool;
-  and the **write stream**, which waits for the result's `done` event. A block task has a writer
+  tile (`retire`, a fence per library) before it reuses that memory from its part of CuPy's pool:
+  before its first work in every array it takes there, as a tile can be retired while the read
+  runs (`gpu.io.stream_empty`; "A fault in 1.0.0rc4", below); and the **write stream**, which waits for the result's `done` event. A block task has a writer
   stream of its own (cpp-zarr's write synchronizes the whole stream it is given). The libraries
   order their work after what was queued on the stream they are given and return when their work
   is done (both libraries' documented contract).
+- **A fault in 1.0.0rc4 (fixed after it, 2026-12-27): wrong voxels in files.** There only the
+  first array of a read-ahead waited for the retired tile. A zarr array in MATLAB's layout takes a
+  second one, for its transposed planes (section 11). When the decon had retired its tile during
+  the read, the second array was that tile's memory, and the next batch's data were written into it
+  while the iterations on the tile were still to run: the batch was deconvolved partly from the
+  next batch's data, without a message. On a Titan V and an A100, 17 of 17 decons of generated
+  volumes in the exposed setting were wrong, in 17 to 75 % of their voxels; of a microscope's
+  volume, 2 of 4 were (in 2 and 3 %), so equal results of two runs don't show that they are right.
+  - Exposed: a GPU decon in place (`large_method='inplace'`) of a zarr array in MATLAB's layout,
+    OMW on half spectra and `edge_erosion=0` (all three defaults of 1.0.0rc4), with a batch whose
+    FFT isn't padded (no size with a prime factor above 13, or `fft_padding='none'`), its results
+    written from GPU memory (`auto` on GPUs of compute capability 7.0 and 8.0 with 3 or more
+    batches in a task and wherever it finds that faster, `on`, `required`), and free memory for the
+    read-ahead.
+  - Found right in 1.0.0rc4: `PETAKIT5D_GPU_IO=read` and `off`, which avoid the fault there; an
+    erosion; padded batches. Full spectra, `rl_method='simplified'` and the large-file
+    deskew/rotation missed the same wait, but their kernels on a tile are so short that no run was
+    wrong.
+  - 1.0.0rc3 missed the wait too, but ran `decon_dataset` on full spectra only (6 of 6 decons
+    right); earlier candidates didn't read this layout on the GPU.
 - **The known limit:** the decon itself runs on CuPy's current stream, the legacy default stream.
   cpp-zarr measured that a copy on the legacy default stream waited until stuck nvCOMP work ended,
   so a truly hung nvCOMP call can still hold up the decon's own work. Moving the decon to a

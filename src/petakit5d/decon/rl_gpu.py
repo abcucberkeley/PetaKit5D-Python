@@ -1403,12 +1403,14 @@ def _post(
     save_16bit: bool,
     bbox: Any,
     filled: bool = False,
+    eroded: bool = False,
 ) -> np.ndarray:
     """dampFactor, EdgeErosion, scaleFactor, deconOffset, save16bit and bbox (and, where empty
     voxels were ``filled``, ``decon.edges``, the mask that makes them 0 again) as MATLAB's GPU code
-    applies them (``mask``: a ``MaskBits``, or None), on the GPU, and the result copied to the
-    host; or, inside ``gpu.io``'s result sink when it takes the result (uint16, 3D), the result left
-    on the GPU as a ``gpu.io.DeviceResult`` (its caller writes it from there)"""
+    applies them (``mask``: a ``MaskBits``, or None; ``eroded``: its erosion is done already), on
+    the GPU, and the result copied to the host; or, inside ``gpu.io``'s result sink when it takes
+    the result (uint16, 3D), the result left on the GPU as a ``gpu.io.DeviceResult`` (its caller
+    writes it from there)"""
     cp = _cp()
     damp, scale, offset, erosion = (
         _scalar(v) for v in (damp_factor, scale_factor, decon_offset, edge_erosion)
@@ -1416,7 +1418,7 @@ def _post(
     flags = 0
     if damp > 1:
         flags |= 1
-    if erosion > 0:
+    if erosion > 0 and not eroded:
         from petakit5d.kernels.decon_gpu import erode_mask_bits
 
         mask = erode_mask_bits(mask, edge_erosion)
@@ -1507,7 +1509,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     from petakit5d.decon.rl import DeconError
     from petakit5d.decon.spectra import layout_by_size
     from petakit5d.gpu import fft
-    from petakit5d.kernels.decon_gpu import pack_mask, unpack_mask
+    from petakit5d.kernels.decon_gpu import erode_mask_bits, pack_mask, unpack_mask
 
     # the FFT domain: the data's size (g0), or padded to 7-smooth sizes (decon.padding), x at both
     # ends with edge_fill (decon.edges); the mask, the background and the post-processing are the
@@ -1606,6 +1608,11 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     if data_first:
         raw = data.take() if tile else _to_gpu(data)
         mask = pack_mask(raw) if need_mask else None
+        if erosion > 0:
+            # (at once: after the iterations the mask before its erosion would be held beside the
+            # eroded one, and the erosion's arrays would split the freed blocks that a damped
+            # single result needs whole; a call that just fits then ran out of memory)
+            mask = erode_mask_bits(mask, kw["edge_erosion"])
         if pads is not None:
             # (padded before the OTFs, as the data; the tile is not needed after the pad)
             rawp = padded(raw)
@@ -1675,7 +1682,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
             damp_in = _crop_layout(damp_in, g0, pads, False) if damp else None
         err_mat = np.zeros((rl._iterations(numit), 4))
         overlap = overlap_fcn() if overlap_fcn is not None else None
-        res = _post(g0, j, False, damp_in, mask, **_post_kw(kw), filled=filled)
+        res = _post(g0, j, False, damp_in, mask, **_post_kw(kw), filled=filled, eroded=True)
         _retire(kept)
         return res, err_mat, n_iter, overlap
     dbg = (
