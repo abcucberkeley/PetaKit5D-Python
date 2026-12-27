@@ -3199,6 +3199,54 @@ def test_local_tries_end_a_file_without_result(tmp_path, monkeypatch):
     assert len(runs) == 3 and waits == [30.0, 30.0]
 
 
+@pytest.mark.parametrize("stitch", [False, True], ids=["deskew only", "stitch"])
+@pytest.mark.parametrize("later", [False, True], ids=["never there", "there later"])
+def test_streaming_tries_a_deskew_without_result_max_trial_num_times(
+    tmp_path, monkeypatch, capsys, later, stitch
+):
+    """(parity row PL3) while streaming the rounds go on until no file comes any more, and a
+    deskew that ended without a result and without an error was run again in them, as in MATLAB,
+    about once a minute until the end. It has max_trial_num tries, also where the stitching of
+    the other data path has set the limit of the rounds to 1; the other file is made, and the end
+    of the run names what is missing. A result that another process makes later still counts"""
+    datas = [tmp_path / "without_result", tmp_path / "good"]
+    fns = [tile_fn(d) for d in datas]
+    acq = _Acquisition(monkeypatch)
+    for fn in fns:
+        acq.add(-2, fn)
+    tries, stitches, real, come = [], [], A._State._run_here, acq._come
+
+    def spy(self, func_str):
+        if func_str.startswith("XR_matlab_stitching_wrapper("):
+            stitches.append(func_str)
+        elif "without_result" in func_str:
+            tries.append(acq.t)
+        else:
+            real(self, func_str)
+
+    def another_makes_it():
+        come()
+        if later and acq.t >= 7:
+            Path(dsr_of(fns[0])).touch()
+
+    monkeypatch.setattr(A._State, "_run_here", spy)
+    monkeypatch.setattr(acq, "_come", another_makes_it)
+    kw = {}
+    if stitch:  # (the spy reads no list: they only have to be there)
+        lists = [tmp_path / "1.csv", tmp_path / "2.csv"]
+        for csv in lists:
+            csv.touch()
+        kw = {"stitch": True, "image_list_fullpaths": [str(c) for c in lists]}
+    acq.run([dp(d) for d in datas], max_trial_num=3, **kw)
+    assert len(tries) == 3, tries
+    assert os.path.isfile(dsr_of(fns[1]))
+    assert len(stitches) == (1 if stitch else 0)
+    # (the spy stitches nothing: both volumes are missing too)
+    n = (not later) + 2 * stitch
+    said = capsys.readouterr().out.partition("The processing ends: ")[2]
+    assert said.startswith(f"{n} result{'s' * (n > 1)} not made") if n else not said, said
+
+
 @POSIX
 @pytest.mark.parametrize("what", ["deskew", "stitch"])
 def test_a_last_try_that_ends_within_a_round_is_counted(

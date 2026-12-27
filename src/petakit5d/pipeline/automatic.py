@@ -1293,7 +1293,12 @@ class _State:
             self.done[f][0] = True
 
         if not self.done[f][0]:
-            if not self._deskew(f, frame, data_path, task_id, ds_full, dsr_full, tmp):
+            # (while streaming the rounds go on when a file is given up: no more tries here than
+            # the call's max_trial_num, whatever self.max_trial is by now; a job counts its own)
+            tried = self.trials[f][0] >= max(1.0, float(_number(m["maxTrialNum"])))
+            if (self.parse_cluster or not tried) and not self._deskew(
+                f, frame, data_path, task_id, ds_full, dsr_full, tmp
+            ):
                 # (a young .tmp marker: another process's file)
                 return
 

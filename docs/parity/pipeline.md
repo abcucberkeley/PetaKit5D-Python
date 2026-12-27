@@ -168,6 +168,14 @@ this warning. In every case the end of the run names the results not made ("The 
 Test: `test_local_run_ends_when_a_deskewed_tile_is_removed` in `tests/pipeline/test_automatic.py`,
 also with tiles that are there again after 60 s.
 
+**A deskew without a result and without an error, while streaming** (without jobs). MATLAB's rounds
+go on until no file comes any more, and run such a deskew again in them, about once a minute,
+whatever `maxTrialNum` says; the port did the same up to 1.0.0rc4. It now has `max_trial_num` tries,
+and the end of the run names the file, as before. A result that another process makes later still
+counts. An error in the deskew ends the run at once, as in MATLAB.
+
+Test: `test_streaming_tries_a_deskew_without_result_max_trial_num_times`.
+
 **A raw file that is not there** (with and without jobs). MATLAB counts it as done at the
 first look that misses it, and says nothing. The port does so at once only if its results are there
 (the stitched one, or the deskewed one where nothing is stitched). Otherwise the file is given up
