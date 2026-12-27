@@ -11,6 +11,7 @@ import signal
 import threading
 import time
 import warnings
+from pathlib import Path
 
 import numpy as np
 import pytest
@@ -560,17 +561,19 @@ def test_the_pipeline_s_stitching(tmp_path, capsys):
     assert _files(c) == _files(str(tmp_path / "a"))
 
 
-def test_another_result_of_the_same_tiles_keeps_the_distance_maps(tmp_path):
+@pytest.mark.parametrize("windows", [False, True])
+def test_another_result_of_the_same_tiles_keeps_the_distance_maps(tmp_path, monkeypatch, windows):
     """the masks' folder is each result's, and no part of what the maps and the registration are
     made of (removed, they would be missing in a stitching that runs beside this one)"""
+    if windows:
+        monkeypatch.setattr("petakit5d.stitch.distance._is_pc", lambda: True)
     kw = {"edge_artifacts": 2, **XCORR, **SMALL}
     root = _run(tmp_path / "a", _zarr(_grid()), None, fun="", **kw)
     top = f"{root}/matlab_stitch"
-    (folder,) = os.listdir(f"{top}/imdist")
 
     def maps():
-        d = f"{top}/imdist/{folder}"
-        return {n: os.stat(f"{d}/{n}").st_ino for n in os.listdir(d) if n.endswith(".zarr")}
+        # (in a folder of the volume's; on Windows, as in MATLAB, in imdist itself)
+        return {p.name: p.stat().st_ino for p in Path(f"{top}/imdist").rglob("*.zarr")}
 
     before = maps()
     with open(f"{top}/xcorr/{NAME}/tile_sources.txt") as f:
