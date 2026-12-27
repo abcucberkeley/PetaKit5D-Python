@@ -168,6 +168,23 @@ this warning. In every case the end of the run names the results not made ("The 
 Test: `test_local_run_ends_when_a_deskewed_tile_is_removed` in `tests/pipeline/test_automatic.py`,
 also with tiles that are there again after 60 s.
 
+**A deskew without a result and without an error** (without jobs). In MATLAB the first stitching of
+a call sets `maxTrialNum` to 1 for the deskews too. A deskew that failed once is then given up, and
+with it its stitching, also if a later round makes the tile after all. While streaming the rounds go
+on until no file comes any more, and run such a deskew again in them, about once a minute, whatever
+`maxTrialNum` says. The port did the same up to 1.0.0rc4. Now:
+
+- every deskew has `max_trial_num` tries, and the run doesn't end before they are used up; the
+  stitching of a data path still has one, once all its files are deskewed or given up;
+- a tile that is there only after its stitching was given up (another process made it) is stitched
+  while the run goes on: its data path's stitching gets its try again;
+- the end of the run names what wasn't made, as before.
+
+An error in the deskew ends the run at once, as in MATLAB.
+
+Tests: `test_streaming_tries_a_deskew_without_result_max_trial_num_times`,
+`test_a_tile_made_by_a_later_try_is_stitched`, `test_a_streaming_run_ends_after_all_tries`.
+
 **A raw file that is not there** (with and without jobs). MATLAB counts it as done at the
 first look that misses it, and says nothing. The port does so at once only if its results are there
 (the stitched one, or the deskewed one where nothing is stitched). Otherwise the file is given up

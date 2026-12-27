@@ -3199,6 +3199,120 @@ def test_local_tries_end_a_file_without_result(tmp_path, monkeypatch):
     assert len(runs) == 3 and waits == [30.0, 30.0]
 
 
+class _PoorDeskews:
+    """a run on a virtual clock (``_Acquisition``) whose deskews end without a result and without
+    an error in the first ``fails[fn]`` tries of raw file ``fn``. Its stitching makes the volume of
+    a data path if all its tiles are deskewed; ``at``: the minute when another process makes the
+    deskewed tiles that are missing; ``age``: the raw files' age at the start (min)"""
+
+    def __init__(self, monkeypatch, fails, *, at=None, age=2):
+        self.acq, self.fails = _Acquisition(monkeypatch), fails
+        self.tries = {fn: [] for fn in fails}
+        self.datas = list(dict.fromkeys(os.path.dirname(fn) for fn in fails))
+        for fn in fails:
+            self.acq.add(-age, fn)
+        real, come = A._State._run_here, self.acq._come
+
+        def here(state, func_str):
+            if func_str.startswith("XR_matlab_stitching_wrapper("):
+                data = next(d for d in self.datas if f"{slash_path(d)}/" in func_str)
+                if all(os.path.isfile(dsr_of(f)) for f in fails if os.path.dirname(f) == data):
+                    os.makedirs(stitched(data), exist_ok=True)
+                return
+            fn = next(f for f in fails if slash_path(f) in func_str)
+            self.tries[fn].append(self.acq.t)
+            if len(self.tries[fn]) > fails[fn]:
+                real(state, func_str)
+
+        def another_makes_them():
+            come()
+            for fn in fails:
+                if at is not None and self.acq.t >= at and not os.path.exists(dsr_of(fn)):
+                    Path(dsr_of(fn)).touch()
+
+        monkeypatch.setattr(A._State, "_run_here", here)
+        monkeypatch.setattr(self.acq, "_come", another_makes_them)
+
+    def run(self, stitch=True, **kw):
+        if stitch:  # (the stitching above reads no list: they only have to be there)
+            lists = [f"{d}.csv" for d in self.datas]
+            for csv in lists:
+                Path(csv).touch()
+            kw = {"stitch": True, "image_list_fullpaths": lists, **kw}
+        self.acq._come()
+        run([dp(d) for d in self.datas], **{"streaming": True, **kw})
+
+    def made(self):
+        return [os.path.isdir(stitched(d)) for d in self.datas]
+
+
+def _missing(out: str) -> int:
+    """the number of results not made that the end of a run names"""
+    m = re.search(r"The processing ends: (\d+) results? not made", out)
+    return int(m[1]) if m else 0
+
+
+def _good_and_poor(tmp_path, layout) -> list[str]:
+    """two raw files: of two data paths, or two tiles of one volume"""
+    if layout == "two data paths":
+        return [tile_fn(tmp_path / d) for d in ("first", "second")]
+    return [tile_fn(tmp_path / "data", yi=k) for k in (0, 1)]
+
+
+LAYOUTS = pytest.mark.parametrize("layout", ["two data paths", "two tiles"])
+
+
+@LAYOUTS
+@pytest.mark.parametrize("stitch", [False, True], ids=["deskew only", "stitch"])
+@pytest.mark.parametrize("later", [False, True], ids=["never there", "there later"])
+def test_streaming_tries_a_deskew_without_result_max_trial_num_times(
+    tmp_path, monkeypatch, capsys, later, stitch, layout
+):
+    """(parity row PL3) while streaming the rounds go on until no file comes any more, and a
+    deskew that ended without a result and without an error was run again in them, as in MATLAB,
+    about once a minute until the end. It has max_trial_num tries; the other file is made, and
+    the end of the run names what is missing. A result that another process makes later still
+    counts, and is stitched, though the stitching was given up for want of it"""
+    good, poor = _good_and_poor(tmp_path, layout)
+    p = _PoorDeskews(monkeypatch, {good: 0, poor: 99}, at=7 if later else None)
+    p.run(stitch, max_trial_num=3)
+    assert [len(t) for t in p.tries.values()] == [1, 3], p.tries
+    said = capsys.readouterr()
+    assert said.err.count("is given up") == stitch, said.err
+    assert _missing(said.out) == (0 if later else 1 + stitch), said.out
+    if stitch:
+        assert p.made() == ([True, later] if layout == "two data paths" else [later])
+
+
+@LAYOUTS
+@pytest.mark.parametrize("streaming", [False, True], ids=["files there", "streaming"])
+def test_a_tile_made_by_a_later_try_is_stitched(tmp_path, monkeypatch, capsys, streaming, layout):
+    """(parity row PL3) the second tile's first deskew makes no result, its second one does. The
+    stitching of the first tile set the tries to 1 for the rest of the call, as in MATLAB, so
+    that the second tile's stitching was given up after its first try"""
+    good, poor = _good_and_poor(tmp_path, layout)
+    p = _PoorDeskews(monkeypatch, {good: 0, poor: 1})
+    p.run(streaming=streaming, max_trial_num=3)
+    assert [len(t) for t in p.tries.values()] == [1, 2], p.tries
+    said = capsys.readouterr()
+    assert "is given up" not in said.err and _missing(said.out) == 0, said
+    assert all(p.made())
+
+
+@LAYOUTS
+@pytest.mark.parametrize("n", [0, 1, 4])
+def test_a_streaming_run_ends_after_all_tries(tmp_path, monkeypatch, capsys, n, layout):
+    """(parity row PL3) with files that are old at the start, so that the run waits for no other,
+    and one idle round: it ended before the tries were used up, once a file was stitched"""
+    good, poor = _good_and_poor(tmp_path, layout)
+    p = _PoorDeskews(monkeypatch, {good: 0, poor: 99}, age=20)
+    p.run(max_trial_num=n, max_wait_loop_num=1)
+    assert [len(t) for t in p.tries.values()] == [min(n, 1), n], p.tries
+    paths = layout == "two data paths"
+    # (without a try nothing is made: two deskewed tiles, and a stitched volume a data path)
+    assert _missing(capsys.readouterr().out) == (2 if n else 3 + paths)
+
+
 @POSIX
 @pytest.mark.parametrize("what", ["deskew", "stitch"])
 def test_a_last_try_that_ends_within_a_round_is_counted(
