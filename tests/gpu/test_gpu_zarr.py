@@ -423,7 +423,7 @@ def _swap_stand_in(monkeypatch, fail=None):
     """gpu.zarr.swap_planes on FakeArrays (raising ``fail``), its calls counted"""
     calls = []
 
-    def swap(cp, src, stream=None):
+    def swap(cp, src, stream=None, ahead=False):
         calls.append(src.shape)
         if fail is not None:
             raise fail
@@ -1081,6 +1081,65 @@ def test_gpu_box_read_of_matlab_layout_equals_the_cpu_read(gpu, tmp_path, cls, b
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("when", ["before the read", "during the read"])
+@pytest.mark.parametrize("matlab", [False, True], ids=["native", "matlab"])
+def test_gpu_read_ahead_waits_for_a_retired_tiles_kernels(gpu, tmp_path, monkeypatch, matlab, when):
+    """a tile retired while its kernels still wait on the GPU, before the next read-ahead starts
+    or while it reads: the read-ahead takes the tile's memory again, but writes into it only once
+    those kernels have read it. (Until 1.0.0rc4 the second array of a read in MATLAB's layout
+    didn't wait for a tile retired during the read.)"""
+    import cppzarr
+
+    cp = gpu
+    shape = (64, 512, 480)
+    old, new = _data("uint16", shape), _data("uint16", shape)[::-1].copy()
+    fns = [tmp_path / "old.zarr", tmp_path / "new.zarr"]
+    for fn, im in zip(fns, (old, new), strict=True):
+        if matlab:
+            H.write_matlab_zarr(fn, im, (32, 128, 128))
+        else:
+            io.write_zarr(im, fn, block_size=(32, 128, 128))
+    monkeypatch.setattr(gio, "_fences", {})
+    tiles = [gzarr.read_box(fns[0], (0, 0, 0, *shape), ahead=True).take()]
+    at = tiles[0].data.ptr
+    seen = cp.empty(shape, np.uint16)
+    spin = cp.RawKernel(H.SPIN, "gr1_spin")
+    hz = cp.cuda.Device().attributes["ClockRate"] * 1000
+    spin((1,), (1,), (np.int64(1),))
+    gzarr._swap_module(cp)  # (compiled first)
+    cp.cuda.Device().synchronize()
+    done = []
+    main = cp.cuda.get_current_stream()
+
+    def retire():
+        spin((1,), (1,), (np.int64(hz // 2),))  # (0.5 s before the tile is read)
+        seen[...] = tiles[0]
+        gio.retire(tiles[0])
+        tiles.clear()
+
+    real = cppzarr.read_zarr
+
+    def read(*a, **kw):
+        out = real(*a, **kw)
+        if when == "during the read":
+            retire()
+        done.append(main.done)
+        return out
+
+    if when == "before the read":
+        retire()
+    monkeypatch.setattr(cppzarr, "read_zarr", read)
+    t = gzarr.read_box(fns[1], (0, 0, 0, *shape), ahead=True)
+    assert len(done) == 1
+    if matlab and when == "during the read":
+        assert not done[0]  # (else the test shows nothing)
+        assert t.array.data.ptr == at
+    main.synchronize()
+    assert seen.get().tobytes() == old.tobytes()
+    assert t.to_host().tobytes() == new.tobytes()
+
+
+@pytest.mark.gpu
 def test_gpu_read_of_matlab_layout_v3_and_dot_separator(gpu, tmp_path):
     """MATLAB-layout arrays of Zarr v3 (the transpose codec) and with '.'-named chunk files"""
     im = _data("uint16", (21, 45, 38))
@@ -1184,15 +1243,6 @@ def test_decon_file_of_matlab_layout_zarr_off_and_required(gpu, tmp_path, monkey
     assert H.compare_trees(str(tmp_path / "off"), str(tmp_path / "read"), zarr_bytes=True) >= n
 
 
-_SPIN = r"""
-extern "C" __global__ void gr1_spin(long long cycles) {
-    long long t0 = clock64();
-    while (clock64() - t0 < cycles) {
-    }
-}
-"""
-
-
 @pytest.mark.gpu
 @pytest.mark.parametrize("ahead", [True, False])
 def test_read_ahead_of_matlab_layout_is_whole_when_handed_over(gpu, tmp_path, monkeypatch, ahead):
@@ -1202,15 +1252,15 @@ def test_read_ahead_of_matlab_layout_is_whole_when_handed_over(gpu, tmp_path, mo
     ordering to the decon's stream (an event) and returns at once"""
     cp = gpu
     fn = H.write_matlab_zarr(tmp_path / "m.zarr", _data("uint16", (37, 70, 53)), (16, 32, 32))
-    spin = cp.RawKernel(_SPIN, "gr1_spin")
+    spin = cp.RawKernel(H.SPIN, "gr1_spin")
     hz = cp.cuda.Device().attributes["ClockRate"] * 1000
     real = gzarr.swap_planes
     seen = {}
 
-    def slow(cp_, src, stream=None):
+    def slow(cp_, src, stream=None, ahead=False):
         spin((1,), (1,), (np.int64(hz // 20),), stream=stream)
         seen["stream"] = stream
-        return real(cp_, src, stream)
+        return real(cp_, src, stream, ahead)
 
     # (compiled first: the transpose's module and the spin kernel)
     assert gzarr.read_tile(fn) is not None
