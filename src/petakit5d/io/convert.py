@@ -57,6 +57,7 @@ import contextlib
 import math
 import os
 import shutil
+import sys
 import threading
 from collections.abc import Callable, Iterator, Mapping, Sequence
 from typing import Any
@@ -67,6 +68,7 @@ from petakit5d.jobs.resume import own_write, whole_temporary
 from petakit5d.params import Param, register
 
 __all__ = [
+    "COMPUTE_WORKERS",
     "LOCAL_POOL_MIN_BYTES",
     "LOCAL_POOL_MIN_CPUS",
     "LOCAL_WORKER_CPUS",
@@ -74,12 +76,17 @@ __all__ = [
     "NETWORK_POOL_MIN_BYTES",
     "NETWORK_WORKER_CPUS",
     "NETWORK_WORKER_MIN_CPUS",
+    "TOOL_WORKERS",
     "ConvertError",
+    "compute_workers",
     "file_system_type",
+    "free_memory",
+    "local_loop",
     "local_workers",
     "network_storage",
     "tiff_to_zarr",
     "tiff_to_zarr_dataset",
+    "tool_workers",
     "user_function",
     "zarr_to_tiff",
     "zarr_to_tiff_dataset",
@@ -112,6 +119,30 @@ NETWORK_POOL_MIN_BYTES = 32 * 2**20
 LOCAL_WORKER_CPUS = 8
 LOCAL_POOL_MIN_BYTES = 4 * 2**30
 LOCAL_POOL_MIN_CPUS = 40
+# the other file tools (tool_workers): one worker per CPU, or per NETWORK_WORKER_CPUS CPUs from
+# NETWORK_WORKER_MIN_CPUS on, and at most this many (on 8 CPUs 2 and 4 were slower for some tools)
+TOOL_WORKERS = 8
+# ... for files on network storage from this many files or this much data on (64 files of 4 MB took
+# 0.3 to 0.9 of the time and 800 0.1 to 0.5; 32 files of 117 MB 0.4 to 0.95, but 10 up to 1.75) ...
+TOOL_POOL_MIN_FILES = 64
+TOOL_POOL_MIN_BYTES = 3 * 2**30
+# ... and for files up to this size: one larger file keeps the CPUs busy by itself (250 MB: up to
+# 1.4 times as long on 8 and 16 CPUs, 500 MB 1.2, 4 GB 1.3 on 24), but for the MIPs from
+# NETWORK_WORKER_MIN_CPUS CPUs on (4 GB: 0.7 to 0.8 of the time on 24, 0.9 to 1.07 on 8). A tool's
+# min_cpus is for files above the second size
+TOOL_POOL_MAX_FILE_BYTES = 128 * 2**20
+TOOL_POOL_SMALL_FILE_BYTES = 16 * 2**20
+# ... and up to this size where the workers can't use every CPU (8 of 12 or 15: files of 120 MB took
+# 1.16 to 1.29 of the time in crop and resampling, of 32 MB 0.71 to 0.88), but for the MIPs
+TOOL_POOL_UNEVEN_FILE_BYTES = 32 * 2**20
+# ... and on local or unknown storage only for this many files up to this size, whose opening and
+# closing takes the time (200 files of 4 MB: 0.2 to 0.99 of the time on 4 to 24 CPUs; of 16 MB: up
+# to 1.3, 32 files of 117 MB up to 1.7)
+LOCAL_TOOL_POOL_MIN_FILES = 200
+LOCAL_TOOL_POOL_MAX_FILE_BYTES = 4 * 2**20
+# loops whose files are mostly computed in one thread (compute_workers): one worker per CPU up to
+# this many, then one per two
+COMPUTE_WORKERS = 8
 # file system types of network storage (Linux's names, /proc/self/mountinfo)
 NETWORK_FSTYPES = frozenset(
     {
@@ -335,6 +366,152 @@ def local_workers(
         return 1.0
     per = NETWORK_WORKER_CPUS if network and cpus >= NETWORK_WORKER_MIN_CPUS else LOCAL_WORKER_CPUS
     return float(max(1, cpus // per))
+
+
+def tool_workers(
+    path: str,
+    file_bytes: float,
+    n_files: int,
+    any_size: bool = False,
+    min_cpus: int = 1,
+    cpus: int | None = None,
+) -> float:
+    """The workers by default of the file tools' loops (crop, MIPs, resampling, unmixing, zarr to
+    tiff) without the cluster, for ``n_files`` files of ``file_bytes`` (uncompressed) like
+    ``path``: one per CPU this process may use, or one per ``NETWORK_WORKER_CPUS`` from
+    ``NETWORK_WORKER_MIN_CPUS`` CPUs on, at most ``TOOL_WORKERS``, where that was measured faster:
+    - network storage: from ``TOOL_POOL_MIN_FILES`` files or ``TOOL_POOL_MIN_BYTES`` in all on, for
+      files up to ``TOOL_POOL_MAX_FILE_BYTES`` (``any_size``, the MIPs: from
+      ``NETWORK_WORKER_MIN_CPUS`` CPUs on of any size), and above
+      ``TOOL_POOL_SMALL_FILE_BYTES`` only with ``min_cpus`` CPUs or more; above
+      ``TOOL_POOL_UNEVEN_FILE_BYTES`` not where some of the CPUs would be left over (9 to 23 CPUs
+      but 16; not ``any_size``);
+    - local or unknown storage: from ``LOCAL_TOOL_POOL_MIN_FILES`` files on, up to
+      ``LOCAL_TOOL_POOL_MAX_FILE_BYTES`` each;
+    else 1 (one file after another in this process)."""
+    if cpus is None:
+        from petakit5d.core.threads import available_cpus
+
+        cpus = available_cpus()
+    if network_storage(path):
+        pays = (
+            (n_files >= TOOL_POOL_MIN_FILES or file_bytes * n_files >= TOOL_POOL_MIN_BYTES)
+            and (
+                file_bytes <= TOOL_POOL_MAX_FILE_BYTES
+                or (any_size and cpus >= NETWORK_WORKER_MIN_CPUS)
+            )
+            and (cpus >= min_cpus or file_bytes <= TOOL_POOL_SMALL_FILE_BYTES)
+            and (
+                any_size
+                or file_bytes <= TOOL_POOL_UNEVEN_FILE_BYTES
+                or not TOOL_WORKERS < cpus < NETWORK_WORKER_MIN_CPUS
+                or cpus % TOOL_WORKERS == 0
+            )
+        )
+    else:
+        pays = n_files >= LOCAL_TOOL_POOL_MIN_FILES and file_bytes <= LOCAL_TOOL_POOL_MAX_FILE_BYTES
+    if not pays:
+        return 1.0
+    per = NETWORK_WORKER_CPUS if cpus >= NETWORK_WORKER_MIN_CPUS else 1
+    return float(max(1, min(int(cpus) // per, TOOL_WORKERS)))
+
+
+def compute_workers(cpus: int | None = None) -> float:
+    """The workers by default of a loop over files whose work is mostly computed in one thread
+    (point detection, MIP masks), on any storage: one per CPU this process may use up to
+    ``COMPUTE_WORKERS``, then one per two CPUs."""
+    if cpus is None:
+        from petakit5d.core.threads import available_cpus
+
+        cpus = available_cpus()
+    return float(max(1, min(int(cpus), max(COMPUTE_WORKERS, int(cpus) // 2))))
+
+
+def free_memory() -> float:
+    """the memory (GB) this process can still get: getSystemMemory's or its cgroup's limit, at
+    most what is available now (Linux); NaN where it isn't known"""
+    from petakit5d.core.memory import cgroup_memory_limit
+    from petakit5d.io.resave import _memory_gb
+
+    known = [m for m in (_memory_gb(), cgroup_memory_limit()) if not math.isnan(m)]
+    return min(known, default=math.nan)
+
+
+def _may_start_pool() -> bool:
+    """whether a call starts a pool without being asked for one: not in a pool's worker (each of its
+    pools would take half of the memory), and only where this process's program is Python: the
+    workers are started with it, and in a program with Python built in it can be that program"""
+    from petakit5d.jobs.local import worker_info
+
+    name = os.path.basename(sys.executable or "").lower()
+    return worker_info() is None and name.startswith(("python", "pypy"))
+
+
+def _voxels(files: Sequence[str]) -> float:
+    """the voxels of the largest of ``files``: of each folder's first file and of its largest one
+    on the disk (a zarr: of every one); those that can't be read are left out"""
+    from petakit5d.io import get_image_size
+
+    look: dict[str, None] = {}
+    largest: dict[str, tuple[int, str]] = {}
+    for f in files:
+        folder = os.path.dirname(f)
+        if f.endswith(".zarr") or folder not in largest:
+            look[f] = None
+        try:
+            size = os.stat(f).st_size
+        except OSError:
+            size = 0
+        if folder not in largest or size > largest[folder][0]:
+            largest[folder] = (size, f)
+    look.update(dict.fromkeys(f for _, f in largest.values()))
+    n = 0
+    for f in look:
+        try:
+            n = max(n, math.prod(int(v) for v in get_image_size(f)[:3]))
+        except Exception:  # (the file's own task says what is wrong with it)
+            pass
+    return float(n)
+
+
+def local_loop(
+    parse_cluster: bool,
+    local_worker_num: float | None,
+    files: Sequence[str],
+    mem_allocate: float | None,
+    voxel_bytes: float,
+    default: Callable[[float], float],
+) -> dict[str, Any]:
+    """``run_tasks``' ``parse_cluster`` and ``mem_allocate`` and, for a loop over several files
+    without the cluster, ``local_worker_num``: the number given, else ``default(voxels)`` for the
+    largest file's voxels (``_voxels``: the first file's could be small), as many as half of the
+    memory that is free now holds, and 1 where a call starts no pool by itself
+    (``_may_start_pool``). A pool's ``mem_allocate`` (GB, which limits its workers) is at least
+    ``voxel_bytes`` for each of these voxels. Without Slurm (sinfo fails) ``parse_cluster`` is off
+    here already, as in the MIPs and the conversion: the framework would run the files one after
+    another then."""
+    if parse_cluster and len(files) > 1:
+        from petakit5d.jobs.slurm import check_slurm_cluster
+
+        parse_cluster = bool(check_slurm_cluster("").parse_cluster)
+    loop = {"parse_cluster": parse_cluster, "mem_allocate": mem_allocate}
+    if parse_cluster or len(files) < 2:
+        return loop
+    given = not _empty(local_worker_num)
+    if given:
+        workers = local_workers(local_worker_num)
+    else:
+        # (the first file's size first: most calls start no pool, and need no other file's)
+        workers = default(_voxels(files[:1])) if _may_start_pool() else 1.0
+    if workers > 1:
+        voxels = _voxels(files)
+        gb = max(mem_allocate or 0.0, voxels * voxel_bytes / 2**30)
+        if not given:
+            from petakit5d.jobs.local import pool_worker_num
+
+            workers = max(1.0, pool_worker_num(default(voxels), gb, free_memory()))
+        loop["mem_allocate"] = gb
+    return loop | {"local_worker_num": workers}
 
 
 @contextlib.contextmanager
@@ -1334,6 +1511,12 @@ def zarr_to_tiff(
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "localWorkerNum",
+        "@(x) isempty(x) || isnumeric(x)",
+        "Files converted at once without the cluster (None: by the storage, data and CPUs).",
+        python_only=True,
+    ),
     task="T01",
 )
 def zarr_to_tiff_dataset(
@@ -1351,13 +1534,18 @@ def zarr_to_tiff_dataset(
     unit_wait_time: float = 1,
     mcc_mode: bool = False,
     config_file: str = "",
+    local_worker_num: float | None = None,
 ) -> None:
     """Convert the zarr files of datasets (``<data path>/*.zarr`` that contain a channel
     pattern) to ``<data path>/<result_dir_name>/<name>.tif`` (``XR_zarrToTiff_wrapper``), one
     ``zarr_to_tiff`` task per file through the job framework. A call without a file to convert is an
-    error; files left out and failed tasks are warned of (``pipeline.datasets``)."""
+    error; files left out and failed tasks are warned of (``pipeline.datasets``). Without the
+    cluster ``local_worker_num`` files are converted at once on a local pool of processes (None:
+    ``tool_workers``' number, 1 with a function of the calling script; 1: one after another in
+    this process), with the same results."""
+    from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.paths import matlab_dir
-    from petakit5d.io import get_image_size
+    from petakit5d.io import get_image_dtype, get_image_size
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
     from petakit5d.pipeline import datasets
@@ -1395,10 +1583,28 @@ def zarr_to_tiff_dataset(
     # each task converts one file
     mem_allocate = max(math.prod(get_image_size(z)[:3]) for z in zarrs) * 4 / 1024**3 * 2.5
     common = {
-        "parse_cluster": parse_cluster,
+        **local_loop(
+            parse_cluster,
+            local_worker_num,
+            zarrs,
+            mem_allocate,
+            4 * 2.5,
+            lambda voxels: (
+                # (a function of the calling script: the pool's processes don't have it)
+                1.0
+                if "__main__:" in fcn
+                else tool_workers(
+                    zarrs[0],
+                    voxels * data_type_to_byte_number(get_image_dtype(zarrs[0])),
+                    len(zarrs),
+                    # (files of 117 MB: on 8 and 16 CPUs 0.88 to 1.11 of the time, on 24 0.69 to
+                    # 0.75)
+                    min_cpus=NETWORK_WORKER_MIN_CPUS,
+                )
+            ),
+        ),
         "master_compute": master_compute,
         "cpus_per_task": cpus_per_task,
-        "mem_allocate": mem_allocate,
         "job_log_dir": job_log_dir,
         "mcc_mode": mcc_mode,
         "config_file": config_file,

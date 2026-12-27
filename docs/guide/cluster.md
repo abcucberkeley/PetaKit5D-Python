@@ -60,6 +60,39 @@ for two local callers on the same files (a way to share work without Slurm): the
 `.tmp` markers, so both now convert every file (the first result is kept, so the outputs stay
 right; only the work doubles).
 
+The file tools and the frame-parallel detection have the same option, `local_worker_num`
+(`localWorkerNum`), with defaults of their own. All give the same results as one file after another,
+the pool holds as many workers as half of the memory (as above), and jobs are as before:
+
+| function | the pool runs by itself | workers |
+|---|---|---|
+| `mip_dataset` | for files on network storage, from 64 files or 3 GiB of data on; files above 128 MiB on 24 CPUs or more only; on local storage from 200 files of up to 4 MiB on (`io.convert.tool_workers`) | one per CPU, one per 4 CPUs from 24 CPUs on, at most 8 |
+| `crop_dataset`, `resample_dataset` | the same, but for files up to 128 MiB only, and up to 32 MiB with 9 to 15 or 17 to 23 CPUs (the pool would leave some of them over) | the same |
+| `unmix_channels_dataset`, `zarr_to_tiff_dataset` | as for the crop, for files above 16 MiB on 24 CPUs or more only | the same |
+| `generate_mip_masks` | on any storage, from 32 MIPs or 8 million pixels on | one per CPU up to 8, then one per 2 CPUs |
+| `run_detection_frame_parallel`, and `run_detection_tracking` with `'lock_distributed'` | on any storage, for movies of at least 8 frames and 100 million voxels (all frames and channels), on 8 CPUs or more | the same |
+
+Sizes are the files' bytes uncompressed. On local storage one process keeps the CPUs busy with
+files that are not small, so a pool there takes longer (up to 1.7 times on 8 and 24 CPUs), and so do
+large files on network storage. Many small files gain most: 800 files of 4 MB on network storage
+took 0.14 to 0.5 of the time. The calls with `large_file` do their blocks in this process. The
+workers are Python processes of their own, started without `multiprocessing`: a script needs no
+`if __name__ == "__main__"`, and a notebook works as a script does, on Linux, macOS and Windows.
+
+A pool that starts by itself takes at most as many workers as half of the memory that is free then
+holds, for the largest file of the call. None starts by itself in a worker of a pool, in a program
+that has Python built in (its workers would be that program), for a detection with `num_threads`
+(which limits the call's CPUs) and for a zarr to tiff conversion with a function that is defined in
+the calling script (a worker can't import it). As with the conversion above, a pool writes no
+`.tmp` markers: two local callers on the same files share the work only with `local_worker_num=1`;
+with a pool each does every file. If a file fails, the others are done before the call stops with
+its error.
+
+MIPs of a zarr file are read in slabs along z, at least 64 chunks at a time. If a slab of a file
+takes more than half of the memory that is free then, a call without jobs does this file in batches,
+as with `large_file=True`, and says so in one line. The MIPs are the same, and nothing else stays
+beside them.
+
 ## The configuration file
 
 The cluster configuration is the JSON file MATLAB PetaKit5D uses (a `.mat` file also works). Its

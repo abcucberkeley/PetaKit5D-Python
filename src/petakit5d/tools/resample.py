@@ -803,6 +803,12 @@ _PATTERNS = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1")
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "localWorkerNum",
+        "@(x) isempty(x) || isnumeric(x)",
+        "Files resampled at once without the cluster (None: by the storage, data and CPUs).",
+        python_only=True,
+    ),
     task="T04",
 )
 def resample_dataset(
@@ -827,6 +833,7 @@ def resample_dataset(
     uuid: str = "",
     mcc_mode: bool = False,
     config_file: str = "",
+    local_worker_num: float | None = None,
 ) -> None:
     """Resample every file of the datasets that matches a channel pattern
     (``XR_resample_dataset``) into ``<data path>/<result_dir_name>/<name>.tif`` (``.zarr`` with
@@ -834,13 +841,17 @@ def resample_dataset(
     files, whose results are always ``.zarr``: parity row RS1) through the job framework.
     parameters.mat and .json of the call go into each result folder. ``zarr_file`` None takes the
     format that is there; files left out, kept results of a call with other settings and failed
-    tasks are warned of (``pipeline.datasets``)."""
+    tasks are warned of (``pipeline.datasets``).
+    Without the cluster ``local_worker_num`` files are done at once on a local pool of processes
+    (None: ``io.convert.tool_workers``' number, 1 with ``large_file``; 1: one after another in
+    this process), with the same results."""
     values = {k: v for k, v in locals().items() if k in _DATASET_ARGS}
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import simplify_path
     from petakit5d.core.text import through_text
     from petakit5d.io import get_image_dtype, get_image_size
+    from petakit5d.io.convert import local_loop, tool_workers
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
@@ -955,11 +966,19 @@ def resample_dataset(
         list(filepaths),
         results,
         tasks,
-        parse_cluster=parse_cluster,
+        **local_loop(
+            parse_cluster,
+            local_worker_num,
+            filepaths,
+            mem_allocate,
+            # (what a worker takes at most: the file and its single copy, the single result and its
+            # cast; MATLAB's estimate, the jobs', is up to a third below it)
+            0 if large_file else byte + 4.5 + 6.5 / float(np.prod(_zyx_factor(rf))),
+            lambda voxels: 1.0 if large_file else tool_workers(filepaths[0], voxels * byte, n_f),
+        ),
         job_log_dir=job_log_dir,
         master_compute=master_compute,
         cpus_per_task=cpus_per_task,
-        mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
         config_file=config_file,
     )

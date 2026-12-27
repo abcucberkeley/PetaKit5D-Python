@@ -155,6 +155,18 @@ def b_mip_zarr(folder):
     mip_dataset(path, axis=(1, 1, 1), channel_patterns=("CamA", "CamB"), zarr_file=True, **LOCAL)
 
 
+def b_mip_zarr_batches(folder):
+    from unittest import mock
+
+    from petakit5d.tools import mip
+
+    path, _ = _frames(folder, DATASET, fmt="zarr")
+    with mock.patch.object(mip, "_batches_for_memory", lambda *a: [4, 16, 16]):  # (little memory)
+        mip.mip_dataset(
+            path, axis=(1, 1, 1), channel_patterns=("CamA", "CamB"), zarr_file=True, **LOCAL
+        )
+
+
 def b_mip_large(folder):
     from petakit5d.tools.mip import mip_dataset
 
@@ -589,6 +601,7 @@ SCENARIOS: list[tuple[str, Callable[[Path], None], int, str]] = [
     ("crop_blocks", b_crop_large, 2, _C + "crop_block"),
     ("mip", b_mip, 1, _M + "save_mip_tiff"),
     ("mip_zarr", b_mip_zarr, 1, _M + "save_mip_zarr"),
+    ("mip_zarr_batches", b_mip_zarr_batches, 1, _M + "save_mip_zarr"),
     ("mip_large", b_mip_large, 1, _M + "mip_zarr"),
     ("mip_blocks", b_mip_large, 2, _M + "mip_block"),
     ("resample", b_resample, 1, _R + "resample_file"),

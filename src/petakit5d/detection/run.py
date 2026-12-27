@@ -983,6 +983,71 @@ def _write_detection3d(path: str, entries: list[dict], *, replace: bool) -> None
 # -- XR_runDetection3D_frame_parallel ------------------------------------------------------------
 
 
+# the local pool of run_detection_frame_parallel, by default from this many CPUs, frames and voxels
+# (all frames and channels) on: 16 frames of 2 x 35 x 256 x 400 took 0.47-0.77 of the time on 8 CPUs
+# and 0.45-0.71 on 24, but as long on 4; 10 frames 0.85-0.90 on 8, and 5 frames 1.06-1.5 there (the
+# workers' start and the first frame's threshold, which is computed before them)
+POOL_MIN_CPUS = 8
+POOL_MIN_FRAMES = 8
+POOL_MIN_VOXELS = 10**8
+
+
+def frame_memory(n_channels: int) -> int:
+    """the memory (bytes) a frame's detection takes for each voxel of a channel: the measured 100
+    to 132 for 1 to 3 channels, with some room"""
+    return 110 + 15 * n_channels
+
+
+def detection_workers(n_frames: int, voxels: float) -> float:
+    """the workers by default of a movie's frames without the cluster, for ``voxels`` in all their
+    channels: ``io.convert.compute_workers`` (a frame's detection keeps about 4 CPUs busy at any
+    thread count), or 1 (one frame after another in this process) with less to detect or fewer CPUs
+    than ``POOL_MIN_FRAMES``, ``POOL_MIN_VOXELS`` and ``POOL_MIN_CPUS``"""
+    from petakit5d.core.threads import available_cpus
+    from petakit5d.io.convert import compute_workers
+
+    cpus = available_cpus()
+    if n_frames < POOL_MIN_FRAMES or voxels < POOL_MIN_VOXELS or cpus < POOL_MIN_CPUS:
+        return 1.0
+    return compute_workers(cpus)
+
+
+def _frame_thresholds(
+    frames: list[list[str]], sigma, master: int, method: str, background_correction: bool,
+    num_threads,
+) -> list[float | None] | None:  # fmt: skip
+    """the detector's t threshold for each of ``frames`` (its channels' files) as one process that
+    detects them in this order takes it: the session's, else the first frame's that has one (the
+    session then keeps it); NaN for the frames before that one, which take their own. None if one
+    of these frames can't be read or is all zeros: one process stops at it, or reads it on its
+    second try"""
+    from petakit5d.detection import detect as _d
+    from petakit5d.io import read_tiff
+
+    value = _d.session_threshold(method)
+    out: list[float | None] = []
+    for paths in frames:
+        if value is not None:
+            break
+        try:
+            vol = frame_volume([read_tiff(p) for p in paths][master])
+            _d.first_threshold(
+                vol,
+                runner_sigma(sigma)[master],
+                method,
+                background_correction=background_correction,
+                num_threads=num_threads,
+            )
+        except Exception:  # (the frame's task says what is wrong with it)
+            return None
+        value = _d.session_threshold(method)
+        if value is None:
+            if not np.any(vol == vol):  # (no nonzero voxel: the detector's error)
+                return None
+            out.append(math.nan)
+    return out + [value] * (len(frames) - len(out))
+
+
 def detections_file(results_path: str, k: int) -> str:
     """the frame-parallel runner's per-frame file ``[ResultsPath 'Detections' filesep
     'Detection_F_<k>.mat']`` (k 1-based, not padded; a results folder without the trailing
@@ -1005,6 +1070,7 @@ def frame_task(
     window_size=None,
     num_threads: int | None = None,
     subset_dir: str | None = None,
+    t_threshold: float | None = None,
 ) -> None:
     """One frame of ``run_detection_frame_parallel`` (a task of the job framework): frame ``k``
     (1-based) of every channel (``frame_paths``, the DS frames in channel order) detected as
@@ -1012,23 +1078,27 @@ def frame_task(
     ``<results_path>/Masks/dmask_<k>.tif``, then its entry published as
     ``detections_file(results_path, k)`` (MAT v7.3, the variable ``frameInfo_k``), last and by
     one rename, since the file's existence marks the task done. ``subset_dir`` (a run of a
-    subset of frames): the dmask and the file go there instead (``Detection_F_<k>.mat``)."""
+    subset of frames): the dmask and the file go there instead (``Detection_F_<k>.mat``).
+    ``t_threshold``: the detector's t threshold (``detect.given_threshold``; None: this process's,
+    as MATLAB's workers do)."""
+    from petakit5d.detection.detect import given_threshold
     from petakit5d.io import matfile, read_tiff, write_tiff
     from petakit5d.jobs.publish import publish_result, temp_path
 
     vols = [read_tiff(p) for p in frame_paths]
-    entry, dm = detect_frame(
-        vols,
-        int(k),
-        np.asarray(sigma, dtype=np.float64),
-        float(z_aniso),
-        int(master),
-        float(threshold),
-        num_threads,
-        detection_method=detection_method,
-        background_correction=bool(background_correction),
-        window=window_size,
-    )
+    with given_threshold(detection_method, t_threshold):
+        entry, dm = detect_frame(
+            vols,
+            int(k),
+            np.asarray(sigma, dtype=np.float64),
+            float(z_aniso),
+            int(master),
+            float(threshold),
+            num_threads,
+            detection_method=detection_method,
+            background_correction=bool(background_correction),
+            window=window_size,
+        )
     mask_dir = subset_dir or results_path + "/Masks"
     write_tiff(dm, join_path(mask_dir, dmask_name(int(k), int(nframes))))
     out = (
@@ -1095,7 +1165,13 @@ def _read_frame_entry(path: str) -> dict:
         "Run the frames as Slurm jobs (false: here, as MATLAB's runner computes them).",
         python_only=True,
     ),
-    Param("localWorkerNum", None, "Processes of a local pool (1: this one).", python_only=True),
+    Param(
+        "localWorkerNum",
+        None,
+        "Frames detected at once on a local pool of processes, without the cluster (None: by the "
+        "data and CPUs; 1: in this process).",
+        python_only=True,
+    ),
     Param("jobLogDir", None, "Job log folder of the job framework.", python_only=True),
     Param("cpusPerTask", None, "CPUs per cluster task.", python_only=True),
     Param(
@@ -1129,7 +1205,7 @@ def run_detection_frame_parallel(
     residual_sigma_threshold: float | None = None,
     num_threads: int | None = None,
     parse_cluster: bool = False,
-    local_worker_num: int = 1,
+    local_worker_num: int | None = None,
     job_log_dir: str = "",
     cpus_per_task: int = 1,
     mem_allocate: float | None = None,
@@ -1173,11 +1249,14 @@ def run_detection_frame_parallel(
     ported (parity row W31). The other
     options as ``run_detection``'s (its parameters, in MATLAB's order; ``sigma`` and the rest
     by name). The job framework's (the port's): ``parse_cluster`` (MATLAB's runner computes in
-    its session: False), ``local_worker_num`` (a pool of that many processes), ``job_log_dir``,
-    ``cpus_per_task``, ``mem_allocate``, ``config_file`` (``run_tasks``'s). In one process the
-    detector's t threshold is computed once (MATLAB's per-session quirk); a pool's or cluster's
-    processes each compute their own, as MATLAB's workers do. Returns per movie its
-    ``frameInfo`` entries."""
+    its session: False), ``local_worker_num`` (without the cluster, the frames detected at once on
+    a local pool of processes; None: ``detection_workers``' number, 1 for a small movie and with
+    ``num_threads``; at most as many as half of the memory holds), ``job_log_dir``,
+    ``cpus_per_task``, ``mem_allocate``,
+    ``config_file`` (``run_tasks``'s). In one process the detector's t threshold is computed once
+    (MATLAB's per-session quirk); a local pool's processes are given that one
+    (``_frame_thresholds``), so that the results are the same; a cluster's processes each compute
+    their own, as MATLAB's workers do. Returns per movie its ``frameInfo`` entries."""
     if detection_method == "update_1":
         raise NotImplementedError(
             "run_detection_frame_parallel: DetectionMethod 'update_1' (MATLAB's default) runs "
@@ -1211,7 +1290,7 @@ def run_detection_frame_parallel(
     _check_frames_of(frames, movies)
     jobs = {
         "parse_cluster": bool(parse_cluster),
-        "local_worker_num": int(local_worker_num),
+        "local_worker_num": local_worker_num,
         "cpus_per_task": cpus_per_task,
         "mem_allocate": mem_allocate,
         "config_file": config_file,
@@ -1269,6 +1348,37 @@ def run_detection_frame_parallel(
     return out
 
 
+def _local_pool(
+    jobs: dict, inputs: list[str], outputs: list[str], n_channels: int, num_threads: int | None
+) -> tuple[dict, list[int]]:
+    """``run_tasks``' options for the frames of a movie, with the number of local workers (and,
+    for the pool's limit by the memory, a frame's memory if none is given), and the frames (their
+    places) that a local pool will detect: none if there is no pool. A call with ``num_threads``
+    starts none by itself: the user limits its CPUs with it"""
+    from petakit5d.io.convert import local_loop
+    from petakit5d.jobs.files import exist
+    from petakit5d.jobs.local import pool_worker_num
+
+    jobs = dict(jobs)
+    todo = [
+        i for i, (a, b) in enumerate(zip(inputs, outputs, strict=True)) if exist(a) and not exist(b)
+    ]
+    jobs |= local_loop(
+        jobs["parse_cluster"],
+        jobs.pop("local_worker_num"),
+        [inputs[i] for i in todo],
+        jobs["mem_allocate"],
+        frame_memory(n_channels) if jobs["mem_allocate"] is None else 0,
+        lambda voxels: (
+            1.0 if num_threads else detection_workers(len(todo), voxels * n_channels * len(todo))
+        ),
+    )
+    if jobs["parse_cluster"] or len(todo) < 2:
+        return jobs, []
+    workers = pool_worker_num(jobs["local_worker_num"], jobs["mem_allocate"])
+    return jobs, todo if workers > 1 else []
+
+
 def _run_movie_frame_parallel(
     data: dict,
     sigma,
@@ -1317,10 +1427,23 @@ def _run_movie_frame_parallel(
                         os.remove(p)
             os.makedirs(results_path + "/Masks", exist_ok=True)
             os.makedirs(os.path.dirname(outputs[0]) if outputs else results_path, exist_ok=True)
+        files = [[fpaths[ch][k - 1] for ch in range(len(fpaths))] for k in sel]
+        jobs, pooled = _local_pool(jobs, inputs, outputs, len(fpaths), num_threads)
+        given: dict[int, dict] = {}  # (by the frame's place in sel)
+        if pooled:
+            values = _frame_thresholds(
+                [files[i] for i in pooled], sigma, master, detection_method,
+                background_correction, num_threads,
+            )  # fmt: skip
+            if values is None:  # (one frame after another)
+                pooled, values, jobs["local_worker_num"] = [], [], 1
+            given = {
+                i: {"t_threshold": v} for i, v in zip(pooled, values, strict=True) if v is not None
+            }
         tasks = [
             Task.of(
                 frame_task,
-                [fpaths[ch][k - 1] for ch in range(len(fpaths))],
+                files[i],
                 k,
                 nframes,
                 s,
@@ -1333,8 +1456,9 @@ def _run_movie_frame_parallel(
                 window_size=None,
                 num_threads=num_threads,
                 subset_dir=sub,
+                **given.get(i, {}),
             )
-            for k in sel
+            for i, k in enumerate(sel)
         ]
         framework.run_tasks(
             inputs, outputs, tasks, final_out_fullpath=final if whole else "", **jobs

@@ -673,6 +673,13 @@ def _four(overwrite: Any) -> tuple[bool, bool, bool, bool]:
         "Threads of the deskew and of each frame's detection (None: the CPUs available).",
         python_only=True,
     ),
+    Param(
+        "localWorkerNum",
+        None,
+        "Frames detected at once on a local pool of processes ('lock_distributed'; None: by the "
+        "data and CPUs; 1: in this process).",
+        python_only=True,
+    ),
     keep_unmatched=True,
     task="C04",
 )
@@ -713,13 +720,15 @@ def run_detection_tracking(
     x_zoffset_correction: bool = False,
     matlab_quirks: bool = False,
     num_threads: int | None = None,
+    local_worker_num: int | None = None,
 ) -> None:
     """Deskew, channel offsets, detection, tracking, track processing and track rotation of a
     condition (MATLAB's ``XR_runDetTrack3d``; module docstring). ``matlab_quirks``: MATLAB's
     output for its two slips (W2, W3) and for the rotation of reversed scans (W20) instead of
     the fixed ones. ``skew_angle`` None: the deskew takes each movie's ``angle``, as the rotation
     does (W30). ``num_threads``: the threads of the deskew and of each frame's detection
-    (None: the CPUs available)."""
+    (None: the CPUs available). ``local_worker_num``: ``run_detection_frame_parallel``'s (the
+    'lock_distributed' form's; 'parfor', Windows' form, detects one frame after another)."""
     from petakit5d.detection.condition import Condition, short_path
     from petakit5d.detection.offsets import correct_xz_offset_data
 
@@ -776,6 +785,8 @@ def run_detection_tracking(
 
     fields = list(data[0].to_matlab())
     stage = {"parfor": "run_detection", "lock_distributed": "run_detection_frame_parallel"}
+    if method == "lock_distributed" and local_worker_num is not None:
+        det["local_worker_num"] = local_worker_num
     if method in stage:
         _call(stage[method], struct_array(data, fields), results_path=list(paths), **det)
     if not track:

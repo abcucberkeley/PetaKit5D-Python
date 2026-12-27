@@ -898,6 +898,12 @@ def _warn_unlike(folder: str, patterns: Sequence[str], lists: Sequence[Sequence[
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "localWorkerNum",
+        "@(x) isempty(x) || isnumeric(x)",
+        "Files cropped at once without the cluster (None: by the storage, data and CPUs).",
+        python_only=True,
+    ),
     task="T03",
 )
 def crop_dataset(
@@ -922,6 +928,7 @@ def crop_dataset(
     uuid: str = "",
     mcc_mode: bool = False,
     config_file: str = "",
+    local_worker_num: float | None = None,
 ) -> None:
     """Crop every file of the datasets that matches a channel pattern (``XR_crop_dataset``)
     into ``<data path>/<result_dir_name>/<name>.tif`` (or ``.zarr`` with ``save_zarr``; large
@@ -933,13 +940,17 @@ def crop_dataset(
     ``zarr_file`` None takes the format that is there. Files that no pattern takes, kept results of
     a call with other settings and failed tasks are warned of (``pipeline.datasets``).
     parameters.mat of the call goes into each result folder. A data path that is not a folder is
-    an error before anything is made (parity row CR1)."""
+    an error before anything is made (parity row CR1).
+    Without the cluster ``local_worker_num`` files are done at once on a local pool of processes
+    (None: ``io.convert.tool_workers``' number, 1 with ``large_file``; 1: one after another in
+    this process), with the same results."""
     values = {k: v for k, v in locals().items() if k in _DATASET_ARGS}
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.dtypes import mround
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import fileparts, simplify_path
     from petakit5d.io import get_image_dtype
+    from petakit5d.io.convert import local_loop, tool_workers
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.coordinator import (
@@ -1129,20 +1140,25 @@ def crop_dataset(
         # (MATLAB's 32 bytes per voxel of the last dataset's first file)
         mem_allocate = float(np.prod(sz, dtype=np.float64)) * 4 / 1024**3 * 8
     voxels = math.prod(e if math.isfinite(e) else n for e, n in zip(ext, sz, strict=True))
-    datasets.warn_space(
-        "crop_dataset",
-        crop_fullpaths,
-        voxels * data_type_to_byte_number(get_image_dtype(frame_fullpaths[0])),
-    )
+    byte = data_type_to_byte_number(get_image_dtype(frame_fullpaths[0]))
+    datasets.warn_space("crop_dataset", crop_fullpaths, voxels * byte)
     done = framework.run_tasks(
         frame_fullpaths,
         crop_fullpaths,
         tasks,
-        parse_cluster=parse_cluster,
+        **local_loop(
+            parse_cluster,
+            local_worker_num,
+            frame_fullpaths,
+            mem_allocate,
+            0 if large_file else 4 * 8,
+            lambda voxels: (
+                1.0 if large_file else tool_workers(frame_fullpaths[0], voxels * byte, n_files)
+            ),
+        ),
         job_log_dir=job_log_dir,
         master_compute=master_compute,
         cpus_per_task=cpus_per_task,
-        mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
         config_file=config_file,
         nice=coord_nice,

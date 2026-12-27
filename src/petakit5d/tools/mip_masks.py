@@ -265,6 +265,22 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
 _PATTERNS = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1")
 
 
+# without the cluster the MIPs are masked on a local pool from this many files or pixels in all on
+# (below both, its start takes longer than it gains): a mask is mostly made in one thread
+POOL_MIN_FILES = 32
+POOL_MIN_PIXELS = 8 * 10**6
+
+
+def mask_workers(n_files: int, pixels: float) -> float:
+    """the workers by default of the loop over MIPs of ``pixels`` in all, without the cluster:
+    ``io.convert.compute_workers``, or 1 (one MIP after another in this process) for few"""
+    from petakit5d.io.convert import compute_workers
+
+    if n_files < POOL_MIN_FILES and pixels < POOL_MIN_PIXELS:
+        return 1.0
+    return compute_workers()
+
+
 @register(
     "XR_generate_MIP_masks",
     Param("dataPaths", "@(x) ischar(x) || iscell(x)", "Dataset folders with the MIPs."),
@@ -303,6 +319,12 @@ _PATTERNS = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1")
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "localWorkerNum",
+        "@(x) isempty(x) || isnumeric(x)",
+        "Files masked at once without the cluster (None: by the CPUs and the data).",
+        python_only=True,
+    ),
     task="B10",
 )
 def generate_mip_masks(
@@ -325,6 +347,7 @@ def generate_mip_masks(
     cpus_per_task: float = 3,
     mcc_mode: bool = False,
     config_file: str = "",
+    local_worker_num: float | None = None,
 ) -> None:
     """Masks of the MIPs ``<name>_MIP_{y,x,z}.tif`` (``.zarr`` with ``zarr_file``) of datasets
     (``XR_generate_MIP_masks``): for each MIP of a flagged axis whose name matches a channel
@@ -333,7 +356,10 @@ def generate_mip_masks(
     job framework (the tasks draw no figures, as MATLAB's -nojvm jobs). parameters.mat of the
     call goes into each result folder. ``zarr_file`` None takes the format that is there; files left
     out, kept results of a call with other settings and failed tasks are warned of
-    (``pipeline.datasets``)."""
+    (``pipeline.datasets``).
+    Without the cluster ``local_worker_num`` files are done at once on a local pool of
+    processes (None: ``mask_workers``' number; 1: one after another in this
+    process), with the same results."""
     values = {k: v for k, v in locals().items() if k in _WRAPPER_ARGS}
     from petakit5d.core.axes import to_yxz
     from petakit5d.core.dtypes import mround
@@ -341,6 +367,7 @@ def generate_mip_masks(
     from petakit5d.core.paths import fileparts, simplify_path
     from petakit5d.core.text import through_mat2str, through_text
     from petakit5d.io import get_image_size
+    from petakit5d.io.convert import local_loop
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.tasks import Task
@@ -448,11 +475,17 @@ def generate_mip_masks(
         frame_paths,
         out_paths,
         tasks,
-        parse_cluster=parse_cluster,
+        **local_loop(
+            parse_cluster,
+            local_worker_num,
+            frame_paths,
+            mem_allocate,
+            4 * 20,
+            lambda pixels: mask_workers(n_files, pixels * n_files),
+        ),
         master_compute=master_compute,
         task_batch_num=task_batch_num,
         cpus_per_task=cpus_per_task,
-        mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
         config_file=config_file,
     )

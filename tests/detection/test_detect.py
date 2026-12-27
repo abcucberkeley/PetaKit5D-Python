@@ -12,6 +12,7 @@ settings file.
 """
 
 import importlib.util
+import math
 import os
 from pathlib import Path
 
@@ -1780,3 +1781,200 @@ def test_a_subset_on_a_fresh_nested_results_path_leaves_no_folder(tmp_path):
         runner(_movie(tmp_path), sigma=SIGMA_RUN, results_path=[rp], detection_method="lowSNR",
                frames=[2])  # fmt: skip
         assert not (tmp_path / "N").exists()
+
+
+# ---------------------------------------------------------------------------------------------
+# the frame-parallel runner on local processes
+# ---------------------------------------------------------------------------------------------
+
+
+def _bytes(v) -> object:
+    """an entry's value with its class, shape and bits"""
+    if isinstance(v, dict):
+        return {k: _bytes(x) for k, x in v.items()}
+    if isinstance(v, (list, tuple)):
+        return [_bytes(x) for x in v]
+    if v is None or isinstance(v, str):
+        return v
+    a = np.asarray(v)
+    return (a.dtype.str, a.shape, a.tobytes())
+
+
+def _masks(rp) -> dict:
+    return {p.name: p.read_bytes() for p in Path(rp, "Masks").iterdir()}
+
+
+@pytest.fixture
+def big_memory(monkeypatch):
+    from petakit5d.core import memory
+
+    monkeypatch.setattr(memory, "get_system_memory", lambda: 1024.0)
+    monkeypatch.setattr(memory, "cgroup_memory_limit", lambda: math.nan)
+    monkeypatch.setattr("petakit5d.io.convert.free_memory", lambda: 1024.0)
+
+
+@pytest.mark.parametrize("method", ["lowSNR", "speedup"])
+def test_the_local_pool_takes_the_threshold_of_one_process(tmp_path, capfd, big_memory, method):
+    """two movies: the first one's first frame has no finite degree of freedom (no threshold,
+    D14), so its second frame's decides for all others, in the second movie too, whose own would
+    be another (other noise); a pool's workers would each take their own first frame's"""
+    import os
+
+    from petakit5d.detection import run
+    from petakit5d.io import read_tiff, write_tiff
+
+    movies = []
+    for m in (1, 2):
+        REF.make_condition(tmp_path / f"c{m}")
+        movies.append(_movie(tmp_path / f"c{m}"))
+    first = str(movies[0]["framePathsDS"][0][0, 0])
+    write_tiff(np.full(read_tiff(first).shape, 100, np.uint16), first)
+    out, left = {}, {}
+    for name, w in (("one", 1), ("pool", 2)):
+        rp = [str(tmp_path / f"{name}{m}") + os.sep for m in (1, 2)]
+        detect.clear_threshold_cache()
+        detect.clear_speedup_cache()
+        got = run.run_detection_frame_parallel(
+            movies, sigma=SIGMA_RUN, results_path=rp, detection_method=method, local_worker_num=w
+        )
+        assert ("on the local pool (2 at a time)" in capfd.readouterr().out) == (w == 2)
+        out[name] = [_bytes(e) for movie in got for e in movie], [_masks(p) for p in rp]
+        # (what later detections of the session take)
+        left[name] = detect.session_threshold(method)
+    assert out["pool"] == out["one"]
+    assert left["pool"] == left["one"] is not None
+    assert sum(len(m) for m in out["one"][1]) == 6
+
+
+@pytest.mark.parametrize("method", ["lowSNR", "speedup"])
+def test_the_local_pool_takes_the_sessions_threshold(tmp_path, big_memory, method):
+    # a threshold that no frame gives, and with which other voxels are candidates
+    import os
+
+    from petakit5d.detection import run
+
+    REF.make_condition(tmp_path)
+    m = _movie(tmp_path)
+    out = {}
+    # (the masks take T > -t; the lowSNR detector's a second test too, which other voxels pass)
+    odd = 1e6 if method == "lowSNR" else -9.0
+    for name, w, t in (("one", 1, odd), ("pool", 2, odd), ("own", 1, None)):
+        rp = str(tmp_path / name) + os.sep
+        detect.clear_threshold_cache()
+        detect.clear_speedup_cache()
+        if t is not None:
+            detect._threshold_cache(method)[0.05] = t
+        run.run_detection_frame_parallel(
+            m, sigma=SIGMA_RUN, results_path=[rp], detection_method=method, local_worker_num=w
+        )
+        out[name] = [_bytes(e) for e in _fp_entries(rp + "Detection3D.mat")], _masks(rp)
+    detect.clear_threshold_cache()
+    detect.clear_speedup_cache()
+    assert out["pool"] == out["one"]
+    assert out["own"] != out["one"]
+
+
+def test_the_frames_local_workers(tmp_path, monkeypatch, big_memory):
+    """by default a pool for a movie with enough to detect, limited by a frame's memory; the
+    threshold only for the pool's tasks; jobs as before"""
+    import os
+
+    from petakit5d.core import memory, threads
+    from petakit5d.detection import run
+    from petakit5d.jobs import framework, slurm
+
+    REF.make_condition(tmp_path)
+    m = _movie(tmp_path)
+    seen = []
+
+    def fake(inputs, outputs, tasks, **kw):
+        given = ["t_threshold" in t.kwargs for t in tasks]
+        seen.append((kw["parse_cluster"], kw.get("local_worker_num"), given))
+        return [True] * len(tasks)
+
+    def call(**kw):
+        detect.clear_threshold_cache()
+        with pytest.raises(run.FramesFailedError):  # (no task runs)
+            run.run_detection_frame_parallel(
+                m, sigma=SIGMA_RUN, results_path=[str(tmp_path / "R") + os.sep], **kw
+            )
+        return seen.pop()
+
+    monkeypatch.setattr(framework, "run_tasks", fake)
+    monkeypatch.setattr(threads, "available_cpus", lambda: 4)
+    no, yes = [False] * 3, [True] * 3
+    assert call() == (False, 1, no)  # (little to detect)
+    assert run.detection_workers(run.POOL_MIN_FRAMES, run.POOL_MIN_VOXELS) == 1  # (4 CPUs)
+    monkeypatch.setattr(threads, "available_cpus", lambda: 8)
+    assert run.detection_workers(run.POOL_MIN_FRAMES, run.POOL_MIN_VOXELS) == 8
+    assert run.detection_workers(run.POOL_MIN_FRAMES - 1, run.POOL_MIN_VOXELS) == 1
+    assert run.detection_workers(run.POOL_MIN_FRAMES, run.POOL_MIN_VOXELS - 1) == 1
+    monkeypatch.setattr(run, "POOL_MIN_VOXELS", 0)
+    monkeypatch.setattr(run, "POOL_MIN_FRAMES", 2)
+    assert call() == (False, 8, yes)
+    assert call(local_worker_num=1) == (False, 1, no)
+    assert call(local_worker_num=2) == (False, 2, yes)
+    # (the user's limit of the CPUs)
+    assert call(num_threads=2) == (False, 1, no)
+    assert call(num_threads=2, local_worker_num=2) == (False, 2, yes)
+    monkeypatch.setattr(slurm.Slurm, "available", lambda self: True)
+    assert call(parse_cluster=True) == (True, None, no)
+    # half of 7 GB holds one worker
+    monkeypatch.setattr(memory, "get_system_memory", lambda: 7.0)
+    assert call() == (False, 8, no)
+    detect.clear_threshold_cache()
+
+
+@pytest.mark.parametrize("why", ["unreadable", "zeros"])
+def test_a_first_frame_that_fails_leaves_one_process(tmp_path, monkeypatch, big_memory, why):
+    """the first frame can't be read when the threshold is looked for (one process stops there, or
+    takes its threshold on the second try), or is all zeros (the detector's error): the pool can't
+    be given the next frame's"""
+    import os
+
+    import petakit5d.io as pio
+    from petakit5d.detection import run
+    from petakit5d.jobs import framework
+
+    REF.make_condition(tmp_path)
+    m = _movie(tmp_path)
+    first, real, seen = str(m["framePathsDS"][0][0, 0]), pio.read_tiff, []
+
+    def read(path, *a, **kw):
+        if os.path.normpath(str(path)) == os.path.normpath(first):
+            if why == "zeros":
+                return np.zeros_like(real(path, *a, **kw))
+            raise OSError("not now")
+        return real(path, *a, **kw)
+
+    def fake(inputs, outputs, tasks, **kw):
+        seen.append((kw["local_worker_num"], ["t_threshold" in t.kwargs for t in tasks]))
+        return [True] * len(tasks)
+
+    monkeypatch.setattr(pio, "read_tiff", read)
+    monkeypatch.setattr(framework, "run_tasks", fake)
+    detect.clear_threshold_cache()
+    with pytest.raises(run.FramesFailedError):  # (no task runs)
+        run.run_detection_frame_parallel(
+            m, sigma=SIGMA_RUN, results_path=[str(tmp_path / "R") + os.sep], local_worker_num=2
+        )
+    detect.clear_threshold_cache()
+    assert seen == [(1, [False] * 3)]
+
+
+def test_the_wrapper_passes_its_local_workers(tmp_path, monkeypatch):
+    from petakit5d.detection import condition, wrapper
+
+    REF.make_condition(tmp_path)
+    data = condition.load_condition_data(str(tmp_path), ["ch1", "ch2"], ["gfp", "rfp"])
+    got = []
+    monkeypatch.setattr(wrapper, "_call", lambda name, *a, **kw: got.append((name, kw)))
+    monkeypatch.setattr(wrapper, "_is_pc", lambda: False)
+    monkeypatch.setattr(wrapper, "_deskew_movies", lambda data, **kw: data)
+    for kw in ({}, {"local_worker_num": 3}, {"local_worker_num": 3, "parallel_method": "parfor"}):
+        wrapper.run_detection_tracking(data, sigma=SIGMA_RUN, track=False, **kw)
+    assert [(n, k.get("local_worker_num")) for n, k in got] == [
+        ("run_detection_frame_parallel", None),
+        ("run_detection_frame_parallel", 3),
+        ("run_detection", None),
+    ]

@@ -514,6 +514,13 @@ def _axis_mip_blockwise(zarr_fullname: str, i: int, box: Sequence[int] | None) -
         "Region (z0, y0, x0, z1, y1, x1) to project (None: all).",
         convert="bbox",
     ),
+    Param(
+        "batchSize",
+        "@(x) isempty(x) || isnumeric(x)",
+        "Batch size (z, y, x) to read the file in, for less memory (None: slabs).",
+        convert="size_yxz",
+        python_only=True,
+    ),
     task="T02",
 )
 def save_mip_zarr(
@@ -523,12 +530,14 @@ def save_mip_zarr(
     dtype: str = "",
     axis: Sequence[float] = (1, 0, 0),
     input_bbox: Sequence[int] | None = None,
+    batch_size: Sequence[int] | None = None,
 ) -> None:
     """The MIPs of a zarr file (or of its box) along the flagged axes, cast to ``dtype`` (the
     zarr's class if empty), as ``<name>_MIP_{y,x,z}.tif`` in MATLAB's orientation
     (``saveMIP_zarr``). The image is read in z slabs of whole chunk layers (at least 64 chunks
     a read) with a running max along z, so it is not held whole. Each MIP is written under a
-    temporary name and moved into place."""
+    temporary name and moved into place. With ``batch_size`` a file whose class is ``dtype`` is
+    read in batches as by ``mip_zarr``, which leave nothing else beside the MIPs."""
     from petakit5d.core.ids import get_uuid
     from petakit5d.io import get_image_dtype
     from petakit5d.jobs.resume import _written
@@ -538,6 +547,10 @@ def save_mip_zarr(
         dtype = get_image_dtype(zarr_fullname)
     flags = _flags(axis)
     box = None if input_bbox is None or len(input_bbox) == 0 else [int(v) for v in input_bbox]
+    if batch_size is not None and len(batch_size) and dtype == get_image_dtype(zarr_fullname):
+        print(f"{zarr_fullname}: MIPs in batches of up to {_ints(batch_size)}.", flush=True)
+        _save_mip_zarr_in_batches(zarr_fullname, mip_fullname, axis, box, batch_size)
+        return
     uuid = get_uuid()
     try:
         mips = _slab_mips(zarr_fullname, flags, box)
@@ -556,6 +569,37 @@ def save_mip_zarr(
         print("Done!", flush=True)
         mip_fullname = f"{mip_fullname[:-10]}_MIP_{_LABELS[i]}.tif"
         _publish_tiff(_matlab_image(_cast(mip, dtype)), mip_fullname, uuid)
+
+
+def _save_mip_zarr_in_batches(
+    zarr_fullname: str,
+    mip_fullname: str,
+    axis: Sequence[float],
+    box: Sequence[int] | None,
+    batch_size: Sequence[int],
+) -> None:
+    """``save_mip_zarr`` with batches: the slabs of their MIPs are made in a folder of this call
+    beside the MIPs, which is removed (slabs that are there from another call can be of another box
+    or of older data)"""
+    from petakit5d.core.ids import get_uuid
+    from petakit5d.jobs.publish import remove_path
+
+    result_path, name = os.path.split(mip_fullname)
+    fsname = name[: -len("_MIP_z.tif")]
+    folder = os.path.join(result_path, f"mip_batches_{get_uuid()}")
+    flags = _flags(axis)
+    try:
+        _mip_zarr(
+            zarr_fullname, folder, fsname, axis=axis, input_bbox=box, batch_size=batch_size,
+            parse_cluster=False,
+        )  # fmt: skip
+        # (in save_mip_zarr's order: the last one marks the file as done)
+        for i in range(3):
+            if flags[i]:
+                mip = f"{fsname}_MIP_{_LABELS[i]}.tif"
+                os.replace(f"{folder}/{mip}", os.path.join(result_path, mip))
+    finally:
+        remove_path(folder)
 
 
 # ---------------------------------------------------------------------------------------------
@@ -1562,6 +1606,52 @@ def _save_parameters(result_path: str, values: dict[str, Any]) -> None:
 
 _PATTERNS = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1")
 
+# without the cluster a zarr whose z slab takes more than this share of the free memory is done in
+# batches (_batches_for_memory); the measured peak is 1.03 times the slab
+SLAB_MEMORY_SHARE = 0.5
+
+
+def _free_memory() -> float:
+    from petakit5d.io.convert import free_memory
+
+    return free_memory()
+
+
+def _batches_for_memory(
+    fn: str, box: Sequence[int] | None, batch_size: Sequence[int], dtype: str
+) -> list[int] | None:
+    """The batch size for ``save_mip_zarr`` of a zarr file, since a z slab of it
+    (``save_mip_zarr`` holds one: ``_slab_starts``) takes more than ``SLAB_MEMORY_SHARE`` of the
+    free memory; None: slabs. Only where both ways write the same bytes: uint16 files and MIPs, and
+    a box within the image. The batch is ``batch_size``, halved while its memory is above that
+    share too (down to 512)."""
+    from petakit5d.io import get_zarr_info
+
+    try:
+        info = get_zarr_info(fn)
+        zs, b = _slab_starts(fn, box)
+    except Exception:  # (save_mip_zarr says what is wrong with it)
+        return None
+    if not zs or info.dtype != "uint16" or dtype != "uint16":
+        return None
+    if any(b[q] < 0 or b[q] >= b[q + 3] or b[q + 3] > info.size[q] for q in range(3)):
+        return None
+    planes = max(e - s for s, e in zip(zs, [*zs[1:], b[3]], strict=True))
+    slab = planes * (b[4] - b[1]) * (b[5] - b[2]) * 2 / 2**30
+    free = _free_memory()
+    if not slab > free * SLAB_MEMORY_SHARE:  # (NaN: unknown)
+        return None
+
+    def need(batch: Sequence[int]) -> float:
+        size = [b[q + 3] - b[q] for q in range(3)]
+        mbs = mip_zarr_batch_size(size, info.block_size, info.dtype, batch_size=batch)
+        return float(np.prod(mbs, dtype=np.float64)) * 2 / 2**30 * BATCH_MEMORY_FACTOR
+
+    batch = _ints(batch_size)
+    while need(batch) > free * SLAB_MEMORY_SHARE and max(batch) > 512:
+        batch = [min(v, max(512, v // 2)) for v in batch]
+    return batch if need(batch) < slab else None
+
 
 @register(
     "XR_MIP_wrapper",
@@ -1602,6 +1692,12 @@ _PATTERNS = ("CamA_ch0", "CamA_ch1", "CamB_ch0", "CamB_ch1")
         "mccMode", "@islogical", "MATLAB's compiled mode (MATLAB-only; batch jobs: at least one)."
     ),
     Param("configFile", "@ischar", "Cluster configuration file."),
+    Param(
+        "localWorkerNum",
+        "@(x) isempty(x) || isnumeric(x)",
+        "Files projected at once without the cluster (None: by the storage, data and CPUs).",
+        python_only=True,
+    ),
     task="T02",
 )
 def mip_dataset(
@@ -1624,6 +1720,7 @@ def mip_dataset(
     debug: bool = False,
     mcc_mode: bool = False,
     config_file: str = "",
+    local_worker_num: float | None = None,
 ) -> None:
     """The MIPs of every file of the datasets that matches a channel pattern
     (``XR_MIP_wrapper``), as ``<data path>/<result_dir_name>/<name>_MIP_{y,x,z}.tif``: tiff
@@ -1632,12 +1729,17 @@ def mip_dataset(
     framework, uint16 (or single without ``save_16bit``). parameters.mat and .json of the call
     go into each result folder. ``zarr_file`` None takes the format that is there; files left out,
     kept results of a call with other settings and failed tasks are warned of
-    (``pipeline.datasets``)."""
+    (``pipeline.datasets``). Without the cluster, zarr files whose slabs would take more than half
+    of the free memory are done in batches, with the same MIPs (``_batches_for_memory``).
+    Without the cluster ``local_worker_num`` files are done at once on a local pool of processes
+    (None: ``io.convert.tool_workers``' number, 1 with ``large_file``; 1: one after another in
+    this process), with the same results."""
     values = {k: v for k, v in locals().items() if k in _WRAPPER_ARGS}
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import simplify_path
-    from petakit5d.io import get_image_size, get_zarr_info
+    from petakit5d.io import get_image_dtype, get_image_size, get_zarr_info
+    from petakit5d.io.convert import local_loop, tool_workers
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.coordinator import (
@@ -1715,16 +1817,16 @@ def mip_dataset(
             tasks.append(Task.of(mip_zarr, frame, **kw))
         else:
             func = save_mip_zarr if zarr_file else save_mip_tiff
-            tasks.append(
-                Task.of(
-                    func,
-                    frame,
-                    mip,
-                    dtype=dtype,
-                    axis=list(axis),
-                    input_bbox=None if input_bbox is None else list(input_bbox),
-                )
-            )
+            kw = {
+                "axis": list(axis),
+                "input_bbox": None if input_bbox is None else list(input_bbox),
+            }
+            batches = None
+            if zarr_file and not parse_cluster:
+                batches = _batches_for_memory(frame, input_bbox, batch_size, dtype)
+            if batches is not None:
+                kw["batch_size"] = batches
+            tasks.append(Task.of(func, frame, mip, dtype=dtype, **kw))
 
     datasets.warn_kept(
         "mip_dataset", result_paths, before, fd_inds, mip_fullpaths, ignore=("largeFile",)
@@ -1767,12 +1869,27 @@ def mip_dataset(
         filepaths,
         mip_fullpaths,
         tasks,
-        parse_cluster=parse_cluster,
+        **local_loop(
+            parse_cluster,
+            local_worker_num,
+            filepaths,
+            mem_allocate,
+            0 if large_file else 4 * 4,
+            lambda voxels: (
+                1.0
+                if large_file
+                else tool_workers(
+                    filepaths[0],
+                    voxels * data_type_to_byte_number(get_image_dtype(filepaths[0])),
+                    n_files,
+                    any_size=True,
+                )
+            ),
+        ),
         job_log_dir=job_log_dir,
         master_compute=master_compute,
         task_batch_num=task_batch_num,
         cpus_per_task=cpus_per_task,
-        mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
         config_file=config_file,
         nice=coord_nice,

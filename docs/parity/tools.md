@@ -152,7 +152,7 @@ Names that tell nothing and equal numbers of files give no warning. Channels in 
 compared: each folder is a dataset, whose last file gets the last position, so a file that one of them
 lacks changes all of its boxes but the first and the last.
 
-## What the dataset functions say (`pipeline.datasets`, TL1 to TL6)
+## What the dataset functions say (`pipeline.datasets`, TL1 to TL7)
 
 MATLAB's wrappers end the same way whether all their files were made, some failed, or none was
 found. The port's dataset functions (`crop_dataset`, `mip_dataset`, `generate_mip_masks`,
@@ -199,6 +199,19 @@ The voxels and files don't change. TL1, TL2, TL3, TL5 and TL6 were decided on
 - **One MIP (TL4).** A folder with one MIP of an axis gets its mask.
 - **The local pool (TL5).** With `parse_parfor` the workers follow the CPUs of the process and the
   memory of a task.
+- **Files at once without jobs (TL7).** MATLAB's functions do one file after another then. Crop,
+  MIPs, MIP masks, resampling, unmixing and the zarr to tiff conversion take `local_worker_num`
+  files at once on a pool of local processes, and by default do so only where it was measured
+  faster ([guide/cluster.md](../guide/cluster.md)). The files are the same byte for byte
+  (`tests/tools/test_local_workers.py`). The option is not written to `parameters.mat`.
+- **MIPs of zarr files too large for the memory (TL7).** Without jobs, where a z slab of a file
+  takes more than half of the free memory, `mip_dataset` does this file in batches as with
+  `large_file`, at most of `batch_size` and at least of 512 voxels a side, and prints a line. The
+  MIPs are the same bytes: it does so only for uint16 files and MIPs with a box within the image.
+  The zarr files of the batches are made in a folder of the call that is removed (with `large_file`
+  they stay beside the MIPs, and a later call takes them for its MIPs). A volume of 512 x 6000 x
+  9000 voxels in chunks of 500 took 52.9 GB in slabs, 8.6 GB in batches of 2048 and 2.3 GB in
+  batches of 512, in about the same time. `False` for `large_file` can't be told from its default.
 - **The disk.** Crop, resampling, unmixing and resaving warn if the results to make, without
   compression, are larger than the free space (`petakit5d:datasets:diskNearlyFull`).
 - **Default geometry.** The PSF and FSC analyses and `load_condition_data` print which of the pixel
