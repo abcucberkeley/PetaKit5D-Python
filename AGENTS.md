@@ -5,7 +5,7 @@
 > version, a build, test or release step) updates this file in the same commit, and
 > `python tools/check_agents_md.py` must pass. If something here is wrong, fix it; do not work around it.
 >
-> Checked against release `1.0.0rc4`.
+> Checked against release `1.0.0rc5`.
 
 ## What this is
 
@@ -16,7 +16,7 @@ through the packages `cpp-tiff`, `cpp-zarr` and `parallel-imaris-writer`.
 
 - Ships: the PyPI package `petakit5d` (import `petakit5d`) with the commands `pk5d` and `pk5d-master`.
 - Runs on: Python 3.11 to 3.14; Linux x86-64 (glibc 2.28 or newer), macOS 13 or newer on Apple silicon,
-  Windows x86-64. Needs: nothing else; a GPU is optional.
+  Windows x86-64. A GPU is optional.
 - Status: maintained; it succeeds MATLAB PetaKit5D and PyPetaKit5D. License: BSD-3-Clause. Docs: `docs/index.md`.
 
 ## Use it
@@ -25,8 +25,8 @@ through the packages `cpp-tiff`, `cpp-zarr` and `parallel-imaris-writer`.
 
 ```sh
 # in a new virtual environment (python -m venv), activated:
-pip install "petakit5d>=1.0.0rc4"        # takes petakit5d's candidates; --pre would take NumPy's too
-pip install "petakit5d[gpu]>=1.0.0rc4"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
+pip install "petakit5d>=1.0.0rc5"        # takes petakit5d's candidates; --pre would take NumPy's too
+pip install "petakit5d[gpu]>=1.0.0rc5"   # with the GPU packages: CuPy, CUDA's runtime and NVRTC, cuFFT
 pip install .                            # from a clone: needs a C++17 compiler with OpenMP
 pk5d list                                # check: prints the ported functions, by Python and MATLAB name
 python -c "import petakit5d; print(petakit5d.__version__)"
@@ -72,13 +72,13 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
   `gpu_spectra='full'` (its RLdecon, `rl_decon_file`: OMW, `decon_iter=15`).
 - OMW deconvolution pads axes whose size has a prime factor above 13 to 7-smooth sizes (mirror) by default
   (`fft_padding`, Python-only; RL only with `fft_padding='mirror'`): mostly faster; up to 1.30x the GPU
-  memory (full spectra), so a block batch near the GPU's limit can fail; results differ near the ends, more
-  with many iterations (parity row DC2).
+  memory (half spectra: 1.65x where the padded y and x are odd), so a block batch near its limit can fail;
+  results differ near the ends, more with many iterations (parity row DC2).
 - OMW on a GPU runs on half spectra by default (`gpu_spectra='half'`, Python-only): faster FFTs, other last
   bits (DC4). Off by default: `edge_fill='lines'` (`'mean'`: x only), for empty voxels beside the data (DC5):
   `docs/guide/index.md`, "Results". Tests that compare OMW with MATLAB name MATLAB's `fft_padding` and `gpu_spectra`.
-- Worked examples with real imaging parameters: `examples/phase1/*.py`; their data,
-  and how to deconvolve deskewed and rotated data: `docs/guide/examples.md`, "The datasets".
+- Worked examples: `examples/phase1/*.py`. They write into the datasets under `PETAKIT5D_DEMO_DATA` (default:
+  `~/Downloads`): use a copy. Data, and deconvolving deskewed data: `docs/guide/examples.md`.
 
 ### Environment variables and settings
 
@@ -118,9 +118,9 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 ### Jobs and schedulers
 
 - **Dataset-level functions submit Slurm jobs by default** (`parse_cluster=True`, when `sinfo` is found).
-  Pass `parse_cluster=False` to run in the calling process. The tiff-to-zarr conversion, the stitching's
-  tile preparation, the file tools (crop, MIPs, masks, resampling, unmixing, zarr to tiff) and the frame-parallel
-  detection may still start a pool of local processes; `local_worker_num=1` keeps them in this one.
+  Pass `parse_cluster=False` to run in the calling process. The tiff-to-zarr conversion, the stitching,
+  the file tools (crop, MIPs, masks, resampling, unmixing, zarr to tiff) and the frame-parallel detection may
+  still start a pool of local processes; `local_worker_num=1` keeps them in this one.
 - **`automatic_processing` waits for new files by default** (`streaming=True`): it ends once none has come for 10
   minutes (`max_modify_time`; more for a slower acquisition). For data that are complete pass `streaming=False`.
 - A cluster's settings: `config_file`, `gpu_config_file`, else the files of `PETAKIT5D_CONFIG_FILE`,
@@ -128,7 +128,8 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 
 ### Limits and pitfalls
 
-- Dataset functions write results into subfolders of the data folder, and job logs beside it (`job_log_dir`).
+- Dataset functions write results into subfolders of the data folder, and job logs beside it (`job_log_dir`);
+  the decon's and DSR's hold z MIPs already: for x and y give `mip_dataset` another `result_dir_name`.
 - Errors carry MATLAB's identifier in `.identifier` (the port's own: `petakit5d:<area>:<name>`); `pk5d` exits 0,
   1 (the function raised, or warned of results not made) or 2 (usage error), `pk5d-master` 0 or 249 (any error).
 - Windows: paths longer than 260 characters fail unless long paths are enabled (`docs/guide/install.md`).
@@ -163,7 +164,7 @@ pip install ".[dev,figures,n5,imaris]"  # builds the modules (about a minute); p
 # or, in another new one, the pinned packages (Linux, Python 3.12) and an incremental build outside the clone:
 pip install -r requirements/linux-x86_64-py312.txt
 cmake -S . -B ../pk5d-build -G Ninja && cmake --build ../pk5d-build
-export PYTHONPATH=$PWD/src PETAKIT5D_EXT_DIR=$PWD/../pk5d-build/petakit5d/_ext
+export PYTHONPATH=$PWD/src PETAKIT5D_EXT_DIR=$PWD/../pk5d-build/petakit5d/_ext  # pk5d: python -m petakit5d.cli
 ```
 
 ### Test
@@ -187,7 +188,7 @@ python tools/gen_mapping.py --check  # the generated mapping is current
 
 | Tests | Need | Run |
 |---|---|---|
-| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu` (4 minutes, 6 GB of memory on a Titan V; tests with another GPU model's references skip): after a change to GPU code (`cpp/cuda/`, `src/petakit5d/gpu/`, the modules that use it), and before a release |
+| GPU (marker `gpu`) | a GPU as under "GPU"; `pip install ".[gpu,test,formats]"` | `python -m petakit5d.gpu.selftest`, then `python -m pytest -m gpu` (13 minutes on a Titan V, 6 on a B200; 6 GB of memory; tests with another GPU model's references skip): after a change to GPU code (`cpp/cuda/`, `src/petakit5d/gpu/`, the modules that use it), and before a release |
 | a real cluster (marker `cluster`; CI uses a one-node Slurm) | `PETAKIT5D_TEST_SLURM_CONFIG`: a cluster configuration file; `PETAKIT5D_TEST_SLURM_SCRATCH`: a folder every node sees | `python -m pytest tests -m cluster` |
 | the reference store, MATLAB's sources, the exact FFT backend | `PETAKIT5D_GOLDEN_DIR`, `PETAKIT5D_ORACLE_DIR` (`docs/testing.md`); FFTW libraries, `PETAKIT5D_FFTW` and `PETAKIT5D_FFT=exact` | the suite with them set |
 | demo data (marker `demodata`) | `PETAKIT5D_DEMO_DATA`: the folder of the demo datasets (downloads: `docs/guide/examples.md`, "The datasets"); a test skips without its dataset, some also without the reference store or an extra | `python -m pytest -m demodata` (about 200 s, 26 GB of memory) |

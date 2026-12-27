@@ -604,6 +604,8 @@ from 5 on is fixed on `dev` and released as the next candidate or version.
    floats; the port gives those errors, the last one before anything is made. It bundles the same
    readers and libraries as 1.4.0 and the same `libgomp-6a29c32d.so.1.0.0` (one SHA-256), and the
    OpenMP runtime tests pass with it.
+   **For 1.0.0rc5**: rc4's libraries, `gpu` and `formats` extras, with Parallel_Imaris_Writer 1.5.0
+   as above (cpp-tiff 1.9.1 and cpp-zarr 1.9.0 are still the newest on 2026-12-27).
 2. **The version** (in the release commit, after step 3's first runs): `src/petakit5d/_version.py` to
    `1.0.0rcN` (then `1.0.0`). The install advice
    in `README.md`, `docs/guide/install.md` and `AGENTS.md` names it, `"petakit5d>=1.0.0rcN"`: raise
