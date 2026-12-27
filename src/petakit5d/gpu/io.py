@@ -1249,13 +1249,23 @@ def read_stream(cp: Any, lib: str, ahead: bool, shape: Any, dtype: Any) -> tuple
     st = stream(cp, lib, "ahead" if ahead else "read")
     if not ahead:
         after_current(cp, st)
+    return st, stream_empty(cp, st, lib if ahead else None, shape, dtype)
+
+
+def stream_empty(cp: Any, st: Any, fenced: str | None, shape: Any, dtype: Any) -> Any:
+    """an array from the stream ``st``'s part of CuPy's pool. ``fenced``: the library whose
+    read-ahead ``st`` is (None: not a read-ahead's), for which ``st`` waits for the last retired
+    tile's kernels before its next work. For every array of a read-ahead, not only its first: the
+    decon may retire a tile while the read runs, and the next array is that tile's memory, which
+    its kernels may still read. The fence is taken after the allocation, as a tile is retired
+    before its memory is given back."""
     with st:
         out = cp.empty(shape, dtype=dtype)
-    if ahead:
-        fence = take_fence(cp, lib)
+    if fenced is not None:
+        fence = take_fence(cp, fenced)
         if fence is not None:
             st.wait_event(fence)
-    return st, out
+    return out
 
 
 def read_done(cp: Any, st: Any, ahead: bool) -> None:

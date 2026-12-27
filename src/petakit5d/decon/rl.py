@@ -684,9 +684,9 @@ def _post(
     if damp > 1:
         j = _damp(j, _like(damp_input(), j), damp, threads)
     if erosion > 0:
-        from petakit5d.decon.erosion import decon_mask_edge_erosion
+        from petakit5d.decon.erosion import erode_own_mask
 
-        mask = decon_mask_edge_erosion(mask, edge_erosion, threads=threads)
+        mask = erode_own_mask(mask, edge_erosion, threads=threads)
     if scale != 1 or offset != 0 or erosion > 0 or filled:
         if offset != 0 or erosion > 0 or filled:
             j = ops.scale_offset(j, scale, offset, mask=mask, num_threads=threads)

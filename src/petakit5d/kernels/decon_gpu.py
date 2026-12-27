@@ -2,7 +2,9 @@
 ``microscopeDataProcessing/decon/mex``: the half-spectrum Richardson-Lucy steps of
 decon_lucy_rfft_gpu_mex (``LucyRFFTGPU``: 'otf', 'omw', 'rlstep') and the mask erosion of
 decon_mask_edge_erosion_gpu_mex (``mask_edge_erosion``, and ``decon_mask_edge_erosion_gpu`` for
-decon_mask_edge_erosion.m's gpuArray masks).
+decon_mask_edge_erosion.m's gpuArray masks). The erosion runs on masks of one bit a voxel
+(``MaskBits``: ``pack_mask``, ``erode_mask_bits``, ``unpack_mask``), which the decon also keeps its
+mask in; the functions named after MATLAB's take and return bool arrays.
 
 The CUDA sources (``cpp/cuda/decon/rl_rfft.cu``, ``edge_erosion.cu``) are compiled at run time
 (``petakit5d.gpu.kernels``); the FFTs are single precision real-to-complex cuFFT plans with one
@@ -52,6 +54,7 @@ arrays on the current stream. Errors the mex raises carry its identifier
 
 from __future__ import annotations
 
+import itertools
 import math
 import os
 import threading
@@ -68,14 +71,19 @@ __all__ = [
     "GPUOutOfMemoryError",
     "Geometry",
     "LucyRFFTGPU",
+    "MaskBits",
     "background_uint16",
     "decon_mask_edge_erosion_gpu",
+    "erode_mask_bits",
     "geometry",
+    "mask_bytes",
     "mask_edge_erosion",
     "nhood_offsets",
     "omw",
     "otf",
+    "pack_mask",
     "rlstep",
+    "unpack_mask",
 ]
 
 LAYOUTS = ("matlab", "native")
@@ -272,7 +280,11 @@ def _module(filename: str) -> Any:
         if m is None:
             from petakit5d.gpu import kernels
 
-            exprs = {"rl_rfft.cu": _RL_NAMES, "edge_lines.cu": _LINE_NAMES}.get(filename, ())
+            exprs = {
+                "rl_rfft.cu": _RL_NAMES,
+                "edge_lines.cu": _LINE_NAMES,
+                "edge_erosion.cu": tuple(_PACK_NAMES.values()),
+            }.get(filename, ())
             m = kernels.load_module(kernels.cuda_source("decon", filename), name_expressions=exprs)
             _modules[key] = m
         return m
@@ -848,43 +860,158 @@ def mask_edge_erosion(
 
 
 def _erode(mask, start, dr, dc, pu, pl, rz: int, clear: bool) -> Any:
+    m = pack_mask(_upload(mask, _cp()))
+    return unpack_mask(_erode_bits(m, start, dr, dc, pu, pl, rz, clear))
+
+
+class MaskBits(NamedTuple):
+    """A mask on the GPU with one bit a voxel. ``words``: a CuPy uint32 array (planes, rows,
+    ceil(columns / 32)), voxel x of a row bit ``x % 32`` of its word ``x // 32``, the bits after the
+    row's end 0; ``shape``: the mask's, (z, y, x) or (y, x)."""
+
+    words: Any
+    shape: tuple[int, ...]
+
+
+# the classes whose voxels pack_kernel compares with 0 itself (bool: as bytes)
+_PACK_NAMES = {
+    t: f"pack_kernel<{c}>"
+    for t, c in (
+        ("bool", "unsigned char"),
+        ("uint16", _U16),
+        ("float32", _F32),
+        ("float64", "double"),
+    )
+}
+
+
+def _dhw(shape: Sequence[int]) -> tuple[int, int, int]:
+    """(planes, rows, columns) of a mask of at most 3 dimensions"""
+    d, h, w = (1,) * (3 - len(shape)) + tuple(int(v) for v in shape)
+    return d, h, w
+
+
+def mask_bytes(shape: Sequence[int]) -> int:
+    """the GPU memory of a ``MaskBits`` of ``shape``"""
+    d, h, w = _dhw(shape)
+    return 4 * d * h * ((w + 31) // 32)
+
+
+def pack_mask(a: Any) -> MaskBits:
+    """``a ~= 0`` (as MATLAB: NaN counts) of a CuPy array of at most 3 dimensions, as bits"""
     cp = _cp()
-    a = _upload(mask, cp)
-    d, h, w = (1,) * (3 - a.ndim) + tuple(int(v) for v in a.shape)
-    hp, wp = h + pu[0] + pl[0], w + pu[1] + pl[1]
-    out = cp.empty(a.shape, dtype=cp.bool_)
-    if d * h * w == 0:
-        return out
+    if a.dtype.name not in _PACK_NAMES:
+        a = a != 0
+    a = _upload(a, cp)
+    d, h, w = _dhw(a.shape)
+    words = cp.empty((d, h, (w + 31) // 32), dtype=cp.uint32)
+    if words.size:
+        src = a.view(cp.uint8) if a.dtype == cp.bool_ else a
+        _module("edge_erosion.cu")[_PACK_NAMES[a.dtype.name]](
+            _grid(words.size), _THREADS, (words, src, np.int64(d * h), np.int32(w))
+        )
+    return MaskBits(words, tuple(a.shape))
+
+
+def unpack_mask(m: MaskBits) -> Any:
+    """the bool CuPy array of a ``MaskBits``"""
+    cp = _cp()
+    out = cp.empty(m.shape, dtype=cp.bool_)
+    d, h, w = _dhw(m.shape)
+    if out.size:
+        _module("edge_erosion.cu")["unpack_kernel"](
+            _grid(out.size),
+            _THREADS,
+            (out.view(cp.uint8), m.words, np.int64(d * h), np.int32(w)),
+        )
+    return out
+
+
+def _all_true(m: MaskBits) -> bool:
+    cp = _cp()
+    d, h, w = _dhw(m.shape)
+    found = cp.zeros(1, dtype=cp.int32)
+    if m.words.size:
+        _module("edge_erosion.cu")["any_false_kernel"](
+            _grid(m.words.size), _THREADS, (found, m.words, np.int64(d * h), np.int32(w))
+        )
+    return not int(found[0])
+
+
+def _erode_bits(m: MaskBits, start, dr, dc, pu, pl, rz: int, clear: bool) -> MaskBits:
+    """``mask_edge_erosion`` on bits, of checked arguments (edge_erosion.cu)"""
+    cp = _cp()
+    if not m.words.size:
+        return m
     mod = _module("edge_erosion.cu")
-    i64 = np.int64
+    i32 = np.int32
+    d, h, w = _dhw(m.shape)
+    # the padded mask: the padding's columns before the row in gl words of their own, so that the
+    # row begins at a word; head and tail are the bits outside the padded slice
+    hp, gl = h + pu[0] + pl[0], (pu[1] + 31) // 32
+    ncols = 32 * gl + w + pl[1]
+    nw = (ncols + 31) // 32
+    head = np.uint32((1 << (32 * gl - pu[1])) - 1)
+    tail = np.uint32(0xFFFFFFFF & ~((1 << (ncols - 32 * (nw - 1))) - 1))
     off = cp.asarray(
         np.array([dr, dc], dtype=np.int32).T.copy() if dr else np.zeros((1, 2), np.int32)
     )
-    p = cp.empty((d, hp, wp), dtype=cp.uint8)
-    q = cp.empty((d, hp, wp), dtype=cp.uint8)
-    block = (32, 8)
-    grid = (min(-(-wp // 32), 65535), min(-(-hp // 8), 65535), min(d, 65535))
-    geo = (i64(h), i64(w), i64(d), i64(pu[0]), i64(pu[1]), i64(hp), i64(wp))
-    mod["load_kernel"](grid, block, (p, a.view(cp.uint8), *geo, np.int32(clear)))
-    for k in range(len(start) - 1):
+    p = cp.empty((d, hp, nw), dtype=cp.uint32)
+    q = cp.empty((d, hp, nw), dtype=cp.uint32) if len(start) > 1 else p
+    grid = _grid(p.size)
+    geo = tuple(i32(v) for v in (d, h, w, pu[0], hp, gl, nw))
+    mod["load_kernel"](grid, _THREADS, (p, m.words, *geo, i32(clear)))
+    for i0, i1 in itertools.pairwise(start):
         mod["erode_kernel"](
-            grid,
-            block,
-            (
-                q,
-                p,
-                off,
-                np.int32(start[k]),
-                np.int32(start[k + 1] - start[k]),
-                i64(d),
-                i64(hp),
-                i64(wp),
-            ),
+            grid, _THREADS, (q, p, off, i32(i0), i32(i1 - i0), i32(d), i32(hp), i32(nw), head, tail)
         )
         p, q = q, p
-    zgrid = (min(-(-w // 32), 65535), min(-(-h // 8), 65535), 1)
-    mod["z_kernel"](zgrid, block, (out.view(cp.uint8), p, i64(rz if d > 1 else 0), *geo))
-    return out
+    del q
+    out = cp.empty(m.words.shape, dtype=cp.uint32)
+    # (the window beyond the volume is all true)
+    rz = min(rz, d - 1)
+    mod["z_kernel"](_grid(out.size), _THREADS, (out, p, i32(rz), *geo))
+    return MaskBits(out, m.shape)
+
+
+def erode_mask_bits(m: MaskBits, edge_erosion: Any) -> MaskBits:
+    """``decon_mask_edge_erosion_gpu`` of a mask kept as bits, with its result as bits"""
+    from petakit5d.decon import erosion as E
+
+    cp = _cp()
+    if not m.words.size:
+        return m
+    e = E._scalar(edge_erosion)
+    d, h, w = _dhw(m.shape)
+    ndims = 3 if d > 1 else 2
+    if _all_true(m):
+        # MATLAB's edge indices and their check (petakit5d.decon.erosion), with a gpuArray's error
+        try:
+            rows = E._edge_rows(h, e, 1)
+            cols = E._edge_rows(w, e, 2)
+            planes = E._edge_rows(d, e, 3) if ndims == 3 else []
+        except E.MatlabError as err:
+            if err.identifier != E._BAD_INDEX:
+                raise
+            raise E.MatlabError(
+                _GPU_BAD_INDEX,
+                "Subscript indices must either be real positive integers or logicals.",
+            ) from None
+        # what is left of a plane's rows, of the planes, and of a row (its words)
+        keep = np.ones((d, h), dtype=np.uint32)
+        keep[:, rows] = 0
+        keep[planes] = 0
+        row = np.zeros(32 * m.words.shape[-1], dtype=np.uint8)
+        row[:w] = 1
+        row[cols] = 0
+        words = np.packbits(row, bitorder="little").view("<u4").astype(np.uint32)
+        return MaskBits(cp.asarray(keep)[..., None] * cp.asarray(words), m.shape)
+    if E._mex_takes(e):
+        nhoods, pad_ul, pad_lr = E.disk_decomposition(int(e) - 1)
+        rz = int(e) - 1 if ndims == 3 else 0
+        return _run(_erode_bits, m, *nhood_offsets(nhoods), pad_ul, pad_lr, rz, True)
+    a = cp.asnumpy(unpack_mask(m))
+    return pack_mask(cp.asarray(E._imerode_code(a, e, ndims, None)))
 
 
 def decon_mask_edge_erosion_gpu(mask: Any, edge_erosion: Any) -> Any:
@@ -910,28 +1037,6 @@ def decon_mask_edge_erosion_gpu(mask: Any, edge_erosion: Any) -> Any:
     if m.ndim not in (2, 3):
         raise ValueError("decon_mask_edge_erosion_gpu: a (z, y, x) volume or a (y, x) image")
     e = E._scalar(edge_erosion)
-    ndims = 3 if m.ndim == 3 and m.shape[0] > 1 else 2
-    if bool(m.all()):
-        # MATLAB's edge indices and their check (petakit5d.decon.erosion), with a gpuArray's error
-        try:
-            rows = E._edge_rows(m.shape[-2], e, 1)
-            cols = E._edge_rows(m.shape[-1], e, 2)
-            planes = E._edge_rows(m.shape[0], e, 3) if ndims == 3 else None
-        except E.MatlabError as err:
-            if err.identifier != E._BAD_INDEX:
-                raise
-            raise E.MatlabError(
-                _GPU_BAD_INDEX,
-                "Subscript indices must either be real positive integers or logicals.",
-            ) from None
-        out = m.copy()
-        out[..., cp.asarray(rows), :] = False
-        out[..., cp.asarray(cols)] = False
-        if planes is not None:
-            out[cp.asarray(planes)] = False
-        return out
-    if E._mex_takes(e):
-        nhoods, pad_ul, pad_lr = E.disk_decomposition(int(e) - 1)
-        rz = int(e) - 1 if ndims == 3 else 0
-        return mask_edge_erosion(m, nhoods, pad_ul, pad_lr, rz, True)
-    return cp.asarray(E._imerode_code(cp.asnumpy(m), e, ndims, None))
+    if not m.size:
+        return m.copy()
+    return unpack_mask(erode_mask_bits(pack_mask(m), e))

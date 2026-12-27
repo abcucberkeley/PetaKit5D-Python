@@ -117,17 +117,26 @@ def _edge_rows(n: int, e: float, position: int) -> np.ndarray:
     return np.array(sorted(int(x) - 1 for x in v), dtype=np.int64)
 
 
-def _full_mask(a: np.ndarray, e: float, ndims: int) -> np.ndarray:
-    """a full mask's first and last e rows, columns (and slices) false"""
+def _full_mask(a: np.ndarray, e: float, ndims: int, reuse: bool = False) -> np.ndarray:
+    """a full mask's first and last e rows, columns (and slices) false (``reuse``: in ``a``)"""
     rows = _edge_rows(a.shape[-2], e, 1)
     cols = _edge_rows(a.shape[-1], e, 2)
     planes = _edge_rows(a.shape[0], e, 3) if ndims == 3 else None
-    out = a.copy()
-    out[..., rows, :] = False
-    out[..., :, cols] = False
+    out = a if reuse else a.copy()
+    for r in _runs(rows):
+        out[..., r, :] = False
+    for c in _runs(cols):
+        out[..., :, c] = False
     if planes is not None:
-        out[planes] = False
+        for z in _runs(planes):
+            out[z] = False
     return out
+
+
+def _runs(i: np.ndarray) -> list[slice]:
+    """sorted indices as slices (an array's edges are set much faster by slices)"""
+    parts = np.split(i, np.flatnonzero(np.diff(i) != 1) + 1)
+    return [slice(int(p[0]), int(p[-1]) + 1) for p in parts if p.size]
 
 
 def _disk_radius(e: float) -> int:
@@ -173,19 +182,33 @@ def decon_mask_edge_erosion(mask: Any, edge_erosion: Any, *, threads: int | None
     """The mask with its edges eroded by ``edge_erosion`` (decon_mask_edge_erosion.m): see the
     module. ``mask``: a bool or numeric (z, y, x) volume or (y, x) image; returns a new bool
     array of its shape."""
-    a, _ = _logical(mask)
+    a, new = _logical(mask)
+    return _eroded(a, edge_erosion, threads, new)
+
+
+def erode_own_mask(mask: np.ndarray, edge_erosion: Any, *, threads: int | None = None):
+    """``decon_mask_edge_erosion`` of a bool mask that its caller made and doesn't use again: its
+    memory is used for the result where possible (a batch's mask is about a gigabyte, whose new
+    pages cost more time than the erosion)"""
+    return _eroded(mask, edge_erosion, threads, True)
+
+
+def _eroded(a: np.ndarray, edge_erosion: Any, threads: int | None, reuse: bool) -> np.ndarray:
+    """the eroded mask of the bool array ``a``; ``reuse``: ``a`` may be overwritten"""
+    from petakit5d.kernels.decon import all_true, mask_edge_erosion
+
+    reuse = reuse and a.flags.c_contiguous and a.flags.writeable
     if a.ndim not in (2, 3):
         raise ValueError("decon_mask_edge_erosion: a (z, y, x) volume or a (y, x) image")
     e = _scalar(edge_erosion)
     ndims = 3 if a.ndim == 3 and a.shape[0] > 1 else 2
-    if bool(np.all(a)):
-        return _full_mask(a, e, ndims)
+    if all_true(a, threads=threads):
+        return _full_mask(a, e, ndims, reuse)
     if _mex_takes(e):
-        from petakit5d.kernels.decon import mask_edge_erosion
-
         nhoods, pad_ul, pad_lr = disk_decomposition(int(e) - 1)
         rz = int(e) - 1 if ndims == 3 else 0
-        return mask_edge_erosion(a, nhoods, pad_ul, pad_lr, rz, True, threads=threads)
+        out = a if reuse else None
+        return mask_edge_erosion(a, nhoods, pad_ul, pad_lr, rz, True, threads=threads, out=out)
     return _imerode_code(a, e, ndims, threads)
 
 

@@ -392,9 +392,10 @@ def _swap_module(cp: Any) -> Any:
     return mod
 
 
-def swap_planes(cp: Any, src: Any, stream: Any = None) -> Any:
+def swap_planes(cp: Any, src: Any, stream: Any = None, ahead: bool = False) -> Any:
     """the C array ``(nz, nx, ny)`` (MATLAB's ``(y, x, z)`` Fortran array) as a new C array
-    ``(nz, ny, nx)`` on ``stream`` (None: the current one); its bits as they are"""
+    ``(nz, ny, nx)`` on ``stream`` (None: the current one); its bits as they are. ``ahead``:
+    ``stream`` is the read-ahead's (the new array waits for the last retired tile's kernels)"""
     import numpy as np
 
     nz, nx, ny = (int(v) for v in src.shape)
@@ -402,8 +403,7 @@ def swap_planes(cp: Any, src: Any, stream: Any = None) -> Any:
     if k not in _SWAP_TYPES:
         raise TypeError(f"no plane transpose for GPU arrays of class {src.dtype}")
     st = stream if stream is not None else cp.cuda.get_current_stream()
-    with st:
-        dst = cp.empty((nz, ny, nx), dtype=src.dtype)
+    dst = _io.stream_empty(cp, st, "cppzarr" if ahead else None, (nz, ny, nx), src.dtype)
     if dst.size == 0:
         return dst
     grid = (-(-ny // 32), -(-nx // 32), min(nz, _GRID_MAX))
@@ -432,7 +432,7 @@ def _to_zyx(cp: Any, out: Any, stream: Any, ahead: bool, path: str, m: str) -> A
     the module's load, including a transient CUDA out-of-memory error while loading it, and the
     launch (planes too wide for the grid never get here: ``_file_rule`` sends them to the CPU)"""
     try:
-        res = swap_planes(cp, out, stream)
+        res = swap_planes(cp, out, stream, ahead)
     except cp.cuda.memory.OutOfMemoryError as e:
         del out
         if m == "required":

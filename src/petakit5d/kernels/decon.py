@@ -37,7 +37,8 @@ multiply-adds, the update ``max(v .* J, 0)`` (which makes -0 +0).
 ``matlab_layout=True`` takes MATLAB's arrays (Fortran-contiguous, or vectors).
 
 **Mask erosion**: ``mask_edge_erosion`` (decon_mask_edge_erosion_mex): numeric neighborhoods are
-converted as MATLAB's ``logical`` does (the mex called back into MATLAB for it).
+converted as MATLAB's ``logical`` does (the mex called back into MATLAB for it). Masks are bool
+arrays in and out; inside, a voxel is a bit, and 64 are eroded at once.
 
 **Line fill** (Python-only): ``fill_lines``, the empty voxels of a padded array filled from the data
 at both ends of the lines through them (``petakit5d.decon.edges``, 'lines').
@@ -64,6 +65,7 @@ __all__ = [
     "LucyRFFT",
     "accel_lambda",
     "accel_predict",
+    "all_true",
     "fft1",
     "fill_lines",
     "from_matlab_layout",
@@ -648,6 +650,13 @@ def _nhood_offsets(nhoods) -> tuple[list[int], list[int], list[int]]:
     return start, dr, dc
 
 
+def all_true(mask: np.ndarray, *, threads: int | None = None) -> bool:
+    """``np.all`` of a bool array, on threads (the mask of a batch is about a gigabyte)"""
+    if not mask.flags.c_contiguous:
+        return bool(np.all(mask))
+    return _ext().all_true(mask.view(np.uint8).reshape(-1), _threads(threads))
+
+
 def mask_edge_erosion(
     mask,
     nhoods: Sequence[Any],
@@ -657,13 +666,15 @@ def mask_edge_erosion(
     clear_border: bool,
     *,
     threads: int | None = None,
+    out: np.ndarray | None = None,
 ) -> np.ndarray:
     """decon_mask_edge_erosion_mex(A, nhoods, padUL, padLR, rz, clearBorder): each z slice of the
     bool mask ((z, y, x) or (y, x)) eroded by the neighborhoods in turn as imerode applies a
     decomposed structuring element (2D arrays (rows y, columns x), logical or numeric; numeric
     nonzero is true), on the slice padded with true by pad_ul and pad_lr ((rows, columns)), then
     along z by 2 * rz + 1 voxels (3D); clear_border sets the first and last rows and columns (3D:
-    and slices) false first. Pixels outside count as true."""
+    and slices) false first. Pixels outside count as true. ``out``: a C-contiguous bool array of the
+    mask's shape for the result, which may be the mask itself."""
     a = np.asarray(mask)
     if a.dtype != np.bool_ or a.ndim > 3:
         raise _err(_EROSION, "The mask must be a full 2D or 3D logical array.")
@@ -674,10 +685,15 @@ def mask_edge_erosion(
         raise _err(_EROSION, "rz must be a nonnegative integer.")
     clear = _scalar(clear_border, "clearBorder") != 0
     v = np.ascontiguousarray(a.reshape((1,) * (3 - a.ndim) + a.shape))
-    out = _ext().mask_edge_erosion(
-        v.view(np.uint8), start, dr, dc, pu, pl, int(rzv), clear, _threads(threads)
+    o = None
+    if out is not None:
+        if out.dtype != np.bool_ or out.shape != a.shape or not out.flags.c_contiguous:
+            raise ValueError("out must be a C-contiguous bool array of the mask's shape")
+        o = out.view(np.uint8).reshape(-1)
+    r = _ext().mask_edge_erosion(
+        v.view(np.uint8), start, dr, dc, pu, pl, int(rzv), clear, _threads(threads), o
     )
-    return out.reshape(a.shape)
+    return r.reshape(a.shape) if out is None else out
 
 
 # ---------------------------------------------------------------------------------------------

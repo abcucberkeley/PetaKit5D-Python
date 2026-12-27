@@ -730,6 +730,7 @@ def _():
         DK.mask_edge_erosion(m, nh, (0, 0), (0, 0), 2, False),
         DK.mask_edge_erosion(m[0], [np.ones((5, 5), bool)], (0, 0), (0, 0), 0, True),
     ]
+    assert DK.all_true(m | True) and not DK.all_true(m)
     v = single("tl", (6, 29, 31))
     a = DK.to_matlab_layout(v)
     out += [a, DK.from_matlab_layout(a), DK.to_matlab_layout(u16("tl16", (29, 31)))]
