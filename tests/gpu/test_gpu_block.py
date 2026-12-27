@@ -292,17 +292,19 @@ def test_in_place_decon_of_matlab_layout_input(gpu, tmp_path, monkeypatch, cls, 
 
 
 @pytest.mark.gpu
+@pytest.mark.parametrize("erosion", [0, 3])
 def test_in_place_decon_of_matlab_layout_when_a_tile_is_retired_during_the_read_ahead(
-    gpu, tmp_path, monkeypatch
+    gpu, tmp_path, monkeypatch, erosion
 ):
     """off's result and MIPs where the next batch's read takes a tile's memory while the kernels
     that deconvolve the tile are still to run. (1.0.0rc4 wrote wrong voxels here: they read the
-    next batch's data.) OMW on half spectra, without an erosion and without FFT padding: nothing
-    else waits for the kernels before the tile is retired."""
+    next batch's data.) OMW on half spectra without FFT padding: nothing else waits for the
+    kernels before the tile is retired (in 1.0.0rc4 an erosion did)."""
     from petakit5d.kernels.decon_gpu import LucyRFFTGPU
 
     fn = _big(tmp_path, (32, 448, 64), matlab=True)
-    kw = {"gpu_job": True, "rl_method": "omw", "edge_erosion": 0, "fft_padding": "none"}
+    kw = {"gpu_job": True, "rl_method": "omw", "edge_erosion": erosion}
+    kw["fft_padding"] = "none"
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "off")
     _in_place(fn, str(tmp_path / "off"), tmp_path, **kw)
     monkeypatch.setenv("PETAKIT5D_GPU_IO", "on")

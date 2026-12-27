@@ -643,9 +643,10 @@ def test_memory_need_counts_the_buffers_of_each_path():
     assert omw.total == 38 * n and omw.otfs == 16 * n and omw.plan == 8 * n
     assert rlv.total == 42 * n and rlv.otfs == 8 * n
     assert omw.per_voxel == 38.0
-    # single data take 2 bytes per voxel more; the mask one; a known work area replaces the estimate
+    # single data take 2 bytes per voxel more; the mask a bit; a known work
+    # area replaces the estimate
     assert _rl_gpu().memory_need("omw", sz, np.float32).total == 40 * n
-    assert _rl_gpu().memory_need("omw", sz, np.uint16, mask=True).total == 39 * n
+    assert _rl_gpu().memory_need("omw", sz, np.uint16, mask=True).total == 38 * n + n // 8
     assert _rl_gpu().memory_need("omw", sz, np.uint16, plan_bytes=0).total == 30 * n
     # the half spectra: the GPU mex's 16 bytes per voxel of an OMW call (K09's measurement) plus
     # the data and the half OTFs

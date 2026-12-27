@@ -285,11 +285,16 @@ double py_accel_sum(const flat_in<T>& x, bool zyx, std::int64_t ny, std::int64_t
 
 // --- erosion, back projector -----------------------------------------------------------------------------
 
-nb::ndarray<nb::numpy> py_mask_edge_erosion(const nb::ndarray<const uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu>& a,
-                                            const std::vector<int>& start, const std::vector<int>& dr,
-                                            const std::vector<int>& dc, const std::vector<std::int64_t>& pu,
-                                            const std::vector<std::int64_t>& pl, std::int64_t rz, bool clear_border,
-                                            int threads) {
+bool py_all_true(const flat_in<uint8_t>& a, int threads) {
+    nb::gil_scoped_release g;
+    return all_true(a.data(), static_cast<idx_t>(a.shape(0)), threads > 0 ? threads : 1);
+}
+
+nb::object py_mask_edge_erosion(const nb::ndarray<const uint8_t, nb::ndim<3>, nb::c_contig, nb::device::cpu>& a,
+                                const std::vector<int>& start, const std::vector<int>& dr,
+                                const std::vector<int>& dc, const std::vector<std::int64_t>& pu,
+                                const std::vector<std::int64_t>& pl, std::int64_t rz, bool clear_border,
+                                int threads, std::optional<flat_out<uint8_t>> out) {
     ErosionPlan p;
     if (start.empty() || start.front() != 0 || static_cast<size_t>(start.back()) != dr.size() || dr.size() != dc.size() ||
         pu.size() != 2 || pl.size() != 2 || rz < 0) {
@@ -305,12 +310,15 @@ nb::ndarray<nb::numpy> py_mask_edge_erosion(const nb::ndarray<const uint8_t, nb:
     p.rz = rz;
     p.clear_border = clear_border;
     const idx_t nz = a.shape(0), ny = a.shape(1), nx = a.shape(2);
-    Owned<uint8_t> b(static_cast<size_t>(nz * ny * nx));
+    Owned<uint8_t> own;
+    // (out may be the mask itself: mask_edge_erosion)
+    uint8_t* b = result_buffer(out, own, static_cast<size_t>(nz * ny * nx));
     {
         nb::gil_scoped_release g;
-        mask_edge_erosion(a.data(), b.p, nz, ny, nx, p, threads > 0 ? threads : 1);
+        mask_edge_erosion(a.data(), b, nz, ny, nx, p, threads > 0 ? threads : 1);
     }
-    return wrap_bool(b.release(), {static_cast<size_t>(nz), static_cast<size_t>(ny), static_cast<size_t>(nx)});
+    if (out) return nb::none();
+    return nb::cast(wrap_bool(own.release(), {static_cast<size_t>(nz), static_cast<size_t>(ny), static_cast<size_t>(nx)}));
 }
 
 template <typename T>
@@ -463,8 +471,10 @@ NB_MODULE(decon, m) {
           nb::arg("nx"), nb::arg("threads"));
     m.def("accel_sum_double", &py_accel_sum<double>, nb::arg("x").noconvert(), nb::arg("zyx"), nb::arg("ny"),
           nb::arg("nx"), nb::arg("threads"));
+    m.def("all_true", &py_all_true, nb::arg("a").noconvert(), nb::arg("threads"));
     m.def("mask_edge_erosion", &py_mask_edge_erosion, nb::arg("a").noconvert(), nb::arg("start"), nb::arg("dr"),
-          nb::arg("dc"), nb::arg("pu"), nb::arg("pl"), nb::arg("rz"), nb::arg("clear_border"), nb::arg("threads"));
+          nb::arg("dc"), nb::arg("pu"), nb::arg("pl"), nb::arg("rz"), nb::arg("clear_border"), nb::arg("threads"),
+          nb::arg("out").noconvert().none());
     m.def("fill_lines_uint16", &py_fill_lines<uint16_t>, nb::arg("a").noconvert(), nb::arg("raw").noconvert(),
           nb::arg("origin"), nb::arg("reach"), nb::arg("ring"), nb::arg("off"), nb::arg("bg"), nb::arg("real"),
           nb::arg("threads"));

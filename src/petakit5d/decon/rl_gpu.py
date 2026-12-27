@@ -387,11 +387,16 @@ __global__ void sqdiff(double* __restrict__ out, const float* __restrict__ j,
 
 // ---- post-processing, uint16 and the box: dampFactor, scaleFactor and deconOffset (single with
 // double: in double, rounded), the eroded mask, only the box written. J and I in MATLAB's layout
-// (post_t: tiles of each z plane) or (z, y, x) (post_l); the mask and the output (z, y, x)
+// (post_t: tiles of each z plane) or (z, y, x) (post_l); the output and the mask (z, y, x), the
+// mask one bit a voxel (kernels.decon_gpu.MaskBits)
 #define F_DAMP 1
 #define F_SCALE 2
 #define F_OFFSET 4
 #define F_MASK 8
+__device__ __forceinline__ float mask_v(const unsigned int* mask, const idx_t row, const int nx,
+                                        const int x) {
+    return (mask[row * ((nx + 31) / 32) + (x >> 5)] >> (x & 31)) & 1u ? 1.0f : 0.0f;
+}
 template <typename TI>
 __device__ __forceinline__ float post_v(float v, const TI* im, const idx_t k, const double damp,
                                         const double scale, const double offset, const int flags) {
@@ -410,14 +415,14 @@ __device__ __forceinline__ float post_v(float v, const TI* im, const idx_t k, co
 template <typename TI, typename TO>
 __global__ void post_t(TO* __restrict__ out, const float* __restrict__ j,
                        const TI* __restrict__ im,
-                       const bool* __restrict__ mask, const int ny, const int nx, const int z0,
-                               const int y0,
-                       const int x0, const int oz, const int oy, const int ox, const double damp,
-                       const double scale, const double offset, const int flags) {
+                       const unsigned int* __restrict__ mask, const int ny, const int nx,
+                       const int z0, const int y0, const int x0, const int oz, const int oy,
+                       const int ox, const double damp, const double scale, const double offset,
+                       const int flags) {
     __shared__ float tile[TILE][TILE + 1];
     const int bx = blockIdx.x * TILE, by = blockIdx.y * TILE;
     for (int zz = blockIdx.z; zz < oz; zz += gridDim.z) {
-        const idx_t plane = (idx_t)(z0 + zz) * nx * ny;
+        const idx_t row0 = (idx_t)(z0 + zz) * ny + y0, plane = (idx_t)(z0 + zz) * nx * ny;
         for (int r = threadIdx.y; r < TILE; r += ROWS) {
             const int y = by + threadIdx.x, x = bx + r;
             if (y < oy && x < ox) {
@@ -430,8 +435,7 @@ __global__ void post_t(TO* __restrict__ out, const float* __restrict__ j,
             const int y = by + r, x = bx + threadIdx.x;
             if (y < oy && x < ox) {
                 float v = tile[threadIdx.x][r];
-                if (flags & F_MASK) v = __fmul_rn(v,
-                    mask[plane + (idx_t)(y0 + y) * nx + (x0 + x)] ? 1.0f : 0.0f);
+                if (flags & F_MASK) v = __fmul_rn(v, mask_v(mask, row0 + y, nx, x0 + x));
                 put(out + ((idx_t)zz * oy + y) * ox + x, v);
             }
         }
@@ -441,16 +445,16 @@ __global__ void post_t(TO* __restrict__ out, const float* __restrict__ j,
 template <typename TI, typename TO>
 __global__ void post_l(TO* __restrict__ out, const float* __restrict__ j,
                        const TI* __restrict__ im,
-                       const bool* __restrict__ mask, const int ny, const int nx, const int z0,
-                               const int y0,
-                       const int x0, const int oz, const int oy, const int ox, const double damp,
-                       const double scale, const double offset, const int flags) {
+                       const unsigned int* __restrict__ mask, const int ny, const int nx,
+                       const int z0, const int y0, const int x0, const int oz, const int oy,
+                       const int ox, const double damp, const double scale, const double offset,
+                       const int flags) {
     const idx_t no = (idx_t)oz * oy * ox;
     LOOP(i, no) {
         const int x = (int)(i % ox), y = (int)((i / ox) % oy), z = (int)(i / ((idx_t)ox * oy));
-        const idx_t k = ((idx_t)(z0 + z) * ny + (y0 + y)) * nx + (x0 + x);
+        const idx_t row = (idx_t)(z0 + z) * ny + (y0 + y), k = row * nx + (x0 + x);
         float v = post_v(j[k], im, k, damp, scale, offset, flags);
-        if (flags & F_MASK) v = __fmul_rn(v, mask[k] ? 1.0f : 0.0f);
+        if (flags & F_MASK) v = __fmul_rn(v, mask_v(mask, row, nx, x0 + x));
         put(out + i, v);
     }
 }
@@ -819,10 +823,11 @@ def memory_need(
     """The GPU memory of a decon call (``method`` 'omw' or 'simplified') of data of ``shape`` and
     ``dtype`` at its peak, from R04's buffers (measured against the peaks, see the R04 report):
     the loop on full spectra (default) or the half spectra (``use_mex``) in ``layout`` ('matlab':
-    halved along y; 'native': along x); ``mask`` for deconOffset or EdgeErosion (one byte per
-    voxel). ``plan_bytes``: the FFT plan's work area when known (else one spectrum: cuFFT's work
-    area of C2C plans at FFT-friendly sizes; sizes with large prime factors take up to twice that.
-    Half spectra with an odd length of the halved axis: four, 16 bytes per voxel, as measured)."""
+    halved along y; 'native': along x); ``mask`` for deconOffset, EdgeErosion or edge_fill
+    (one bit per voxel, whole 32-bit words a row). ``plan_bytes``: the FFT plan's work area when
+    known (else one spectrum: cuFFT's work area of C2C plans at FFT-friendly sizes; sizes with large
+    prime factors take up to twice that. Half spectra with an odd length of the halved axis: four,
+    16 bytes per voxel, as measured)."""
     if method not in ("simplified", "omw"):
         raise ValueError(f"unknown method {method!r}")
     g = _geom(shape)
@@ -849,7 +854,10 @@ def memory_need(
             if method == "omw"
             else (n * im + (16 + (8 if dbl else 0)) * n + spec)
         )
-    peak += n if mask else 0
+    if mask:
+        from petakit5d.kernels.decon_gpu import mask_bytes
+
+        peak += mask_bytes(g.zyx)
     total = peak + otfs + work
     return MemoryNeed(int(total), int(otfs), int(work), total / n)
 
@@ -1395,12 +1403,14 @@ def _post(
     save_16bit: bool,
     bbox: Any,
     filled: bool = False,
+    eroded: bool = False,
 ) -> np.ndarray:
     """dampFactor, EdgeErosion, scaleFactor, deconOffset, save16bit and bbox (and, where empty
     voxels were ``filled``, ``decon.edges``, the mask that makes them 0 again) as MATLAB's GPU code
-    applies them, on the GPU, and the result copied to the host; or, inside ``gpu.io``'s result
-    sink when it takes the result (uint16, 3D), the result left on the GPU as a
-    ``gpu.io.DeviceResult`` (its caller writes it from there)"""
+    applies them (``mask``: a ``MaskBits``, or None; ``eroded``: its erosion is done already), on
+    the GPU, and the result copied to the host; or, inside ``gpu.io``'s result sink when it takes
+    the result (uint16, 3D), the result left on the GPU as a ``gpu.io.DeviceResult`` (its caller
+    writes it from there)"""
     cp = _cp()
     damp, scale, offset, erosion = (
         _scalar(v) for v in (damp_factor, scale_factor, decon_offset, edge_erosion)
@@ -1408,10 +1418,10 @@ def _post(
     flags = 0
     if damp > 1:
         flags |= 1
-    if erosion > 0:
-        from petakit5d.kernels.decon_gpu import decon_mask_edge_erosion_gpu
+    if erosion > 0 and not eroded:
+        from petakit5d.kernels.decon_gpu import erode_mask_bits
 
-        mask = decon_mask_edge_erosion_gpu(mask, edge_erosion)
+        mask = erode_mask_bits(mask, edge_erosion)
     if scale != 1 or offset != 0 or erosion > 0 or filled:
         flags |= 2
         if offset != 0 or erosion > 0 or filled:
@@ -1421,7 +1431,7 @@ def _post(
     if out.size:
         nz, ny, nx = g.zyx
         im = damp_in if damp_in is not None else j
-        msk = mask if mask is not None else cp.empty(1, dtype=cp.bool_)
+        msk = mask.words if mask is not None else cp.empty(1, dtype=cp.uint32)
         name = f"post_{'t' if matlab_layout else 'l'}<{_CT[im.dtype]}, {_CT[out.dtype]}>"
         args = (
             out,
@@ -1499,6 +1509,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     from petakit5d.decon.rl import DeconError
     from petakit5d.decon.spectra import layout_by_size
     from petakit5d.gpu import fft
+    from petakit5d.kernels.decon_gpu import erode_mask_bits, pack_mask, unpack_mask
 
     # the FFT domain: the data's size (g0), or padded to 7-smooth sizes (decon.padding), x at both
     # ends with edge_fill (decon.edges); the mask, the background and the post-processing are the
@@ -1596,7 +1607,12 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     data_first = use and method == "omw"
     if data_first:
         raw = data.take() if tile else _to_gpu(data)
-        mask = (raw != 0) if need_mask else None
+        mask = pack_mask(raw) if need_mask else None
+        if erosion > 0:
+            # (at once: after the iterations the mask before its erosion would be held beside the
+            # eroded one, and the erosion's arrays would split the freed blocks that a damped
+            # single result needs whole; a call that just fits then ran out of memory)
+            mask = erode_mask_bits(mask, kw["edge_erosion"])
         if pads is not None:
             # (padded before the OTFs, as the data; the tile is not needed after the pad)
             rawp = padded(raw)
@@ -1609,7 +1625,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
     im = kept = None
     if not data_first:
         raw = data.take() if tile else _to_gpu(data)
-        mask = (raw != 0) if need_mask else None
+        mask = pack_mask(raw) if need_mask else None
         if supported:
             gp = g0
             if pads is not None and scalar_bg:
@@ -1666,7 +1682,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
             damp_in = _crop_layout(damp_in, g0, pads, False) if damp else None
         err_mat = np.zeros((rl._iterations(numit), 4))
         overlap = overlap_fcn() if overlap_fcn is not None else None
-        res = _post(g0, j, False, damp_in, mask, **_post_kw(kw), filled=filled)
+        res = _post(g0, j, False, damp_in, mask, **_post_kw(kw), filled=filled, eroded=True)
         _retire(kept)
         return res, err_mat, n_iter, overlap
     dbg = (
@@ -1711,7 +1727,7 @@ def _gpu_body(method, data, ps, numit, scalar_bg, bg, use, layout, kw, debug):
         # double data and no iterations: J = I stays double (MATLAB's post-processing of a double
         # array, the same on the CPU)
         jh = _host_zyx(j, not native)
-        mh = mask.get() if mask is not None else None
+        mh = unpack_mask(mask).get() if mask is not None else None
         res = rl._post(
             jh, lambda: jh, mh, **_post_kw(kw), shape_in=data.shape, threads=rl._threads(None)
         )

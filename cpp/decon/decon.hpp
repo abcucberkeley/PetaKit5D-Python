@@ -127,6 +127,9 @@ struct ErosionPlan {
     idx_t rz = 0;
     bool clear_border = false;
 };
+// whether none of the n bytes is 0
+bool all_true(const uint8_t* a, idx_t n, int nt);
+// (b may be a)
 void mask_edge_erosion(const uint8_t* a, uint8_t* b, idx_t nz, idx_t ny, idx_t nx, const ErosionPlan& p, int nt);
 
 // --- the line fill of petakit5d.decon.edges (lines.cpp) -----------------------------------------------

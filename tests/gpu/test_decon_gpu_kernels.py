@@ -957,8 +957,9 @@ def test_cuda_sources_are_device_code_with_the_kernels_python_calls():
     assert re.search(r'extern "C" __global__ void update_y_t\(', rl)
     for expr in G._RL_NAMES:
         assert re.search(rf"__global__ void {expr.split('<')[0]}\(", rl), expr
-    for name in ("load_kernel", "erode_kernel", "z_kernel"):
+    for name in ("load_kernel", "erode_kernel", "z_kernel", "unpack_kernel", "any_false_kernel"):
         assert re.search(rf'extern "C" __global__ void {name}\(', er), name
+    assert "__global__ void pack_kernel(" in er
     # the mex's rounding intrinsics stay (they pin the bits whatever the compiler options)
     assert rl.count("__fmul_rn") >= 6 and "__fdiv_rn" in rl
 

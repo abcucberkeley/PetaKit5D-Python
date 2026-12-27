@@ -371,7 +371,7 @@ def test_the_need_of_a_file():
     full = A.gpu_need(size, "uint16", **{**need, "gpu_spectra": "full"})
     assert full == rl_gpu.memory_need("omw", size, np.uint16).total + rl_gpu._SLACK > want
     assert A.gpu_need(size, "uint16", **{**need, "debug": True}) == full
-    assert A.gpu_need(size, "uint16", **{**need, "mask": True}) == want + n
+    assert A.gpu_need(size, "uint16", **{**need, "mask": True}) == want + n // 8
     # padded, filled, and with a size whose plan can take twice the work area
     odd = (127, 251, 250)
     full = padded_shape(odd, fft_pads(odd, resolve(None, "omw")))
