@@ -1294,7 +1294,9 @@ def test_run_tasks_prints_matlab_progress(tmp_path, capsys):
     assert "All output files (2 / 2) already exist(s)!" in capsys.readouterr().out
 
 
-def test_tasks_without_their_input_are_not_told_as_finished_outputs(tmp_path, capsys):
+def test_tasks_without_their_input_are_not_told_as_finished_outputs(
+    tmp_path, capsys, late_looks_at_once
+):
     # (they count as done, MATLAB's rule, and the text said that all outputs were finished)
     in_fns, out_fns, log_fn = make_tasks(tmp_path, 3)
     os.remove(in_fns[1])
