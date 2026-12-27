@@ -18,20 +18,33 @@ corrected as the whole tile would be.
 - ``read_box``, ``read_whole``, ``size_of``, ``dtype_of``: a tile given by its path (a zarr used as
   it is) or by its source.
 
+An edge erosion needs of the whole tile only a small mask, the eroded projection ``(z, x)`` of what
+it is done on (``tile_functions.BlockFunction``). The first read of a part of the tile makes the
+tile's masks, from as few of its chunks as show them, and saves them in the folder ``masks`` (which
+the stitching makes and removes: ``with_masks``) for the other tasks. A file's name is a digest of
+the source, so masks of a tile, an image, a box or a function that was changed are never read; a
+file is complete or not there, and two tasks that make the same one write the same bytes.
+
 Arrays are ``(z, y, x)``, boxes ``(z0, y0, x0, z1, y1, x1)``, 0-based, end-exclusive.
 """
 
 from __future__ import annotations
 
+import contextlib
+import hashlib
 import json
 import os
 import re
+import secrets
+import threading
 import warnings
 from collections.abc import Sequence
-from dataclasses import asdict, dataclass
+from dataclasses import asdict, dataclass, replace
 from typing import Any
 
 import numpy as np
+
+from petakit5d.core.forks import renew_in_child
 
 __all__ = [
     "CopiesNeeded",
@@ -41,11 +54,13 @@ __all__ = [
     "dtype_of",
     "read_box",
     "read_whole",
+    "record_of",
     "size_of",
     "sources_from_text",
     "sources_in",
     "sources_to_text",
     "tile_sources",
+    "with_masks",
 ]
 
 # a voxel of these classes is the same in the tile and its copy
@@ -78,6 +93,7 @@ class TileSource:
     function : the tile function (MATLAB code), or ''
     stamps   : (path, change time in ns, size in bytes) of the tile's files and the function's
                images
+    masks    : the folder of the edge erosion's masks, or '' (none are saved)
     """
 
     path: str
@@ -87,12 +103,17 @@ class TileSource:
     flip: bool = False
     function: str = ""
     stamps: tuple[tuple[str, int, int], ...] = ()
+    masks: str = ""
 
     def __str__(self) -> str:
         return self.path
 
     def to_text(self) -> str:
-        return json.dumps(asdict(self))
+        d = asdict(self)
+        if not self.masks:
+            # (the text of a source without masks is that of the versions before them)
+            del d["masks"]
+        return json.dumps(d)
 
     @classmethod
     def from_text(cls, text: str) -> TileSource:
@@ -117,33 +138,45 @@ class TileSource:
         """the copy's voxels in the box, a new C-contiguous ``(z, y, x)`` array"""
         from petakit5d.core.arrays import numpy_dtype
         from petakit5d.core.threads import resolve_threads
-        from petakit5d.io import read_zarr
-        from petakit5d.io.convert import _materialize
         from petakit5d.io.zarr import _convert
 
         box = [int(v) for v in box]
         self.raw_box(box)
         # (a function that rounds one number otherwise than an array gets two voxels at least)
         more = self._two_voxels(box) if self.function else box
-        ext = [more[q + 3] - more[q] for q in range(3)]
-        a = read_zarr(self.path, input_bbox=self.raw_box(more), num_threads=num_threads)
-        a = a.reshape(ext)
-        if self.flip:
-            a = _materialize(a[::-1])
+        masks: list[np.ndarray] | None = []
+        if self.function and self.size[0] > 1 and _function(self).erosions:
+            masks = _masks(self, num_threads, make=more != [0, 0, 0, *self.size])
+        a = self._part(more, num_threads)
         if self.function:
             f = _function(self)
             # (a tile of one slice is an image for its function)
             part = a[0] if self.size[0] == 1 else a
-            a = np.asarray(f(part, (more[1], more[2], more[4], more[5])))
-            if a.shape != part.shape:
-                raise ValueError(f"the tile function made {a.shape} of a part of {part.shape}")
-            a = a.reshape(ext)
+            if masks is None:
+                # (the whole tile is here: its masks are made on the way)
+                masks = []
+                r = np.asarray(f(part, more, masks, all_of_it=True))
+                _keep_masks(self, masks)
+            else:
+                r = np.asarray(f(part, more, masks))
+            if r.shape != part.shape:
+                raise ValueError(f"the tile function made {r.shape} of a part of {part.shape}")
+            a = r.reshape(a.shape)
         want = numpy_dtype(self.dtype)
         if a.dtype != want:
             a = _convert(a, want, resolve_threads(num_threads))
         if more != box:
             a = a[tuple(slice(box[q] - more[q], box[q + 3] - more[q]) for q in range(3))]
         return np.ascontiguousarray(a)
+
+    def _part(self, box: list[int], num_threads: int | None) -> np.ndarray:
+        """the raw tile's voxels at the copy's box, turned around as the copy"""
+        from petakit5d.io import read_zarr
+        from petakit5d.io.convert import _materialize
+
+        a = read_zarr(self.path, input_bbox=self.raw_box(box), num_threads=num_threads)
+        a = a.reshape([box[q + 3] - box[q] for q in range(3)])
+        return _materialize(a[::-1]) if self.flip else a
 
     def _two_voxels(self, box: list[int]) -> list[int]:
         """the box, with a neighbor of its voxel if it has only one (and the tile more)"""
@@ -223,6 +256,151 @@ def _function(s: TileSource) -> Any:
             _functions.pop(next(iter(_functions)), None)
         f = _functions.setdefault(key, f)
     return f
+
+
+# ---------------------------------------------------------------------------------------------
+# the masks of the edge erosions
+# ---------------------------------------------------------------------------------------------
+
+# the masks of the tiles read last (a byte per voxel of a (z, x) plane), by the sources' digests;
+# older ones are read from their files again
+_KEPT_MASKS = 32
+_tile_masks: dict[str, list[np.ndarray]] = {}
+# one lock a tile: of the threads that need a tile's masks one makes them
+_making: dict[str, threading.Lock] = {}
+_guard = threading.Lock()
+# (another thread may hold them at a fork)
+renew_in_child(globals(), _guard=threading.Lock, _making=dict)
+# the parts of a tile that are read for its masks have at least this size along each axis
+_MASK_PART = 128
+
+
+def with_masks(tiles: Sequence[TileSource], folder: str) -> list[TileSource]:
+    """the tiles, with the masks of those that have an edge erosion in ``folder`` (made if there is
+    one)"""
+    out = [
+        replace(t, masks=folder) if t.function and t.size[0] > 1 and _function(t).erosions else t
+        for t in tiles
+    ]
+    if any(t.masks for t in out):
+        os.makedirs(folder, exist_ok=True)
+    return out
+
+
+def _digest(s: TileSource) -> str:
+    return hashlib.sha256(replace(s, masks="").to_text().encode()).hexdigest()[:32]
+
+
+def _masks(s: TileSource, nt: int | None, make: bool) -> list[np.ndarray] | None:
+    """the tile's masks: this process's, or the saved ones, or made now (``make``; else None)"""
+    key = _digest(s)
+    with _guard:
+        lock = _making.setdefault(key, threading.Lock())
+    with lock:
+        masks = _tile_masks.get(key)
+        if masks is None:
+            masks = _saved_masks(s, key)
+            if masks is None and make:
+                masks = _made_masks(s, nt)
+                _keep_masks(s, masks)
+            elif masks is not None:
+                _remember(key, masks)
+    return masks
+
+
+def _remember(key: str, masks: list[np.ndarray]) -> None:
+    with _guard:
+        while len(_tile_masks) >= _KEPT_MASKS:
+            old = next(iter(_tile_masks))
+            del _tile_masks[old]
+            _making.pop(old, None)
+        _tile_masks[key] = masks
+
+
+def _mask_file(s: TileSource, key: str) -> str:
+    return f"{s.masks}/{key}.npy"
+
+
+def _saved_masks(s: TileSource, key: str) -> list[np.ndarray] | None:
+    if not s.masks:
+        return None
+    n, nz, nx = len(_function(s).erosions), s.size[0], s.size[2]
+    try:
+        bits = np.load(_mask_file(s, key), allow_pickle=False)
+    except (OSError, ValueError, EOFError):
+        return None
+    if bits.dtype != np.uint8 or bits.shape != (n, nz, -(-nx // 8)):
+        return None
+    return list(np.unpackbits(bits, axis=2, count=nx).astype(bool))
+
+
+def _keep_masks(s: TileSource, masks: list[np.ndarray]) -> None:
+    """for this process, and saved for the others unless a file of the tile was changed meanwhile
+    (the stitching ends then). What can't be saved is made again where it is needed."""
+    key = _digest(s)
+    if changed([s]):
+        return
+    _remember(key, masks)
+    if not s.masks:
+        return
+    tmp = f"{s.masks}/{key}_{secrets.token_hex(4)}.tmp"
+    try:
+        with open(tmp, "wb") as f:
+            np.save(f, np.packbits(np.stack(masks), axis=2))
+        os.replace(tmp, _mask_file(s, key))
+    except OSError:
+        with contextlib.suppress(OSError):
+            os.remove(tmp)
+
+
+def _steps(size: int, chunk: int, start: int, flip: bool) -> list[tuple[int, int]]:
+    """the ranges of an axis of the copy that hold whole chunks of the raw tile (``start`` as in
+    ``TileSource``), ``_MASK_PART`` voxels or more each but for the ends"""
+    step = chunk * max(1, -(-_MASK_PART // chunk))
+    lo = start - size if flip else start
+    cuts = [lo, *range((lo // step + 1) * step, lo + size, step), lo + size]
+    out = [(a - lo, b - lo) for a, b in zip(cuts[:-1], cuts[1:], strict=True)]
+    return [(size - b, size - a) for a, b in out] if flip else out
+
+
+def _made_masks(s: TileSource, nt: int | None) -> list[np.ndarray]:
+    """the masks of the tile, from its chunks: those in the middle along y first, then the others
+    only where the projection isn't above 0 yet"""
+    from concurrent.futures import ThreadPoolExecutor
+
+    from petakit5d.core.threads import resolve_threads
+    from petakit5d.io import get_zarr_info
+
+    f = _function(s)
+    chunk = ((1, 1, 1) + tuple(int(v) for v in get_zarr_info(s.path).block_size))[-3:]
+    zs, ys, xs = (_steps(s.size[q], chunk[q], s.start[q], s.flip and q == 0) for q in range(3))
+    ys.sort(key=lambda r: abs(r[0] + r[1] - s.size[1]))
+    masks: list[np.ndarray] = []
+    nt = resolve_threads(nt)
+    workers = min(nt, len(zs) * len(xs))
+    each = max(1, nt // workers)
+    with ThreadPoolExecutor(workers) as ex:
+        while len(masks) < len(f.erosions):
+            seen = np.zeros((s.size[0], s.size[2]), bool)
+
+            def column(z: tuple[int, int], x: tuple[int, int], seen: np.ndarray = seen) -> None:
+                for y in ys:
+                    left = ~seen[z[0] : z[1], x[0] : x[1]]
+                    rows, cols = np.nonzero(left.any(1))[0], np.nonzero(left.any(0))[0]
+                    if not rows.size:
+                        return
+                    box = [z[0] + int(rows[0]), y[0], x[0] + int(cols[0]),
+                           z[0] + int(rows[-1]) + 1, y[1], x[0] + int(cols[-1]) + 1]  # fmt: skip
+                    more = s._two_voxels(box)
+                    p = f.projection(s._part(more, each), more, masks, each)
+                    p = p[box[0] - more[0] :, box[2] - more[2] :]
+                    p = p[: box[3] - box[0], : box[5] - box[2]]
+                    seen[box[0] : box[3], box[2] : box[5]] |= p
+
+            for job in [ex.submit(column, z, x) for z in zs for x in xs]:
+                job.result()
+            masks.append(f.mask(len(masks), seen))
+    return masks
 
 
 # ---------------------------------------------------------------------------------------------
@@ -322,10 +500,12 @@ def _try(s: TileSource) -> None:
     tile, but for the data, fails here too"""
     from petakit5d.core.arrays import numpy_dtype
 
-    ny, nx = min(2, s.size[1]), min(2, s.size[2])
-    shape = (ny, nx) if s.size[0] == 1 else (min(2, s.size[0]), ny, nx)
+    nz, ny, nx = (min(2, n) for n in s.size)
+    shape = (ny, nx) if s.size[0] == 1 else (nz, ny, nx)
     try:
-        r = _function(s)(np.zeros(shape, numpy_dtype(s.dtype)), (0, 0, ny, nx))
+        f = _function(s)
+        masks = [np.zeros((nz, nx), bool)] * len(f.erosions)
+        r = f(np.zeros(shape, numpy_dtype(s.dtype)), (0, 0, 0, nz, ny, nx), masks)
     except Exception as err:
         raise CopiesNeeded(f"the tile function fails ({err})") from None
     if r.shape != shape:
@@ -404,6 +584,14 @@ def sources_to_text(tiles: Sequence[str | TileSource]) -> str:
     if not any(isinstance(t, TileSource) for t in tiles):
         return ""
     return json.dumps([t.to_text() if isinstance(t, TileSource) else "" for t in tiles])
+
+
+def record_of(tiles: Sequence[str | TileSource]) -> str:
+    """``sources_to_text`` for what is kept of the tiles (the registration, the distance maps) and
+    compared with a later stitching's: without the folder of the masks, which is each result's"""
+    return sources_to_text(
+        [replace(t, masks="") if isinstance(t, TileSource) else t for t in tiles]
+    )
 
 
 def sources_from_text(names: Sequence[str], text: str) -> list[Any]:

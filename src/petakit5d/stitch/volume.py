@@ -11,8 +11,9 @@ The steps, in MATLAB's order:
    ``stitch.tiles.process_zarr_tile`` tasks (without the cluster on a local pool: the frame's
    ``local_worker_num`` when given, 1 one tile at a time, else, and for the stitching
    wrapper's own number (``local_worker_num_tiles`` false), ``io.convert.local_workers``'s
-   default); zarr tiles whose processing works voxel by voxel are read where they are instead
-   and processed on the way (``stitch.tile_source``; ``save_processed_tiles``, parity row ST9);
+   default); zarr tiles whose processing works voxel by voxel, or is an edge erosion, are read
+   where they are instead and processed on the way (``stitch.tile_source``;
+   ``save_processed_tiles``, parity row ST9);
 3. **geometry** (S03's ``geometry.prepare_layout``): coordinates in stitching space, overlaps;
 4. **registration and assignment** of a primary channel (S05's ``assignment.shift_assignment``,
    whose registration tasks are S04's) into ``xcorr/<name>.mat``, or that file if it exists; a
@@ -854,7 +855,7 @@ def _keep_registration(
     elif os.path.exists(xcorr_final):
         same = [tile(s) for s in made] == [tile(s) for s in sources]
     else:
-        same = text == TS.sources_to_text(sources)
+        same = text == TS.record_of(sources)
     if not same:
         _print(
             f"The registration results in {xcorr_dir} were made of tiles (or a processing) other "
@@ -877,7 +878,7 @@ def _record_registered(xcorr_dir: str, tiles: Sequence[Any]) -> None:
     path = f"{xcorr_dir}/{_REGISTERED}"
     tmp = f"{path}_{secrets.token_hex(4)}"
     with open(tmp, "w", encoding="utf-8", newline="\n") as f:
-        f.write(TS.sources_to_text(tiles))
+        f.write(TS.record_of(tiles))
     os.replace(tmp, path)
 
 
@@ -1635,6 +1636,13 @@ def stitch_volume(
             else "",
             **prepare,
         )  # fmt: skip
+    # (the masks of the tiles' edge erosion, which the tasks make and share, until the volume is
+    # done; a run that was stopped leaves them to the next one)
+    masks_dir = f"{pstr}/tmp/edge_masks_{nv_fsname}"
+    if sources is not None:
+        from petakit5d.stitch.tile_source import with_masks
+
+        sources = with_masks(sources, masks_dir)
     if sources is None:
         _process_tiles(
             input_fullpaths,
@@ -2085,6 +2093,9 @@ def stitch_volume(
         tiles=zarr_fullpaths if sources is None else sources,
         tile_boxes=G.tile_canvas_boxes(pl.int_xyz_shift, im_sizes, nv_size, data_order, stitch_2d),
     )
+    if sources is not None and not debug:
+        # (another job of this volume may remove it at the same time)
+        shutil.rmtree(masks_dir, ignore_errors=True)
 
 
 def _first(paths: Any) -> str:

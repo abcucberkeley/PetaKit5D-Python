@@ -37,7 +37,7 @@ fake_slurm = slurm_fake.fake_slurm  # (the fixture)
 NAME_B = NAME.replace("CamA", "CamB")
 SMALL = {"batch_size": (16, 32, 32), "block_size": (16, 16, 16)}
 FLAT = "@(x)processFFCorrectionFrame(x,'{r}/ff.tif','{r}/bg.tif',1,0.3,false)"
-ERODE = "@(x)erodeVolumeBy2DProjection(x,2)"
+WHOLE = "numpy:tril"  # (a Python function: it gets whole tiles)
 
 
 @pytest.fixture(autouse=True)
@@ -220,13 +220,12 @@ def test_an_output_box_and_a_border(tmp_path):
 @pytest.mark.parametrize(
     ("why", "fun", "kw"),
     [
-        ("the edge erosion needs whole tiles", ERODE, {}),
         ("the tiles are resampled", "", {"resample_type": "given", "resample_factor": (1, 2, 2),
                                          "dsr": False, "ds": True}),
         ("separate tiles are written from them", FLAT, {"blend_method": "separate"}),
         ("large files are read by path", FLAT, {"large_file": True, "pool_size": (2, 2, 2)}),
     ],
-    ids=["erosion", "resample", "separate", "large_file"],
+    ids=["resample", "separate", "large_file"],
 )  # fmt: skip
 def test_copies_where_they_are_needed(tmp_path, capsys, why, fun, kw):
     kw = {"blend_method": "feather", **kw}
@@ -939,14 +938,14 @@ def test_no_maps_of_raw_tiles_are_kept_for_copies(tmp_path, monkeypatch, why, pc
         change(root)
     else:
         with open(f"{root}/fun.txt", "w", newline="\n") as f:
-            f.write(ERODE + "\n")
+            f.write(WHOLE + "\n")
     shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
     fun = {"process_fun_path": [[f"{root}/fun.txt"]]}
     save = True if asked else None
     _stitch(root, [f"{root}/{n}" for n in names], *places, save_processed_tiles=save, **fun, **kw)
     assert os.path.isdir(f"{root}/zarr_processed")
     new = _files(root)
-    fresh = _files(_run(tmp_path / "b", sc, save, fun=low if asked else ERODE, before=change, **kw))
+    fresh = _files(_run(tmp_path / "b", sc, save, fun=low if asked else WHOLE, before=change, **kw))
     maps = [n for n in fresh if n.startswith("imdist/")]
     assert maps and any(fresh[n] != old[n] for n in maps)
     assert [n for n in [*maps, f"./{NAME}.zarr"] if new[n] != fresh[n]] == []

@@ -100,11 +100,11 @@ results are kept.
 
 ## Processed tiles without copies
 
-A flat-field correction, a dark subtraction or a crop of the tiles (`process_fun_path`,
-`input_bbox`, `tile_out_bbox`) is applied before the tiles are used. MATLAB writes a
-processed copy of every tile to `zarr_processed/` in the tiles' folder first. For **zarr tiles** the
-port reads the raw tiles instead and processes each part in memory as it is needed. The stitched
-volume, MIPs, shifts and distance maps are the same (parity row ST9,
+A flat-field correction, a dark subtraction, a crop or an edge erosion of the tiles
+(`process_fun_path`, `input_bbox`, `tile_out_bbox`, `edge_artifacts`) is applied before the tiles are
+used. MATLAB writes a processed copy of every tile to `zarr_processed/` in the tiles' folder first.
+For **zarr tiles** the port reads the raw tiles instead and processes each part in memory as it is
+needed. The stitched volume, MIPs, shifts and distance maps are the same (parity row ST9,
 [parity/stitch.md](../parity/stitch.md)); the copies, about as large as the tiles, are not written.
 A line in the log says which way was taken.
 
@@ -112,7 +112,7 @@ A line in the log says which way was taken.
   `--save-processed-tiles true` with `pk5d`, `'saveProcessedTiles', true` in the MATLAB-name layer;
   `stitch_dataset`, `stitch_volume`).
 - **By default (`None`)** copies are still written where they are needed or faster, and the log says why:
-  - an edge erosion, a resampling or a Python function, which need the whole tile;
+  - a resampling or a Python function, which need the whole tile;
   - `large_file`, `blend_method='separate'`, and `stitch_mip`, which read the tiles by path;
   - tiles compressed with gzip in chunks of several planes, which are faster with copies (below).
 - If every tile already has its copy in the folder, those are used, as before. Copies of some of the
@@ -127,6 +127,14 @@ removed or changed meanwhile, the stitching ends with an error that names it
 is published. Run it again once the file is back. Voxels rewritten inside the files of a tile that stays in
 place are not noticed: don't write into tiles that are being stitched.
 
+**An edge erosion** (`edge_artifacts`, or `erodeVolumeBy2DProjection` in a tile function) sets the edges
+of a tile's projection along y to 0, so it needs a mask of the whole tile. The first task that
+reads a part of the tile makes it, from as few chunks as show it, and saves it (a small file, a bit per column) in
+`<result folder>/tmp/edge_masks_<volume>/`. The folder is removed when the volume is done. A stitching that
+was stopped leaves it: the next one takes the masks of the tiles and settings that are as they were and
+removes the folder; if you don't stitch the volume again, delete it. Delete it also before you stitch
+again if voxels were rewritten inside a tile's files since: that is not noticed (above).
+
 **Memory.** The part of a tile that several batches of a blending task need is kept until the last
 of them. A task's memory request includes these parts, as far as they fit the CPUs that it has
 anyway. What does not fit is read again for each batch: slower, with the same result.
@@ -138,6 +146,8 @@ instead of 20, so that the processing is spread over more jobs.
 12 made-up tiles of 601 x 1800 x 512 and a dark subtraction the stitching took 1.00, 1.06 and 1.11 times
 as long as with the copies, on three machines; with chunks of 256 x 256 x 256 it took 0.99 to 1.03 times.
 `save_processed_tiles=True` avoids it. A measured time point of 72 smaller tiles took 0.65 times.
+An edge erosion alone was faster there too: 0.66 and 0.79 times with 18 made-up tiles of 275 x 2048 x 1542, on two
+machines.
 
 **Tiles compressed with gzip get copies by default if their chunks have several planes.** gzip decodes a
 chunk with one thread, and the blending reads one tile after another. In a test without jobs (8 CPUs, 18
@@ -178,10 +188,11 @@ tiles for ones with another voxel size in z, and places tiles at different z wro
 got a `resample_factor`, give that instead.)
 
 `save_processed_tiles` is passed on to the stitching (section "Processed tiles without copies"). The only
-processing the pipeline asks of its stitching is the edge erosion, which needs whole tiles. So with
-the default `edge_artifacts=2` zarr tiles get their copies, and `False` is an error; with
-`edge_artifacts=0` deskewed zarr tiles (`save_zarr=True`) are read as they are, and the option changes
-nothing.
+processing the pipeline asks of its stitching is the edge erosion (`edge_artifacts=2` by default).
+Deskewed zarr tiles (`save_zarr=True`) are eroded as they are read, without copies in
+`DSR/zarr_processed/`; `True` has them written, as MATLAB does. Up to 1.0.0rc4 they were always written.
+With `edge_artifacts=0` nothing is processed, and the option changes nothing. Deskewed tiffs, the
+pipeline's default, are converted to zarr first (`DSR/zarr/`), and `False` is an error for them.
 
 **For data that is complete, give `streaming=False`.** The default, `streaming=True`, waits for files of
 an acquisition that still runs: on a finished folder it takes about 5 minutes longer.

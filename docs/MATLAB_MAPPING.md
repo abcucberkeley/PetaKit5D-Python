@@ -2626,7 +2626,7 @@ Deskew/rotate and stitch the datasets' files (XR_microscopeAutomaticProcessing):
 | `maxWaitLoopNum` | `max_wait_loop_num` | par |  | `10` | `10` | `@isnumeric` | Idle rounds before the end (streaming). |
 | `mccMode` | `mcc_mode` | par |  | `false` | `False` | `@islogical` | MATLAB's compiled mode (MATLAB-only; passed on, ignored). |
 | `configFile` | `config_file` | par |  | `''` | `''` | `@ischar` | Cluster configuration file. |
-| `saveProcessedTiles` | `save_processed_tiles` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| islogical(x)` | Passed on to the stitching, for zarr tiles that it processes first: true writes a processed copy of each, false never, empty only where it needs them. (Python only) |
+| `saveProcessedTiles` | `save_processed_tiles` | par |  | `[]` | `None` | `@(x) isempty(x) \|\| islogical(x)` | Passed on to the stitching, for deskewed zarr tiles whose edges it erodes: true writes a processed copy of each, false never, empty only where it needs them. (Python only) |
 
 ### `XR_MIP_wrapper` -> `petakit5d.tools.mip.mip_dataset`
 
