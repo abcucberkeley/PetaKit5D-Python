@@ -949,7 +949,8 @@ def _ids(rec, ident):
 def test_failed_chunks_are_reported(tmp_path, monkeypatch):
     """MATLAB leaves a chunk whose reconstruction fails 0 and publishes the file: kept, with a
     warning that counts them and gives the first error, and a file beside the result naming
-    them, which a later complete result removes"""
+    them, which a later complete result removes; pk5d ends with 1 then (parity row TL1)"""
+    from petakit5d.cli.main import main
     from petakit5d.io import read_tiff
     from petakit5d.sim.file import failed_chunks_file, sim_recon_file
     from petakit5d.sim.recon import SimWarning
@@ -965,18 +966,23 @@ def test_failed_chunks_are_reported(tmp_path, monkeypatch):
     assert not read_tiff(result).any()
     with open(failed_chunks_file(result)) as f:
         assert "chunk 1: SimError: no memory left" in f.read()
+    argv = ["sim_recon_file", d + "data.tif", d + "psf.tif", "--use-gpu=false"]
+    os.remove(result)
+    assert main(argv) == 1
     monkeypatch.undo()
     os.remove(result)
-    sim_recon_file(d + "data.tif", d + "psf.tif", use_gpu=False)
+    assert main(argv) == 0
     assert read_tiff(result).any() and not os.path.exists(failed_chunks_file(result))
 
 
 @pytest.mark.parametrize("wrapper", ["dataset", "automatic"])
 def test_failed_chunks_reach_the_caller_of_a_stage(tmp_path, monkeypatch, capsys, wrapper):
     """the tasks' failed chunks (as a cluster job would leave them: the file beside the
-    result): the dataset wrapper and the automatic stage warn the caller, each time"""
+    result): the dataset wrapper and the automatic stage warn the caller, each time, and count
+    for the exit status of pk5d (parity row TL1)"""
     import warnings
 
+    from petakit5d.pipeline import datasets
     from petakit5d.sim import automatic
     from petakit5d.sim.dataset import sim_recon_dataset
 
@@ -999,10 +1005,12 @@ def test_failed_chunks_reach_the_caller_of_a_stage(tmp_path, monkeypatch, capsys
                 use_gpu=False, par_pool_size=2, deskew=False, **kw,
             )  # fmt: skip
 
+    before = datasets.failed_calls()
     with warnings.catch_warnings(record=True) as rec:
         warnings.simplefilter("default")
         call()
         call()  # (results exist: skipped, the failed chunks still reported)
+    assert datasets.failed_calls() == before + 2
     stage = [w for w in _ids(rec, "petakit5d:sim:chunksFailed") if "cell_CamA_recon.tif" in str(
         w.message) and "results" in str(w.message)]  # fmt: skip
     assert len(stage) == 2

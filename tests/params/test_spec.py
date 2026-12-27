@@ -213,6 +213,12 @@ def test_the_three_ways_in_treat_the_text_alike(monkeypatch):
             spec.bind_matlab([["/a.zarr", "/b.zarr"], [1, 0.5], "FFCorrection", text])
         with pytest.raises(ConversionRefusedError):
             unmix_channels_zarr(["/a.zarr", "/b.zarr"], [1, 0.5], ff_correction=text)
+    # (blanks were None for pk5d-master, and so the default)
+    for text in ("   ", "\t"):
+        with pytest.raises(ConversionRefusedError):
+            spec.bind_strings([files, factors, "FFCorrection", text])
+        with pytest.raises(ConversionRefusedError):
+            unmix_channels_zarr(["/a.zarr", "/b.zarr"], [1, 0.5], ff_correction=text)
     # (JSON's word is lower case: this is the text "False")
     argv = ["unmix_channels_zarr", '["/a.zarr", "/b.zarr"]', "[1, 0.5]", "--ff-correction"]
     assert main([*argv, "False"]) == EXIT_USAGE

@@ -1076,16 +1076,23 @@ def _submit_error(options: tuple, array_id: int, config_file: str) -> SlurmSubmi
 
 
 def report_not_made(
-    ends: str, results: Sequence[str], job_error_fname: str | None, *, jobs: bool = True
+    ends: str,
+    results: Sequence[str],
+    job_error_fname: str | None,
+    *,
+    jobs: bool = True,
+    folders: bool = False,
 ) -> None:
     """at the end of a call: the results that are not there (those of files given up), and, for a
     call with jobs, where the errors of failed jobs are; printed, and as a warning
-    (``warn_not_made``)"""
+    (``warn_not_made``). ``folders``: each with its folder's name, for files that have a result of
+    one name in several"""
     from petakit5d.core.paths import fileparts
     from petakit5d.jobs.files import batch_file_exist
 
     there = batch_file_exist(list(results)) if results else []
-    names = [fileparts(r)[1] for r, t in zip(results, there, strict=True) if not t]
+    left = [fileparts(r) for r, t in zip(results, there, strict=True) if not t]
+    names = [f"{d.rstrip('/').split('/')[-1]}/{x}" if folders else x for d, x, _ in left]
     if not names:
         return
     more = f" and {len(names) - 20} more" if len(names) > 20 else ""

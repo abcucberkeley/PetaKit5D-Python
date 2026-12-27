@@ -459,6 +459,12 @@ def sim_recon_file(
         # stages and the dataset wrapper read them, also after a cluster job; a later complete
         # result removes the file)
         if failed:
+            from petakit5d.jobs.tasks import in_job_task
+            from petakit5d.pipeline import datasets
+
+            if not in_job_task():
+                # (for pk5d's exit status, parity row TL1; a task's caller counts it itself)
+                datasets.count_failed()
             ck1, err = failed[0]
             warn_every_time(
                 SimWarning(

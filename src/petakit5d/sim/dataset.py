@@ -455,12 +455,15 @@ def sim_recon_dataset(
 
 def _warn_failed_chunks(folder: str, pattern: str, outputs: Sequence[str]) -> None:
     """the results whose chunks failed and were left 0 (their failed chunks files, written in
-    the tasks' processes, also on a cluster): one warning (MATLAB says nothing)"""
+    the tasks' processes, also on a cluster): one warning (MATLAB says nothing), with which
+    ``pk5d`` ends with exit status 1 (parity row TL1)"""
+    from petakit5d.pipeline import datasets
     from petakit5d.sim.file import chunk_failures
     from petakit5d.sim.recon import SimWarning, warn_every_time
 
     zeros = chunk_failures(outputs)
     if zeros:
+        datasets.count_failed()
         warn_every_time(
             SimWarning(
                 f"pattern '{pattern}' in '{folder}': chunks failed and were left 0 in "

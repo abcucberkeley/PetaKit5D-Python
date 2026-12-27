@@ -290,10 +290,18 @@ def reach_of(
         return None
     if isinstance(edge_reach, Lines):  # (as an earlier call resolved it)
         return edge_reach
-    given = edge_reach is not None and np.size(edge_reach) > 0
+    given = edge_reach is not None and np.asarray(edge_reach, dtype=object).size > 0
     if given:
-        v = np.asarray(edge_reach, dtype=np.float64).reshape(-1)
-        if v.size not in (1, 3) or not all(r >= 1 and r == int(r) for r in v.tolist()):
+        try:
+            v = np.asarray(edge_reach, dtype=np.float64).reshape(-1)
+        except (TypeError, ValueError):  # (text, a ragged list)
+            v = np.zeros(0)
+        flags = np.asarray(edge_reach, dtype=object).reshape(-1).tolist()
+        if (
+            v.size not in (1, 3)
+            or any(isinstance(r, bool | np.bool_) for r in flags)
+            or not all(r >= 1 and r.is_integer() for r in v.tolist())
+        ):
             raise EdgeFillError(
                 f"edge_reach must be a positive integer, or three (z, y, x), not {edge_reach!r}"
             )

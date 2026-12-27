@@ -1584,10 +1584,10 @@ def convert_string(p: ParamSpec, s: str) -> Any:
 
     mode = p.mcc
     if p.bare_flag:
-        # as a flag with @islogical, but text that is no value stays text, which its check
-        # refuses: as [] it would count as false
+        # as a flag with @islogical, but text that is no value (blanks, too) stays text, which its
+        # check refuses: as [] it would count as false
         x, ok, _ = str2num(s)
-        return x if ok else s
+        return x if ok and s.strip() else s
     if mode == "str2num":
         return str2num(s)[0]
     if mode.startswith("eval:"):

@@ -76,7 +76,7 @@ command line warn once a call (`petakit5d:params:unknownOption`) with the names 
 nearest option. It stays a warning. The start of a name that fits one option only (`'PixelSiz'`) is
 taken for it, as in MATLAB. The snake_case functions refuse unknown names, as before.
 
-## Text for a flag without a check (PM2; proposed)
+## Text for a flag without a check (PM2; bug fix)
 
 A flag that MATLAB checks with `@islogical` refuses text, and the compiled master's parser files read
 its string with `str2num`, so that `false` is false (all 58 of these parser files in the stored
@@ -101,7 +101,8 @@ only text that is no JSON, such as `False`):
 
 So no string has another meaning in MATLAB's compiled master. The port now reads the string of such a
 flag as that of any other flag (`true`, `false`, `1`, `0`), and refuses other text
-(`petakit5d:params:conversionRefused`), as it does text for the flags of the `arguments` blocks (A1).
+(`petakit5d:params:conversionRefused`; blanks alone too), as it does text for the flags of the
+`arguments` blocks (A1).
 Numbers, `[]` and empty text (`''`, `""`) count as before. MATLAB itself takes text as true where its function has no
 check (`processFFCorrectionFrame`, `constructXmlFile`, `DisplayAll`).
 

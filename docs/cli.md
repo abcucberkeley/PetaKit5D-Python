@@ -37,8 +37,8 @@ Values are the Python API's (docs/conventions.md, PLAN 3.2): boxes `(z0, y0, x0,
 
 Exit status: 0; 1 when the function raised (its traceback is printed) or warned at its end of results
 that were not made ([parity](parity/tools.md), TL1: the tools, the file conversions, the SIM functions,
-the deconvolution, the stitching and the microscope pipeline; the deskew and rotation raise); 2 for a
-usage or argument error. A result is printed as JSON (or its repr).
+the deconvolution, the stitching and the microscope pipeline, and SIM results with failed chunks; the
+deskew and rotation raise); 2 for a usage or argument error. A result is printed as JSON (or its repr).
 
 ## `pk5d-master`
 

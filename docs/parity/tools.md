@@ -175,7 +175,14 @@ The voxels and files don't change. TL1, TL2, TL3, TL5 and TL6 were decided on
   of them. A pipeline whose stitching was asked for and switched off, since an image list isn't there
   or their number isn't that of the data paths, processes the tiles as MATLAB's does, with its
   warning; it says at its end that nothing was stitched, and `pk5d` ends with exit status 1, also
-  where the volumes are there from an earlier run and only the list has gone since.
+  where the volumes are there from an earlier run and only the list has gone since. Without
+  `dsr_combined` a file has two results, in `DS` and in `DSR`: each that isn't there counts, and is
+  named with its folder. Before, only the one in `DSR` counted with `rotate`, and on a cluster the
+  failed job of a file with an earlier result in `DSR` was taken as finished, so that the run didn't
+  end. SIM results whose failed chunks were left 0 are files without all of their voxels: their
+  warning (`petakit5d:sim:chunksFailed`, R8 in [sim.md](sim.md)) counts too, for `sim_recon_file`,
+  `sim_recon_dataset` and the automatic processing, for the last two also in a later call that keeps
+  them.
 - **Results of other settings (TL2).** A result that exists is kept, whatever made it. The warning
   compares the call with the `parameters.mat` or `.json` of the last call in that result folder and
   names the settings that differ (paths, patterns, job options and the input's format don't count).
