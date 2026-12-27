@@ -294,7 +294,7 @@ def reach_of(
     if given:
         try:
             v = np.asarray(edge_reach, dtype=np.float64).reshape(-1)
-        except (TypeError, ValueError):  # (text, a ragged list)
+        except (TypeError, ValueError, OverflowError):  # (text, a ragged list, a huge int)
             v = np.zeros(0)
         flags = np.asarray(edge_reach, dtype=object).reshape(-1).tolist()
         if (
