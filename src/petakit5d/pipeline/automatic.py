@@ -73,9 +73,9 @@ MATLAB's ``[x, y]``.
 
 The MATLAB function's quirks are kept (each has a test): the axis-order check never raises;
 the stitching folders are made (and deskew and rotation forced on) even when a missing image
-list turns the stitching off; local stitching sets ``max_trial_num`` to 1 for the rest of the
-call (the deskew tries too); the job log folder is checked with the last data path; the stitched
-result's ``.tmp`` marker is ``<name>..tmp``.
+list turns the stitching off; a local stitching has one try, whatever ``max_trial_num`` says (in
+MATLAB the deskews too, from the first stitching on: parity row PL3); the job log folder is
+checked with the last data path; the stitched result's ``.tmp`` marker is ``<name>..tmp``.
 """
 
 from __future__ import annotations
@@ -648,7 +648,10 @@ class _State:
         # (local) this round's tiles of volumes that the stitching left for the next one
         self.stitch_waits: set[str] = set()
         self.parse_cluster = bool(m["parseCluster"])
-        self.max_trial = float(_number(m["maxTrialNum"]))
+        # the tries of a file's deskew, and of a dataset's stitching (one without jobs, see _file)
+        self.max_trial = self.max_stitch = float(_number(m["maxTrialNum"]))
+        # (without jobs) files whose stitching is given up as long as their tile isn't there
+        self.no_tile: set[int] = set()
         self.mcc_mode = m["mccMode"]
         self.stitch_dir = m["stitchResultDirName"]
         self.axis_order = m["axisOrder"]
@@ -961,12 +964,18 @@ class _State:
     def settled(self) -> bool:
         # (a stitching without its image list: the run ends as if nothing were left to do)
         return all(
-            self.done[f][k]
-            or (self.trials[f][k] >= self.max_trial and not self.active[f][k])
-            or (k == 1 and self.fd_inds[f] in self.no_list)
+            self.done[f][k] or self._given_up(f, k) or (k == 1 and self.fd_inds[f] in self.no_list)
             for f in range(len(self.fnames))
             for k in (0, 1)
         )
+
+    def _given_up(self, f: int, k: int) -> bool:
+        """whether file f's deskew (k = 0) or stitching (1) has no try left and no job; the
+        stitching also as long as its deskewed tile isn't there"""
+        if k and f in self.no_tile:
+            return True
+        most = self.max_stitch if k else self.max_trial
+        return self.trials[f][k] >= most and not self.active[f][k]
 
     def _look_for_lists(self, first: bool = False) -> None:
         """(streaming) the data paths whose image list is not there (``no_list``), or still being
@@ -1016,10 +1025,7 @@ class _State:
         return d not in self.fd_inds or self.look - self.last_new[d] < max_modify
 
     def _deskewing(self) -> list[bool]:
-        return [
-            not self.done[f][0] and (self.trials[f][0] < self.max_trial or self.active[f][0])
-            for f in range(len(self.fnames))
-        ]
+        return [not self.done[f][0] and not self._given_up(f, 0) for f in range(len(self.fnames))]
 
     def _rounds(self) -> None:
         m = self.m
@@ -1181,11 +1187,7 @@ class _State:
 
         out = []
         for f in range(len(self.fnames)):
-            coming = [
-                not self.done[f][k]
-                and not (self.trials[f][k] >= self.max_trial and not self.active[f][k])
-                for k in (0, 1)
-            ]
+            coming = [not self.done[f][k] and not self._given_up(f, k) for k in (0, 1)]
             fd = self.fd_inds[f]
             # (nothing is stitched before the image list is there)
             coming[1] = coming[1] and fd not in self.no_list
@@ -1293,12 +1295,9 @@ class _State:
             self.done[f][0] = True
 
         if not self.done[f][0]:
-            # (while streaming the rounds go on when a file is given up: no more tries here than
-            # the call's max_trial_num, whatever self.max_trial is by now; a job counts its own)
-            tried = self.trials[f][0] >= max(1.0, float(_number(m["maxTrialNum"])))
-            if (self.parse_cluster or not tried) and not self._deskew(
-                f, frame, data_path, task_id, ds_full, dsr_full, tmp
-            ):
+            # (while streaming the rounds go on when a file is given up; a job counts its own tries)
+            tried = not self.parse_cluster and self.trials[f][0] >= self.max_trial
+            if not tried and not self._deskew(f, frame, data_path, task_id, ds_full, dsr_full, tmp):
                 # (a young .tmp marker: another process's file)
                 return
 
@@ -1344,6 +1343,12 @@ class _State:
             return
         if self.parse_cluster or (_exist(frame) and _exist(dsr_full)):
             self.gone_since.pop(f, None)
+            if f in self.no_tile:
+                # (the tile came after all: the stitching of its dataset has its try again)
+                self.no_tile.discard(f)
+                for i in range(len(self.fnames)):
+                    if self.fd_inds[i] == fd:
+                        self.trials[i][1] = 0
         else:
             # (a file whose deskew was given up, or whose tile was removed after it was made, has
             # no tile to stitch: its stitching is given up too, so that the run ends)
@@ -1357,7 +1362,7 @@ class _State:
                 self.gone_since.pop(f, None)
             else:
                 gone = files.overdue(self.gone_since, f)
-            if gone and self.trials[f][1] < self.max_trial:
+            if gone and f not in self.no_tile:
                 what = f"its deskewed tile {dsr_full}" if _exist(frame) else "the file"
                 print(
                     f"Warning: the stitching of {data_path}{fname} is given up: {what} is not "
@@ -1365,12 +1370,12 @@ class _State:
                     file=sys.stderr,
                     flush=True,
                 )
-                self.trials[f][1] = self.max_trial
+                self.no_tile.add(f)
             return
         if fd in self.no_list or fd in self.young_list:
             return
         # (locally, the dataset's stitching was tried and gave no result)
-        if not self.parse_cluster and self.trials[f][1] >= self.max_trial:
+        if not self.parse_cluster and self.trials[f][1] >= self.max_stitch:
             return
         from petakit5d.stitch.dataset import caller_names_results, tile_key
 
@@ -1378,8 +1383,8 @@ class _State:
             return
         if not self.parse_cluster:
             self.mcc_mode = False
-            # (MATLAB's maxTrialNum = 1: for the rest of the call, the deskew tries too)
-            self.max_trial = 1.0
+            # (MATLAB's maxTrialNum = 1, there for the rest of the call and the deskews too)
+            self.max_stitch = 1.0
         func_str = self._stitch_string(fd)
         if self.parse_cluster:
             ds_inds = [i for i in range(len(self.fnames)) if self.fd_inds[i] == fd]
@@ -1611,7 +1616,7 @@ class _State:
             _mat2str_comma(mip),
             _string(m["onlineStitch"]),
             _string(m["saveZarr"]),
-            _number(self.max_trial),
+            _number(self.max_stitch),
             _string(self.parse_cluster),
             _string(m["masterCompute"]),
             self.job_log_dir,
