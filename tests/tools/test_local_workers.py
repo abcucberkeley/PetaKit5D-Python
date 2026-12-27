@@ -51,7 +51,9 @@ def make(folder, fmt="tif", mips=False, dtype=np.uint16):
                 v[0, 5:30, 4:20] = 9000
                 write_tiff(v[0], f"{name}_MIP_z.tif")
             elif fmt == "zarr":
-                write_zarr(v, f"{name}.zarr", block_size=(4, 16, 16))
+                # (at most 64 blocks a volume: each is a file, and Windows makes those slowly)
+                block = tuple(max(b, n // 4) for b, n in zip((4, 16, 16), SHAPE, strict=True))
+                write_zarr(v, f"{name}.zarr", block_size=block)
             else:
                 write_tiff(v, f"{name}.tif")
     return str(folder)
