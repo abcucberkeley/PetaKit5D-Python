@@ -502,12 +502,27 @@ Nothing is written to `zarr_processed/`. The part equals the same part of the co
   planes that are left);
 - the result is cast to the tile's class as `process_zarr_tile` casts it (values over the class's end wrap);
 - MATLAB's class functions round a single number otherwise than an array, so a part of one voxel is
-  read with a neighbour.
+  read with a neighbour;
+- an edge erosion (`erodeVolumeBy2DProjection.m`) needs of the whole tile only the eroded projection
+  along y, a `(z, x)` mask, and its first and last rows. The mask is made of the tile as the function has
+  it there (after the flip, the boxes and the steps inside the erosion): the projection of the chunks in
+  the middle along y first, then of the others only where it isn't above 0 yet. A part is multiplied by its
+  piece of the mask, as MATLAB multiplies the tile (NaN and Inf stay NaN where the mask is 0). A tile of
+  one slice is an image, which the erosion leaves as it is, also one that `tile_out_bbox` leaves of a
+  thicker tile (up to 1.0.0rc4 the port's copy of such a tile was eroded to 0).
+
+**The masks** are kept in `<result folder>/tmp/edge_masks_<volume>/` until the volume is done, one file a
+tile, for the tasks that read parts of the same tile. The first task that needs one makes it, or
+the one that reads the whole tile. The file's name is a digest of the raw tile, its times, the boxes, the
+flip, the function and its images' times: after a change of one of these another mask is made. A file is
+written under another name and renamed, so it is whole or not there; two jobs that make the same mask
+write the same file. A stitching that was killed leaves the folder to the next one of the volume, which
+removes it.
 
 **When copies are written.** With `save_processed_tiles=True` always, as in MATLAB. By default where the
-processing needs whole tiles (an edge erosion of 1 or more, a resampling, a Python function) or where the
-tiles are read by path (`large_file`, `'separate'`, `stitch_mip`), and where the function fails on a trial
-array, so that MATLAB's error comes from the tile preparation as before. Also for tiles compressed with
+processing needs whole tiles (a resampling, a Python function) or where the tiles are read by path
+(`large_file`, `'separate'`, `stitch_mip`), and where the function fails on a trial array, so that
+MATLAB's error comes from the tile preparation as before. Also for tiles compressed with
 gzip in chunks of several planes, because the stitching was measured slower without the copies there
 ([guide/stitching.md](../guide/stitching.md)). Copies that every tile already has are used.
 
@@ -533,7 +548,8 @@ channel takes the size of its primary, also one that was stitched with copies or
 Without jobs the size is MATLAB's.
 
 **In the pipeline** (`automatic_processing`, `save_processed_tiles`) the option is passed on to the
-stitching, whose only processing there is the edge erosion: it needs whole tiles, so copies are written.
+stitching, whose only processing there is the edge erosion. Up to 1.0.0rc4 that counted as a step that needs
+whole tiles, and copies were written; `DSR/zarr_processed/` is missing now for deskewed zarr tiles.
 
 **A tile that goes away.** The job framework counts a task whose input is missing as done, as MATLAB's
 does. The raw tiles, and the function's images, are therefore looked at after the registration, in each
@@ -543,8 +559,9 @@ that is replaced or removed changes its folder, and so does a chunk file that co
 metadata. Chunks rewritten in their files, or in folders inside the tile's folder (`/` between the chunk
 numbers), don't, and are not noticed.
 
-Tests: `tests/stitch/test_tile_source.py` (parts against `process_zarr_tile`'s copy) and
-`tests/stitch/test_no_copies.py` (volumes, restarts, removed tiles, cluster mode, memory).
+Tests: `tests/stitch/test_tile_source.py` (parts against `process_zarr_tile`'s copy),
+`tests/stitch/test_no_copies.py` (volumes, restarts, removed tiles, cluster mode, memory) and
+`tests/stitch/test_edge_masks.py` (the edge erosion).
 
 ## A secondary with other tiles than its primary (ST10; a warning)
 

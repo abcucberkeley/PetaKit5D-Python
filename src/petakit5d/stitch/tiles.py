@@ -225,7 +225,8 @@ def process_zarr_tile(
         _print(C._function_text(usr_fcn))
         # (the tile is this call's own unless it is the caller's frame)
         owned = not have_frame or not np.may_share_memory(im, frame)
-        im = C._m2d(np.asarray(C._call(fcn, im, owned)))
+        # (tile_out_bbox can leave one slice: an image, as in MATLAB)
+        im = C._m2d(np.asarray(C._call(fcn, C._m2d(im), owned)))
     sz = C._msize(im.shape)
     if len(sz) == 2:
         if expand_2d_dim:

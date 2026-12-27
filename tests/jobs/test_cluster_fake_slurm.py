@@ -615,6 +615,29 @@ def test_existing_outputs_and_missing_inputs_are_not_submitted(
     assert arrays(got["history"]) == [1, 4]
 
 
+def test_tasks_without_their_input_are_not_told_as_finished_outputs(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, capsys, monkeypatch
+):
+    # (as in local mode: they count as done, and the text said that all outputs were finished)
+    monkeypatch.setattr("petakit5d.jobs.files.LATE_FILE_TIME", 0.2)
+    ins, outs = make_tasks(tmp_path, 3)
+    os.remove(ins[1])
+    for k, i in enumerate((0, 2)):
+        fake_slurm.set_job_states(f"{1000 + k}_{i + 1}", ["R"], [outs[i]])
+    kw = {"master_compute": False, "job_log_dir": str(tmp_path)}
+    assert run_tasks(ins, outs, noop_tasks(outs), **kw) == [True] * 3
+    out = capsys.readouterr().out
+    assert "All output files" not in out
+    assert "2 / 3 output files are finished; the others are not made" in out
+    # with every output there, the text stays
+    Path(ins[1]).touch()
+    os.remove(outs[0])
+    fake_slurm.set_job_states("1002_1", ["R"], [outs[0]])
+    fake_slurm.set_job_states("1003_2", ["R"], [outs[1]])
+    assert run_tasks(ins, outs, noop_tasks(outs), **kw) == [True] * 3
+    assert "All output files (3 / 3) are finished!" in capsys.readouterr().out
+
+
 def test_outputs_made_by_another_job(tmp_path, virtual_clock, no_job_variables):
     # the job of batch 2 makes batch 1's output too: batch 1 is done, and its pending job is
     # cancelled at the end with the others (MATLAB's cancel of a pending job whose outputs
@@ -1029,6 +1052,239 @@ def test_with_master_compute_the_grace_is_30_s_and_the_master_waits_30_s(
     # batch 1's job was last seen running at about 3 s
     assert 30 + 3 <= times[2] - times[0] <= 30 + 3 + 3 + 0.5
     assert 30 + 3 <= master_runs[1][0] - times[0] <= 30 + 3 + 3 + 0.5
+
+
+def set_job_ends(fake, states: dict[str, str], tool: str = "sacct", default="FAILED") -> None:
+    """what Slurm says of the ended jobs: sacct, or without accounting scontrol show job"""
+    for cmd in ("sacct", "scontrol"):
+        lines = ["#!/bin/sh", 'echo "$*" >> "$(dirname "$0")/ends.log"']
+        if cmd != tool:
+            lines.append("exit 1")
+        elif cmd == "sacct":
+            lines += [
+                'for a in "$@"; do keys=$a; done',
+                "IFS=,",
+                "for k in $keys; do",
+                " case $k in",
+            ]
+            lines += [f'  {k}) st="{v}" ;;' for k, v in states.items()]
+            lines += [f'  *) st="{default}" ;;', " esac"]
+            lines += [' echo "$k|$st|$k|2026-12-26T10:00:00"', "done"]
+        else:
+            lines += ["case $3 in"] + [f'  {k}) st="{v}" ;;' for k, v in states.items()]
+            lines += [f'  *) st="{default}" ;;', "esac"]
+            lines += ['echo "JobId=1 ArrayJobId=1 JobName=x"', 'echo "   JobState=$st Reason=None"']
+        fn = fake.folder / cmd
+        fn.write_text("\n".join(lines) + "\n")
+        fn.chmod(0o755)
+
+
+def run_stopping(fake, tmp_path, n, stop=True, **kw):
+    """run_tasks for n tasks with a job each, no master; (flags, submissions)"""
+    ins, outs = make_tasks(tmp_path, n)
+    kw = {"master_compute": False, "job_log_dir": str(tmp_path), **kw}
+    if stop:
+        kw["stop_without_output"] = True
+    return run_tasks(ins, outs, noop_tasks(outs), **kw), fake.call_count("sbatch")
+
+
+def all_jobs_end(fake, n_jobs, n, states=("R", "done")):
+    """every submission's job ends without an output, whichever task it is for"""
+    for j in range(n_jobs):
+        for a in range(1, n + 1):
+            fake.set_job_states(f"{1000 + j}_{a}", list(states))
+
+
+@pytest.mark.parametrize("tool", ["sacct", "scontrol"])
+@pytest.mark.parametrize(("n", "limit", "want"), [(3, None, 3), (8, 2, 2), (1, 5, 1)])
+def test_jobs_that_all_end_without_an_output_stop_the_submissions(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, capsys, tool, n, limit, want
+):
+    # no job can work (say the program isn't there): three submissions a task before
+    set_job_ends(fake_slurm, {}, tool)
+    all_jobs_end(fake_slurm, 3 * n, n)
+    kw = {} if limit is None else {"max_job_num": limit}
+    flags, submitted = run_stopping(fake_slurm, tmp_path, n, **kw)
+    assert flags == [False] * n and submitted <= 2 * want and submitted < 3 * n
+    if limit is None:
+        assert submitted == want
+    out = capsys.readouterr().out
+    assert (
+        f"The first jobs ({want}) have all ended" in out
+        and f"{n} of {n} tasks are given back" in out
+    )
+    assert fake_slurm.history()[-1].startswith("scancel 1000")
+
+
+def test_the_setting_is_off_by_default(fake_slurm, tmp_path, virtual_clock, no_job_variables):
+    set_job_ends(fake_slurm, {})
+    all_jobs_end(fake_slurm, 9, 3)
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 3, stop=False)
+    assert (flags, submitted) == ([False] * 3, 9)
+    assert not (fake_slurm.folder / "ends.log").exists()
+
+
+@pytest.mark.parametrize("late", [False, True])
+def test_one_output_of_a_job_keeps_the_tries_of_the_others(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch, late
+):
+    # (late: the output shows 20 s after its job ended)
+    set_job_ends(fake_slurm, {})
+    all_jobs_end(fake_slurm, 9, 3)
+    outs = make_tasks(tmp_path, 3)[1]
+    if late:
+        stop_a_stall(monkeypatch, virtual_clock, at={26: lambda: Path(outs[1]).touch()})
+    else:
+        fake_slurm.set_job_states("1001_2", ["R", "done"], [outs[1]])
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 3)
+    assert flags == [False, True, False] and submitted == 1 + 2 * 3
+
+
+@pytest.mark.parametrize(
+    "state", ["PREEMPTED", "CANCELLED by 100", "NODE_FAIL", "BOOT_FAIL", "DEADLINE", "REQUEUED", ""]
+)
+def test_jobs_that_did_not_run_to_their_end_do_not_count(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, state
+):
+    set_job_ends(fake_slurm, {}, default=state)
+    all_jobs_end(fake_slurm, 6, 2)
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 2)
+    assert (flags, submitted) == ([False] * 2, 6)
+
+
+def test_a_preempted_first_job_is_replaced_by_its_next_one(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables
+):
+    set_job_ends(fake_slurm, {"1000_1": "PREEMPTED"})
+    all_jobs_end(fake_slurm, 6, 2)
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 2)
+    # batch 1 again, batch 2 (which ran to its end) once more at most
+    assert flags == [False] * 2 and 3 <= submitted <= 4
+
+
+def test_a_requeued_job_has_not_ended(fake_slurm, tmp_path, virtual_clock, no_job_variables):
+    # it leaves the queue for a moment and is pending again, then makes its output
+    set_job_ends(fake_slurm, {})
+    outs = make_tasks(tmp_path, 2)[1]
+    all_jobs_end(fake_slurm, 6, 2)
+    fake_slurm.set_job_states("1000_1", ["PD", "done", "PD", "PD", "R"], [outs[0]])
+    fake_slurm.set_job_states("1002_2", ["R"], [outs[1]])
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 2)
+    assert (flags, submitted) == ([True, True], 3)
+
+
+def test_a_job_that_never_starts_does_not_stop_the_call(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables
+):
+    # the first of two stays pending for long, the other fails in each try
+    set_job_ends(fake_slurm, {})
+    outs = make_tasks(tmp_path, 2)[1]
+    all_jobs_end(fake_slurm, 6, 2)
+    fake_slurm.set_job_states("1000_1", ["PD"] * 60 + ["R"], [outs[0]])
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 2)
+    assert flags == [True, False] and submitted == 4
+
+
+def test_no_answer_of_slurm_about_the_ends_changes_nothing(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables
+):
+    set_job_ends(fake_slurm, {}, tool="neither")
+    all_jobs_end(fake_slurm, 6, 2)
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 2)
+    assert (flags, submitted) == ([False] * 2, 6)
+
+
+def test_the_late_output_of_a_job_that_ran_beside_the_first_ones_counts(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, monkeypatch
+):
+    # two at once; the third job took the place of the first, runs for 45 s and leaves an output
+    # that shows 20 s after its end
+    set_job_ends(fake_slurm, {})
+    outs = make_tasks(tmp_path, 3)[1]
+    all_jobs_end(fake_slurm, 9, 3)
+    fake_slurm.set_job_states("1001_2", ["R", "R", "done"])
+    fake_slurm.set_job_states("1002_3", ["R"] * 15 + ["done"])
+    stop_a_stall(monkeypatch, virtual_clock, at={74: lambda: Path(outs[2]).touch()})
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 3, max_job_num=2)
+    assert flags == [False, False, True] and submitted == 1 + 2 * 3
+
+
+def test_the_masters_own_outputs_do_not_speak_for_the_jobs(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables
+):
+    set_job_ends(fake_slurm, {})
+    all_jobs_end(fake_slurm, 12, 4)
+    ins, outs = make_tasks(tmp_path, 4)
+    kw = {"job_log_dir": str(tmp_path), "stop_without_output": True, "max_trial_num": 3}
+    flags = run_tasks(ins, outs, [Task(TOUCH, [o]) for o in outs], **kw)
+    # (the master makes batch 4 at once, and batch 3 while it waits for late outputs)
+    assert flags[:2] == [False, False] and flags[3] and fake_slurm.call_count("sbatch") == 3
+
+
+@pytest.mark.parametrize("state", ["OUT_OF_MEMORY", "TIMEOUT"])
+def test_jobs_ended_by_a_limit_have_their_larger_next_tries(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, state
+):
+    # each task needs more memory (or time) than its first job has; the second one has twice the
+    # CPUs, and with them the memory: the call would have succeeded without the setting
+    set_job_ends(fake_slurm, {}, default=state)
+    outs = make_tasks(tmp_path, 2)[1]
+    all_jobs_end(fake_slurm, 6, 2)
+    for job, k in ((1002, 1), (1003, 2)):
+        fake_slurm.set_job_states(f"{job}_{k}", ["R"], [outs[k - 1]])
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 2, cpus_per_task=4)
+    assert (flags, submitted) == ([True] * 2, 4)
+    cpus = [int(re.search(r"--cpus-per-task=(\d+)", x)[1]) for x in fake_slurm.calls("sbatch")]
+    assert cpus == [4, 4, 8, 8]
+
+
+@pytest.mark.parametrize("state", ["OUT_OF_MEMORY", "TIMEOUT"])
+def test_jobs_ended_by_a_limit_that_the_next_try_has_too_count(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables, state
+):
+    # (a node's CPUs already: the next job is the same)
+    set_job_ends(fake_slurm, {}, default=state)
+    all_jobs_end(fake_slurm, 6, 2)
+    flags, submitted = run_stopping(fake_slurm, tmp_path, 2, cpus_per_task=24)
+    assert (flags, submitted) == ([False] * 2, 2)
+
+
+def test_a_jobs_output_of_a_task_that_the_master_failed_at_counts(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables
+):
+    # the master tries task 3 after its first job, in vain; the job of task 4 ends meanwhile, so
+    # that the master is to take that one, and task 3's next job makes its output. The first jobs of
+    # tasks 1 and 2 end later without one: these have their other tries (2 the master's, 1 a job's)
+    set_job_ends(fake_slurm, {})
+    ins, outs = make_tasks(tmp_path, 5)
+    all_jobs_end(fake_slurm, 15, 5)
+    for key in ("1000_1", "1001_2"):
+        fake_slurm.set_job_states(key, ["R"] * 45 + ["done"])
+    fake_slurm.set_job_states("1003_4", ["R"] * 11 + ["done"])
+    fake_slurm.set_job_states("1004_3", ["R"], [outs[2]])
+    fake_slurm.set_job_states("1005_1", ["R"], [outs[0]])
+    noop = f"{__name__}:noop"
+    kinds = (noop, TOUCH, noop, noop, TOUCH)
+    tasks = [Task(kind, [o]) for kind, o in zip(kinds, outs, strict=True)]
+    kw = {"job_log_dir": str(tmp_path), "stop_without_output": True, "task_runner": False}
+    assert run_tasks(ins, outs, tasks, max_job_num=4, **kw) == [True, True, True, False, True]
+
+
+def test_a_job_that_hangs_beside_the_first_ones_does_not_hold_the_others_back_for_ever(
+    fake_slurm, tmp_path, virtual_clock, no_job_variables
+):
+    # two at once; the third job took the place of the first and hangs until its time limit, 2000 s
+    # later. The others work, and nothing was submitted for them before the call was given up
+    set_job_ends(fake_slurm, {})
+    outs = make_tasks(tmp_path, 6)[1]
+    all_jobs_end(fake_slurm, 18, 6)
+    fake_slurm.set_job_states("1001_2", ["R", "R", "done"])
+    fake_slurm.set_job_states("1002_3", ["R"] * 100 + ["done"])
+    for job in range(1003, 1018):
+        for k in range(1, 7):
+            fake_slurm.set_job_states(f"{job}_{k}", ["R"], [outs[k - 1]])
+    kw = {"max_job_num": 2, "query_interval": 20}
+    assert run_stopping(fake_slurm, tmp_path, 6, **kw)[0] == [True] * 6
 
 
 def second_run(path: str, log_fn: str) -> None:

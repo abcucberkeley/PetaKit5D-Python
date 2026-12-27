@@ -19,7 +19,9 @@ file, ``frame_info_to_matlab``). The voxel order of window sums is MATLAB's colu
 
 from __future__ import annotations
 
+import contextlib
 import math
+from collections.abc import Iterator
 from dataclasses import dataclass
 
 import numpy as np
@@ -324,6 +326,46 @@ def _cached(cache: dict[float, float], key: float, compute) -> float:
     if not math.isnan(v):
         cache[key] = v
     return v
+
+
+def session_threshold(method: str, alpha: float = 0.05) -> float | None:
+    """the t threshold the session's 'lowSNR' or 'speedup' detections take (``_cached``), None
+    before the first one"""
+    return _threshold_cache(method).get(float(alpha))
+
+
+def _threshold_cache(method: str) -> dict[float, float]:
+    return _T_THRESHOLDS_SPEEDUP if method == "speedup" else _T_THRESHOLDS
+
+
+@contextlib.contextmanager
+def given_threshold(method: str, value: float | None, alpha: float = 0.05) -> Iterator[None]:
+    """within the block the detector's t threshold is ``value``, a session's elsewhere; NaN: as
+    before the session's first one (each volume its own); None: nothing changes"""
+    if value is None:
+        yield
+        return
+    cache = _threshold_cache(method)
+    kept = dict(cache)
+    cache.clear()
+    if not math.isnan(value):
+        cache[float(alpha)] = float(value)
+    try:
+        yield
+    finally:
+        cache.clear()
+        cache.update(kept)
+
+
+def first_threshold(
+    vol, sigma, method: str, *, background_correction: bool, num_threads: int | None = None
+) -> float:
+    """the t threshold that the detection of ``vol`` alone would leave in the session (NaN: none),
+    without the rest of the detection; kept as the detection keeps it"""
+    prefit = speedup_prefit if method == "speedup" else lowsnr_prefit
+    return prefit(
+        vol, sigma, background_correction=background_correction, num_threads=num_threads
+    ).t_threshold
 
 
 def clear_threshold_cache() -> None:

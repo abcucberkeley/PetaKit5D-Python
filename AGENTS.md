@@ -118,8 +118,9 @@ vol = read_tiff(data + "DSR/tile_CamA_ch0.tif")  # its input's name; NumPy (z, y
 ### Jobs and schedulers
 
 - **Dataset-level functions submit Slurm jobs by default** (`parse_cluster=True`, when `sinfo` is found).
-  Pass `parse_cluster=False` to run in the calling process. The tiff-to-zarr conversion and the stitching's
-  tile preparation may still start a pool of local processes; `local_worker_num=1` keeps them in this one.
+  Pass `parse_cluster=False` to run in the calling process. The tiff-to-zarr conversion, the stitching's
+  tile preparation, the file tools (crop, MIPs, masks, resampling, unmixing, zarr to tiff) and the frame-parallel
+  detection may still start a pool of local processes; `local_worker_num=1` keeps them in this one.
 - **`automatic_processing` waits for new files by default** (`streaming=True`): it ends once none has come for 10
   minutes (`max_modify_time`; more for a slower acquisition). For data that are complete pass `streaming=False`.
 - A cluster's settings: `config_file`, `gpu_config_file`, else the files of `PETAKIT5D_CONFIG_FILE`,

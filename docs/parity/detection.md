@@ -146,7 +146,14 @@ with `Detection3D.mat` as the final output, then gathers the files into `Detecti
 masks, the Amira folder and the skipping (`Overwrite` false and `Detection3D.mat`) as
 `XR_runDetection3D`'s; a frame whose file exists is taken as it is. The port runs the same tasks
 through `petakit5d.jobs` (local by default, as MATLAB's session; a process pool or Slurm with the
-framework's options). MATLAB's default `DetectionMethod` runs `XR_pointSourceDetection3D_1`,
+framework's options). Without jobs the port does several frames at once on a local pool (D15:
+`local_worker_num`, by default for movies of at least 8 frames and 100 million voxels on 8 CPUs or
+more, not with `num_threads`; 1: one after another). Both
+detectors keep the first frame's t threshold for the session, so the workers get the threshold
+that one process would take; frames, masks and `Detection3D.mat` are the same bit for bit, for
+several movies too. The jobs of a cluster are as before (each process takes the threshold of the
+first frame it detects).
+MATLAB's default `DetectionMethod` runs `XR_pointSourceDetection3D_1`,
 'original' `pointSourceDetection3D`, 'adaptive' `XR_pointSourceDetection3D_4`: not ported.
 Measured too: a foreign fresh marker made MATLAB's runner leave its frame and end after about 14
 s without `Detection3D.mat`; the port's framework waits for the marker's age (3 minutes) and

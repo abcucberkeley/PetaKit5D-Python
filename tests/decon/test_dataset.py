@@ -1620,6 +1620,103 @@ def test_a_resumed_dataset_names_the_older_mask_that_is_used(tmp_path):
     assert files_of(d.out(d.fsns[0])) == before and not out[~new].any() and out[new].any()
 
 
+def _stopped(monkeypatch, d, **kw):
+    """a call that is stopped after it recorded its settings"""
+    with monkeypatch.context() as m:
+        m.setattr(D._Loop, "run", lambda self, s: None)
+        return call_on_results(d, made=False, **kw)
+
+
+def _older_mask_said(d, **kw):
+    """a call as ``run_wrapper``'s; the texts of its warnings of an older mask"""
+    said, warn = [], D._warn
+
+    def keep(message, identifier=""):
+        said.extend([message] if identifier == "petakit5d:decon:olderMask" else [])
+        warn(message, identifier)
+
+    with pytest.MonkeyPatch.context() as m:
+        m.setattr(D, "_warn", keep)
+        run_wrapper(d, decon_iter=2, **kw)
+    return said
+
+
+def test_an_older_mask_is_named_after_the_call_was_stopped_and_started_again(tmp_path, monkeypatch):
+    """(parity row DC8) the stopped call's record passed for the mask's, so that the second start
+    eroded the missing files with the older mask without a word"""
+    d = DS(tmp_path, n_t=3, zero_cols=True)
+    fn = Path(d.data + "matlab_decon/parameters.json")
+    run_wrapper(d, decon_iter=2, edge_erosion=2)
+    assert "olderMasks" not in json.loads(fn.read_text())
+    for f in d.fsns[1:]:
+        os.remove(d.out(f))
+    assert "older mask" in _stopped(monkeypatch, d, decon_iter=2, edge_erosion=6)[0]
+    _stopped(monkeypatch, d, decon_iter=2, edge_erosion=6)
+    (text,) = _older_mask_said(d, edge_erosion=6)
+    assert "2 missing results" in text and "edgeErosion 2" in text and "_eroded.zarr" in text
+    # nothing is missing any more, or the mask is this call's: nothing to say
+    assert _older_mask_said(d, edge_erosion=6) == []
+    os.remove(d.out(d.fsns[1]))
+    shutil.rmtree(d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr")
+    assert _older_mask_said(d, edge_erosion=6) == []
+    os.remove(d.out(d.fsns[1]))
+    assert _older_mask_said(d, edge_erosion=6) == []
+    assert "olderMasks" not in json.loads(fn.read_text())
+
+
+def test_an_older_mask_is_not_named_for_a_call_with_its_settings(tmp_path, monkeypatch):
+    d = DS(tmp_path, n_t=2)
+    run_wrapper(d, decon_iter=2, edge_erosion=2)
+    os.remove(d.out(d.fsns[1]))
+    _stopped(monkeypatch, d, decon_iter=2, edge_erosion=6)
+    # (back to the mask's own erosion: DC6 names the settings, not an older mask)
+    (text,) = _stopped(monkeypatch, d, decon_iter=2, edge_erosion=2)
+    assert "edgeErosion 6 (now 2)" in text and "older mask" not in text
+    assert _older_mask_said(d, edge_erosion=2) == []
+
+
+def test_an_older_mask_is_made_again_once_its_result_is_removed(tmp_path, monkeypatch, capsys):
+    """(parity row DC8) it passed for a mask of the stopped call"""
+    from petakit5d.decon.erosion import decon_mask_edge_erosion
+
+    d = DS(tmp_path, n_t=2, zero_cols=True)
+    run_wrapper(d, decon_iter=2, edge_erosion=2)
+    os.remove(d.out(d.fsns[1]))
+    _stopped(monkeypatch, d, decon_iter=2, edge_erosion=6)
+    os.remove(d.out(d.fsns[0]))
+    capsys.readouterr()
+    assert _older_mask_said(d, edge_erosion=6) == []
+    assert "_eroded.zarr is removed and made again" in capsys.readouterr().out
+    mask = _read(d.data + f"matlab_decon/Masks/{d.fsns[0]}_eroded.zarr") > 0
+    np.testing.assert_array_equal(mask, decon_mask_edge_erosion(_read(d.raws[0]) > 0, 6))
+
+
+def test_an_older_mask_is_named_after_a_call_for_another_channel(tmp_path, monkeypatch):
+    """(each channel with a call of its own, into one folder)"""
+    d = DS(tmp_path, cams=("A", "B"), n_t=2)
+
+    def one(c):
+        return {"channel_patterns": [d.channels[c]], "psf_fullpaths": [d.psfs[c]]}
+
+    run_wrapper(d, decon_iter=2, edge_erosion=2, **one(0))
+    os.remove(d.out(d.fsns[1]))
+    _stopped(monkeypatch, d, decon_iter=2, edge_erosion=6, **one(0))
+    _stopped(monkeypatch, d, decon_iter=2, edge_erosion=6, **one(1))
+    (text,) = _older_mask_said(d, edge_erosion=6, **one(0))
+    assert "1 missing results" in text and "edgeErosion 2" in text
+
+
+@pytest.mark.parametrize(
+    "said", [[1], "x", {"mask": 3}, {"mask": {"time": "5"}}, {"mask": {}}, None]
+)
+def test_a_record_of_older_masks_in_another_form_is_left_out(said):
+    """(a file changed by hand, or of a later version)"""
+    st = os.stat(__file__)
+    assert D._mask_records({"olderMasks": said}, {"mask": st}) == {}
+    right = {"mask": {"time": str(st.st_mtime_ns)}}
+    assert D._mask_records({"olderMasks": right}, {"mask": st}) == right
+
+
 def test_a_call_that_ends_without_its_psf_has_named_the_other_settings(tmp_path):
     """the call has recorded its settings by then, so the next one finds nothing to name"""
     d = DS(tmp_path)

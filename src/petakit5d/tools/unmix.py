@@ -1430,6 +1430,12 @@ def _warn_of_groups(
     ),
     Param("uuid", "@ischar", "Id of the call (empty: a new one)."),
     Param("debug", "@islogical", "Not used."),
+    Param(
+        "localWorkerNum",
+        "@(x) isempty(x) || isnumeric(x)",
+        "Files unmixed at once without the cluster (None: by the storage, data and CPUs).",
+        python_only=True,
+    ),
     task="B02",
 )
 def unmix_channels_dataset(
@@ -1462,6 +1468,7 @@ def unmix_channels_dataset(
     mcc_mode: bool = False,
     uuid: str = "",
     debug: bool = False,
+    local_worker_num: float | None = None,
 ) -> None:
     """Unmix a channel of every time point of the datasets (``XR_unmix_channels_data_wrapper``): the
     files of a time point are grouped (the channels by ``channel_patterns``, in each folder, or
@@ -1469,11 +1476,15 @@ def unmix_channels_dataset(
     they tell, else by MATLAB's rule: parity row UM2), groups without every channel are left out (a
     warning), and each group is one ``unmix_channels_file`` task (``unmix_channels_zarr`` with
     ``large_file``, with the same options and the same voxels) through the job framework, its result
-    in ``<data path>/<result_dir_name>/``."""
+    in ``<data path>/<result_dir_name>/``.
+    Without the cluster ``local_worker_num`` files are done at once on a local pool of processes
+    (None: ``io.convert.tool_workers``' number, 1 with ``large_file``; 1: one after another in
+    this process), with the same results."""
     from petakit5d.core.arrays import data_type_to_byte_number
     from petakit5d.core.ids import get_uuid
     from petakit5d.core.paths import simplify_path
     from petakit5d.io import get_image_dtype, get_image_size
+    from petakit5d.io.convert import NETWORK_WORKER_MIN_CPUS, local_loop, tool_workers
     from petakit5d.io.tiff import group_writable
     from petakit5d.jobs import framework
     from petakit5d.jobs.files import exist
@@ -1658,15 +1669,35 @@ def unmix_channels_dataset(
         result_fullpaths,
         float(np.prod([float(v) for v in im_size])) * data_type_to_byte_number(cls),
     )
+    byte = data_type_to_byte_number(of)
     done = framework.run_tasks(
         frame_fullpaths,
         result_fullpaths,
         tasks,
-        parse_cluster=parse_cluster,
+        **local_loop(
+            parse_cluster,
+            local_worker_num,
+            frame_fullpaths,
+            mem_allocate,
+            # (what a worker takes at most: the measured bytes per voxel beside the channels, with
+            # some room; MATLAB's estimate, the jobs', is 10 for any mode)
+            0 if large_file else nc * byte + (14 if mode == "gaussian" else 9),
+            lambda voxels: (
+                1.0
+                if large_file
+                else tool_workers(
+                    frame_fullpaths[0],
+                    voxels * byte,
+                    groups.size,
+                    # (files of 117 MB: on 8 and 16 CPUs 0.87 to 1.01 of the time, on 24 0.71 to
+                    # 0.85)
+                    min_cpus=NETWORK_WORKER_MIN_CPUS,
+                )
+            ),
+        ),
         job_log_dir=job_log_dir,
         master_compute=master_compute,
         cpus_per_task=cpus_per_task,
-        mem_allocate=mem_allocate,
         mcc_mode=mcc_mode,
         config_file=config_file,
     )

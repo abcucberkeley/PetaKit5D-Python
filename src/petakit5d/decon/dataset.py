@@ -483,6 +483,69 @@ def _masks_there(decon_path: str) -> dict[str, os.stat_result]:
     return out
 
 
+# the port's field of parameters.json for the masks of other settings that a call keeps, as their
+# first files have results (DC8): {mask: its settings, and "time", which tells one made since}
+_OLDER_MASKS = "olderMasks"
+
+
+def _mask_records(old: dict[str, Any] | None, masks: dict[str, os.stat_result]) -> dict[str, Any]:
+    """the older masks that the last call recorded, those of them that are still there"""
+    said = (old or {}).get(_OLDER_MASKS)
+    return {
+        k: r
+        for k, r in (said.items() if isinstance(said, dict) else ())
+        if k in masks and isinstance(r, dict) and r.get("time") == str(masks[k].st_mtime_ns)
+    }
+
+
+def _same_mask_settings(a: dict[str, Any], b: dict[str, Any]) -> bool:
+    return all(_one_form(k, a.get(k)) == _one_form(k, b.get(k)) for k in _MASK_SETTINGS)
+
+
+def _uses_mask(pr: dict[str, Any]) -> bool:
+    """whether a call erodes with the first time point's mask"""
+    erodes = any(float(v) > 0 for v in _items(pr.get("edgeErosion")))
+    return bool(erodes and pr.get("erodeByFTP") and not pr.get("largeFile"))
+
+
+def _kept_mask(
+    records: dict[str, Any],
+    masks: dict[str, os.stat_result],
+    old: dict[str, Any] | None,
+    new: dict[str, Any],
+    raw: str,
+    files: Sequence[str],
+    decon_path: str,
+    ext: str,
+) -> None:
+    """Brings ``records`` (``_mask_records``) up to date for the mask of a dataset's first file
+    (``raw``), if it has a result and so keeps its mask, and warns of missing results that an older
+    mask erodes where DC6's warning doesn't, as the last call had this one's settings or was for
+    other channels"""
+    name = os.path.splitext(os.path.basename(raw))[0]
+    listing, there = _listing(decon_path), f"{name}_eroded.zarr" in masks
+    if old is None or not there or name + ext not in listing:
+        return
+    name += "_eroded.zarr"
+    new = {**new, "edgeErosion": np.asarray(new["edgeErosion"]).tolist()}
+    hit = any(_channel_hits(raw, [str(c) for c in _items(old.get("channelPatterns"))]))
+    if name not in records and hit and _uses_mask(old):
+        records[name] = {k: old.get(k) for k in _MASK_SETTINGS}
+        records[name]["time"] = str(masks[name].st_mtime_ns)
+    if name not in records or _same_mask_settings(records[name], new):
+        records.pop(name, None)
+        return
+    n = sum(os.path.splitext(f)[0] + ext not in listing for f in files)
+    if n and _uses_mask(new) and (not hit or _same_mask_settings(old, new)):
+        made = ", ".join(f"{k} {_setting_text(records[name].get(k))}" for k in _MASK_SETTINGS)
+        _warn(
+            f"{n} missing results in {decon_path} are eroded with the older mask {name}, made with "
+            f"other settings ({made}), as its file has its result: if the mask is removed, the "
+            "next call makes it with its own settings.",
+            "petakit5d:decon:olderMask",
+        )
+
+
 def _remove_older_mask(
     masks: dict[str, os.stat_result],
     old: dict[str, Any] | None,
@@ -646,9 +709,11 @@ def _other_settings(
     fd_inds: Sequence[int],
     ftp_inds: Sequence[int],
     ext: str,
+    records: Sequence[dict[str, dict[str, Any]]],
 ) -> str:
     """the text of the warning that results of this call's files exist already, in folders whose
-    last call (parameters ``before``) had other settings for them; '' if there are none"""
+    last call (parameters ``before``) had other settings for them; '' if there are none.
+    ``records``: the older masks that the last calls recorded (``_mask_records``)"""
     folders = []
     for d, old in enumerate(before):
         new = _read_parameters(decon_paths[d])
@@ -694,6 +759,7 @@ def _other_settings(
             # (a first file that has its result keeps its mask, DC8)
             first = fnames[ftp_inds[d]]
             mask = f"{decon_paths[d]}Masks/{os.path.splitext(first)[0]}_eroded.zarr"
+            made = records[d].get(os.path.basename(mask))
             if (
                 any(name in _MASK_SETTINGS for name, _ in found)
                 and new.get("erodeByFTP")
@@ -702,6 +768,7 @@ def _other_settings(
                 and first in kept
                 and len(kept) < len(files)
                 and os.path.isdir(mask)
+                and not (made and _same_mask_settings(made, new))
             ):
                 folders[-1] += (
                     f" (the missing ones are eroded with the older mask {mask}; if it is "
@@ -1043,15 +1110,24 @@ def decon_dataset(
     if gpu_job:
         # (a default that isn't MATLAB's is named in the tasks' function strings, DC4)
         gpu_spectra = spectra.named(gpu_spectra, rl_method)
+    recorded = [_mask_records(old, masks) for old, masks in zip(before, there, strict=True)]
     for d in range(nd):
         first = int(parsed.ftp_inds[d]) if parsed.fnames else -1
+        records = dict(recorded[d])
         if first >= 0:
             raw = paths[d] + parsed.fnames[first]
             ext = ".zarr" if save_zarr else ".tif"
-            _remove_older_mask(there[d], before[d], pr, raw, decon_paths[d], ext)
+            # (the mask's own settings go before those of the last call)
+            mask = os.path.splitext(os.path.basename(raw))[0] + "_eroded.zarr"
+            was = before[d] and {**before[d], **records.get(mask, {})}
+            _remove_older_mask(there[d], was, pr, raw, decon_paths[d], ext)
+            files = [f for f, i in zip(parsed.fnames, parsed.fd_inds, strict=True) if i == d]
+            _kept_mask(records, there[d], before[d], pr, raw, files, decon_paths[d], ext)
             warn_of_stage_step(raw, dz, flip_zstack, parse_setting_file)
         gpu = by.get(d, bool(gpu_job))
         own = _own_settings(str(rl_method), gpu, fft_padding, gpu_spectra, edge_fill)
+        if records:
+            own[_OLDER_MASKS] = records
         _save_parameters(decon_paths[d], {**pr, "GPUJob": gpu} if d in by else pr, own)
 
     fnames = list(parsed.fnames)
@@ -1062,7 +1138,7 @@ def decon_dataset(
     n_files = len(fnames)
     other = _other_settings(
         before, paths, decon_paths, channels, fnames, fd_inds, ftp_inds,
-        ".zarr" if save_zarr else ".tif",
+        ".zarr" if save_zarr else ".tif", recorded,
     )  # fmt: skip
     if other:
         _warn(other, "petakit5d:decon:resumedWithOtherSettings")

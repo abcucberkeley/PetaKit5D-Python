@@ -132,21 +132,13 @@ def erode_volume_by_2d_projection(
     ``vol .* (vol ~= 0)``). An ``esize`` of 0 returns ``vol`` itself. ``out``: a C-contiguous
     array of the input's shape and class to write into, ``vol`` itself included (the
     projection is taken first)."""
-    from petakit5d.matlabcompat.morphology import imerode, strel
-
     vol = np.asarray(vol)
-    e_val = float(np.asarray(esize, dtype=np.float64).reshape(-1)[0])
-    if e_val == 0:
+    e = _erosion_size(esize)
+    if e == 0:
         if out is None or out is vol:
             return vol
         out[...] = vol
         return out
-    if e_val != int(e_val) or e_val < 0:
-        # (MATLAB indexes with it)
-        raise TileFunctionError(
-            "Array indices must be positive integers or logical values.", "MATLAB:badsubscript"
-        )
-    e = int(e_val)
     if out is None:
         out = np.empty_like(vol)
     elif out.shape != vol.shape or out.dtype != vol.dtype or not out.flags.c_contiguous:
@@ -157,29 +149,60 @@ def erode_volume_by_2d_projection(
     if ny == 0 or nz == 0:
         out[...] = vol
         return out
-    chunks = _chunks(nz, vol.nbytes, num_threads)
-    # MATLAB's squeeze(max(vol, [], 1) > 0): the projection along y, here (z, x) (MATLAB's max
-    # leaves NaN out, as fmax does)
+    mask = _eroded(_projection(vol, num_threads), e)
+    return _masked(vol, mask, min(e, ny), max(ny - e, 0), out, num_threads)
+
+
+def _erosion_size(esize: Any) -> int:
+    e_val = float(np.asarray(esize, dtype=np.float64).reshape(-1)[0])
+    if e_val != 0 and (e_val != int(e_val) or e_val < 0):
+        # (MATLAB indexes with it)
+        raise TileFunctionError(
+            "Array indices must be positive integers or logical values.", "MATLAB:badsubscript"
+        )
+    return int(e_val)
+
+
+def _projection(vol: np.ndarray, num_threads: int | None) -> np.ndarray:
+    """MATLAB's ``squeeze(max(vol, [], 1) > 0)``: whether the volume's projection along y is above
+    0, here ``(z, x)`` (MATLAB's max leaves NaN out, as fmax does). That of a volume is the "or" of
+    those of its parts along y."""
+    nz, _, nx = vol.shape
     mip = np.empty((nz, nx), bool)
-    _each(chunks, lambda a, b: np.greater(np.fmax.reduce(vol[a:b], axis=1), 0, out=mip[a:b]))
+    _each(
+        _chunks(nz, vol.nbytes, num_threads),
+        lambda a, b: np.greater(np.fmax.reduce(vol[a:b], axis=1), 0, out=mip[a:b]),
+    )
+    return mip
+
+
+def _eroded(mip: np.ndarray, e: int) -> np.ndarray:
+    """a whole tile's projection, eroded by a square of ``2 e + 1``, outside it as empty"""
+    from petakit5d.matlabcompat.morphology import imerode, strel
+
+    nz, nx = mip.shape
     if mip.all():
         erode = np.zeros_like(mip)
         erode[e : nz - e, e : nx - e] = mip[e : nz - e, e : nx - e]
-    else:
-        pad = np.zeros((nz + 2, nx + 2), bool)
-        pad[1:-1, 1:-1] = mip
-        pad = imerode(pad, strel("square", e * 2 + 1))
-        erode = pad[1:-1, 1:-1]
+        return erode
+    pad = np.zeros((nz + 2, nx + 2), bool)
+    pad[1:-1, 1:-1] = mip
+    return imerode(pad, strel("square", e * 2 + 1))[1:-1, 1:-1]
+
+
+def _masked(
+    vol: np.ndarray, erode: np.ndarray, lo: int, hi: int, out: np.ndarray, num_threads: int | None
+) -> np.ndarray:
+    """MATLAB's ``vol .* mask`` of the eroded projection, with the rows along y before ``lo`` and
+    from ``hi`` on set to 0"""
     mask = erode.astype(vol.dtype)[:, np.newaxis, :]
-    lo, hi = min(e, ny), max(ny - e, 0)
 
     def part(a: int, b: int) -> None:
-        # vol .* mask, then the first and last esize rows along y set to 0
         np.multiply(vol[a:b], mask[a:b], out=out[a:b])
         out[a:b, :lo, :] = 0
         out[a:b, hi:, :] = 0
 
-    _each(chunks, part)
+    _each(_chunks(vol.shape[0], vol.nbytes, num_threads), part)
     return out
 
 
@@ -544,6 +567,8 @@ class _Fixed:
     """the values of the parts without the volume (the images read and what is made of them),
     computed at the function's first call and kept for its later calls"""
 
+    num_threads: int | None = None
+
     def __init__(self) -> None:
         import threading
 
@@ -569,6 +594,21 @@ class _Fixed:
         from petakit5d.flatfield import flatfield_correct_file
 
         return np.asarray(flatfield_correct_file(v, *consts))
+
+    def erode(self, node: tuple, v: np.ndarray, reuse: bool) -> np.ndarray:
+        """erodeVolumeBy2DProjection of the volume ``v`` (``reuse``: into it)"""
+        return erode_volume_by_2d_projection(v, _esize(node), out=v if reuse else None)
+
+
+def _esize(node: tuple) -> Any:
+    """the erosion size of a call of erodeVolumeBy2DProjection"""
+    esize = node[2][1][1]
+    if isinstance(esize, (bool, str)) or esize is None:
+        raise TileFunctionError(
+            "The value of 'esize' is invalid. It must satisfy the function: isnumeric.",
+            "MATLAB:InputParser:ArgumentFailedValidation",
+        )
+    return esize
 
 
 def _leaves(node: tuple, out: list[tuple]) -> None:
@@ -600,7 +640,7 @@ def _block(node: tuple, vals: dict[int, np.ndarray], full: Callable[[np.ndarray]
     return np.asarray(dtypes.to_class(a, node[1], scalar_fast=full(a) >= 2))
 
 
-def _elementwise(node: tuple, x: np.ndarray, owned: bool, fixed: _Fixed) -> np.ndarray:
+def _elementwise(node: tuple, x: np.ndarray, owned: bool, fixed: Any) -> np.ndarray:
     """an element-wise node of the volume, by z ranges in threads (the operands without the
     volume are images (y, x), expanded along z)"""
     leaves: list[tuple] = []
@@ -636,13 +676,14 @@ def _elementwise(node: tuple, x: np.ndarray, owned: bool, fixed: _Fixed) -> np.n
             out[a:b] = run(a, b)
 
         rest = ranges[1:]
-        if available_cpus() == 1:
+        nt = available_cpus() if fixed.num_threads is None else fixed.num_threads
+        if nt == 1:
             for a, b in rest:
                 part(a, b)
         else:
             from concurrent.futures import ThreadPoolExecutor
 
-            with ThreadPoolExecutor(min(available_cpus(), len(rest))) as ex:
+            with ThreadPoolExecutor(min(nt, len(rest))) as ex:
                 for f in [ex.submit(part, a, b) for a, b in rest]:
                     f.result()
     return out
@@ -661,14 +702,8 @@ def _evaluate(node: tuple, x: np.ndarray, owned: bool, fixed: _Fixed) -> tuple[n
     v, own = _evaluate(args[0], x, owned, fixed)
     consts = [a[1] for a in args[1:]]
     if name == "erodeVolumeBy2DProjection":
-        esize = consts[0]
-        if isinstance(esize, (bool, str)) or esize is None:
-            raise TileFunctionError(
-                "The value of 'esize' is invalid. It must satisfy the function: isnumeric.",
-                "MATLAB:InputParser:ArgumentFailedValidation",
-            )
         reuse = own and v.flags.c_contiguous and v.flags.writeable
-        r = erode_volume_by_2d_projection(v, esize, out=v if reuse else None)
+        r = fixed.erode(node, v, reuse)
         return r, own or r is not v
     return fixed.correct(v, consts), True
 
@@ -737,18 +772,25 @@ class NotBlockLocal(Exception):
 
 
 def _whole_tile_step(node: tuple) -> str:
-    """what of the function needs the whole tile ('' for nothing): the edge erosion, whose
-    projection goes through the tile, and every step that is not known to work voxel by voxel (one
-    added to the parser is that only once it is named here)"""
-    if node[0] == "call" and node[1] == "erodeVolumeBy2DProjection":
-        esize = node[2][1][1]
-        if isinstance(esize, bool) or not isinstance(esize, float) or esize != 0:
-            return "the edge erosion"
-    elif node[0] == "call" and node[1] != "processFFCorrectionFrame":
+    """what of the function needs the whole tile ('' for nothing): every step that is not known to
+    work voxel by voxel, or, as the edge erosion, with the masks of ``BlockFunction`` (one added to
+    the parser is that only once it is named here)"""
+    if node[0] == "call" and node[1] not in _FUNCTIONS_OF_PARTS:
         return node[1]
-    elif node[0] not in ("var", "const", "image", "call", *_ELEMENTWISE):
+    if node[0] not in ("var", "const", "image", "call", *_ELEMENTWISE):
         return f"the step {node[0]}"
     return next((w for w in map(_whole_tile_step, _children(node)) if w), "")
+
+
+_FUNCTIONS_OF_PARTS = ("erodeVolumeBy2DProjection", "processFFCorrectionFrame")
+
+
+def _erosions(node: tuple) -> list[tuple]:
+    """the function's edge erosions (of 1 or more) in the order they are done"""
+    own = [node] if node[0] == "call" and node[1] == "erodeVolumeBy2DProjection" else []
+    return [n for c in _children(node) for n in _erosions(c)] + [
+        n for n in own if _erosion_size(_esize(n)) != 0
+    ]
 
 
 def _files(node: tuple) -> list[str]:
@@ -762,21 +804,32 @@ def _files(node: tuple) -> list[str]:
 
 
 class _FixedPart:
-    """``_Fixed`` for a box ``(y0, x0, y1, x1)`` of tiles of ``plane`` ``(ny, nx)``: the parts
-    without the volume computed whole, then cut to the box (an axis of one element expands)"""
+    """``_Fixed`` for a part of a tile in ``box`` ``(z0, y0, x0, z1, y1, x1)``: the parts without
+    the volume are computed whole, then cut to the box (an axis of one element expands). ``masks``:
+    the tile's masks of the erosions (``BlockFunction``); ``all_of_it``: the part is the tile, and
+    the masks that aren't in the list yet are made and put there; ``num_threads``: of each step
+    (None: all CPUs)"""
 
-    def __init__(self, whole: BlockFunction, box: Sequence[int]):
+    def __init__(
+        self,
+        whole: BlockFunction,
+        box: Sequence[int],
+        masks: list[np.ndarray],
+        all_of_it: bool,
+        num_threads: int | None,
+    ):
         self.whole = whole
         self.box = box
+        self.masks = masks
+        self.all_of_it = all_of_it
+        self.num_threads = num_threads
 
     def _cut(self, a: np.ndarray) -> np.ndarray:
         cut = []
-        for n, size, lo, hi in zip(
-            a.shape, self.whole.plane, self.box[:2], self.box[2:], strict=True
-        ):
+        for n, size, q in zip(a.shape, self.whole.plane, (1, 2), strict=True):
             if n != size and n != 1:
                 raise TileFunctionError(_SIZES, "MATLAB:sizeDimensionsMustMatch")
-            cut.append(slice(lo, hi) if n == size else slice(None))
+            cut.append(slice(self.box[q], self.box[q + 3]) if n == size else slice(None))
         return a[tuple(cut)]
 
     def __call__(self, node: tuple) -> np.ndarray:
@@ -787,16 +840,49 @@ class _FixedPart:
 
         flat, bg = self.whole.flat_field(consts)
         cast = consts[6] if len(consts) > 6 else True
-        return _correct(v, self._cut(flat), self._cut(bg), consts[2], cast, None, None)
+        return _correct(v, self._cut(flat), self._cut(bg), consts[2], cast, None, self.num_threads)
+
+    def erode(self, node: tuple, v: np.ndarray, reuse: bool) -> np.ndarray:
+        k = next((k for k, n in enumerate(self.whole.erosions) if n is node), None)
+        if k is None or v.ndim == 2:
+            # (of 0, or an image: voxel by voxel)
+            return erode_volume_by_2d_projection(
+                v, _esize(node), out=v if reuse else None, num_threads=self.num_threads
+            )
+        if k == len(self.masks):
+            if not self.all_of_it:
+                raise _MaskNeeded(v)
+            self.masks.append(self.whole.mask(k, _projection(v, self.num_threads)))
+        e, ny = _erosion_size(_esize(node)), self.whole.plane[0]
+        z0, y0, x0, z1, y1, x1 = self.box
+        lo, hi = (min(max(r - y0, 0), y1 - y0) for r in (min(e, ny), max(ny - e, 0)))
+        out = v if reuse else np.empty_like(v, order="C")
+        return _masked(v, self.masks[k][z0:z1, x0:x1], lo, hi, out, self.num_threads)
+
+
+class _MaskNeeded(Exception):
+    """an erosion whose mask isn't there yet, of the ``volume``"""
+
+    def __init__(self, volume: np.ndarray):
+        super().__init__("the edge erosion needs its mask")
+        self.volume = volume
 
 
 class BlockFunction:
     """A tile function written as MATLAB code (``parse_tile_function``'s forms) for parts of the
-    tiles: ``f(part, box)`` of the tile's part in ``box`` ``(y0, x0, y1, x1)`` is what the
-    function gives there on the whole tile, whose planes are ``plane`` ``(ny, nx)``, for parts of
-    two voxels or more (MATLAB's class functions round one number otherwise than an array). The
-    images it reads are read once, and flat fields are prepared once, for the whole plane: their
+    tiles: ``f(part, box, masks)`` of the tile's part in ``box`` ``(z0, y0, x0, z1, y1, x1)`` is
+    what the function gives there on the whole tile, whose planes are ``plane`` ``(ny, nx)``, for
+    parts of two voxels or more (MATLAB's class functions round one number otherwise than an array).
+    ``num_threads``: of each step (None: all CPUs).
+    The images it reads are read once, and flat fields are prepared once, for the whole plane: their
     maximum and their crop to its center are the plane's. ``files``: the image files.
+
+    An edge erosion (``erosions``: those of the function, in their order) needs of the whole tile
+    only its mask, the eroded projection ``(z, x)`` of what the erosion is done on. ``masks``: that
+    of each, for tiles of more than one slice (a call on the whole tile, ``all_of_it``, adds those
+    that aren't in the list). ``projection(part, box, masks)`` with the masks of the first n
+    erosions gives the part's projection before the next one: the "or" of the projections of parts
+    that make up the tile along y is the tile's, and ``mask(n, projection)`` its mask.
 
     Raises ``NotBlockLocal`` for a function that needs the whole tile, and
     ``parse_tile_function``'s errors."""
@@ -811,6 +897,7 @@ class BlockFunction:
             raise NotBlockLocal(why)
         self.plane = (int(plane[0]), int(plane[1]))
         self.files = list(dict.fromkeys(_files(self.node)))
+        self.erosions = _erosions(self.node)
         self.fixed = _Fixed()
         self._flat: dict[tuple, tuple[np.ndarray, np.ndarray]] = {}
         self._lock = threading.Lock()
@@ -833,5 +920,31 @@ class BlockFunction:
                 )
             return self._flat[key]
 
-    def __call__(self, part: np.ndarray, box: Sequence[int]) -> np.ndarray:
-        return _evaluate(self.node, part, False, _FixedPart(self, box))[0]  # type: ignore[arg-type]
+    def __call__(
+        self,
+        part: np.ndarray,
+        box: Sequence[int],
+        masks: list[np.ndarray] | None = None,
+        all_of_it: bool = False,
+        num_threads: int | None = None,
+    ) -> np.ndarray:
+        fixed = _FixedPart(self, box, [] if masks is None else masks, all_of_it, num_threads)
+        return _evaluate(self.node, part, False, fixed)[0]
+
+    def projection(
+        self,
+        part: np.ndarray,
+        box: Sequence[int],
+        masks: list[np.ndarray],
+        num_threads: int | None = None,
+    ) -> np.ndarray:
+        """where the part's projection along y is above 0, before the erosion after ``masks``'"""
+        try:
+            self(part, box, masks, num_threads=num_threads)
+        except _MaskNeeded as at:
+            return _projection(at.volume, num_threads)
+        raise ValueError(f"the function has {len(masks)} erosions or fewer")
+
+    def mask(self, n: int, projection: np.ndarray) -> np.ndarray:
+        """the mask of erosion n of a tile with this projection"""
+        return _eroded(projection, _erosion_size(_esize(self.erosions[n])))

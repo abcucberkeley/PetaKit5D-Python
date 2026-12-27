@@ -49,6 +49,7 @@ import time
 import warnings
 from collections.abc import Sequence
 from dataclasses import dataclass, field
+from stat import S_ISREG
 from typing import TYPE_CHECKING, Any
 
 import numpy as np
@@ -517,6 +518,57 @@ class ImageFilenames:
         return iter((self.fnames, self.fsns, self.fd_inds, self.filepaths, self.ch_inds))
 
 
+# the name of a tiff that is written before it is renamed to <name>.tif: <name>_<uuid>.tif, with
+# get_uuid's version-4 uuid in lower case (Windows' 4 characters can be anything, so none is told)
+_TEMPORARY_TIFF = re.compile(
+    r"(.+)_[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}\.tif", re.DOTALL
+)
+
+
+def without_temporaries(
+    folder: str, names: Sequence[str], said: set[str] | None = None
+) -> list[str]:
+    """The names of a folder's listing without the temporary tiffs that killed calls left there
+    (not MATLAB's, which takes them for more files; parity row PL11), with a warning that names
+    them (``said``: those already named). Only a file is left out that has the port's whole
+    temporary name and whose ``<name>.tif`` is in the listing too and was not written before it, as
+    after a call that made it again: any other file may be a real one, and is taken. Nothing is
+    deleted."""
+    there: set[str] | None = None
+    out = []
+    for name in names:
+        m = _TEMPORARY_TIFF.fullmatch(name)
+        if m is not None:
+            there = set(names) if there is None else there
+            result = m.group(1) + ".tif"
+            if result in there:
+                try:
+                    old, new = (os.stat(join_path(folder, x)) for x in (name, result))
+                except OSError:
+                    old = new = None
+                if old and new and S_ISREG(old.st_mode) and old.st_mtime_ns <= new.st_mtime_ns:
+                    out.append(name)
+    if not out:
+        return list(names)
+    left_out = set(out)
+    new_ones = [x for x in out if said is None or join_path(folder, x) not in said]
+    if new_ones:
+        from petakit5d.jobs.files import name_some
+
+        if said is not None:
+            said.update(join_path(folder, x) for x in new_ones)
+        one = len(new_ones) == 1
+        _warn(
+            f"{name_some([join_path(folder, x) for x in new_ones])} "
+            f"{'is' if one else 'are'} left out: by {'its name' if one else 'their names'}, "
+            f"{'a temporary file' if one else 'temporary files'} of a call that was killed, whose "
+            f"{'result is' if one else 'results are'} there. If no call is working on this "
+            f"folder, {'it' if one else 'they'} can be deleted.",
+            "petakit5d:pipeline:temporaryFilesLeftOut",
+        )
+    return [x for x in names if x not in left_out]
+
+
 def _dir_names(pattern: str) -> list[str]:
     """The names ``dir(pattern)`` lists for ``<folder>/*<ext>``, in MATLAB's order (as
     ``matlab_dir``, without its per-entry checks of folders, which only the names need)."""
@@ -574,6 +626,8 @@ def parse_image_filenames(
                 for n, ln in zip(names, low, strict=True)
                 if any(ln.endswith(f.lower()) for f in data_formats)
             ]
+        if not zarr_file:
+            names = without_temporaries(data_path, names)
         flags = [matches_channel_pattern(names, p, True) for p in channel_patterns]
         for k, name in enumerate(names):
             hits = [c for c in range(nc) if flags[c][k]]
@@ -940,7 +994,11 @@ _DTYPE_BYTES = {"uint8": 1, "uint16": 2, "single": 4}
 
 
 def _group_partial_volume_files(
-    data_path: str, ext: str, channel_patterns: Sequence[str], streaming: bool = False
+    data_path: str,
+    ext: str,
+    channel_patterns: Sequence[str],
+    streaming: bool = False,
+    temporaries: set[str] | None = None,
 ) -> tuple[bool, list[list[str]], list, list, dict[str, tuple[float, float]]]:
     """groupPartialVolumeFiles(dataPath, 'ext', ext, 'channelPatterns', ...).
 
@@ -948,12 +1006,16 @@ def _group_partial_volume_files(
     form only). Returns (contains partial volumes, groups of names, mtimes, sizes): without
     partial volumes mtimes and sizes are one value per file, with them one list per group; and,
     not MATLAB's, each file's time and bytes by name. With streaming, a file whose header can't
-    be read (one just begun) counts with its bytes; MATLAB's error otherwise.
+    be read (one just begun) counts with its bytes; MATLAB's error otherwise. ``temporaries``: the
+    killed calls' files already named (``without_temporaries``).
     """
     from petakit5d.io.imagesize import get_image_dtype, get_image_size
 
     print("Check partial volume files... ", end="")
     entries = matlab_dir(data_path + "/*" + ext)
+    if ext == ".tif":
+        listed = set(without_temporaries(data_path, [e.name for e in entries], temporaries))
+        entries = [e for e in entries if e.name in listed]
     fnames = [e.name for e in entries]
     mtimes = []
     sizes = []
@@ -1128,7 +1190,7 @@ def parse_dataset_filenames(
 
     for d, data_path in enumerate(data_paths):
         contain, groups, _, gsizes, stats = _group_partial_volume_files(
-            data_path, ext, channel_patterns, streaming
+            data_path, ext, channel_patterns, streaming, looks.temporaries
         )
         fn_d = [g[0] for g in groups]
         sizes_d = list(gsizes)

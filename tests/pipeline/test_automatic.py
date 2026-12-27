@@ -181,6 +181,9 @@ def p_pipeline(sub, d, args):
     from petakit5d.stitch import imagelist as IL
 
     paths = [d + s for s in (sub if isinstance(sub, list) else [sub])]
+    if "saveZarr" in args:
+        # (MATLAB's files: a processed copy of each tile; parity row ST9)
+        args = [*args, "saveProcessedTiles", True]
     with (
         matlabs_dz_recorded(),
         mock.patch.object(IL, "_tiles_of_processed", matlabs_tiles_of_processed),

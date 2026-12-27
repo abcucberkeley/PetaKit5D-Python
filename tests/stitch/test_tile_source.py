@@ -207,11 +207,6 @@ def test_a_box_outside_the_tile_is_refused(tmp_path):
 
 
 COPIES = {
-    "erosion": (_settings("@(x)erodeVolumeBy2DProjection(x,2)"), "the edge erosion needs whole"),
-    "erosion_inside": (
-        _settings("@(x)erodeVolumeBy2DProjection(processFFCorrectionFrame(x,'{ff}','{bg}',1),1)"),
-        "the edge erosion needs whole",
-    ),
     "resample": (_settings(resample=[1, 2, 2]), "resampled"),
     "python": (_settings("numpy:abs"), "Python function"),
     "unknown": (_settings("@(x)imrotate(x,3)"), "the tile function fails"),
@@ -293,6 +288,7 @@ def test_only_the_known_steps_are_voxel_by_voxel():
     # (a function added to the parser later needs the whole tile until it is named)
     x = ("var",)
     assert TF._whole_tile_step(("call", "processFFCorrectionFrame", [x])) == ""
+    assert TF._whole_tile_step(("call", "erodeVolumeBy2DProjection", [x, ("const", 2.0)])) == ""
     assert TF._whole_tile_step(("cast", "uint16", x)) == ""
     assert TF._whole_tile_step(("cast", "uint16", ("call", "medfilt3", [x]))) == "medfilt3"
     assert TF._whole_tile_step(("cast", "uint16", ("smooth", x))) == "the step smooth"

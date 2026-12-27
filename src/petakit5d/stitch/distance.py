@@ -1038,10 +1038,10 @@ def compute_tile_distance_transform(
     from petakit5d.jobs.framework import run_tasks
     from petakit5d.jobs.publish import remove_at_once
     from petakit5d.jobs.tasks import Task
-    from petakit5d.stitch.tile_source import VARIABLE, sources_in, sources_to_text
+    from petakit5d.stitch.tile_source import VARIABLE, record_of, sources_in
 
     raw = {} if tile_sources is None else dict(zip(tile_fullpaths, tile_sources, strict=True))
-    source_text = "" if tile_sources is None else sources_to_text(tile_sources)
+    source_text = "" if tile_sources is None else record_of(tile_sources)
 
     def size_of(path: str) -> tuple[int, ...]:
         return raw[path].size if path in raw else get_image_size(path)

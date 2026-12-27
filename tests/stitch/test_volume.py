@@ -1283,6 +1283,47 @@ def test_a_temporary_result_of_the_same_call_is_resumed(tmp_path, monkeypatch):
         assert seen == [0], left
 
 
+@pytest.mark.parametrize("left", ["larger, a stopped call's", "smaller, named by the uuid alone"])
+def test_a_temporary_result_of_another_size_is_not_used(tmp_path, monkeypatch, left):
+    """what a stopped call of the same uuid left whose tiles lay further apart, and what a version
+    that named it after the uuid alone left"""
+    from petakit5d.io import create_zarr, read_zarr, write_zarr
+
+    root = str(tmp_path)
+    fns, coords, tidx = _write(_grid(), root)
+    _stitch(root, fns, coords, tidx, uuid="u0")
+    want = _result(root)
+    shutil.rmtree(f"{root}/matlab_stitch/{NAME}.zarr")
+    begun = []
+    real = V._blend
+
+    def spy(stop=False, **k):
+        tmp = f"{root}/matlab_stitch/{NAME}.zarr_{k['uuid']}"
+        at_start = read_zarr(tmp)
+        begun.append((at_start.shape, bool(at_start.any())))
+        if stop:
+            write_zarr(np.full(at_start.shape, 7, np.uint16), tmp, create=False)
+            raise KeyboardInterrupt
+        real(**k)
+
+    if left.startswith("larger"):
+        apart = coords + 10 * PX * (coords == coords.max(axis=0)) * [1, 0, 0]
+        with monkeypatch.context() as m:
+            m.setattr(V, "_blend", lambda **k: spy(True, **k))
+            with pytest.raises(KeyboardInterrupt):
+                _stitch(root, fns, apart, tidx, uuid="u1")
+        ((shape, _),) = begun
+        assert shape[:2] == want.shape[:2] and shape[2] > want.shape[2]
+    else:
+        old = f"{root}/matlab_stitch/{NAME}.zarr_u1"
+        create_zarr(old, data_size=(3, 4, 5), block_size=(3, 4, 5), dtype="uint16")
+        write_zarr(np.full((3, 4, 5), 7, np.uint16), old, create=False)
+    monkeypatch.setattr(V, "_blend", spy)
+    _stitch(root, fns, coords, tidx, uuid="u1")
+    assert begun[-1] == (want.shape, False)
+    np.testing.assert_array_equal(_result(root), want)
+
+
 def test_mip_is_made_before_publishing_and_merged_from_the_tasks(tmp_path, monkeypatch):
     from petakit5d.io import read_tiff
     from petakit5d.jobs import publish

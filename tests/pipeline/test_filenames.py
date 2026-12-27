@@ -1036,6 +1036,126 @@ def test_a_file_that_still_grows_is_not_named(tmp_path, monkeypatch, zarr):
     assert 49.5 <= held.said[0][0] <= 51
 
 
+@pytest.mark.parametrize(("minutes", "after"), [(1, 100), (3, 300)])
+@pytest.mark.parametrize("zarr", [False, True], ids=["tiff", "zarr"])
+def test_a_file_that_grows_for_ever_is_named_once(tmp_path, monkeypatch, zarr, minutes, after):
+    """(parity row PL2) something appends to it: the run waited for it without a word"""
+    name = tile("A", 0) + (".zarr" if zarr else ".tif")
+    fn, n = tmp_path / name, [0]
+    fn.mkdir() if zarr else None
+    held = _Held(tmp_path, monkeypatch, zarr=zarr, minutes=minutes)
+
+    def grow():
+        n[0] += 1
+        if zarr:
+            (fn / f"{n[0]}.0.0").write_bytes(b"x")
+        else:
+            with open(fn, "ab") as f:
+                f.write(b"x")
+        os.utime(fn, (held.now[0],) * 2)
+
+    held.until(after - 1, grow)
+    assert held.said == []
+    got = held.until(2 * after, grow)
+    assert len(held.said) == 1 and name in held.said[0][1] and not any(got)
+    assert after <= held.said[0][0] <= after + 1
+
+
+def test_a_large_stack_seen_at_two_far_looks_is_not_named(tmp_path, monkeypatch):
+    """it grew once between two looks two hours apart: its write may have just ended"""
+    name = tile("A", 0) + ".tif"
+    held = _Held(tmp_path, monkeypatch)
+    for size in (10, 20):
+        (tmp_path / name).write_bytes(b"x" * size)
+        os.utime(tmp_path / name, (held.now[0],) * 2)
+        held.until((held.now[0] - held.start) / 60 + 0.1)
+        held.now[0] += 7200
+    assert held.said == []
+
+
+UUID = "0f8fad5b-d9cb-469f-a165-70867728950e"
+
+
+def _left_out(folder, call):
+    """the names a listing gives, and the texts of the warnings of files left out"""
+    with warnings.catch_warnings(record=True) as w:
+        warnings.simplefilter("always")
+        names = call(folder)
+    ident = "petakit5d:pipeline:temporaryFilesLeftOut"
+    return names, [str(x.message) for x in w if getattr(x.message, "identifier", "") == ident]
+
+
+LISTINGS = {
+    "pipeline": lambda f: (
+        parse_dataset_filenames([str(f) + "/"], ["CamA"], False, False, False, [], False, 1).fnames
+    ),
+    "tools": lambda f: parse_image_filenames([str(f)], False, ["CamA"]).fnames,
+    "formats": lambda f: parse_image_filenames([str(f)], False, ["CamA"], [".tif", ".nd2"]).fnames,
+}
+
+
+@pytest.mark.parametrize("listing", sorted(LISTINGS))
+def test_a_killed_calls_temporary_tiff_is_left_out(tmp_path, listing):
+    """(parity row PL11) it was one more file for the next step on the folder"""
+    name = tile("A", 0)
+    _tiffs(tmp_path, [f"{name}_{UUID}.tif", name + ".tif", tile("A", 1) + ".tif"])
+    _age([tmp_path / f"{name}_{UUID}.tif"], 5)
+    names, said = _left_out(tmp_path, LISTINGS[listing])
+    assert names == [name + ".tif", tile("A", 1) + ".tif"]
+    assert len(said) == 1 and f"{name}_{UUID}.tif" in said[0]
+    assert (tmp_path / f"{name}_{UUID}.tif").exists()
+
+
+@pytest.mark.parametrize("listing", sorted(LISTINGS))
+@pytest.mark.parametrize(
+    "case",
+    ["no result", "newer", "upper case", "version 1", "variant", "no dash", "no underscore",
+     "short", "more after it", "only a uuid", "another name", "a folder", "result is a zarr"],
+)  # fmt: skip
+def test_no_other_file_is_left_out(tmp_path, case, listing):
+    """only the exact temporary name, beside a result that was not written before it"""
+    name, uuid = tile("A", 0), UUID
+    uuid = {
+        "upper case": UUID.upper(), "version 1": UUID.replace("-469f", "-169f"),
+        "variant": UUID.replace("-a165", "-c165"), "no dash": UUID.replace("-", ""),
+        "short": UUID[:4], "more after it": UUID + "_2",
+    }.get(case, uuid)  # fmt: skip
+    odd = f"{name}{'' if case == 'no underscore' else '_'}{uuid}.tif"
+    if case == "only a uuid":
+        odd, name = f"CamA_{uuid}.tif", "CamA_"
+    result = {"another name": name + "x.tif", "result is a zarr": name + ".zarr"}.get(
+        case, name + ".tif"
+    )
+    if case == "a folder":
+        if listing == "pipeline":
+            pytest.skip("the size of a folder named .tif can't be read")
+        (tmp_path / odd).mkdir()
+        _tiffs(tmp_path, [result])
+    elif case == "result is a zarr":
+        (tmp_path / result).mkdir()
+        _tiffs(tmp_path, [odd])
+    else:
+        _tiffs(tmp_path, [odd] if case == "no result" else [odd, result])
+    _age([tmp_path / odd], 0 if case == "newer" else 5)
+    if case == "newer":
+        _age([tmp_path / result], 5)
+    names, said = _left_out(tmp_path, LISTINGS[listing])
+    assert odd in names and not said
+
+
+def test_a_streaming_run_names_a_temporary_tiff_once(tmp_path):
+    name = tile("A", 0)
+    _tiffs(tmp_path, [f"{name}_{UUID}.tif", name + ".tif"])
+    _age([tmp_path / f"{name}_{UUID}.tif"], 9)
+    _age([tmp_path / (name + ".tif")], 5)
+    looks, said = Looks(), []
+    for _ in range(3):
+        names, s = _left_out(tmp_path, lambda f: _streaming(f, looks=looks).fnames)
+        assert names == [name + ".tif"]
+        said += s
+    assert len(said) == 1
+
+
 def test_files_that_are_written_or_only_young_are_not_named(tmp_path, monkeypatch):
     """a file written for 8 minutes, files that come one after the other, one that changed twice in
     a run whose looks are far apart, and one dated ahead"""

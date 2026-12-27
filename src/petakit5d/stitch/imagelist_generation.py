@@ -254,6 +254,10 @@ def _parse_image_filenames(data_paths: Sequence[str], zarr_file: bool, channel_p
     for d, dp in enumerate(data_paths):
         ext = ".zarr" if zarr_file else ".tif"
         names = [e.name for e in matlab_dir(f"{dp}/*{ext}")]
+        if not zarr_file:
+            from petakit5d.pipeline.filenames import without_temporaries
+
+            names = without_temporaries(dp, names)
         flag = np.zeros(len(names), dtype=bool)
         for p in channel_patterns:
             flag |= contains_pattern(names, p, ignore_case=True)

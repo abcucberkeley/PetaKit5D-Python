@@ -513,7 +513,7 @@ def update_deskew_markers(marker_fullpaths: Sequence[str], fd_inds, deskewing) -
     Param(
         "saveProcessedTiles",
         "@(x) isempty(x) || islogical(x)",
-        "Passed on to the stitching, for zarr tiles that it processes first: true writes a "
+        "Passed on to the stitching, for deskewed zarr tiles whose edges it erodes: true writes a "
         "processed copy of each, false never, empty only where it needs them.",
         python_only=True,
     ),
