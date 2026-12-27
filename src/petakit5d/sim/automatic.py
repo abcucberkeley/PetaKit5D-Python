@@ -52,7 +52,7 @@ def _report(fut: Any, msg: str, outputs: Sequence[str]) -> None:
     whose input went away counts as done); a warning (``petakit5d:sim:chunksFailed``) after
     "Finished ..." for results whose chunks failed and were left 0 (their failed chunks files,
     written in the task's process). Each warning shows each time. MATLAB reports every stage
-    finished (its futures are not read). ``pk5d`` ends with exit status 1 after a failed stage"""
+    finished (its futures are not read). ``pk5d`` ends with exit status 1 after either warning"""
     from petakit5d.pipeline import datasets
     from petakit5d.sim.recon import SimWarning, warn_every_time
 
@@ -77,11 +77,13 @@ def _report(fut: Any, msg: str, outputs: Sequence[str]) -> None:
 def _warn_zeros(stage: str, outputs: Sequence[str]) -> None:
     """a warning (``petakit5d:sim:chunksFailed``) naming the results whose chunks failed and
     were left 0, from their failed chunks files (written in the tasks' processes)"""
+    from petakit5d.pipeline import datasets
     from petakit5d.sim.file import chunk_failures
     from petakit5d.sim.recon import SimWarning, warn_every_time
 
     zeros = chunk_failures(outputs)
     if zeros:
+        datasets.count_failed()
         warn_every_time(
             SimWarning(
                 f"{stage}: chunks failed and were left 0 in {len(zeros)} of {len(outputs)} "

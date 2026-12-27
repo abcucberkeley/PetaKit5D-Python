@@ -279,24 +279,31 @@ setting files there no voxel changes.
 While streaming, a tile can come before the others of its volume and before its own setting file. It
 is taken when its time has come, as before; if the setting files that come later give it the other
 direction, one warning names it (`petakit5d:pipeline:lateSettingFile`): process it again then. What
-a setting file said holds for the run, also when the file is moved away. A tile whose setting
+a setting file said holds for the run, also when the file is moved away or can't be read any more
+(however long, without a wait), and for the stitching that the pipeline does in its own process. One
+that can be read and says something else counts. Of a file that several tiles share, only those that
+came after it broke wait for it. A tile whose setting
 file is there but still being written (it can't be parsed, and was changed less than two minutes ago)
 waits, as one that is itself still being written (PL2): no direction is guessed and nothing is made
 of it, the run doesn't end, and the next look reads the file again. A tile without a setting file of
 the same time point and channel waits with it, since it goes as that one; the other tiles don't wait.
-The stitching waits with the whole volume. A setting file that keeps changing and still can't be
+The stitching waits with the whole volume. In the pipeline's own process (without a cluster) it
+leaves the volume, and in `'primaryFirst'` and `'primary'` mode those that need it, for the next
+round, which is no try: the pipeline goes on with its other files, and stitches the volume once the
+file can be read. A setting file that keeps changing and still can't be
 read after 20 minutes is named once, as such an image is (`petakit5d:jobs:fileHeldBack`), also one
 that grows, and the run goes on waiting. Up to 1.0.0rc4 a file that can't be parsed ended the run with `MATLAB:badsubscript`,
 as it does MATLAB's. One that is older still gives that error (while streaming, with the file's
-name), and so does any without streaming, at once; only where a setting file becomes unreadable
-between the deskew and the stitching in the pipeline's own process can that take up to two minutes
-there, too. MATLAB's rule for new files
+name), and so does any without streaming, at once, also where the file of a tile that had none
+comes between the deskew and the stitching. MATLAB's rule for new files
 (the last file's direction) is gone; for a series scanned backwards the rule above gives the same.
 
 Not covered: a tile that is in the folder but not in the image list counts for the deskew and not
 for the stitching.
 
-Tests: `test_a_tile_without_a_setting_file_goes_as_the_others_of_its_volume` and
+Tests: `test_a_tile_without_a_setting_file_goes_as_the_others_of_its_volume`,
+`test_a_known_stage_interval_holds_when_its_setting_file_cant_be_read`,
+`test_a_shared_setting_file_that_breaks_holds_back_the_unknown_images_only` and
 `test_a_time_point_without_setting_files_goes_as_a_series_scanned_backwards` in
 `tests/pipeline/test_filenames.py`;
 `test_a_volume_without_setting_files_goes_as_a_series_scanned_backwards`,
@@ -307,7 +314,13 @@ Tests: `test_a_tile_without_a_setting_file_goes_as_the_others_of_its_volume` and
 `test_a_tile_without_its_setting_file_has_its_place`,
 `test_tiles_without_any_setting_file_go_by_flip_zstack`,
 `test_the_stitching_gets_flip_zstack_with_the_setting_files_only`,
-`test_a_setting_file_that_goes_after_its_tile_is_deskewed_changes_nothing` and
+`test_a_setting_file_that_goes_after_its_tile_is_deskewed_changes_nothing`,
+`test_a_setting_file_that_breaks_after_its_tile_is_deskewed_changes_nothing`,
+`test_a_setting_file_that_breaks_between_the_deskew_and_the_stitching`,
+`test_the_pipelines_own_stitching_leaves_a_volume_that_waits`,
+`test_the_pipeline_goes_on_while_its_stitching_waits_for_a_setting_file`,
+`test_a_volume_that_cant_be_made_beside_one_that_waits_is_given_up`,
+`test_a_volume_left_waiting_is_named_when_its_files_go` and
 `test_a_streaming_run_names_a_tile_whose_direction_became_known_too_late` in
 `tests/pipeline/test_automatic.py`; `test_setting_files_flip_tiles` in `tests/stitch/test_dataset.py`.
 

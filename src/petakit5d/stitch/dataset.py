@@ -49,7 +49,8 @@ jobs.
   cluster mode with the folder of the job logs, since a failed job's error does not reach the
   caller. Only the local pipeline's calls say nothing (``caller_names_results``): it calls the
   function after each file, with the tiles of other volumes still to come, and names the results
-  not made itself, at its end.
+  not made itself, at its end. It says there, too, whether it is streaming and which stage
+  intervals it has read; a volume that waits for a setting file is left for its next round.
 - **Values in transit**: MATLAB hands each volume to the frame as a function string that it
   evaluates, here and in its jobs, so every number goes through ``sprintf`` (``%0.10f`` for the
   pixel size, z step, angle, offsets, threshold and edge erosion, ``%d`` for the tile offset,
@@ -113,13 +114,16 @@ import math
 import os
 import re
 import time
-from collections.abc import Iterator, Sequence
-from typing import Any
+from collections.abc import Iterator, Mapping, Sequence
+from typing import TYPE_CHECKING, Any
 
 import numpy as np
 
 from petakit5d.params import Param, register
 from petakit5d.pipeline.filenames import ZARR_FILE_DIFFERS
+
+if TYPE_CHECKING:
+    from petakit5d.jobs.files import Looks
 
 __all__ = [
     "FRAME_FORMAT",
@@ -130,6 +134,7 @@ __all__ = [
     "processed_tiles_coming",
     "split_call",
     "stitch_dataset",
+    "tile_key",
 ]
 
 # the jobs' function (XR_stitching_frame_zarr_dev_v1)
@@ -527,16 +532,48 @@ def _wait(groups: list[list[str]], wait_time: float) -> None:
     files.wait_for_files(groups, wait_time)
 
 
-_caller_names = contextvars.ContextVar("petakit5d_stitch_caller_names", default=False)
+class _Caller:
+    """the local pipeline, as the ``stitch_dataset`` in its process sees it: its ``looks`` (None: it
+    isn't streaming) and the stage intervals it has read, by ``tile_key``; ``waiting`` gets the
+    tiles (``tile_key``) of the volumes left for its next round"""
+
+    def __init__(self, looks: Looks | None, known: Mapping[str, float]) -> None:
+        self.looks = looks
+        self.known = {tile_key(f): x for f, x in known.items()}
+        self.waiting: set[str] = set()
+
+
+_caller_names: contextvars.ContextVar[_Caller | None] = contextvars.ContextVar(
+    "petakit5d_stitch_caller_names", default=None
+)
+
+
+def tile_key(path: str) -> str:
+    """a tile's path as the pipeline and its stitching both have it: without the extension (a tiff
+    can be a zarr tile in the image list's rows) and doubled slashes"""
+    from petakit5d.core.paths import fileparts, slash_path
+
+    folder, stem, _ = fileparts(slash_path(path))
+    return re.sub("/+", "/", f"{folder}/{stem}")
 
 
 @contextlib.contextmanager
-def caller_names_results() -> Iterator[None]:
+def caller_names_results(
+    looks: Looks | None = None, known: Mapping[str, float] | None = None
+) -> Iterator[_Caller]:
     """within it ``stitch_dataset`` doesn't name the results it didn't make: the caller (the local
-    pipeline, whose calls come while other volumes' tiles are still to come) names them"""
-    token = _caller_names.set(True)
+    pipeline, whose calls come while other volumes' tiles are still to come) names them.
+
+    known: the stage intervals that the caller has read, by raw file: they hold where a setting
+    file can't be read (parity row PL8).
+    looks: a streaming caller's. A volume with another tile whose setting file is still being
+    written is then left for a later call: ``stitch_dataset`` returns, and ``waiting`` of the object
+    that this gives has the tiles (``tile_key``) of the volumes left. Without ``looks`` such a file
+    is an error at once."""
+    caller = _Caller(looks, known or {})
+    token = _caller_names.set(caller)
     try:
-        yield
+        yield caller
     finally:
         _caller_names.reset(token)
 
@@ -1247,8 +1284,11 @@ class _Loop:
         # (streaming) the raw tiles opened and taken so far; whether this round found young ones
         from petakit5d.jobs.files import Looks
 
+        self.caller = _caller_names.get()
         self.looks = Looks()
         self.too_young = False
+        # (whether a volume of this round waits for a setting file)
+        self.setting_waits = False
         self.flips_said: set[str] = set()  # (the tiles named since they have no setting file)
         self._scanned: dict | None = None  # (_directions of this round)
         tab = info.tab
@@ -1390,6 +1430,10 @@ class _Loop:
                         for c in range(nc):
                             for z in range(nzz):
                                 self._volume((n, cam, st, c, z), last_f, awaited, results)
+            if self.setting_waits and self.caller is not None:
+                # (the pipeline goes on with its files, and calls again)
+                self._leave_waiting()
+                break
             if s["streaming"]:
                 self.stream_counter += 1
             # wait if some volumes are still to come
@@ -1400,10 +1444,17 @@ class _Loop:
                     _wait([results, *awaited], ROUND_WAIT)
                 else:
                     _wait([], ROUND_WAIT)
-        if self.cluster or s["streaming"] or not _caller_names.get():
+        if self.cluster or s["streaming"] or self.caller is None:
             self._report_not_made(ends)
         if self.cluster and s["pair_check"] == "warn" and s["xcorr_shift"]:
             self._report_pair_checks()
+
+    def _leave_waiting(self) -> None:
+        """the caller gets the tiles of the volumes that it has to call for again: those waiting for
+        a setting file, for such a primary or for another process"""
+        left = ~self.done & (self.trials < self.max_trial) & self.row_exist
+        for sub in map(tuple, np.argwhere(left)):
+            self.caller.waiting.update(map(tile_key, self._paths_of(self._rows(sub))))
 
     def _volume(self, sub, last_f: int, awaited: list, results: list) -> None:  # noqa: C901
         s, info = self.s, self.info
@@ -1467,13 +1518,14 @@ class _Loop:
         if s["parse_setting_file"]:
             from petakit5d.pipeline.settings import scan_flips
 
-            if _caller_names.get():
+            if self.caller is not None:
                 # (here in the pipeline's process, whose deskew has named them)
                 self.flips_said.update(tile_fullpaths)
             flipped = scan_flips(
                 tile_fullpaths,
                 s["flip_zstack"],
                 self.flips_said,
+                known=self._known_steps(tile_fullpaths),
                 dataset=self._directions,
                 looks=self._setting_looks(),
                 waiting=waiting,
@@ -1525,7 +1577,7 @@ class _Loop:
         if waiting:
             # (the volume waits as with a raw tile that is still being written; after the look for
             # the processed tiles: the pipeline, in this process, has to make one that is missing)
-            self.too_young = True
+            self.too_young = self.setting_waits = True
             return
 
         specify_cam = _mtrue(info.specify_cam)
@@ -1949,18 +2001,31 @@ class _Loop:
         if self._scanned is None:
             from petakit5d.pipeline.settings import scan_directions
 
-            tab, paths = self.info.tab, self.s["paths"]
-            did = tab["did"] if self.s["multi_loc"] else [1] * tab.height
+            tiles = self._paths_of(self.info.tab)
             self._scanned = scan_directions(
-                [f"{paths[int(d) - 1]}/{x}" for d, x in zip(did, tab["Filename"], strict=True)],
-                looks=self._setting_looks(),
+                tiles, looks=self._setting_looks(), known=self._known_steps(tiles)
             )
         return self._scanned
 
-    def _setting_looks(self) -> Any:
-        """the run's looks where a setting file can still be written: while streaming, and within
-        the pipeline's process, whose call for these tiles says nothing of its streaming"""
-        return self.looks if self.s["streaming"] or _caller_names.get() else None
+    def _paths_of(self, tab) -> list[str]:
+        """the raw tiles of rows of the image list"""
+        paths = self.s["paths"]
+        did = tab["did"] if self.s["multi_loc"] else [1] * tab.height
+        return [f"{paths[int(d) - 1]}/{x}" for d, x in zip(did, tab["Filename"], strict=True)]
+
+    def _setting_looks(self) -> Looks | None:
+        """the looks of a streaming run, where a setting file can still be written: this one's, or
+        those of the pipeline that calls in its process (a file's age counts over its calls)"""
+        if self.s["streaming"]:
+            return self.looks
+        return None if self.caller is None else self.caller.looks
+
+    def _known_steps(self, tiles: Sequence[str]) -> dict[str, float] | None:
+        """the stage intervals of these tiles that the calling pipeline has read"""
+        if self.caller is None:
+            return None
+        known = self.caller.known
+        return {f: known[k] for f in tiles if (k := tile_key(f)) in known}
 
     def _rows(self, sub):
         """the image list's rows (tiles) of a volume"""

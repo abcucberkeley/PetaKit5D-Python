@@ -645,6 +645,8 @@ class _State:
         self.flip_zstack = bool(m["flipZstack"])
         self.flips_said: set[str] = set()  # (the files named since they have no setting file)
         self.flips_known: dict[str, float] = {}  # (the stage intervals of earlier looks)
+        # (local) this round's tiles of volumes that the stitching left for the next one
+        self.stitch_waits: set[str] = set()
         self.parse_cluster = bool(m["parseCluster"])
         self.max_trial = float(_number(m["maxTrialNum"]))
         self.mcc_mode = m["mccMode"]
@@ -1038,6 +1040,7 @@ class _State:
                 update_deskew_markers(self.markers, self.fd_inds, self._deskewing())
                 marker_time = time.perf_counter() - ts
             self.held = False
+            self.stitch_waits = set()
             for f in range(len(self.fnames)):
                 if self.markers and time.perf_counter() - ts - marker_time >= 60:
                     update_deskew_markers(self.markers, self.fd_inds, self._deskewing())
@@ -1092,12 +1095,19 @@ class _State:
             name = f"{fileparts(self.fnames[f])[1]}{self.ext}"
             fd = self.fd_inds[f]
             if missing[f][0]:
-                results.append(f"{(self.dsr_paths if self.rotate else self.ds_paths)[fd]}{name}")
+                # (what _deskewed looks for: one can be there from an earlier run)
+                folders = [] if self.dsr_combined else [self.ds_paths[fd]]
+                folders += [self.dsr_paths[fd]] if self.rotate else []
+                results += [p + name for p in folders]
         # (a volume's stitched result has the name of its first tile: named by its pattern)
         left = {self._stitch_pattern(f): None for f in range(len(self.fnames)) if missing[f][1]}
         results += [p for p in left if not _dir_names(p)]
         single.report_not_made(
-            "The processing ends", results, self.job_error_fname, jobs=self.parse_cluster
+            "The processing ends",
+            results,
+            self.job_error_fname,
+            jobs=self.parse_cluster,
+            folders=self.rotate and not self.dsr_combined,
         )
         if self.stitch_off:
             from petakit5d.pipeline import datasets
@@ -1357,6 +1367,10 @@ class _State:
         # (locally, the dataset's stitching was tried and gave no result)
         if not self.parse_cluster and self.trials[f][1] >= self.max_trial:
             return
+        from petakit5d.stitch.dataset import caller_names_results, tile_key
+
+        if self.stitch_waits and tile_key(frame) in self.stitch_waits:
+            return
         if not self.parse_cluster:
             self.mcc_mode = False
             # (MATLAB's maxTrialNum = 1: for the rest of the call, the deskew tries too)
@@ -1388,17 +1402,18 @@ class _State:
                 from petakit5d.deskew_rotate.file import release_kept_buffers
 
                 release_kept_buffers()
-            from petakit5d.stitch.dataset import caller_names_results
-
-            with caller_names_results():
+            looks = self.looks if self.streaming else None
+            with caller_names_results(looks, self.flips_known) as call:
                 self._run_here(func_str)
+            self.stitch_waits |= call.waiting
             # a try once the deskew of the dataset's files is done or given up (before, the
             # stitching waits for its tiles), so that a stitching without result isn't run every
-            # round
+            # round; none for a volume that waits for a setting file
             ds_inds = [i for i in range(len(self.fnames)) if self.fd_inds[i] == fd]
             if all(self.done[i][0] or self.trials[i][0] >= self.max_trial for i in ds_inds):
                 for i in ds_inds:
-                    self.trials[i][1] += 1
+                    if not call.waiting or tile_key(data_path + self.fnames[i]) not in call.waiting:
+                        self.trials[i][1] += 1
         if found and _exist(stch_full):
             self.done[f][1] = True
             if os.path.isfile(stch_tmp):
@@ -1516,9 +1531,10 @@ class _State:
                 else:
                     r = 1.0 if self.resample is None else math.prod(self.resample)
                     est = self.data_sizes[f] / 2**30 * 2 * (7 + 3 / r + self.trials[f][0] * 8)
+                # (both results: with one of an earlier run a failed job would count as finished)
                 job_id, job_status, submit_status = self._submit(
                     func_str, self.job_ids[f][0], task_id, est, self.trials[f][0],
-                    dsr_full or ds_full,
+                    [p for p in (ds_full, dsr_full) if p],
                 )  # fmt: skip
                 self.job_ids[f][0] = job_id
                 self.trials[f][0] += submit_status
@@ -1653,7 +1669,8 @@ class _State:
                 )
             except single.JobRefusedError as err:
                 # (its tries are used up; the next round sees that it has no job)
-                single.give_up(err, output or f"the stitching of file {task_id}'s dataset")
+                what = output[-1] if output else f"the stitching of file {task_id}'s dataset"
+                single.give_up(err, what)
                 return job_id, single.GONE, self.max_trial - trials
         return job_id, single.check_single_job_status(job_id, task_id), 0
 

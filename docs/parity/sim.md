@@ -53,7 +53,8 @@ No voxel changes with these rows (R11 gives a result or none), nor with the OTF 
 that have the same PSF file and options (in each job's process and in the calling one), not once per
 file. It is computed again when the file or an option changes, and dropped when the call ends. Files
 without a result after all tries are named in one warning at the end of a call, as in the tools (TL1);
-`pk5d` then ends with exit status 1, also after a failed stage of the automatic run (R8).
+`pk5d` then ends with exit status 1, also after a failed stage of the automatic run and after a
+warning of results whose failed chunks were left 0 (R8).
 
 ## Notes
 

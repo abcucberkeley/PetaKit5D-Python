@@ -101,7 +101,8 @@ only text that is no JSON, such as `False`):
 
 So no string has another meaning in MATLAB's compiled master. The port now reads the string of such a
 flag as that of any other flag (`true`, `false`, `1`, `0`), and refuses other text
-(`petakit5d:params:conversionRefused`), as it does text for the flags of the `arguments` blocks (A1).
+(`petakit5d:params:conversionRefused`; blanks alone too), as it does text for the flags of the
+`arguments` blocks (A1).
 Numbers, `[]` and empty text (`''`, `""`) count as before. MATLAB itself takes text as true where its function has no
 check (`processFFCorrectionFrame`, `constructXmlFile`, `DisplayAll`).
 

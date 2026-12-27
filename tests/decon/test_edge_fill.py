@@ -278,8 +278,9 @@ def test_the_reach_is_the_large_file_decons_border():
     assert E.reach_of("mean", None, p, 4) == L.border_size(p.shape, 4)[2]
     assert E.reach_of("mean", 33, p, 4) == 33
     assert E.reach_of(None, 33, p) is None and E.reach_of("none", None, p) is None
-    for bad in (0, -1, 2.5):
-        with pytest.raises(E.EdgeFillError):
+    for bad in (0, -1, 2.5, np.inf, -np.inf, np.nan, "wide", True, np.True_, [4, True, 6],
+                [4, None, 6], [[4], [5, 6]], 5j, {"x": 5}):  # fmt: skip
+        with pytest.raises(E.EdgeFillError, match="edge_reach must be a positive integer"):
             E.reach_of("mean", bad, p)
 
 

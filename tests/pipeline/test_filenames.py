@@ -1453,6 +1453,72 @@ def test_an_image_waits_while_its_setting_file_is_written(tmp_path, text, recwar
     assert not r.left_out.any() and [str(w.message) for w in recwarn.list] == []
 
 
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "complete"])
+@pytest.mark.parametrize("why", ["broken", "gone", "gone as it is read"])
+def test_a_known_stage_interval_holds_when_its_setting_file_cant_be_read(
+    tmp_path, monkeypatch, recwarn, streaming, why
+):
+    """(parity row PL8) however old the file is, without a wait or a word, also where the file goes
+    between the listing and the reading; one that can be read and says something else counts"""
+    from petakit5d.pipeline import settings
+
+    names = [GROUP_IMAGE.format(0, "A", y) + ".tif" for y in range(2)]
+    _tiffs(tmp_path, names)
+    _age([tmp_path / n for n in names], 10)
+    sets = [tmp_path / n.replace(".tif", "_Settings.txt") for n in names]
+    write_stage_settings(sets[0], "0.3")
+    sets[1].write_text(HALF_SETTINGS)
+    _age(sets, 10)
+
+    def look(**kw):
+        paths = [str(tmp_path) + "/"]
+        return parse_dataset_filenames(paths, ["CamA"], True, False, False, [], streaming, 1, **kw)
+
+    with pytest.raises(MatlabError, match="Index exceeds"):
+        look(known={})
+    if why != "broken":
+        # (after the look that found it, or after the next one, right before it is opened)
+        name = "_parse_setting_files" if why == "gone" else "_parse_single_setting_file"
+        parse = getattr(settings, name)
+
+        def gone(*a):
+            sets[1].unlink(missing_ok=True)
+            return parse(*a)
+
+        monkeypatch.setattr(settings, name, gone)
+    known = {f"{tmp_path}/{n}": -0.3 for n in names}
+    r = look(known=known)
+    assert r.fnames == names and r.flip_zstack.tolist() == [False, True]
+    assert not r.left_out.any() and [str(w.message) for w in recwarn.list] == []
+    assert list(known.values()) == [0.3, -0.3]
+
+
+def test_a_shared_setting_file_that_breaks_holds_back_the_unknown_images_only(tmp_path):
+    """(streaming, parity row PL8) one file for the images of an iteration: the one read before
+    keeps its interval, the others wait, and are the error once the file is older"""
+    names = [GROUP_IMAGE.format(0, "A", y) + ".tif" for y in range(3)]
+    _tiffs(tmp_path, names)
+    _age([tmp_path / n for n in names], 10)
+    prefix = names[0].split("Scan_Iter_")[0]
+    it = re.search(r"Scan_Iter_(\d+)", names[0]).group(1)
+    shared = tmp_path / f"{prefix}Scan_Iter_{it}_Settings.txt"
+    write_stage_settings(shared, "-0.3")
+
+    def look(**kw):
+        paths = [str(tmp_path) + "/"]
+        return parse_dataset_filenames(paths, ["CamA"], True, False, False, [], True, 1, **kw)
+
+    assert look().flip_zstack.all()  # (the images find the file)
+    shared.write_text(HALF_SETTINGS)
+    known = {f"{tmp_path}/{names[0]}": -0.3}
+    r = look(known=known)
+    assert r.fnames == names[:1] and r.flip_zstack.tolist() == [True]
+    assert r.left_out.tolist() == [1]
+    _age([shared], 3)
+    with pytest.raises(MatlabError, match=f"Index exceeds.*{shared.name}"):
+        look(known=known)
+
+
 def test_an_image_without_a_setting_file_waits_for_its_time_points_only(tmp_path, recwarn):
     """(streaming, parity row PL8) the first time point's other setting file is still being written;
     the second one has none, and is taken at once"""
