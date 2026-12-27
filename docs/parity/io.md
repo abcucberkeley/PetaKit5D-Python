@@ -76,7 +76,7 @@ command line warn once a call (`petakit5d:params:unknownOption`) with the names 
 nearest option. It stays a warning. The start of a name that fits one option only (`'PixelSiz'`) is
 taken for it, as in MATLAB. The snake_case functions refuse unknown names, as before.
 
-## Text for a flag without a check (PM2; proposed)
+## Text for a flag without a check (PM2; bug fix)
 
 A flag that MATLAB checks with `@islogical` refuses text, and the compiled master's parser files read
 its string with `str2num`, so that `false` is false (all 58 of these parser files in the stored

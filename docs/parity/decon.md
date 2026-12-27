@@ -595,7 +595,7 @@ with `'half'`, except where the FFTs' y and x are both odd, which need more with
 free memory less than about 3 bytes per voxel above what it asks for (where `'full'` doesn't fit at all), a later
 file of a call can be deconvolved on the CPU (its last bits can differ from the GPU's).
 
-## Empty voxels beside the data (DC5; an option, off by default; proposed)
+## Empty voxels beside the data (DC5; an option, off by default)
 
 **What MATLAB does.** A stitched volume has empty voxels (0, no tile there) beside its data. The
 iterations take them for darkness and move light to the data's border, which comes out too bright
