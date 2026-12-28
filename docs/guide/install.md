@@ -32,7 +32,7 @@ finds no wheel of `petakit5d` (and installs old versions of cpp-tiff and cpp-zar
 them alone), so update it first: `python -m pip install --upgrade pip`.
 
 While only the release candidates of 1.0.0 are out, `pip install petakit5d` takes the newest
-candidate in a fresh environment (over an older one, add `-U`); `pip install "petakit5d>=1.0.0rc4"`
+candidate in a fresh environment (over an older one, add `-U`); `pip install "petakit5d>=1.0.0rc5"`
 asks for this one or a newer version, also where an older one is installed. Leave out `--pre`: it
 lets pip take pre-releases of every package it installs, the dependencies too, such as NumPy's and
 SciPy's candidates, which the package's releases are not tested with.
@@ -163,7 +163,7 @@ NVIDIA GPU, a driver for CUDA 12 and the `gpu` extra's packages, all from PyPI (
 is needed):
 
 ```
-pip install "petakit5d[gpu]>=1.0.0rc4"   # this candidate or newer
+pip install "petakit5d[gpu]>=1.0.0rc5"   # this candidate or newer
 ```
 
 (Without `--pre`, which would also take pre-releases of CuPy and the CUDA packages; from a clone

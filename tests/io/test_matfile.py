@@ -436,7 +436,7 @@ CASES: list[MatCase] = [
 def _sparse(a, dtype):
     import scipy.sparse
 
-    return scipy.sparse.csc_matrix(np.asarray(a, dtype=dtype))
+    return scipy.sparse.csc_array(np.asarray(a, dtype=dtype))
 
 
 def _object(cls):
@@ -659,8 +659,8 @@ def test_v5_layout_as_matlab_writes_it(version: str, tmp_path: Path) -> None:
     assert flags(matrix(np.float32(1) + 1j))[:2] == (7, 0x08)
     import scipy.sparse
 
-    assert flags(matrix(scipy.sparse.csc_matrix((3, 4)))) == (5, 0x10, 1)
-    assert flags(matrix(scipy.sparse.csc_matrix(np.eye(2, dtype=bool)))) == (5, 0x12, 2)
+    assert flags(matrix(scipy.sparse.csc_array((3, 4)))) == (5, 0x10, 1)
+    assert flags(matrix(scipy.sparse.csc_array(np.eye(2, dtype=bool)))) == (5, 0x12, 2)
     # char: UTF-8 for ASCII in v7, uint16 in v6, UTF-16 for anything else
     assert matrix("abcdef")[3][0] == (16 if version == "7" else 4)
     assert matrix("abé")[3][0] == 17
@@ -1623,6 +1623,59 @@ if __name__ == "__main__":
     refresh_committed(re.compile("|".join(pats), re.I) if pats else None)
 
 
+SPARSE_DAMAGE = {
+    "a row past the end": ("ir", [0, 4, 1]),
+    "a row of 2**32": ("ir", [0, 2**32, 1]),
+    "a row of 2**63": ("ir", [0, 2**63, 1]),
+    "a row of -1": ("ir", [0, 2**64 - 1, 1]),
+    "a column start of 2**32": ("jc", [0, 2**32, 3]),
+    "a column start of 2**63": ("jc", [0, 2**63, 3]),
+    "columns that go back": ("jc", [0, 3, 2]),
+    "columns that go back to none": ("jc", [0, 3, 0]),
+    "more entries than there are": ("jc", [0, 2, 2**32 + 3]),
+    "a first column that starts late": ("jc", [1, 2, 3]),
+}
+
+
+@pytest.mark.parametrize("damage", SPARSE_DAMAGE)
+def test_a_damaged_sparse_variable_is_an_error(tmp_path, damage):
+    """not another matrix, and none that crashes SciPy"""
+    import h5py
+    import scipy.sparse as sp
+
+    from petakit5d.io import read_mat, write_mat
+
+    a = np.array([[1.0, 0], [0, 3], [2, 0], [0, 0]])
+    path = tmp_path / "a.mat"
+    write_mat(path, {"x": sp.csc_array(a)}, version="7.3")
+    assert np.array_equal(read_mat(path)["x"].toarray(), a)
+    key, values = SPARSE_DAMAGE[damage]
+    with h5py.File(path, "r+") as f:
+        assert f["x"][key].shape == (3,) and f["x"][key].dtype == np.uint64
+        f["x"][key][:] = np.array(values, np.uint64)
+    with pytest.raises(ValueError, match="damaged"):
+        read_mat(path)
+
+
+@pytest.mark.parametrize(
+    ("good", "bad"), [([0, 2, 1], [0, -1, 1]), ([0, 2, 1], [0, 4, 1]), ([0, 2, 3], [0, -5, 3])]
+)
+def test_a_damaged_sparse_variable_of_v6_is_an_error(tmp_path, good, bad):
+    import scipy.sparse as sp
+
+    from petakit5d.io import read_mat, write_mat
+
+    a = np.array([[1.0, 0], [0, 3], [2, 0], [0, 0]])
+    path = tmp_path / "a.mat"
+    write_mat(path, {"x": sp.csc_array(a)}, version="6")
+    assert np.array_equal(read_mat(path)["x"].toarray(), a)
+    raw, was = path.read_bytes(), np.array(good, np.int32).tobytes()
+    assert raw.count(was) == 1
+    path.write_bytes(raw.replace(was, np.array(bad, np.int32).tobytes()))
+    with pytest.raises(ValueError, match="damaged"):
+        read_mat(path)
+
+
 @pytest.mark.parametrize("fmt", ["bsr", "coo", "csc", "csr", "dia", "dok", "lil"])
 @pytest.mark.parametrize("shape", [(3, 4), (0, 4)])
 def test_every_sparse_format_is_written_as_the_same_sparse_variable(tmp_path, fmt, shape):
@@ -1637,7 +1690,32 @@ def test_every_sparse_format_is_written_as_the_same_sparse_variable(tmp_path, fm
     write_mat(tmp_path / "a.mat", {"x": sp.csc_array(a).asformat(fmt)})
     write_mat(tmp_path / "b.mat", {"x": sp.csc_array(a)})
     with warnings.catch_warnings():
-        warnings.simplefilter("ignore", DeprecationWarning)  # (read_mat's class, on SciPy 2.0)
-        x, y = (read_mat(tmp_path / f)["x"] for f in ("a.mat", "b.mat"))
-    assert type(x) is type(y) and x.shape == shape
+        warnings.simplefilter("ignore", DeprecationWarning)  # (SciPy 2.0 deprecates its matrices)
+        write_mat(tmp_path / "c.mat", {"x": sp.csc_matrix(a).asformat(fmt)})
+    x, y, z = (read_mat(tmp_path / f)["x"] for f in ("a.mat", "b.mat", "c.mat"))
+    assert type(x) is type(y) is type(z) is sp.csc_array and x.shape == z.shape == shape
     np.testing.assert_array_equal(x.toarray(), a)
+    np.testing.assert_array_equal(z.toarray(), a)
+
+
+@pytest.mark.parametrize("version", VERSIONS)
+@pytest.mark.parametrize("n", [0, 3])
+def test_a_sparse_variable_is_a_csc_array_that_scipy_solves(tmp_path, version, n):
+    """read without SciPy's warning about its matrix classes, and with the int32 indices those
+    have, which some of SciPy's solvers ask for (an array class keeps int64 ones)"""
+    import scipy.sparse as sp
+    import scipy.sparse.linalg as sla
+
+    from petakit5d.io.matfile import read_mat, write_mat
+
+    a = np.array([[4.0, 0, 1], [0, 2, 0], [1, 0, 3]])[:n, :n]
+    write_mat(tmp_path / "a.mat", {"x": sp.csc_array(a)}, version=version)
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        x = read_mat(tmp_path / "a.mat")["x"]
+    assert type(x) is sp.csc_array and x.shape == (n, n) and x.dtype == np.float64
+    assert x.indices.dtype == x.indptr.dtype == np.int32
+    if n:
+        b = np.array([1.0, 2, 3])
+        np.testing.assert_allclose(a @ sla.splu(x).solve(b), b, rtol=1e-14)
+        np.testing.assert_array_equal(x @ b, a @ b)

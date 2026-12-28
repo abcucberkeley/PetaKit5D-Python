@@ -206,3 +206,125 @@ def test_a_file_with_a_young_marker_is_waited_for(tmp_path, spy, monkeypatch):
     decon(tmp_path)
     assert spy.calls == [[name(0), name(2)], [name(1)]]
     same_results(tmp_path, [name(t) for t in range(3)])
+
+
+@pytest.mark.parametrize("way", ["together", "alone", "in blocks"])
+def test_without_a_gpu_no_marker_is_left(tmp_path, spy, monkeypatch, way):
+    """the next call would wait for it. Of files that go on together, of one that makes the mask of
+    the others, and of a large file; a marker that another process holds stays"""
+    import petakit5d.decon
+    from petakit5d.gpu.device import NoUsableGPUError
+
+    make_data(tmp_path, 3)
+    out = tmp_path / "data" / "matlab_decon"
+    out.mkdir()
+    (out / f"{name(1)}.tmp").write_text("")
+    there = []
+
+    def none(*args, **kw):
+        there.append(sorted(p.name for p in out.glob("*.tmp")))
+        raise NoUsableGPUError("none here")
+
+    spy.at[name(0)] = none
+    kw = {}
+    if way == "alone":
+        kw = {"edge_erosion": 2, "erode_by_ftp": True}
+    if way == "in blocks":
+        kw = {"large_file": True, "large_method": "inmemory"}
+        monkeypatch.setattr(petakit5d.decon, "decon_large_in_memory", none)
+    with pytest.raises(NoUsableGPUError, match="none here"):
+        decon(tmp_path, **kw)
+    # (its own, and that of the third file where it is read ahead already)
+    assert len(there) == 1 and f"{name(0)}.tmp" in there[0]
+    assert [p.name for p in out.glob("*.tmp")] == [f"{name(1)}.tmp"]
+
+
+def test_after_another_error_the_marker_stays(tmp_path, spy):
+    make_data(tmp_path, 2)
+
+    def broken():
+        raise RuntimeError("damaged")
+
+    spy.at[name(0)] = broken
+    with pytest.raises(RuntimeError, match="damaged"):
+        decon(tmp_path)
+    assert [p.name for p in (tmp_path / "data" / "matlab_decon").glob("*.tmp")] == [
+        f"{name(0)}.tmp"
+    ]
+
+
+def test_without_a_gpu_the_marker_of_another_process_stays(tmp_path, spy):
+    """(parity row DC13) the call's own marker, taken over by another process since"""
+    from petakit5d.gpu.device import NoUsableGPUError
+
+    make_data(tmp_path, 1)
+    marker = tmp_path / "data" / "matlab_decon" / f"{name(0)}.tmp"
+
+    def none():
+        st = marker.stat()
+        os.utime(marker, ns=(st.st_atime_ns, st.st_mtime_ns + 2_000_000_000))
+        raise NoUsableGPUError("none here")
+
+    spy.at[name(0)] = none
+    with pytest.raises(NoUsableGPUError, match="none here"):
+        decon(tmp_path)
+    assert marker.is_file()
+
+
+def test_without_a_gpu_a_marker_that_cant_go_hides_no_error(tmp_path, spy, monkeypatch):
+    from petakit5d.gpu.device import NoUsableGPUError
+
+    make_data(tmp_path, 1)
+    remove, asked = os.remove, []
+
+    def held(path, *args, **kw):
+        if str(path).endswith(".tmp"):
+            asked.append(path)
+            raise PermissionError(13, "open in another process", str(path))
+        return remove(path, *args, **kw)
+
+    def none():
+        monkeypatch.setattr(os, "remove", held)
+        raise NoUsableGPUError("none here")
+
+    spy.at[name(0)] = none
+    with pytest.raises(NoUsableGPUError, match="none here"):
+        decon(tmp_path)
+    assert len(asked) == 1
+
+
+def test_of_two_that_look_at_once_one_gets_the_file(tmp_path, monkeypatch):
+    """(parity row DC13) another process makes the marker between this one's look and its own"""
+    c = {"tmp_marker": str(tmp_path / "a.tmp")}
+    assert D._mark(c, 1.0) and D._ours(c)
+    other, before = dict(c), os.stat(c["tmp_marker"]).st_mtime_ns
+    assert not D._mark(other, 1.0)  # (it is young)
+    with monkeypatch.context() as m:
+        m.setattr(os.path, "exists", lambda p: False)
+        assert not D._mark(other, 1.0)
+    assert os.stat(c["tmp_marker"]).st_mtime_ns == before and D._ours(c)
+    # (an old one is taken over: the first process doesn't remove it any more)
+    os.utime(c["tmp_marker"], (1, 1))
+    assert D._mark(other, 1.0) and D._ours(other) and not D._ours(c)
+    D._unmark(c)
+    assert os.path.exists(c["tmp_marker"])
+    D._unmark(other)
+    assert not os.path.exists(c["tmp_marker"])
+
+
+@pytest.mark.parametrize("taken_over", [False, True])
+def test_the_marker_of_a_file_read_ahead(tmp_path, taken_over):
+    """(parity row DC13) its age counts from the file's start; one that another process has taken
+    over since stays that process's"""
+    files = [{"tmp_marker": str(tmp_path / f"{n}.tmp"), "frame": n, "key": 0} for n in "ab"]
+    assert D._mark(files[0], 1.0)
+    run = D._NextFiles(files[0], [files[1]], lambda c: D._mark(c, 1.0))
+    run.starts("a")
+    assert run.next() == "b" and run.taken == files
+    marker = files[1]["tmp_marker"]
+    os.utime(marker, (1000, 1000))
+    if not taken_over:
+        D._keep_time(files[1])
+    run.starts("b")
+    assert (os.stat(marker).st_mtime == 1000) is taken_over
+    assert D._ours(files[1]) is not taken_over

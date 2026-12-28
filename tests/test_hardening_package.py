@@ -35,7 +35,6 @@ _OLD_NAMES = re.compile(
 
 
 def test_no_deprecated_scipy_or_numpy_name_is_called():
-    """only read_mat's values are SciPy's matrices (its documented type)"""
     root = Path(petakit5d.__file__).parent
     found = {}
     for path in sorted(root.rglob("*.py")):
@@ -43,7 +42,4 @@ def test_no_deprecated_scipy_or_numpy_name_is_called():
             hits = _OLD_NAMES.findall(line.split("#")[0])
             if hits:
                 found.setdefault(path.relative_to(root).as_posix(), []).append(line.strip())
-    allowed = found.pop("io/matfile.py", [])
     assert not found
-    # (the module's docstring, and the two readers)
-    assert len(allowed) == 3 and sum(x.startswith("return") for x in allowed) == 2, allowed
