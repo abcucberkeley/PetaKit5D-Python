@@ -294,17 +294,29 @@ def test_without_a_gpu_a_marker_that_cant_go_hides_no_error(tmp_path, spy, monke
 
 
 def test_of_two_that_look_at_once_one_gets_the_file(tmp_path, monkeypatch):
-    """(parity row DC13) another process makes the marker between this one's look and its own"""
+    """(parity row DC13) the other one leaves the marker as it is"""
+    from petakit5d.jobs import files
+
     c = {"tmp_marker": str(tmp_path / "a.tmp")}
+    other = dict(c)
+    # (a look before the first one's marker was there)
+    monkeypatch.setattr(os.path, "exists", lambda p: False)
     assert D._mark(c, 1.0) and D._ours(c)
-    other, before = dict(c), os.stat(c["tmp_marker"]).st_mtime_ns
-    assert not D._mark(other, 1.0)  # (it is young)
-    with monkeypatch.context() as m:
-        m.setattr(os.path, "exists", lambda p: False)
-        assert not D._mark(other, 1.0)
+    before = os.stat(c["tmp_marker"]).st_mtime_ns
+    assert not D._mark(other, 1.0)
     assert os.stat(c["tmp_marker"]).st_mtime_ns == before and D._ours(c)
+    monkeypatch.undo()
+    # (the first one is done, and removes its marker while the other looks at its age)
+    with monkeypatch.context() as m:
+
+        def gone(path, limit):
+            raise FileNotFoundError(path)
+
+        m.setattr(files, "marker_age_minutes", gone)
+        assert not D._mark(other, 1.0)
     # (an old one is taken over: the first process doesn't remove it any more)
     os.utime(c["tmp_marker"], (1, 1))
+    D._keep_time(c)
     assert D._mark(other, 1.0) and D._ours(other) and not D._ours(c)
     D._unmark(c)
     assert os.path.exists(c["tmp_marker"])

@@ -283,14 +283,16 @@ def _csc(data: np.ndarray, ir: np.ndarray, jc: np.ndarray, shape: tuple[int, int
     refuse"""
     import scipy.sparse
 
-    nnz = int(jc[-1]) if jc.size else -1
+    nnz = int(jc[-1]) if jc.ndim == 1 and jc.size else -1
     ir, data = ir[: max(nnz, 0)], data[: max(nnz, 0)]
     # (SciPy takes indices outside of the matrix, and may crash with them; a cast could make other
-    # ones of them. An index of 2**63 and more is negative here)
+    # ones of them. An index of 2**63 and more is negative here. No differences: they can overflow)
     if (
-        jc.size != shape[1] + 1
+        nnz < 0
+        or not ir.ndim == data.ndim == 1
+        or jc.size != shape[1] + 1
         or jc[0] != 0
-        or (np.diff(jc) < 0).any()
+        or (jc[1:] < jc[:-1]).any()
         or not ir.size == data.size == nnz
         or (nnz and not 0 <= ir.min() <= ir.max() < shape[0])
     ):

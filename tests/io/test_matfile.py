@@ -1623,17 +1623,21 @@ if __name__ == "__main__":
     refresh_committed(re.compile("|".join(pats), re.I) if pats else None)
 
 
+SPARSE = np.array([[1.0, 0, 0], [0, 0, 3], [2, 0, 0], [0, 0, 0]])  # ir 0, 2, 1; jc 0, 2, 2, 3
 SPARSE_DAMAGE = {
     "a row past the end": ("ir", [0, 4, 1]),
     "a row of 2**32": ("ir", [0, 2**32, 1]),
     "a row of 2**63": ("ir", [0, 2**63, 1]),
     "a row of -1": ("ir", [0, 2**64 - 1, 1]),
-    "a column start of 2**32": ("jc", [0, 2**32, 3]),
-    "a column start of 2**63": ("jc", [0, 2**63, 3]),
-    "columns that go back": ("jc", [0, 3, 2]),
-    "columns that go back to none": ("jc", [0, 3, 0]),
-    "more entries than there are": ("jc", [0, 2, 2**32 + 3]),
-    "a first column that starts late": ("jc", [1, 2, 3]),
+    "a column start of 2**32": ("jc", [0, 2**32, 2, 3]),
+    "a column start of 2**63": ("jc", [0, 2**63, 2, 3]),
+    # (their int64 differences overflow and are positive; as int32 they would be 0, 1, 2, 3)
+    "column starts that overflow": ("jc", [0, 2**63 - 2**32 + 1, 2**64 - 2**33 + 2, 3]),
+    "columns that go back": ("jc", [0, 2, 1, 3]),
+    "a last column that goes back": ("jc", [0, 2, 3, 2]),
+    "columns that go back to none": ("jc", [0, 2, 3, 0]),
+    "more entries than there are": ("jc", [0, 2, 2, 2**32 + 3]),
+    "a first column that starts late": ("jc", [1, 2, 2, 3]),
 }
 
 
@@ -1645,30 +1649,47 @@ def test_a_damaged_sparse_variable_is_an_error(tmp_path, damage):
 
     from petakit5d.io import read_mat, write_mat
 
-    a = np.array([[1.0, 0], [0, 3], [2, 0], [0, 0]])
     path = tmp_path / "a.mat"
-    write_mat(path, {"x": sp.csc_array(a)}, version="7.3")
-    assert np.array_equal(read_mat(path)["x"].toarray(), a)
+    write_mat(path, {"x": sp.csc_array(SPARSE)}, version="7.3")
+    assert np.array_equal(read_mat(path)["x"].toarray(), SPARSE)
     key, values = SPARSE_DAMAGE[damage]
     with h5py.File(path, "r+") as f:
-        assert f["x"][key].shape == (3,) and f["x"][key].dtype == np.uint64
+        assert f["x"][key].shape == (len(values),) and f["x"][key].dtype == np.uint64
         f["x"][key][:] = np.array(values, np.uint64)
     with pytest.raises(ValueError, match="damaged"):
         read_mat(path)
 
 
+@pytest.mark.parametrize("shape", [(0,), (), (4, 1), (2, 2)])
+def test_a_sparse_variable_whose_column_starts_are_no_list_is_an_error(tmp_path, shape):
+    import h5py
+    import scipy.sparse as sp
+
+    from petakit5d.io import read_mat, write_mat
+
+    path = tmp_path / "a.mat"
+    write_mat(path, {"x": sp.csc_array(SPARSE)}, version="7.3")
+    with h5py.File(path, "r+") as f:
+        del f["x"]["jc"]
+        jc = np.array([0, 2, 2, 3], np.uint64)
+        f["x"].create_dataset("jc", data=jc[: math.prod(shape)].reshape(shape))
+    with pytest.raises(ValueError, match="damaged"):
+        read_mat(path)
+
+
 @pytest.mark.parametrize(
-    ("good", "bad"), [([0, 2, 1], [0, -1, 1]), ([0, 2, 1], [0, 4, 1]), ([0, 2, 3], [0, -5, 3])]
-)
+    ("good", "bad"),
+    [([0, 2, 1], [0, -1, 1]), ([0, 2, 1], [0, 4, 1]), ([0, 2, 2, 3], [0, -5, 2, 3]),
+     ([0, 2, 2, 3], [0, 2, 2, -1])],
+)  # fmt: skip
 def test_a_damaged_sparse_variable_of_v6_is_an_error(tmp_path, good, bad):
     import scipy.sparse as sp
 
     from petakit5d.io import read_mat, write_mat
 
-    a = np.array([[1.0, 0], [0, 3], [2, 0], [0, 0]])
     path = tmp_path / "a.mat"
-    write_mat(path, {"x": sp.csc_array(a)}, version="6")
-    assert np.array_equal(read_mat(path)["x"].toarray(), a)
+    write_mat(path, {"x": sp.csc_array(SPARSE)}, version="6")
+    assert np.array_equal(read_mat(path)["x"].toarray(), SPARSE)
     raw, was = path.read_bytes(), np.array(good, np.int32).tobytes()
     assert raw.count(was) == 1
     path.write_bytes(raw.replace(was, np.array(bad, np.int32).tobytes()))

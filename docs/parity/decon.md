@@ -1015,9 +1015,9 @@ stitching's (ST7), and so does the marker after any other error, as MATLAB's: ot
 with the next files. Of two processes that look at a file at once, one makes its marker and gets the
 file, as in the job framework; MATLAB's look and write can give it to both.
 
-**Not covered.** An in-place decon of a large file leaves the marker of its first block in
-`zarr_flag/`. The next call waits for it only when both have the same `uuid`, which a call doesn't
-have unless it is given. With `parse_parfor=True` the file's own marker stays, too.
+**Not covered.** An in-place decon of a large file that does its blocks in turn leaves the marker of
+the first one in `zarr_flag/`; the next call waits for it only when both are given the same `uuid`.
+With `parse_parfor=True` there are no markers of blocks, but the file's own one stays.
 
 **How it was checked.** `tests/decon/test_local_gpu_runs.py`: files that go on together, one that
 makes the others' mask, a large file; a marker taken over by another process, also that of a file

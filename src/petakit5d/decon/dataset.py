@@ -1388,21 +1388,22 @@ def _size3(size: Sequence[int]) -> tuple[int, ...]:
 
 
 def _mark(c: dict[str, Any], limit: float) -> bool:
-    """take a file: write its ``.tmp`` marker and keep the marker's time (``_ours``). False where
-    another process has the file: its marker is younger than ``limit`` minutes, or was made since
-    this look (one of two processes that look at once gets the file, as in ``jobs.framework``)"""
+    """take a file: make its ``.tmp`` marker and keep the marker's time (``_ours``). False where
+    another process has the file, whose marker is younger than ``limit`` minutes. One of two
+    processes that look at once gets the file, as in ``jobs.framework``"""
     from petakit5d.jobs.files import marker_age_minutes
 
-    if os.path.exists(c["tmp_marker"]):
-        if marker_age_minutes(c["tmp_marker"], limit) < limit:
+    try:
+        with open(c["tmp_marker"], "x"):
+            pass
+    except FileExistsError:
+        try:
+            young = marker_age_minutes(c["tmp_marker"], limit) < limit
+        except FileNotFoundError:
+            return False  # (gone since: that process is done with the file, the next round looks)
+        if young:
             return False
         _touch(c["tmp_marker"])
-    else:
-        try:
-            with open(c["tmp_marker"], "x"):
-                pass
-        except FileExistsError:
-            return False
     _keep_time(c)
     return True
 
