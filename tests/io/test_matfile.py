@@ -1660,6 +1660,100 @@ def test_a_damaged_sparse_variable_is_an_error(tmp_path, damage):
         read_mat(path)
 
 
+def _good_sparse():
+    """the parts of ``SPARSE`` as a v7.3 file has them, with an imaginary one"""
+    ir, jc = np.array([0, 2, 1], np.uint64), np.array([0, 2, 2, 3], np.uint64)
+    return {"ir": ir, "jc": jc, "re": np.array([1.0, 2, 3]), "im": np.zeros(3), "shape": (4, 3)}
+
+
+@pytest.mark.parametrize(
+    "damage",
+    [
+        *({k: np.array(v)[()]} for k in ("ir", "jc", "re", "im") for v in (np.uint64(3),)),
+        *({k: np.zeros((4, 1), np.uint64)} for k in ("ir", "jc", "re", "im")),
+        *({k: np.zeros(0, np.uint64)} for k in ("ir", "jc", "re", "im")),
+        *({k: np.zeros(1)} for k in ("re", "im")),
+        {"ir": np.array([0, 2, 1], np.int32).view(np.float32)},
+        {"ir": np.array([0, np.nan, 1])},
+        {"jc": np.array([0.0, 2, 2, 3])},
+        {"shape": (4, 2)},
+        {"shape": (4, 3, 1)},
+        {"shape": (-1, 3)},
+        {"shape": (2**63, 3)},
+        {"shape": (2**63, 0), "jc": np.zeros(1, np.uint64)},
+        {"shape": (2**64 - 1, 0), "jc": np.zeros(1, np.uint64)},
+        {"shape": (4, -1), "jc": np.zeros(0, np.uint64)},
+    ],
+    ids=lambda d: "-".join(f"{k}{getattr(v, 'shape', v)}" for k, v in d.items()),
+)
+def test_the_parts_of_a_sparse_variable_must_fit_together(damage):
+    """whatever the file has for one of them: other sizes, dimensions or types"""
+    from petakit5d.io.matfile import _csc
+
+    def csc(p):
+        parts = {k: v if k == "shape" else np.asarray(v) for k, v in p.items()}
+        return _csc(parts["ir"], parts["jc"], [parts["re"], parts["im"]], parts["shape"], False)
+
+    assert np.array_equal(csc(_good_sparse()).toarray(), SPARSE)
+    with pytest.raises(ValueError, match="damaged"):
+        csc(_good_sparse() | damage)
+
+
+@pytest.mark.parametrize("rows", [2**63, 2**64 - 1])
+def test_a_damaged_number_of_rows_is_an_error(tmp_path, rows):
+    """also without columns, where SciPy takes it"""
+    import h5py
+    import scipy.sparse as sp
+
+    from petakit5d.io import read_mat, write_mat
+
+    path = tmp_path / "a.mat"
+    write_mat(path, {"x": sp.csc_array((4, 0))}, version="7.3")
+    assert read_mat(path)["x"].shape == (4, 0)
+    with h5py.File(path, "r+") as f:
+        f["x"].attrs["MATLAB_sparse"] = np.uint64(rows)
+    with pytest.raises(ValueError, match="damaged"):
+        read_mat(path)
+
+
+def test_the_type_of_sparse_indices_goes_by_the_size(tmp_path):
+    import scipy.sparse as sp
+
+    from petakit5d.io import read_mat, write_mat
+
+    path = tmp_path / "a.mat"
+    for rows, dtype in ((2**31 - 1, np.int32), (2**31, np.int64)):
+        x = sp.csc_array(([5.0], ([rows - 1], [0])), shape=(rows, 1))
+        write_mat(path, {"x": x}, version="7.3")
+        y = read_mat(path)["x"]
+        assert y.shape == (rows, 1) and y.indices.tolist() == [rows - 1] and y.data == [5]
+        assert y.indices.dtype == y.indptr.dtype == dtype
+
+
+@pytest.mark.parametrize("version", ["6", "7", "7.3"])
+@pytest.mark.parametrize("dtype", [np.complex64, np.complex128])
+def test_complex_values_keep_infinite_parts_and_the_sign_of_zero(tmp_path, version, dtype):
+    """1j * Inf has a real part of NaN"""
+    import scipy.sparse as sp
+
+    from petakit5d.io import read_mat, write_mat
+
+    inf, nan = np.inf, np.nan
+    re, im = [1, inf, -inf, nan, 0, -0.0, 3], [inf, 2, nan, -inf, -0.0, inf, -0.0]
+    x = np.empty((1, 7), dtype, order="F")
+    x.real, x.imag = re, im
+    path = tmp_path / "a.mat"
+    write_mat(path, {"x": x, "s": sp.csc_array(x.astype(np.complex128))}, version=version)
+    y = read_mat(path)
+    assert y["x"].dtype == dtype and y["s"].shape == (1, 7)
+    full = y["s"].toarray()[0]
+    for part, want in (("real", re), ("imag", im)):
+        got = getattr(y["x"], part)[0]
+        assert np.array_equal(got, want, equal_nan=True)
+        assert np.array_equal(np.signbit(got[4:]), np.signbit(want[4:]))
+        assert np.array_equal(getattr(full, part), want, equal_nan=True)
+
+
 @pytest.mark.parametrize("shape", [(0,), (), (4, 1), (2, 2)])
 def test_a_sparse_variable_whose_column_starts_are_no_list_is_an_error(tmp_path, shape):
     import h5py
@@ -1693,6 +1787,12 @@ def test_a_damaged_sparse_variable_of_v6_is_an_error(tmp_path, good, bad):
     raw, was = path.read_bytes(), np.array(good, np.int32).tobytes()
     assert raw.count(was) == 1
     path.write_bytes(raw.replace(was, np.array(bad, np.int32).tobytes()))
+    with pytest.raises(ValueError, match="damaged"):
+        read_mat(path)
+    # (one flipped bit in the type of the indices: miINT32 to miSINGLE, all of which are near 0)
+    at = raw.index(was) - 8
+    assert raw[at : at + 4] == np.int32(5).tobytes()
+    path.write_bytes(raw[:at] + np.int32(7).tobytes() + raw[at + 4 :])
     with pytest.raises(ValueError, match="damaged"):
         read_mat(path)
 
