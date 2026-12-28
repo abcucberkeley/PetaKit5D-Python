@@ -271,12 +271,13 @@ extern "C" __global__ void gr1_spin(long long cycles) {
 """
 
 
-def late_kernels(monkeypatch, cp, cls, method, seconds=0.5) -> list[bool]:
+def late_kernels(monkeypatch, cp, cls, method, seconds=0.5, first=False) -> list[bool]:
     """A file's batches with the worst timing for the read-ahead of a zarr array in MATLAB's
     layout: ``cls.method``'s kernels, which read a batch's tile, start ``seconds`` late on the
     GPU, and a read-ahead takes the memory of its second array (the transposed tile) only once
     that tile is retired and freed. Returns a list that gets, for each read-ahead, whether that
-    memory was the tile's while the kernels were still to run."""
+    memory was the tile's while the kernels were still to run. ``first``: the first batch is read
+    ahead too, with no tile before it."""
     import cppzarr
 
     spin = cp.RawKernel(SPIN, "gr1_spin")
@@ -292,7 +293,7 @@ def late_kernels(monkeypatch, cp, cls, method, seconds=0.5) -> list[bool]:
         cppzarr.read_zarr,
         gzarr.swap_planes,
     )
-    retired, last, taken = threading.Semaphore(0), [0], []
+    retired, last, taken = threading.Semaphore(int(first)), [0], []
 
     def late(self, *a, **kw):
         spin((1,), (1,), (cycles,))

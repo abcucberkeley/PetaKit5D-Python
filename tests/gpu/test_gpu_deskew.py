@@ -965,6 +965,23 @@ def test_files_from_the_gpu(gpu, tmp_path, monkeypatch, layout, reverse, part):
 
 
 @pytest.mark.gpu
+def test_a_tile_whose_memory_the_read_ahead_takes_before_its_kernels_run(
+    gpu, tmp_path, monkeypatch
+):
+    """the CPU's files where the read of the batch after next takes a tile's memory while the
+    kernels that deskew and rotate the tile are still to run: it waits for them on the GPU
+    (``gpu.io.retire``), else they read the other batch's data"""
+    monkeypatch.setattr(G, "_PART", 1)
+    kw = {"layout": "matlab", "raw": (29, 203, 61), "task_size": 7}  # (7 batches, one task)
+    a = _run(tmp_path / "cpu", **kw)
+    taken = H.late_kernels(monkeypatch, gpu, KG.SkewedWarp, "__call__", 0.3, first=True)
+    b = _run(tmp_path / "gpu", gpu_job=True, **kw)
+    # (which of the pool's blocks a read gets varies; without one of a tile the test shows nothing)
+    assert len(taken) == 7 and any(taken), taken
+    _same(a, b)
+
+
+@pytest.mark.gpu
 def test_the_default_size_bound_on_a_gpu(gpu, tmp_path, monkeypatch, capsys):
     """batches of 64 MiB and more, and a last one below it"""
     monkeypatch.delenv("PETAKIT5D_GPU_IO_MIN_BYTES")
