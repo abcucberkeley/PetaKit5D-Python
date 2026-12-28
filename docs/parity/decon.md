@@ -1012,14 +1012,16 @@ begun on the GPU.
 **What the port does.** The call ends with the same error and takes its markers with it: the file's,
 and that of the file read ahead. A marker that another process has written since stays, as with the
 stitching's (ST7), and so does the marker after any other error, as MATLAB's: other runs then go on
-with the next files.
+with the next files. Of two processes that look at a file at once, one makes its marker and gets the
+file, as in the job framework; MATLAB's look and write can give it to both.
 
-**Not covered.** An in-place decon of a large file with `parse_parfor=True`, and one with a `uuid` of
-the user's own, can still leave a marker.
+**Not covered.** An in-place decon of a large file leaves the marker of its first block in
+`zarr_flag/`. The next call waits for it only when both have the same `uuid`, which a call doesn't
+have unless it is given. With `parse_parfor=True` the file's own marker stays, too.
 
 **How it was checked.** `tests/decon/test_local_gpu_runs.py`: files that go on together, one that
-makes the others' mask, a large file; a marker taken over by another process; one that can't be
-removed.
+makes the others' mask, a large file; a marker taken over by another process, also that of a file
+read ahead; two that look at once; one that can't be removed.
 
 ## A job whose common mask is gone (DC12; bug fix)
 

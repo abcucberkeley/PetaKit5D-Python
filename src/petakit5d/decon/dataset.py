@@ -1387,23 +1387,49 @@ def _size3(size: Sequence[int]) -> tuple[int, ...]:
     return s[:3]
 
 
-def _mark(c: dict[str, Any]) -> None:
-    """write the ``.tmp`` marker of a file, and keep its time (``_unmark``)"""
+def _mark(c: dict[str, Any], limit: float) -> bool:
+    """take a file: write its ``.tmp`` marker and keep the marker's time (``_ours``). False where
+    another process has the file: its marker is younger than ``limit`` minutes, or was made since
+    this look (one of two processes that look at once gets the file, as in ``jobs.framework``)"""
+    from petakit5d.jobs.files import marker_age_minutes
+
+    if os.path.exists(c["tmp_marker"]):
+        if marker_age_minutes(c["tmp_marker"], limit) < limit:
+            return False
+        _touch(c["tmp_marker"])
+    else:
+        try:
+            with open(c["tmp_marker"], "x"):
+                pass
+        except FileExistsError:
+            return False
+    _keep_time(c)
+    return True
+
+
+def _keep_time(c: dict[str, Any]) -> None:
     from petakit5d.jobs.files import marker_time
 
-    _touch(c["tmp_marker"])
     c["marked"] = None
     with contextlib.suppress(OSError):
         c["marked"] = marker_time(c["tmp_marker"])
 
 
-def _unmark(c: dict[str, Any]) -> None:
-    """remove a file's marker, unless another process has written it since (as ST7)"""
+def _ours(c: dict[str, Any]) -> bool:
+    """whether a file's marker is still the one that this process wrote (as ST7)"""
     from petakit5d.jobs.files import marker_time
 
-    # (gone, or not ours to remove: the call's own error is the one to see)
+    try:
+        return marker_time(c["tmp_marker"]) == c["marked"]
+    except OSError:
+        return False
+
+
+def _unmark(c: dict[str, Any]) -> None:
+    """remove a file's marker, unless another process has written it since"""
+    # (one that can't be removed hides no error of the call)
     with contextlib.suppress(OSError):
-        if marker_time(c["tmp_marker"]) == c["marked"]:
+        if _ours(c):
             os.remove(c["tmp_marker"])
 
 
@@ -1440,10 +1466,13 @@ class _NextFiles:
         return [c for c in self.waiting if c["key"] == self.key]
 
     def starts(self, fn: str) -> None:
-        # (its marker's age counts from here, as a file's that has a call of its own)
+        # (its marker's age counts from here, as a file's that has a call of its own; one that
+        # another process has taken over since stays that process's)
         self.started += 1
-        if self.started > 1:
-            _mark(self.taken[self.started - 1])
+        c = self.taken[self.started - 1]
+        if self.started > 1 and _ours(c):
+            _touch(c["tmp_marker"])
+            _keep_time(c)
 
     def next(self) -> str | None:
         if len(self.taken) >= AUTO_BATCH_MAX:
@@ -1700,33 +1729,28 @@ class _Loop:
                     # (a file whose mask others wait for runs alone, before them)
                     runs.append(self._run_of(f, frame, func_str, result, tmp_marker))
                     continue
-                if os.path.exists(tmp_marker) or self.cluster:
-                    if self.cluster:
-                        if in_place:
-                            from petakit5d.jobs import writers
+                if self.cluster:
+                    if in_place:
+                        from petakit5d.jobs import writers
 
-                            # the volume's controller of another call that may still make it:
-                            # wait for it, without a try
-                            live = writers.live(result, s["uuid"])
-                            if live:
-                                if not self.other_writer[f]:
-                                    print(
-                                        f"{result} is made by a job of another call ({live[0]}), "
-                                        "wait for it...",
-                                        flush=True,
-                                    )
-                                    self.other_writer[f] = True
-                                self.active[f] = True
-                                continue
-                        cands.append(
-                            self._candidate(s, f, frame, func_str, task_id, rname, controller)
-                        )
-                        continue
-                    age = F.marker_age_minutes(tmp_marker, s["unit_wait_time"])
-                    if age < s["unit_wait_time"]:
-                        continue
+                        # the volume's controller of another call that may still make it:
+                        # wait for it, without a try
+                        live = writers.live(result, s["uuid"])
+                        if live:
+                            if not self.other_writer[f]:
+                                print(
+                                    f"{result} is made by a job of another call ({live[0]}), "
+                                    "wait for it...",
+                                    flush=True,
+                                )
+                                self.other_writer[f] = True
+                            self.active[f] = True
+                            continue
+                    cands.append(self._candidate(s, f, frame, func_str, task_id, rname, controller))
+                    continue
                 mark = {"tmp_marker": tmp_marker}
-                _mark(mark)
+                if not _mark(mark, s["unit_wait_time"]):
+                    continue
 
                 # local mode: the file here, from its function string
                 from petakit5d.jobs.tasks import run_record, task_record
@@ -1834,19 +1858,13 @@ class _Loop:
         """the files of a local GPU round (``_run_of``), as many in one ``decon_file`` call as go
         together (``_NextFiles``)"""
         from petakit5d.decon.file import NEXT_FILES
-        from petakit5d.jobs import files as F
         from petakit5d.jobs.tasks import run_record, task_record
 
         def take(c: dict[str, Any]) -> bool:
             # (as the round: another process may have made it, or started it, since)
             if _exist(c["result"]) or not _exist(c["frame"]):
                 return False
-            marker = c["tmp_marker"]
-            if os.path.exists(marker):
-                if F.marker_age_minutes(marker, s["unit_wait_time"]) < s["unit_wait_time"]:
-                    return False
-            _mark(c)
-            return True
+            return _mark(c, s["unit_wait_time"])
 
         while waiting:
             first = waiting.pop(0)
