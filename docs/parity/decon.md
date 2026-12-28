@@ -1002,6 +1002,25 @@ little late (320 million voxels for omw), and a Titan V is even with them there 
 A file that doesn't fit after all, because another process took memory during the call, goes to the
 CPU with a warning, as with `gpu_job=True`.
 
+## The marker of a decon that finds no GPU (DC13; bug fix)
+
+**What MATLAB does.** With `GPUJob` true and no GPU to use, a run without Slurm jobs ends with an
+error and leaves the `.tmp` marker of its file. The next run waits `unitWaitTime` minutes for a
+process that is gone. The port did the same, and could then take a dataset without results for one
+begun on the GPU.
+
+**What the port does.** The call ends with the same error and takes its markers with it: the file's,
+and that of the file read ahead. A marker that another process has written since stays, as with the
+stitching's (ST7), and so does the marker after any other error, as MATLAB's: other runs then go on
+with the next files.
+
+**Not covered.** An in-place decon of a large file with `parse_parfor=True`, and one with a `uuid` of
+the user's own, can still leave a marker.
+
+**How it was checked.** `tests/decon/test_local_gpu_runs.py`: files that go on together, one that
+makes the others' mask, a large file; a marker taken over by another process; one that can't be
+removed.
+
 ## A job whose common mask is gone (DC12; bug fix)
 
 **What MATLAB does.** The wrapper names the first time point's mask to the other files' jobs. A job

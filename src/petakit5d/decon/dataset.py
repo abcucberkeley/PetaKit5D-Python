@@ -51,7 +51,8 @@ in Slurm jobs.
   the older one (parity row DC8).
 - **Local mode** (no Slurm, or ``parse_cluster`` False): each file in turn, with MATLAB's
   ``.tmp`` markers (a marker younger than ``unit_wait_time`` minutes is another process's file),
-  up to ``max_trial_num`` tries per file.
+  up to ``max_trial_num`` tries per file. A call that ends since it finds no GPU leaves none (parity
+  row DC13).
 - **Cluster mode**: one single job per file (``jobs.single``; never waiting, task runners from
   the second task of a kind, the call's pools ended with it), 10 x 4 bytes per voxel of memory,
   ``config_file``; GPU jobs use ``gpu_config_file`` with at most 4 CPUs (the config's
@@ -93,7 +94,7 @@ import sys
 import time
 import uuid as _uuid
 import warnings
-from collections.abc import Sequence
+from collections.abc import Iterator, Sequence
 from typing import Any
 
 import numpy as np
@@ -1386,6 +1387,42 @@ def _size3(size: Sequence[int]) -> tuple[int, ...]:
     return s[:3]
 
 
+def _mark(c: dict[str, Any]) -> None:
+    """write the ``.tmp`` marker of a file, and keep its time (``_unmark``)"""
+    from petakit5d.jobs.files import marker_time
+
+    _touch(c["tmp_marker"])
+    c["marked"] = None
+    with contextlib.suppress(OSError):
+        c["marked"] = marker_time(c["tmp_marker"])
+
+
+def _unmark(c: dict[str, Any]) -> None:
+    """remove a file's marker, unless another process has written it since (as ST7)"""
+    from petakit5d.jobs.files import marker_time
+
+    # (gone, or not ours to remove: the call's own error is the one to see)
+    with contextlib.suppress(OSError):
+        if marker_time(c["tmp_marker"]) == c["marked"]:
+            os.remove(c["tmp_marker"])
+
+
+@contextlib.contextmanager
+def _marked(files: list[dict[str, Any]]) -> Iterator[None]:
+    """the decon of ``files``, whose ``.tmp`` markers this process wrote. If it ends since there is
+    no GPU to use, the markers go: every file would end so, and the next call would wait for a
+    process that is gone. After another error they stay, as MATLAB's: other runs go on with the
+    next files."""
+    from petakit5d.gpu.device import NoUsableGPUError
+
+    try:
+        yield
+    except NoUsableGPUError:
+        for c in files:
+            _unmark(c)
+        raise
+
+
 class _NextFiles:
     """The files that go on in one ``decon_file`` call of a local GPU run (``file.NEXT_FILES``), so
     that each is read during the decon of the one before (a call per file never does): those of
@@ -1406,7 +1443,7 @@ class _NextFiles:
         # (its marker's age counts from here, as a file's that has a call of its own)
         self.started += 1
         if self.started > 1:
-            _touch(self.taken[self.started - 1]["tmp_marker"])
+            _mark(self.taken[self.started - 1])
 
     def next(self) -> str | None:
         if len(self.taken) >= AUTO_BATCH_MAX:
@@ -1688,15 +1725,15 @@ class _Loop:
                     age = F.marker_age_minutes(tmp_marker, s["unit_wait_time"])
                     if age < s["unit_wait_time"]:
                         continue
-                    _touch(tmp_marker)
-                else:
-                    _touch(tmp_marker)
+                mark = {"tmp_marker": tmp_marker}
+                _mark(mark)
 
                 # local mode: the file here, from its function string
                 from petakit5d.jobs.tasks import run_record, task_record
 
                 t1 = time.perf_counter()
-                run_record(task_record(frame_task(func_str), "python"))
+                with _marked([mark]):
+                    run_record(task_record(frame_task(func_str), "python"))
                 print(f"Elapsed time is {time.perf_counter() - t1:f} seconds.\n", flush=True)
                 self.trials[f] += 1
                 if _exist(result):
@@ -1808,7 +1845,7 @@ class _Loop:
             if os.path.exists(marker):
                 if F.marker_age_minutes(marker, s["unit_wait_time"]) < s["unit_wait_time"]:
                     return False
-            _touch(marker)
+            _mark(c)
             return True
 
         while waiting:
@@ -1819,7 +1856,8 @@ class _Loop:
             token = NEXT_FILES.set(run)
             t0 = time.perf_counter()
             try:
-                run_record(task_record(frame_task(first["func_str"]), "python"))
+                with _marked(run.taken):
+                    run_record(task_record(frame_task(first["func_str"]), "python"))
             finally:
                 NEXT_FILES.reset(token)
                 n = max(1, run.started)
@@ -1831,7 +1869,7 @@ class _Loop:
                             _delete(c["tmp_marker"])
                 # (taken for a decon that didn't start: a file too large for one piece, or an error)
                 for c in reversed(run.taken[n:]):
-                    _delete(c["tmp_marker"])
+                    _unmark(c)
                     waiting.insert(0, c)
             print(f"Elapsed time is {time.perf_counter() - t0:f} seconds.\n", flush=True)
 
