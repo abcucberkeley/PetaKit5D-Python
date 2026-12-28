@@ -49,7 +49,8 @@ the same MATLAB values back:
   ``<U1`` array of the size.
 - cell: 1xN (N >= 1) and 0x0 are a ``list``; other sizes an object array of the size.
 - struct: 1x1 is a ``dict`` (fields in MATLAB's order); other sizes a ``StructArray``.
-- sparse: ``scipy.sparse.csc_matrix`` (float64, bool or complex128).
+- sparse: ``scipy.sparse.csc_array`` (float64, bool or complex128; ``*`` is elementwise there, as
+  for NumPy's arrays, and ``@`` the matrix product). ``write_mat`` takes any SciPy sparse class.
 - string: a scalar is a ``str``, other sizes an object array of ``str`` (``None`` for
   ``<missing>``). Written back it becomes char (or a cell), not string.
 - objects (``inputParser``, function handles, ``datetime``, ...): a ``MatlabObject`` that names
@@ -274,6 +275,18 @@ def _array_node(a: np.ndarray, where: str) -> _Node:
     if kind == "b":
         a = a.view(np.uint8)
     return _Node(cls, shape, np.reshape(a, shape, order="F"))
+
+
+def _csc(data: np.ndarray, ir: np.ndarray, jc: np.ndarray, shape: tuple[int, int]) -> Any:
+    """MATLAB's sparse parts as a csc_array, with int32 indices where they fit: SciPy's matrix
+    classes choose those themselves, its array classes keep the int64 they get, which some solvers
+    refuse"""
+    import scipy.sparse
+
+    # (what the file holds counts too: a damaged one's 2**32 must not become a 0)
+    top = max(*shape, data.size, *(int(v.max()) for v in (ir, jc) if v.size))
+    index = np.int32 if top <= np.iinfo(np.int32).max else np.int64
+    return scipy.sparse.csc_array((data, ir.astype(index), jc.astype(index)), shape=shape)
 
 
 def _sparse_node(m: Any, where: str) -> _Node:
@@ -752,8 +765,6 @@ class _H5Reader:
         return MatlabObject(cls)
 
     def _sparse(self, g: Any, cls: str, nrows: int) -> Any:
-        import scipy.sparse
-
         jc = g["jc"][()].astype(np.int64)
         ir = g["ir"][()].astype(np.int64) if "ir" in g else np.zeros(0, np.int64)
         if "data" in g:
@@ -767,7 +778,7 @@ class _H5Reader:
             if cls == "logical"
             else d.astype(np.complex128 if np.iscomplexobj(d) else np.float64)
         )
-        return scipy.sparse.csc_matrix((d, ir, jc), shape=(nrows, jc.size - 1))
+        return _csc(d, ir, jc, (nrows, jc.size - 1))
 
 
 def _read_v73(path: PathLike, names: Sequence[str] | None) -> dict[str, Any]:
@@ -1050,8 +1061,6 @@ class _V5Reader:
         if mx == 16:
             return name, MatlabObject("function_handle")
         if mx == 5:
-            import scipy.sparse
-
             t, d, pos = sub.elem(pos)
             ir = sub.numbers(t, d).astype(np.int64)
             t, d, pos = sub.elem(pos)
@@ -1066,7 +1075,7 @@ class _V5Reader:
                 if flags & 0x08:
                     t, d, pos = sub.elem(pos)
                     vals = vals + 1j * sub.numbers(t, d)[:nnz].astype(np.float64)
-            return name, scipy.sparse.csc_matrix((vals, ir[:nnz], jc), shape=shape)
+            return name, _csc(vals, ir[:nnz], jc, shape)
         cls = "char" if mx == 4 else _MX_CLASS.get(mx)
         if cls is None:
             return name, MatlabObject(f"class {mx}")
