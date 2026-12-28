@@ -2647,6 +2647,13 @@ def _h5_fields(obj) -> list[str] | None:
     return [b"".join(x).decode() if isinstance(x, np.ndarray) else str(x) for x in fields]
 
 
+def _h5_complex(data: np.ndarray) -> np.ndarray:
+    # (1j * an infinite value would make the real part NaN)
+    v = np.empty_like(data["real"], dtype=np.complex128)
+    v.real, v.imag = data["real"], data["imag"]
+    return v
+
+
 def _h5_value(obj, f) -> MValue:
     import h5py
 
@@ -2659,7 +2666,7 @@ def _h5_value(obj, f) -> MValue:
             rows = obj["ir"][()].astype(np.int64) if "ir" in obj else np.zeros(0, np.int64)
             data = obj["data"][()] if "data" in obj else np.zeros(0)
             if data.dtype.names:
-                data = data["real"] + 1j * data["imag"]
+                data = _h5_complex(data)
             cols = np.repeat(np.arange(n, dtype=np.int64), np.diff(jc))
             if cls == "logical":
                 data = data.astype(bool)
@@ -2711,8 +2718,7 @@ def _h5_value(obj, f) -> MValue:
         refs = data.T.reshape(-1, order="F") if data.ndim else data.reshape(-1)
         return MCell(tuple(reversed(data.shape)), [_h5_value(f[r], f) for r in refs])
     if isinstance(data, np.ndarray) and data.dtype.names and "real" in data.dtype.names:
-        data = data["real"] + 1j * data["imag"]
-        data = data.astype(_CDTYPE[cls])
+        data = _h5_complex(data).astype(_CDTYPE[cls])
     a = np.asarray(data).T
     if cls == "logical":
         a = a.astype(bool)
