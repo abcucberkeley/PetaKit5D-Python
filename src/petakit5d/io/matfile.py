@@ -283,9 +283,23 @@ def _csc(data: np.ndarray, ir: np.ndarray, jc: np.ndarray, shape: tuple[int, int
     refuse"""
     import scipy.sparse
 
-    # (what the file holds counts too: a damaged one's 2**32 must not become a 0)
-    top = max(*shape, data.size, *(int(v.max()) for v in (ir, jc) if v.size))
-    index = np.int32 if top <= np.iinfo(np.int32).max else np.int64
+    nnz = int(jc[-1]) if jc.ndim == 1 and jc.size else -1
+    ir, data = ir[: max(nnz, 0)], data[: max(nnz, 0)]
+    # (SciPy takes indices outside of the matrix, and may crash with them; a cast could make other
+    # ones of them. An index of 2**63 and more is negative here. No differences: they can overflow)
+    if (
+        nnz < 0
+        or not ir.ndim == data.ndim == 1
+        or jc.size != shape[1] + 1
+        or jc[0] != 0
+        or (jc[1:] < jc[:-1]).any()
+        or not ir.size == data.size == nnz
+        or (nnz and not 0 <= ir.min() <= ir.max() < shape[0])
+    ):
+        raise ValueError(
+            "a sparse variable's row or column indices don't fit its size: the file is damaged"
+        )
+    index = np.int32 if max(*shape, nnz) <= np.iinfo(np.int32).max else np.int64
     return scipy.sparse.csc_array((data, ir.astype(index), jc.astype(index)), shape=shape)
 
 
