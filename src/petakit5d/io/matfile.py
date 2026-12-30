@@ -277,16 +277,66 @@ def _array_node(a: np.ndarray, where: str) -> _Node:
     return _Node(cls, shape, np.reshape(a, shape, order="F"))
 
 
-def _csc(data: np.ndarray, ir: np.ndarray, jc: np.ndarray, shape: tuple[int, int]) -> Any:
-    """MATLAB's sparse parts as a csc_array, with int32 indices where they fit: SciPy's matrix
-    classes choose those themselves, its array classes keep the int64 they get, which some solvers
+def _complex(re: np.ndarray, im: np.ndarray, dtype: Any) -> np.ndarray:
+    """``re + im i``; with ``1j * im`` an infinite value would make the other part NaN, and a zero
+    could lose its sign"""
+    if re.shape != im.shape:
+        raise ValueError(
+            "a complex variable's real and imaginary parts differ in size: the file is damaged"
+        )
+    v = np.empty_like(re, dtype=dtype)
+    v.real = re
+    v.imag = im
+    return v
+
+
+def _sparse_fits(
+    ir: np.ndarray, jc: np.ndarray, values: Sequence[np.ndarray], shape: Sequence[int]
+) -> bool:
+    """whether the parts of a sparse variable, as the file has them, are those of a matrix"""
+    if len(shape) != 2 or not all(0 <= n <= np.iinfo(np.int64).max for n in shape):
+        return False
+    if any(a.ndim != 1 for a in (ir, jc, *values)):
+        return False
+    if any(a.dtype.kind not in "iu" for a in (ir, jc)) or any(
+        v.dtype.kind not in "biuf" for v in values
+    ):
+        return False
+    # (no differences: they can overflow)
+    if jc.size != shape[1] + 1 or jc[0] != 0 or (jc[1:] < jc[:-1]).any():
+        return False
+    nnz = int(jc[-1])
+    if any(a.size < nnz for a in (ir, *values)):
+        return False
+    return nnz == 0 or (int(ir[:nnz].min()) >= 0 and int(ir[:nnz].max()) < shape[0])
+
+
+def _csc(
+    ir: np.ndarray,
+    jc: np.ndarray,
+    values: Sequence[np.ndarray],
+    shape: tuple[int, ...],
+    logical: bool,
+) -> Any:
+    """a sparse variable's parts (``values``: the real part, and the imaginary one if there is one)
+    as a csc_array. They are checked first, before any cast: SciPy takes indices outside of the
+    matrix, and may crash with them. The indices are int32 where they fit: SciPy's matrix classes
+    choose those themselves, its array classes keep the int64 they get, which some solvers
     refuse"""
     import scipy.sparse
 
-    # (what the file holds counts too: a damaged one's 2**32 must not become a 0)
-    top = max(*shape, data.size, *(int(v.max()) for v in (ir, jc) if v.size))
-    index = np.int32 if top <= np.iinfo(np.int32).max else np.int64
-    return scipy.sparse.csc_array((data, ir.astype(index), jc.astype(index)), shape=shape)
+    if not _sparse_fits(ir, jc, values, shape):
+        raise ValueError("the parts of a sparse variable don't fit together: the file is damaged")
+    nnz = int(jc[-1])
+    parts = [v[:nnz] for v in values]
+    if logical:
+        data = parts[0].astype(np.bool_)
+    elif len(parts) == 2:
+        data = _complex(*parts, np.complex128)
+    else:
+        data = parts[0].astype(np.float64)
+    index = np.int32 if max(*shape, nnz) <= np.iinfo(np.int32).max else np.int64
+    return scipy.sparse.csc_array((data, ir[:nnz].astype(index), jc.astype(index)), shape=shape)
 
 
 def _sparse_node(m: Any, where: str) -> _Node:
@@ -731,9 +781,9 @@ class _H5Reader:
         a2 = np.asarray(data).T
         shape = _mshape(a2.shape)
         if a2.dtype.names:
-            a2 = a2["real"] + 1j * a2["imag"].astype(a2["real"].dtype)
-            if cls not in ("double", "single"):
-                a2 = a2.astype(np.complex128)
+            a2 = _complex(
+                a2["real"], a2["imag"], np.complex64 if cls == "single" else np.complex128
+            )
         if cls == "char":
             return _py_char(a2, shape)
         if cls == "logical":
@@ -765,20 +815,12 @@ class _H5Reader:
         return MatlabObject(cls)
 
     def _sparse(self, g: Any, cls: str, nrows: int) -> Any:
-        jc = g["jc"][()].astype(np.int64)
-        ir = g["ir"][()].astype(np.int64) if "ir" in g else np.zeros(0, np.int64)
-        if "data" in g:
-            d = g["data"][()]
-            if d.dtype.names:
-                d = d["real"] + 1j * d["imag"]
-        else:
-            d = np.zeros(0)
-        d = (
-            d.astype(np.bool_)
-            if cls == "logical"
-            else d.astype(np.complex128 if np.iscomplexobj(d) else np.float64)
+        # (a matrix without entries has no ir and no data)
+        ir, jc, d = (
+            np.asarray(g[k][()]) if k in g else np.zeros(0, np.uint64) for k in ("ir", "jc", "data")
         )
-        return _csc(d, ir, jc, (nrows, jc.size - 1))
+        values = [d["real"], d["imag"]] if d.dtype.names else [d]
+        return _csc(ir, jc, values, (nrows, jc.size - 1), cls == "logical")
 
 
 def _read_v73(path: PathLike, names: Sequence[str] | None) -> dict[str, Any]:
@@ -1062,20 +1104,15 @@ class _V5Reader:
             return name, MatlabObject("function_handle")
         if mx == 5:
             t, d, pos = sub.elem(pos)
-            ir = sub.numbers(t, d).astype(np.int64)
+            ir = sub.numbers(t, d)
             t, d, pos = sub.elem(pos)
-            jc = sub.numbers(t, d).astype(np.int64)
-            nnz = int(jc[-1]) if jc.size else 0
+            jc = sub.numbers(t, d)
             t, d, pos = sub.elem(pos)
-            pr = sub.numbers(t, d)[:nnz]
-            if flags & 0x02:
-                vals = pr.astype(np.bool_)
-            else:
-                vals = pr.astype(np.float64)
-                if flags & 0x08:
-                    t, d, pos = sub.elem(pos)
-                    vals = vals + 1j * sub.numbers(t, d)[:nnz].astype(np.float64)
-            return name, _csc(vals, ir[:nnz], jc, shape)
+            values = [sub.numbers(t, d)]
+            if flags & 0x08 and not flags & 0x02:
+                t, d, pos = sub.elem(pos)
+                values.append(sub.numbers(t, d))
+            return name, _csc(ir, jc, values, shape, bool(flags & 0x02))
         cls = "char" if mx == 4 else _MX_CLASS.get(mx)
         if cls is None:
             return name, MatlabObject(f"class {mx}")
@@ -1105,10 +1142,7 @@ class _V5Reader:
         if flags & 0x08:
             t, d, pos = sub.elem(pos)
             im = sub.numbers(t, d) if numel else np.zeros(0)
-            ct = np.complex64 if cls == "single" else np.complex128
-            v = np.empty(numel, ct)
-            v.real = a
-            v.imag = im
+            v = _complex(a, im, np.complex64 if cls == "single" else np.complex128)
             return name, _py_numeric(_fortran(v, shape))
         return name, _py_numeric(_fortran(a.astype(dt), shape))
 
