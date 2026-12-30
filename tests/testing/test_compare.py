@@ -785,3 +785,23 @@ def test_empty_tif_and_zarr_results_are_recorded_and_compared(tmp_path):
         assert f"files/im.tif: empty: {who}'s tiff is empty (nothing to decode)" in text, text
         assert f"files/im.zarr: empty: {who}'s zarr is empty (nothing to decode)" in text, text
         assert "flat.zarr" not in text, text
+
+
+@pytest.mark.parametrize(("cls", "dtype"), [("double", "<c16"), ("single", "<c8")])
+def test_a_complex_value_of_a_v73_file_keeps_infinite_parts_and_the_sign_of_zero(
+    tmp_path, cls, dtype
+):
+    """1j * Inf has a real part of NaN: with it the comparison couldn't see the port's own NaN"""
+    h5py = pytest.importorskip("h5py")
+    re, im = [1, np.inf, -0.0, 3], [np.inf, 2, 0, -0.0]
+    f = np.dtype(dtype).type(0).real.dtype
+    data = np.zeros((4, 1), [("real", f), ("imag", f)])
+    data["real"][:, 0], data["imag"][:, 0] = re, im
+    with h5py.File(tmp_path / "a.mat", "w") as h:
+        h["x"] = data
+        h["x"].attrs["MATLAB_class"] = np.bytes_(cls)
+        v = C._h5_value(h["x"], h)
+    assert v.data.dtype == dtype and v.data.shape == (1, 4)
+    for part, want in ((v.data.real, re), (v.data.imag, im)):
+        assert np.array_equal(part[0], want)
+        assert np.array_equal(np.signbit(part[0]), np.signbit(want))

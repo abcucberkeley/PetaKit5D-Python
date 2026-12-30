@@ -1676,6 +1676,8 @@ def _good_sparse():
         {"ir": np.array([0, 2, 1], np.int32).view(np.float32)},
         {"ir": np.array([0, np.nan, 1])},
         {"jc": np.array([0.0, 2, 2, 3])},
+        {"re": np.array([b"1", b"2", b"3"])},
+        {"im": np.array(["1", "2", "3"], object)},
         {"shape": (4, 2)},
         {"shape": (4, 3, 1)},
         {"shape": (-1, 3)},
@@ -1754,8 +1756,9 @@ def test_complex_values_keep_infinite_parts_and_the_sign_of_zero(tmp_path, versi
         assert np.array_equal(getattr(full, part), want, equal_nan=True)
 
 
-@pytest.mark.parametrize("shape", [(0,), (), (4, 1), (2, 2)])
+@pytest.mark.parametrize("shape", [None, (0,), (), (4, 1), (2, 2)])
 def test_a_sparse_variable_whose_column_starts_are_no_list_is_an_error(tmp_path, shape):
+    """(None: there are none)"""
     import h5py
     import scipy.sparse as sp
 
@@ -1766,7 +1769,8 @@ def test_a_sparse_variable_whose_column_starts_are_no_list_is_an_error(tmp_path,
     with h5py.File(path, "r+") as f:
         del f["x"]["jc"]
         jc = np.array([0, 2, 2, 3], np.uint64)
-        f["x"].create_dataset("jc", data=jc[: math.prod(shape)].reshape(shape))
+        if shape is not None:
+            f["x"].create_dataset("jc", data=jc[: math.prod(shape)].reshape(shape))
     with pytest.raises(ValueError, match="damaged"):
         read_mat(path)
 

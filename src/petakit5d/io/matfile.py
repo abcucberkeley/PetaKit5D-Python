@@ -296,7 +296,11 @@ def _sparse_fits(
     """whether the parts of a sparse variable, as the file has them, are those of a matrix"""
     if len(shape) != 2 or not all(0 <= n <= np.iinfo(np.int64).max for n in shape):
         return False
-    if any(a.ndim != 1 for a in (ir, jc, *values)) or {ir.dtype.kind, jc.dtype.kind} - {"i", "u"}:
+    if any(a.ndim != 1 for a in (ir, jc, *values)):
+        return False
+    if any(a.dtype.kind not in "iu" for a in (ir, jc)) or any(
+        v.dtype.kind not in "biuf" for v in values
+    ):
         return False
     # (no differences: they can overflow)
     if jc.size != shape[1] + 1 or jc[0] != 0 or (jc[1:] < jc[:-1]).any():
