@@ -22,60 +22,60 @@ deconvolution's defaults are the port's own (OMW with 2 iterations, on a padded 
 
 ## Speed
 
-Measured on 2026-11-18 on the port of that date, against MATLAB R2024b running MATLAB
-PetaKit5D's code of that date, CPU only, on nodes with two Intel Xeon Gold 6146 (24 cores).
-They will be measured again before the release of 1.0.0. The method and the full tables are
-in `docs/benchmarks_e2e.md`.
+Measured on 2026-12-27 and 28 with the package code of `a974ea2`, against MATLAB R2024b running
+MATLAB PetaKit5D at `0114e4a` and the compiled package of its release v1.4.6. CPU only, on nodes
+with two Intel Xeon Gold 6146 (24 cores), data on network storage. Each comparison ran on three
+nodes or sets of nodes, interleaved, after a warm-up run that doesn't count; the ranges are those
+of the three places. Later commits up to 1.0.0 are fixes and were not timed. No workflow or whole
+demo was slower than MATLAB; two single tiff steps in the demos were, because MATLAB's demo had just
+read the same file (read alike, they are not slower). The method and the full tables are in
+`docs/benchmarks_e2e.md`.
 
 **One task as its own process,** as a cluster job runs it (the deskew and rotation of one demo
-tile of 500 frames, tiff in and out; 24 CPUs; the three interleaved on one node, medians of 5
-rounds after a warm-up run). The start-up and teardown of the process:
+tile of 500 frames, tiff in and out; 24 CPUs):
 
-| | start-up + teardown |
-|---|---|
-| PetaKit5D-Python (`python -m petakit5d.jobs.exec`) | 0.19 s |
-| MATLAB job (`matlab -batch`) | 6.5 s |
-| compiled MATLAB job (`run_mccMaster.sh`, a build of 2026-11-02) | 3.8 s |
-
-The whole task's time will be measured again with the tile on network storage (the earlier
-run kept it on a node's local disk, which is no longer used for timings).
+| | whole task | of it start-up + teardown |
+|---|---|---|
+| PetaKit5D-Python (`python -m petakit5d.jobs.exec`) | 0.88-0.94 s | 0.15-0.21 s |
+| MATLAB job (`matlab -batch`) | 7.6-7.7 s | 6.6-6.7 s |
+| compiled MATLAB job (`run_mccMaster.sh`) | 5.6 s | 4.5-4.6 s |
 
 **Cluster mode** (the job framework on Slurm: a master job with 8 CPUs, one task per worker job
-with 1 CPU, worker jobs on nodes of the same type; data on network storage; the three
-implementations interleaved in two rounds, wall time of each run; the compiled jobs ran the
-build of 2026-11-02, older than the MATLAB jobs' code):
+with 1 CPU; wall time):
 
 | workflow | PetaKit5D-Python | MATLAB jobs | compiled MATLAB jobs |
 |---|---|---|---|
-| the generic computing framework demo (16 tasks) | 14.3-15.2 s | 37.4-43.6 s | 28.3-31.8 s |
-| the demo dataset's deskew and rotation (16 tiles, zarr results) | 11.4-12.4 s | 37.7 s | 20.0-22.6 s |
-| a large-file deskew and rotation of real data (two channels of 10,700 x 1,481 x 763) | 65.8-76.0 s | 99.8-102.5 s | 76.6-79.9 s |
+| the generic computing framework demo (16 tasks) | 14.8-15.8 s | 28.2-34.2 s | 31.0-37.2 s |
+| the demo dataset's deskew and rotation (16 tiles, zarr results) | 12.0-14.5 s | 25.6-28.7 s | 31.5-31.7 s |
+| a large-file deskew and rotation (generated data, two channels of 10,700 x 1,481 x 763) | 31.1-34.8 s | 84.0-86.4 s | not measured |
 
-Most of the difference is the start-up of each job, which in these real jobs (1 CPU each, the
-software on network storage) took 0.06-0.09 s for PetaKit5D-Python, 18-22 s for MATLAB jobs and
-5.5-6.4 s for compiled jobs.
+For the small tasks most of the difference is the start-up of each job: about 0.07 s for
+PetaKit5D-Python and 9 s for MATLAB.
 
-**The paper's demos in one process** (local mode, 24 CPUs, data on network storage, both sides
-interleaved on one node; MATLAB's time leaves out the steps the examples don't port;
-PetaKit5D-Python's range is its two configurations, NumPy's default and `NUMPY_MADVISE_HUGEPAGE=0`,
-each the median of two runs):
+**The paper's demos in one process** (local mode, 24 CPUs; without the steps that only MATLAB
+has):
 
-| demo | PetaKit5D-Python | MATLAB |
-|---|---|---|
-| eight of the nine paper demos, in total (without the fast tiff and zarr readers and writers demo, whose two sides did not do the same work) | 766.0-784.0 s | 1,643.6 s |
-| RL deconvolution | 408.1-416.8 s | 1,033.9 s |
-| large-scale processing | 106.5-108.3 s | 254.3 s |
-| widefield and confocal deconvolution | 20.9-21.7 s | 62.6 s |
-| microscope pipeline, single dataset | 63.5-68.4 s | 61.3 s |
-| microscope pipeline, single dataset, no stitching | 23.1-25.1 s | 20.7 s |
+| demo | PetaKit5D-Python | MATLAB | ratio |
+|---|---|---|---|
+| eight of the nine paper demos, in total (without the fast tiff and zarr readers and writers) | 821.2-852.8 s | 1,859.2-1,942.1 s | 0.44 |
+| RL deconvolution | 338.9-398.0 s | 955.4-1,070.8 s | 0.34-0.37 |
+| useful tools | 197.4-214.4 s | 314.7-330.6 s | 0.62-0.68 |
+| large-scale processing | 121.4-139.6 s | 327.1-336.4 s | 0.37-0.41 |
+| the same with `fft_padding='none'` | 119.1-146.2 s | (as above) | 0.36-0.43 |
+| zarr stitching | 51.8-57.8 s | 70.6-87.0 s | 0.66-0.73 |
+| phase and 2-photon stitching | 30.6-32.2 s | 42.1-46.1 s | 0.70-0.73 |
+| widefield and confocal deconvolution | 14.8-16.2 s | 72.3-77.1 s | 0.20-0.22 |
+| the same with `fft_padding='none'` | 23.6-25.6 s | (as above) | 0.33-0.35 |
+| geometric transformation | 24.2-26.4 s | 27.2-31.1 s | 0.85-0.94 |
+| generic computing framework | 10.9-12.8 s | 12.8-14.0 s | 0.84-0.95 (no difference) |
+| fast tiff and zarr readers and writers | 17.2-19.3 s | 16.4-17.5 s | 1.03-1.11 (no difference) |
+| microscope pipeline, single dataset | 34.5-39.9 s | 54.8-58.7 s | 0.63-0.68 |
+| microscope pipeline, single dataset, no stitching | 11.8-13.1 s | 16.5-18.1 s | 0.68-0.72 |
 
-The other five paper demos took 0.49 to 1.02 of MATLAB's time: the generic computing framework,
-geometric transformation and zarr stitching demos 0.91 to 1.02, the useful tools 0.73 to 0.76,
-phase and 2-photon stitching 0.49. The two stitching demos (zarr
-stitching, phase and 2-photon stitching) were given MATLAB's registration results, because the
-port had not ported the registration then: their MATLAB times (67.5 s and 32.3 s, in the total)
-include that computation, and PetaKit5D-Python's do not. The two microscope pipelines were 4-21 %
-slower than MATLAB.
+"No difference" means that the ratio is within the spread of repeated runs in at least two of the
+three places. By default the port pads the data of the large-scale and the widefield and confocal
+demos' deconvolutions to sizes with fast FFTs, which changes the result; `fft_padding='none'` keeps
+MATLAB's sizes (timed in a later run).
 
 ## Install
 
