@@ -1423,8 +1423,14 @@ def test_a_marker_just_renewed_is_left_though_stat_shows_it_old(tmp_path, monkey
 def test_zarr_results_have_matlabs_marker_name(tmp_path, monkeypatch):
     d = DS(tmp_path)
     seen = []
-    real = D._touch
-    monkeypatch.setattr(D, "_touch", lambda p: (seen.append(p), real(p)))
+    real = D._mark
+
+    def mark(c, limit):
+        assert real(c, limit) and os.path.exists(c["tmp_marker"])
+        seen.append(c["tmp_marker"])
+        return True
+
+    monkeypatch.setattr(D, "_mark", mark)
     run_wrapper(d, decon_iter=1, save_zarr=True)
     assert seen and seen[0].endswith(f"/{d.fsns[0]}..tmp")
     assert not os.path.exists(seen[0])
