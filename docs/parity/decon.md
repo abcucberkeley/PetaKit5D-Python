@@ -605,6 +605,27 @@ default do both. In a real volume the first voxels kept after an edge erosion of
 too bright relative to the interior, and it took about 48 voxels to settle. Empty voxels along y and
 z, gaps between tiles and the volume's own ends (also of data without an empty voxel) do the same.
 
+**The error comes back farther in**, as weaker and weaker bands: too bright, too dark, too bright
+again. The second bright band looks like structure, and a segmentation can break there. Brightness of
+all data at one depth against the truth's, in %, in generated light-sheet volumes (two scenes, a PSF of
+43 and one of 67 planes) with empty voxels at both ends of one axis (depth 1: the outermost data voxel;
+planes 0.3 um apart along the scan, pixels of 0.108 um; background 100, no erosion):
+
+| empty ends of | at the edge | darkest | second bright band | within 5% from depth | with `'lines'`, from depth 10 on |
+|---|---|---|---|---|---|
+| z, OMW, 2 iterations | 402-519, depth 3 | 13-53, depth 8-9 | **154-188, depth 13** | 20-29 | 98-104 |
+| y, OMW, 2 iterations | 300-433, depth 2 | 68-84, depth 3-4 | 109-116, depth 11 | 16-17 | 99-104 |
+| x, OMW, 2 iterations | 416-572, depth 5-7 | 15-67, depth 17 | **131-180, depth 26-27** | about 40 | 97-105; 75-124 in the sparse scene |
+| z, `'simplified'`, 20 iterations | 199-314, depth 5-6 | 39-68, depth 11 | **113-132, depth 17** | 26-34 | 99-102 |
+| y, `'simplified'`, 20 iterations | 185-225, depth 2 | 68-84, depth 3 | none above 105 | 8-11 | 100 |
+| x, `'simplified'`, 20 iterations | 166-282, depth 11-13 | 57-85, depth 21-25 | 108-118, depth 38-40 | over 40 | 95-102; 89-102 in the sparse scene |
+
+- **The bands lie at the same depth with the short and the long PSF**: it is not half the PSF's length.
+  In other data they should move with the voxel size and the resolution along the axis (not measured).
+- **With `'lines'`** there is no second band at the ends of z and y. In the sparse scene a false band of up
+  to 1.24 times the light stays at x ends, 16-18 voxels inside, with OMW (without the option 1.3-1.6 times,
+  26-27 voxels inside, and 4-5 times at the edge).
+
 **The port.** `edge_fill` (Python-only; `'edgeFill'`, `--edge-fill`; `decon.edges`) of every decon
 function, for 'omw' and 'simplified'. `'none'` or None (**the default**) is MATLAB's, bit for bit as
 before. `'lines'` repairs all edges and ends, `'mean'` the x edges only.

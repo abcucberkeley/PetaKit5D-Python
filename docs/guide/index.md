@@ -144,7 +144,9 @@ filled (Python-only options of `decon_dataset`, `decon_file`, the large-file fun
 - `edge_fill='lines'` or `'mean'` (`'edgeFill'`; also `decon_lucy`, `decon_lucy_omw`; methods 'omw'
   and 'simplified'): for volumes with empty voxels (0) beside their data, like stitched ones. The decon
   takes them for darkness, and the first tens of voxels inside the data come out too bright (up to
-  about three times in a volume looked at), then too dark.
+  about three times in a volume looked at), then too dark, then too bright again: in generated data
+  OMW's defaults made a false bright band of 1.5 to 1.9 times the true light 13 planes inside an empty
+  end of z. Such a band looks like structure and can break a segmentation there.
   `'lines'` fills them at all edges and in gaps between tiles, up to the PSF's reach, from the data at
   both ends of the lines through them (along the PSF's slant, then y, then x), and pads the volume's
   ends, which have the same error. It does so for data without empty voxels too, which costs larger
