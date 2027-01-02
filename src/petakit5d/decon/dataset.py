@@ -2101,7 +2101,8 @@ class _Loop:
     def _filled_batch_memory(self, s, frame, size) -> float | None:
         """GB the largest batch of a large file needs with ``edge_fill`` (whose batches can be
         larger than the usual ones, parity row DC5) and of an in-place CPU decon's jobs in any case
-        (as their coordinator asks, ``decon.large``); None otherwise, or not on the cluster"""
+        (as their coordinator asks, ``decon.large``); None otherwise, not on the cluster, or with a
+        PSF that can't be used"""
         from petakit5d.decon import edges
         from petakit5d.decon.large import border_size, filled_batches, in_place_batches
         from petakit5d.io import get_image_dtype
@@ -2112,7 +2113,10 @@ class _Loop:
             return None
         if usual and (s["gpu_job"] or not s["in_place"]):
             return None
-        border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
+        try:
+            border = border_size(self._psf_shape(s, frame), s["edge_erosion"])
+        except Exception:  # noqa: BLE001 (a PSF that can't be used: the volume's job says why)
+            return None
         rule = {"method": s["method"], "fft_padding": s["fft_padding"]}
         block = s["block_size"] if s["in_place"] else None
         dtype = get_image_dtype(frame)

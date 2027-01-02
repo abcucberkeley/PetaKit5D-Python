@@ -639,14 +639,43 @@ def test_a_finished_first_file_gets_its_mask_from_a_job(tmp_path, cluster, direc
     assert len(files_of(root / mask)) > 1
 
 
-def test_a_psf_that_cannot_be_read_fails_in_the_jobs(tmp_path, cluster, capsys):
+@pytest.mark.parametrize("gpu", [True, False])
+@pytest.mark.parametrize("fill", [None, "lines"])
+def test_a_psf_that_cannot_be_read_fails_in_the_jobs(tmp_path, cluster, capsys, gpu, fill):
     """not in the call (with psf_gen the call reads it first), which would leave the other
     channels' volumes too: the controllers' jobs fail, as before"""
     make_data(tmp_path, 1)
     (tmp_path / "PSF.tif").write_bytes(b"not a tiff")
-    decon(tmp_path, **configs(tmp_path, cluster.launch), psf_gen=False, max_trial_num=2)
+    kw = {"psf_gen": False, "max_trial_num": 2, "gpu_job": gpu, "edge_fill": fill}
+    decon(tmp_path, **configs(tmp_path, cluster.launch), **kw)
     assert "The deconvolution ends: 1 result not made" in capsys.readouterr().out
     assert cluster.on_gpus() == [False, False] and not cluster.blocks()
+    logs = [p.read_text(errors="replace") for p in cluster.logs.values()]
+    assert len(logs) == 2 and all('PSF.tif" as a TIFF' in x for x in logs), logs
+
+
+@pytest.mark.parametrize("gpu, fill", [(False, None), (True, "lines")])
+def test_a_psf_that_cannot_be_read_leaves_the_other_channels(tmp_path, cluster, gpu, fill):
+    """the channel with the bad PSF comes first; the other one's volume is made, as in a call of
+    its own"""
+    from petakit5d.io import read_zarr
+
+    roots = [make_data(tmp_path / x, 1) for x in ("one", "two")]
+    (tmp_path / "bad.tif").write_bytes(b"not a tiff")
+    other = name(0).replace("CamA", "CamB")
+    got = []
+    for root, bad in zip(roots, (False, True), strict=True):
+        data = root / "data"
+        shutil.copytree(data / f"{name(0)}.zarr", data / f"{other}.zarr")
+        channels, psfs = ["CamB_ch0"], [str(root / "PSF.tif")]
+        if bad:
+            channels, psfs = ["CamA_ch0", *channels], [str(tmp_path / "bad.tif"), *psfs]
+        kw = {"channel_patterns": channels, "psf_fullpaths": psfs, "psf_gen": False}
+        kw |= {"gpu_job": gpu, "edge_fill": fill, "max_trial_num": 1}
+        decon(root, **configs(root, cluster.launch), **kw)
+        got.append(np.asarray(read_zarr(str(data / "matlab_decon" / f"{other}.zarr"))))
+    assert got[0].any() and np.array_equal(*got)
+    assert not (roots[1] / "data" / "matlab_decon" / f"{name(0)}.zarr").exists()
 
 
 # (with controllers each GPU job's failure takes 45 s to be seen)
